@@ -45,12 +45,23 @@ users can lower; even hijacked, a user loses at most the capped slice
   the GUI with recent user input; anything else falls under the cap.
   Otherwise a compromised daemon could run "local inference" 24/7 as
   a free AI farm.
-- **Local model server not reachable from websites.** `llama-server`
-  talks only to the daemon: over a Unix socket / named pipe where
-  supported (SPIKE), otherwise loopback on a random port with a
-  per-session API key. The daemon's own local API uses the same rules
-  plus Host/Origin checks, so a malicious web page can't reach it
-  through DNS rebinding.
+- **Local model server not reachable from websites** (S6). A plain
+  `llama-server` on loopback answers every website (it echoes any
+  Origin in its CORS header and ignores the Host header), so:
+  - `llama-server` listens only on a Unix socket in a 0700 folder
+    (no TCP port), **and** needs a per-session API key passed in its
+    environment, never on the command line. Windows, if its socket
+    mode fails: loopback on a random port with the key (only
+    `/health` stays open). Never TCP without a key.
+  - The daemon is its only client and passes on only the routes the
+    app uses, never llama-server's whole API.
+  - The daemon's own API: the GUI talks to it over a socket/named pipe
+    from the Tauri shell. Any TCP listener also requires an exact
+    `Host` (stops DNS rebinding), refuses foreign `Origin`s and CORS
+    preflights, and needs a bearer token from a file only the app can
+    read.
+  - S6 result: every browser and local-process attack failed; the
+    proxy adds <0.5 ms per token.
 - **Updates can't be shipped by one person** (06 #13): 2-of-3 threshold
   with no person holding two keys; every release logged publicly
   (transparency log) and built reproducibly, with an independent
