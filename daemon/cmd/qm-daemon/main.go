@@ -29,6 +29,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
@@ -177,9 +178,14 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 	if err != nil {
 		return err
 	}
+	nodeKey, err := identity.LoadOrCreate(stateDir)
+	if err != nil {
+		return fmt.Errorf("node identity: %w", err)
+	}
 	xfer := transfer.New(transfer.Config{
 		Entries:     entries,
 		Store:       st,
+		NodeKey:     nodeKey,
 		TrackerURLs: trackerURLs,
 		RelayURLs:   relayURLs,
 		SidecarPath: sidecarPath,

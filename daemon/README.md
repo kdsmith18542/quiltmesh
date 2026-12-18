@@ -57,8 +57,10 @@ Go daemon behind the Tauri UI.
 - **Tracker:** `qm-tracker` implements `POST /v0/announce` per SPEC §6 plus
   `GET /v0/peers?man=...` for lookups; run it with
   `go run ./cmd/qm-tracker -addr 127.0.0.1:8787` and pass
-  `-tracker http://127.0.0.1:8787` to daemons. Announcements are not signed
-  yet.
+  `-tracker http://127.0.0.1:8787` to daemons. Announces are Ed25519-signed
+  with the daemon's persistent node key (`<state-dir>/node.key`, 0600) and
+  include a timestamp (15-minute skew window); the tracker rejects unsigned,
+  tampered, wrong-key or stale announces.
 - **Verified in local two-node test:** tracker + Node A seeding local Qwen3
   0.6B (opted in) -> Node B downloaded with peers+HTTPS in parallel in 11.4s
   with 73% of bytes from the peer and matching SHA-256. LAN mDNS discovery

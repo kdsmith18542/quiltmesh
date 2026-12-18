@@ -6,6 +6,8 @@ package tracker
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 )
 
 type AnnounceRequest struct {
@@ -23,6 +28,79 @@ type AnnounceRequest struct {
 	RelayURL string          `json:"relay_url,omitempty"`
 	Have     string          `json:"have,omitempty"`
 	Ticket   json.RawMessage `json:"ticket"`
+	TS       int64           `json:"ts,omitempty"`
+	Sig      string          `json:"sig,omitempty"`
+}
+
+const maxAnnounceSkew = 15 * time.Minute
+
+type announcePayload struct {
+	Man      string          `json:"man"`
+	NodeID   string          `json:"node_id"`
+	RelayURL string          `json:"relay_url,omitempty"`
+	Have     string          `json:"have,omitempty"`
+	Ticket   json.RawMessage `json:"ticket"`
+	TS       int64           `json:"ts"`
+}
+
+func announceSigningBytes(req AnnounceRequest) ([]byte, error) {
+	return manifest.CanonicalJSON(announcePayload{
+		Man:      req.Man,
+		NodeID:   req.NodeID,
+		RelayURL: req.RelayURL,
+		Have:     req.Have,
+		Ticket:   req.Ticket,
+		TS:       req.TS,
+	})
+}
+
+// SignAnnounce fills NodeID, TS and Sig on an announce request using the
+// node's Ed25519 key.
+func SignAnnounce(req AnnounceRequest, priv ed25519.PrivateKey, now time.Time) (AnnounceRequest, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return req, errors.New("missing node signing key")
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	req.NodeID = identity.NodeID(pub)
+	req.TS = now.UTC().Unix()
+	req.Sig = ""
+	raw, err := announceSigningBytes(req)
+	if err != nil {
+		return req, err
+	}
+	req.Sig = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw))
+	return req, nil
+}
+
+// VerifyAnnounce checks the node signature and timestamp window of an
+// announce request.
+func VerifyAnnounce(req AnnounceRequest, now time.Time) error {
+	if !validManifestID(req.Man) {
+		return errors.New("bad manifest digest")
+	}
+	pub, err := identity.ParseNodeID(req.NodeID)
+	if err != nil {
+		return fmt.Errorf("bad node id: %w", err)
+	}
+	if req.TS == 0 {
+		return errors.New("missing announce timestamp")
+	}
+	skew := now.UTC().Sub(time.Unix(req.TS, 0))
+	if skew > maxAnnounceSkew || skew < -maxAnnounceSkew {
+		return errors.New("stale announce timestamp")
+	}
+	sig, err := base64.StdEncoding.DecodeString(req.Sig)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return errors.New("bad announce signature encoding")
+	}
+	raw, err := announceSigningBytes(req)
+	if err != nil {
+		return err
+	}
+	if !ed25519.Verify(pub, raw, sig) {
+		return errors.New("bad announce signature")
+	}
+	return nil
 }
 
 type Peer struct {
@@ -116,10 +194,11 @@ func (t *Tracker) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing ticket")
 		return
 	}
-	key := req.NodeID
-	if key == "" {
-		key = string(req.Ticket)
+	if err := VerifyAnnounce(req, t.now()); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
+	key := req.NodeID
 	if len(key) > 1024 {
 		writeError(w, http.StatusBadRequest, "node key too long")
 		return
