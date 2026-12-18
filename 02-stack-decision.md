@@ -34,9 +34,9 @@ TypeScript (GUI frontend), plus native C/C++ runtimes in executors.
   HTTPS range requests to the upstream host or project mirror run
   alongside peers as the always-works fallback. Peer discovery via
   indexes' HTTPS trackers + LAN discovery + peer exchange. Removes the
-  MPL-2.0 dependency and the canonical-metainfo spike. Candidate
-  building block: iroh-blobs (BLAKE3 verified streaming) — spike it
-  against a small custom protocol on iroh connections.
+  MPL-2.0 dependency and the canonical-metainfo spike. S1 chose our
+  own small protocol on raw iroh streams with bao-tree verified
+  streaming over iroh-blobs (06 #23).
 - **Peer transport/NAT: iroh (Rust) sidecar for all peer traffic** —
   tiles from v1, inference activations from Phase 3 (speed-critical
   decision, 17 Dec 2026). iroh's relays fall back to HTTPS on port 443
@@ -56,8 +56,10 @@ TypeScript (GUI frontend), plus native C/C++ runtimes in executors.
   Self-host relays (regional) — never depend on n0 defaults.
   Runner-up: go-libp2p + own quic-go bulk relay (one language, slower
   expected direct-path rate, more relay infrastructure to build).
-  Spike gate: head-to-head on real NATs measuring direct-path %,
-  time-to-first-byte, p50/p95 activation RTT, relayed throughput.
+  S1 result: home router hole-punched in 152 ms, 477 Mbit/s over the
+  real internet, 83–93% of seeder supply in the lab. Still to measure:
+  direct-path % behind symmetric/double NAT (mobile carriers) and
+  activation RTT (Phase 3).
 - **Local whole-model inference: sandboxed `llama-server` subprocess**
   (Ollama precedent: Go daemon supervises native runner). CPU/CUDA/
   Metal/Vulkan/ROCm, n_gpu_layers, KV control. No subset-layer stage
@@ -104,12 +106,15 @@ TypeScript (GUI frontend), plus native C/C++ runtimes in executors.
 
 ## Unverified — needs spike/on-device test
 
-iroh tile transfer: throughput, direct-path %, behaviour on networks
-that block UDP; HTTPS range-request fallback against the upstream host
-(rate limits, terms of use); Windows Job Object CpuRate denominator; GPU in AppContainer;
+Checked by spikes so far (18 Dec 2026): iroh tile transfer throughput
+and UDP-blocked behaviour (S1), HTTPS range fallback speed and terms
+(S2), Go↔Rust sidecar (S3), llama-server lock-down on Linux (S6),
+tiler/validator (S8). Still unverified: iroh direct-path % behind
+symmetric NAT; Hugging Face's anonymous egress allowance;
+Windows Job Object CpuRate denominator; GPU in AppContainer;
 CUDA MPS on consumer GeForce; Metal GPU duty-cycle APIs;
 DirectML ORT status; Velopack feed-signing absence (absence in
 sources, not proof); sigstore-rust/.NET Sigstore audit status;
-iroh vs go-libp2p head-to-head on real home NATs; ONNX stage executor
+ONNX stage executor
 end-to-end; Tauri sidecar signing/notarization. All are scheduled as
 spikes in 05.

@@ -57,6 +57,17 @@ docker rm -f quiltmesh-mirror; docker run -d --name quiltmesh-mirror --restart u
   quiltmesh-mirror:0.1 -addr 127.0.0.1:8790 -dir /data -up-mbit 400 -per-ip 16 -trusted-proxy 127.0.0.1
 ```
 
+## Contents and test (18 Dec 2026)
+
+- `9465e63a…` Qwen3-0.6B-Q8_0.gguf (0.64 GB) and `d98cdcbd…`
+  Qwen3-8B-Q4_K_M.gguf (5.03 GB), both SHA-256 verified on sync.
+- Cold-HDD 1 GB range on the server: 405 Mbit/s (cap 400). From home
+  through an SSH tunnel, 8 ranges, every tile BLAKE3-checked:
+  397 Mbit/s, SHA-256 ok (details in spikes/results/S2.md).
+- Also left in `/srv/qm/bin` from the S1 tests: `qm-s1` and
+  `iroh-relay` (not running; their test ports were closed again), and
+  `/srv/qm/relay/relay-test.toml`.
+
 ## Add a model
 
 Run as the `quiltmesh` user. The tool verifies the SHA-256 against

@@ -19,22 +19,28 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
 - Spike: tile transfer over iroh — iroh-blobs vs a small custom tile
   protocol. Measure throughput, direct-path % on real home NATs,
   time-to-first-byte, and behaviour on networks that block UDP.
+  **S1: partial pass** — own protocol chosen; symmetric NAT,
+  volunteers and Windows/macOS still to do ([results](spikes/results/S1.md)).
 - Spike: HTTPS fallback — range requests to the upstream host
   (Hugging Face) for tile-sized ranges: speed, rate limits, terms of
-  use; project mirror on zero-egress object storage.
+  use; project mirror (now the dedicated server, 06 #12).
+  **S2: pass** on one connection ([results](spikes/results/S2.md)).
 - Spike: Go daemon ↔ iroh sidecar over local IPC writing verified tiles
   straight into the store (if painful, switch to all-Rust daemon, 06 #3).
+  **S3: pass** on Linux, macOS, Windows ([results](spikes/results/S3.md)).
 - Spike: Tauri v2 + sidecars signed/notarized on Windows and macOS;
-  SmartScreen behaviour for a new publisher.
+  SmartScreen behaviour for a new publisher. **S4: not started.**
 - Spike: governor launches the daemon inside a Job Object +
   AppContainer (Windows) / cgroup + Landlock (Linux) / App Sandbox
   (macOS) and iroh, the tile store and GPU access still work.
+  **S5: not started.**
 - Spike: `llama-server` over a Unix socket / named pipe; otherwise
   loopback random port + API key behind the daemon.
+  **S6: pass on Linux**; Windows untested ([results](spikes/results/S6.md)).
 - Spike: public Sigstore Rekor accepts our manifest/release entries
-  (else run a small own log).
+  (else run a small own log). **S7: not started.**
 - Spike: tiler cuts real GGUF files deterministically; strict GGUF
-  validator survives fuzzing.
+  validator survives fuzzing. **S8: pass** ([results](spikes/results/S8.md)).
 - Gate: each spike passes or the named fallback is adopted.
 
 ## Phase 0 — Consumer manifest + tile fetch prototype

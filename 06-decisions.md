@@ -10,7 +10,8 @@ revision is recorded here with its evidence.
   users. Institutions are out of scope entirely (no institutional
   tier, roles or revenue, not even "later"). Home-LAN cache is a
   feature, not the wedge.
-- **Relay:** iroh sidecar, spike-gated (runner-up go-libp2p).
+- **Relay:** iroh sidecar (S1 and S3 passed, 18 Dec 2026; go-libp2p
+  stays the fallback only if symmetric-NAT results turn out poor).
 - **Repo/license:** public, Apache-2.0 protocol + client, trademark
   held separately.
 - **Platforms:** Windows first, macOS second, Linux daemon/donor
