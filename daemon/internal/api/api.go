@@ -54,6 +54,7 @@ type Config struct {
 	AllowedOrigins []string
 	Device         hardware.Profile
 	ValidateModel  func(path string) error // defaults to gguf.ValidateFile
+	Idle           *hardware.IdleTracker   // optional; enables PUT /api/idle
 }
 
 type Server struct {
@@ -68,6 +69,7 @@ type Server struct {
 	allowedOrigin map[string]bool
 	device        hardware.Profile
 	validateModel func(path string) error
+	idle          *hardware.IdleTracker
 }
 
 func New(cfg Config) (*Server, error) {
@@ -89,6 +91,7 @@ func New(cfg Config) (*Server, error) {
 		allowedOrigin: map[string]bool{},
 		device:        cfg.Device,
 		validateModel: cfg.ValidateModel,
+		idle:          cfg.Idle,
 	}
 	if s.validateModel == nil {
 		s.validateModel = gguf.ValidateFile
@@ -125,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
 	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
+	mux.HandleFunc("PUT /api/idle", s.handleIdlePut)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -247,7 +251,38 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"uploadMonth":     uploadMonth,
 		"uploadBytes":     uploadBytes,
 		"uploadCapBytes":  store.MonthlyUploadLimitBytes,
+		"idle":            s.idleState(),
 	})
+}
+
+func (s *Server) idleState() *hardware.IdleState {
+	if s.idle == nil {
+		return nil
+	}
+	st := s.idle.State()
+	return &st
+}
+
+// handleIdlePut takes the supervisor's measurement of how long the user has
+// been idle ({"idleSeconds": N}). The supervisor runs outside the daemon's
+// sandbox, where the desktop session can be asked; it re-reports at least
+// every IdleReportTTL. It only affects idle-only seeding, inside the caps.
+func (s *Server) handleIdlePut(w http.ResponseWriter, r *http.Request) {
+	if s.idle == nil {
+		writeError(w, http.StatusNotFound, "idle reports not enabled")
+		return
+	}
+	var req struct {
+		IdleSeconds *int64 `json:"idleSeconds"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || req.IdleSeconds == nil || *req.IdleSeconds < 0 || *req.IdleSeconds > 365*24*3600 {
+		writeError(w, http.StatusBadRequest, `body must be {"idleSeconds": N} with 0 <= N <= one year`)
+		return
+	}
+	s.idle.Report(time.Duration(*req.IdleSeconds) * time.Second)
+	writeJSON(w, http.StatusOK, s.idle.State())
 }
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {

@@ -52,7 +52,11 @@ Go daemon behind the Tauri UI.
   UDP forwarding rule (UPnP-IGD/NAT-PMP/PCP) while seeding is active, pauses
   while the machine runs on battery power, and pauses during idle-only mode
   until the user has been inactive for 5 minutes (Windows/macOS; Linux via
-  X11 `xprintidle` or GNOME Wayland IdleMonitor when available), and pauses
+  X11 `xprintidle` or GNOME Wayland IdleMonitor when available; a
+  supervisor report through `PUT /api/idle` takes precedence for 90 s).
+  When idle time can't be determined, the machine counts as **not** idle,
+  so idle-only seeding waits; headless donors opt in with `-assume-idle`.
+  It also pauses
   on metered connections when detected (Linux NetworkManager `nmcli`,
   Windows WinRT connection cost, or `QUILTMESH_METERED=1` override; cached
   30 s).
@@ -208,5 +212,9 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
 - `DELETE /api/models/{id}` — remove local model files
 - `GET /api/downloads` — jobs + local library
 - `GET /api/settings` / `PUT /api/settings` — donation settings (lower only)
+- `PUT /api/idle` — supervisor reports the user's idle time
+  `{"idleSeconds": N}`; valid for 90 s. `GET /api/status` includes
+  `idle: {known, seconds, source, idle}` (source: report, os, assumed,
+  unknown)
 - `POST /api/models/{id}/chat` — SSE stream: `{"delta":"..."}` then
   `[DONE]`, or `{"error":"..."}`

@@ -117,6 +117,7 @@ func main() {
 		}
 		return nil
 	})
+	assumeIdle := flag.Bool("assume-idle", false, "headless donor: when user idle time can't be determined, count the machine as idle (default: not idle, so idle-only seeding waits)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	var extraOrigins []string
 	flag.Func("allow-origin", "additional allowed browser Origin (repeatable; dev shells only)", func(v string) error {
@@ -131,12 +132,13 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort); err != nil {
+	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int) error {
+func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool) error {
+	idle := hardware.NewIdleTracker(assumeIdle)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
@@ -191,6 +193,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		SidecarPath: sidecarPath,
 		UplinkMbps:  uplinkMbit,
 		P2PPort:     p2pPort,
+		OnIdle:      idle.IsIdle,
 	})
 	defer xfer.Close()
 	if xfer.Enabled() {
@@ -252,6 +255,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		AllowedHosts:   []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)},
 		AllowedOrigins: allowedOrigins,
 		Device:         device,
+		Idle:           idle,
 	})
 	if err != nil {
 		ln.Close()
