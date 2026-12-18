@@ -1,0 +1,24 @@
+name: Sidecar
+
+on:
+  push:
+    paths: ["sidecar/**", ".github/workflows/sidecar.yml"]
+  pull_request:
+    paths: ["sidecar/**", ".github/workflows/sidecar.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sidecar
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo test -j 2 --locked --release
+      - run: cargo build -j 2 --locked --release

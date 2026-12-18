@@ -1,0 +1,224 @@
+// Package tracker implements a small HTTPS/loopback peer tracker for the
+// Phase 0 MVP. The public API follows SPEC §6 (/v0/announce) plus a read-only
+// GET /v0/peers lookup used by the daemon before a sidecar fetch job.
+package tracker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+type AnnounceRequest struct {
+	Man      string          `json:"man"`
+	NodeID   string          `json:"node_id,omitempty"`
+	RelayURL string          `json:"relay_url,omitempty"`
+	Have     string          `json:"have,omitempty"`
+	Ticket   json.RawMessage `json:"ticket"`
+}
+
+type Peer struct {
+	NodeID   string          `json:"node_id,omitempty"`
+	RelayURL string          `json:"relay_url,omitempty"`
+	Ticket   json.RawMessage `json:"ticket"`
+}
+
+type Response struct {
+	Peers    []Peer `json:"peers"`
+	Interval int    `json:"interval"`
+}
+
+type entry struct {
+	peer     Peer
+	lastSeen time.Time
+}
+
+type Tracker struct {
+	mu       sync.Mutex
+	byMan    map[string]map[string]entry
+	ttl      time.Duration
+	interval int
+	now      func() time.Time
+}
+
+func New(ttl time.Duration, intervalSeconds int) *Tracker {
+	if ttl <= 0 {
+		ttl = 60 * time.Minute
+	}
+	if intervalSeconds <= 0 {
+		intervalSeconds = 1800
+	}
+	return &Tracker{
+		byMan:    map[string]map[string]entry{},
+		ttl:      ttl,
+		interval: intervalSeconds,
+		now:      time.Now,
+	}
+}
+
+func (t *Tracker) pruneLocked(man string) {
+	now := t.now()
+	peers := t.byMan[man]
+	for key, e := range peers {
+		if now.Sub(e.lastSeen) > t.ttl {
+			delete(peers, key)
+		}
+	}
+	if len(peers) == 0 {
+		delete(t.byMan, man)
+	}
+}
+
+func (t *Tracker) peersLocked(man string, excludeKey string) []Peer {
+	t.pruneLocked(man)
+	out := make([]Peer, 0, len(t.byMan[man]))
+	for key, e := range t.byMan[man] {
+		if key == excludeKey {
+			continue
+		}
+		out = append(out, e.peer)
+	}
+	return out
+}
+
+func (t *Tracker) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v0/announce", t.handleAnnounce)
+	mux.HandleFunc("GET /v0/peers", t.handlePeers)
+	return mux
+}
+
+func validManifestID(man string) bool {
+	return len(man) >= len("man:")+64 && strings.HasPrefix(man, "man:")
+}
+
+func (t *Tracker) handleAnnounce(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, 64<<10)
+	var req AnnounceRequest
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad announce JSON")
+		return
+	}
+	if !validManifestID(req.Man) {
+		writeError(w, http.StatusBadRequest, "bad manifest digest")
+		return
+	}
+	var probe map[string]any
+	if len(req.Ticket) == 0 || json.Unmarshal(req.Ticket, &probe) != nil || len(probe) == 0 {
+		writeError(w, http.StatusBadRequest, "missing ticket")
+		return
+	}
+	key := req.NodeID
+	if key == "" {
+		key = string(req.Ticket)
+	}
+	if len(key) > 1024 {
+		writeError(w, http.StatusBadRequest, "node key too long")
+		return
+	}
+	t.mu.Lock()
+	if t.byMan[req.Man] == nil {
+		t.byMan[req.Man] = map[string]entry{}
+	}
+	t.byMan[req.Man][key] = entry{
+		peer: Peer{
+			NodeID:   req.NodeID,
+			RelayURL: req.RelayURL,
+			Ticket:   append(json.RawMessage(nil), req.Ticket...),
+		},
+		lastSeen: t.now(),
+	}
+	resp := Response{Peers: t.peersLocked(req.Man, key), Interval: t.interval}
+	t.mu.Unlock()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (t *Tracker) handlePeers(w http.ResponseWriter, r *http.Request) {
+	man := r.URL.Query().Get("man")
+	if !validManifestID(man) {
+		writeError(w, http.StatusBadRequest, "bad manifest digest")
+		return
+	}
+	t.mu.Lock()
+	resp := Response{Peers: t.peersLocked(man, ""), Interval: t.interval}
+	t.mu.Unlock()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// Client is the daemon-side tracker client.
+type Client struct {
+	BaseURL string
+	HTTP    *http.Client
+}
+
+func NewClient(baseURL string, hc *http.Client) *Client {
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Second}
+	}
+	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), HTTP: hc}
+}
+
+func (c *Client) Announce(ctx context.Context, req AnnounceRequest) (Response, error) {
+	var resp Response
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return resp, err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v0/announce", bytes.NewReader(raw))
+	if err != nil {
+		return resp, err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	return c.do(hreq, &resp)
+}
+
+func (c *Client) Peers(ctx context.Context, man string) (Response, error) {
+	var resp Response
+	u := c.BaseURL + "/v0/peers?man=" + url.QueryEscape(man)
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return resp, err
+	}
+	return c.do(hreq, &resp)
+}
+
+func (c *Client) do(req *http.Request, out *Response) (Response, error) {
+	var empty Response
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return empty, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return empty, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return empty, fmt.Errorf("tracker returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return empty, fmt.Errorf("decode tracker response: %w", err)
+	}
+	return *out, nil
+}
+
+var ErrNoPeers = errors.New("no peers")

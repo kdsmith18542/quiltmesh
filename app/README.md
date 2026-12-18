@@ -59,14 +59,18 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   (the UI can only lower caps; future storage/CPU/GPU toggles are disabled).
 - Verified HTTPS tile downloads: start/pause/resume/cancel/delete and progress
   polling via `/api/models/{id}/download`, `/pause`, `/cancel`, `DELETE`.
+- Peer-assisted downloads and opt-in seeding when the daemon is started with
+  the `qm-transfer` sidecar and a tracker (or LAN mDNS peers); progress shows
+  the peers/HTTPS split via `peerShare`.
 - Streaming chat through `POST /api/models/{id}/chat` SSE from the local
   `llama-server` (`internal/infer`), with stop/copy and plain-language errors.
 - Honest preview trust label: built-in manifests are not signed/transparency
   logged yet (S7/S4 pending).
 
-## Still mock / pending
+## Still pending
 
-- P2P swarm transfer sidecar is not wired (HTTPS fallback first; peerShare 0).
+- Relay/hole-punching integration in the sidecar (MVP is direct LAN/reachable
+  peers only).
 - No governor process/sandbox yet (S5 pending).
 - No sponsor ad manifests/serving yet; the sidebar slot is a static labelled
   placeholder.

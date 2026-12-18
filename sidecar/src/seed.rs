@@ -22,7 +22,7 @@ use positioned_io::Slice;
 use serde_json::Value;
 use tokio_util::io::SyncIoBridge;
 
-use crate::{check_direct_path, make_endpoint, ALPN};
+use crate::{make_endpoint, ALPN};
 
 const BLOCK: BlockSize = BlockSize::from_chunk_log(4);
 
@@ -122,23 +122,40 @@ fn ticket_addr(ep: &iroh::Endpoint, bind: SocketAddr) -> Result<EndpointAddr> {
     let sockets = ep.bound_sockets();
     let port = sockets.first().map(|s| s.port()).or_else(|| Some(bind.port())).unwrap_or(0);
     let mut addr = EndpointAddr::new(ep.id());
-    let mut addrs: Vec<SocketAddr> = Vec::new();
+    let mut ipv4: Vec<IpAddr> = vec![];
+    let mut ipv6: Vec<IpAddr> = vec![];
+    for ip in local_ips() {
+        match ip {
+            IpAddr::V4(_) => ipv4.push(ip),
+            IpAddr::V6(_) => ipv6.push(ip),
+        }
+    }
     for s in &sockets {
-        if s.ip().is_unspecified() {
-            for ip in local_ips() {
-                addrs.push(SocketAddr::new(ip, s.port()));
+        match s {
+            SocketAddr::V4(_) => {
+                if s.ip().is_unspecified() {
+                    for ip in &ipv4 {
+                        addr = addr.with_ip_addr(SocketAddr::new(*ip, s.port()));
+                    }
+                } else {
+                    addr = addr.with_ip_addr(*s);
+                }
             }
-        } else {
-            addrs.push(*s);
+            SocketAddr::V6(_) => {
+                if s.ip().is_unspecified() {
+                    for ip in &ipv6 {
+                        addr = addr.with_ip_addr(SocketAddr::new(*ip, s.port()));
+                    }
+                } else {
+                    addr = addr.with_ip_addr(*s);
+                }
+            }
         }
     }
-    if addrs.is_empty() {
-        for ip in local_ips() {
-            addrs.push(SocketAddr::new(ip, port));
+    if addr.addrs.is_empty() {
+        for ip in ipv4.into_iter().chain(ipv6.into_iter()) {
+            addr = addr.with_ip_addr(SocketAddr::new(ip, port));
         }
-    }
-    for a in addrs {
-        addr = addr.with_ip_addr(a);
     }
     Ok(addr)
 }
@@ -250,9 +267,6 @@ impl std::fmt::Debug for Seeder {
 
 impl ProtocolHandler for Seeder {
     async fn accept(&self, conn: iroh::endpoint::Connection) -> Result<(), AcceptError> {
-        if !check_direct_path(&conn) {
-            return Ok(()); // never serve bulk over a relay
-        }
         loop {
             let (mut send, mut recv) = match conn.accept_bi().await {
                 Ok(s) => s,
