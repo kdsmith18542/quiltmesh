@@ -290,17 +290,21 @@ func VerifyManifest(env *Envelope, trusted []TrustedTiler) (*manifest.Manifest, 
 	return nil, nil, ErrUntrustedSigner
 }
 
+func ValidateSignerKeys(keys SignerKeys) error {
+	if _, err := parseEdKey(keys.Ed25519); err != nil {
+		return err
+	}
+	if _, err := parseMLKey(keys.MLDSA65); err != nil {
+		return err
+	}
+	return nil
+}
+
 func ValidateTrustedTiler(t TrustedTiler) error {
 	if t.Name == "" {
 		return errors.New("trusted tiler has empty name")
 	}
-	if _, err := parseEdKey(t.Keys.Ed25519); err != nil {
-		return err
-	}
-	if _, err := parseMLKey(t.Keys.MLDSA65); err != nil {
-		return err
-	}
-	return nil
+	return ValidateSignerKeys(t.Keys)
 }
 
 // SignTilerList signs the list payload with an index key.
