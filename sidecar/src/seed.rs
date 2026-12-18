@@ -167,7 +167,7 @@ struct MappingState {
 }
 
 struct SharedEndpoint {
-    _router: Router,
+    router: Router,
     ticket: Value,
     ticket_str: String,
     port: u16,
@@ -255,13 +255,22 @@ impl SeedService {
         };
         let router = Router::builder(ep).accept(ALPN, seeder).spawn();
         *guard = Some(SharedEndpoint {
-            _router: router,
+            router,
             ticket: ticket.clone(),
             ticket_str: ticket_str.clone(),
             port,
             short: short.clone(),
         });
         Ok((ticket, ticket_str, port, short))
+    }
+
+    /// The shared endpoint on the stable port (created if needed), for
+    /// fetches: same port as seeding, relay already online.
+    pub async fn endpoint(&self, bind: SocketAddr) -> Result<iroh::Endpoint> {
+        self.ensure_endpoint(bind).await?;
+        let guard = self.endpoint.lock().await;
+        let shared = guard.as_ref().ok_or_else(|| anyhow::anyhow!("shared endpoint missing"))?;
+        Ok(shared.router.endpoint().clone())
     }
 
     pub async fn start_seed(

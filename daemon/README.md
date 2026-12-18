@@ -178,7 +178,7 @@ go build -p 8 -o qm-daemon ./cmd/qm-daemon
 
 Useful P2P flags: `-sidecar /path/to/qm-transfer`, `-tracker URL`,
 `-relay-url URL` (repeatable; or `QUILTMESH_RELAYS`),
-`-p2p-port 41641` (stable seeding UDP port) and `-uplink-mbit 20` (assumed
+`-p2p-port 41641` (stable UDP port for seeding and fetching) and `-uplink-mbit 20` (assumed
 uplink for the 10% cap).
 
 The daemon writes `<state-dir>/daemon.json` with `{url, token, pid}` (0600).
