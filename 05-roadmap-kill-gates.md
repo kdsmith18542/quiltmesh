@@ -44,8 +44,12 @@ home connections/NAT. No compiler yet: whole-model fetch, then run.
 - Gate: never slower than plain download — with peers + HTTPS
   fallback, completion time ≤1.1× a direct HTTPS download from the
   upstream host, on every network in the test mix.
-- Gate: peers help — with ≥5 home seeders and HTTPS disabled, the
-  download reaches ≥50% of the user's measured downstream.
+- Gate: peers help — with ≥5 home seeders at default caps and HTTPS
+  disabled, the download reaches ≥80% of what those seeders are
+  allowed to send (sum of their capped upload, or the user's
+  downstream if lower). This tests the protocol, not the caps: at the
+  10% cap, 5 cable seeders can only supply ~3% of a 300 Mbit/s line
+  (S1, 06 #22), so raw speed comes from many seeders plus HTTPS.
 - Gate: works on hostile networks — a network blocking UDP and all
   BitTorrent traffic still completes via HTTPS with the first gate's
   numbers.
