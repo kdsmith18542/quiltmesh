@@ -114,8 +114,13 @@ only behind passed gates.
 12. **Infrastructure in v1:** maintainer runs one bootstrap index +
     HTTPS tracker, two iroh relays (connection setup only), and the
     update server. HTTPS fallback is the upstream host; a project
-    mirror on zero-egress-fee object storage keeps models available
-    if upstream deletes them (check pricing and upstream terms of use).
+    mirror keeps models available if upstream deletes them. **Mirror
+    (S2, 18 Dec 2026):** Keith's existing OVH dedicated server
+    (unmetered 1 Gbit/s, 2×4 TB HDD RAID 1, 2.9 TB free) in its own
+    container with its own upload cap, at no extra cost; Cloudflare R2
+    (~US$4.50/month for 300 GB, no egress fees) is the standby if the
+    server is lost or saturated. The same server can host one of the
+    two iroh relays.
     Transparency anchoring uses the public Sigstore
     Rekor log (verify it accepts our DSSE entries) instead of running
     our own log and witnesses. Self-hosted log only if Rekor can't do
@@ -165,6 +170,17 @@ only behind passed gates.
     identifiers use `quiltmesh` / `qm` (SPEC). Before public launch:
     trademark search (US, EU, UK) and buy quiltmesh.com/.org/.app; if
     either fails, fall back to PitchIn.
+
+20. **Phase 0 test model** (S2, 18 Dec 2026): Qwen3, official
+    `Qwen/` GGUF repos, Apache-2.0 (repo `LICENSE` file and card),
+    not gated. Small: `Qwen3-0.6B-Q8_0.gguf` (640 MB, commit
+    `23749fef`). Realistic: `Qwen3-8B-Q4_K_M.gguf` (5.03 GB, commit
+    `7c41481f`).
+21. **HTTPS fallback settings** (S2): resolve each file once per hour
+    (signed CDN URLs last 1 h), then fetch tiles straight from the CDN
+    with **8 parallel ranges** on one HTTP/2 connection. Allowlist:
+    `huggingface.co` and `*.hf.co` (re-check for a week before
+    Phase 0 ships).
 
 ## Still open
 
