@@ -1,0 +1,188 @@
+// qm-daemon is the Quiltmesh local daemon for the Phase 0 MVP.
+//
+// It owns the preview catalogue, verified HTTPS tile downloads, the local
+// model library, the opt-in donation settings and a local llama-server
+// executor. The Tauri UI talks to its loopback HTTP API using the token in
+// <state-dir>/daemon.json (0600).
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/api"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+)
+
+const version = "0.1.0"
+
+func defaultStateDir() string {
+	if v := os.Getenv("QUILTMESH_STATE_DIR"); v != "" {
+		return v
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		dir = "."
+	}
+	return filepath.Join(dir, "quiltmesh")
+}
+
+func randomToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+type daemonConfig struct {
+	URL       string    `json:"url"`
+	Token     string    `json:"token"`
+	PID       int       `json:"pid"`
+	Version   string    `json:"version"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+func writeDaemonConfig(stateDir, url, token string) error {
+	cfg := daemonConfig{
+		URL:       url,
+		Token:     token,
+		PID:       os.Getpid(),
+		Version:   version,
+		StartedAt: time.Now().UTC(),
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(stateDir, "daemon.json.tmp")
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(stateDir, "daemon.json")); err != nil {
+		return err
+	}
+	return os.Chmod(filepath.Join(stateDir, "daemon.json"), 0o600)
+}
+
+func main() {
+	stateDir := flag.String("state-dir", defaultStateDir(), "private state directory")
+	addr := flag.String("addr", "127.0.0.1:8791", "loopback listen address")
+	llamaPath := flag.String("llama-server", "", "path to llama-server (default: QUILTMESH_LLAMA_SERVER or PATH)")
+	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096 in this MVP)")
+	gpu := flag.Bool("gpu", false, "allow llama-server to use GPU offload (off by default for 8 GB safety)")
+	showVersion := flag.Bool("version", false, "print version and exit")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("qm-daemon", version)
+		return
+	}
+	if err := run(*stateDir, *addr, *llamaPath, *contextSize, *gpu); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(stateDir, addr, llamaPath string, contextSize int, gpu bool) error {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		return err
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(stateDir)
+	if err != nil {
+		return err
+	}
+	dl, err := download.New(download.Config{
+		Entries:   entries,
+		Store:     st,
+		ModelsDir: filepath.Join(stateDir, "models"),
+	})
+	if err != nil {
+		return err
+	}
+	exec, err := infer.New(infer.Config{
+		StateDir:        stateDir,
+		LlamaServerPath: llamaPath,
+		ContextSize:     contextSize,
+		GPU:             gpu,
+	})
+	if err != nil {
+		return err
+	}
+	defer exec.Close()
+	device := hardware.Detect(stateDir)
+
+	token, err := randomToken()
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	url := fmt.Sprintf("http://127.0.0.1:%d", port)
+	apiSrv, err := api.New(api.Config{
+		Catalog:        entries,
+		Store:          st,
+		Downloads:      dl,
+		Executor:       exec,
+		Token:          token,
+		AllowedHosts:   []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)},
+		AllowedOrigins: []string{"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"},
+		Device:         device,
+	})
+	if err != nil {
+		ln.Close()
+		return err
+	}
+	if err := writeDaemonConfig(stateDir, url, token); err != nil {
+		ln.Close()
+		return err
+	}
+	configPath := filepath.Join(stateDir, "daemon.json")
+	defer os.Remove(configPath)
+
+	httpSrv := &http.Server{
+		Handler:           apiSrv.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return context.Background() },
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+	}()
+	log.Printf("qm-daemon %s ready at %s (state %s)", version, url, stateDir)
+	err = httpSrv.Serve(ln)
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

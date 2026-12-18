@@ -1,0 +1,450 @@
+// Package api implements the local daemon HTTP API used by the Tauri UI.
+// It follows the S6/SPEC §7.1 checks: exact loopback Host allowlist,
+// exact Origin allowlist with CORS only for the app's own origins, and a
+// per-session bearer token in a 0600 file. It never logs prompts.
+package api
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+)
+
+const Version = "0.1.0"
+
+type Downloader interface {
+	Start(id string) (download.Job, error)
+	Pause(id string) (download.Job, error)
+	Cancel(id string) error
+	RemoveLocal(id string) error
+	Job(id string) (download.Job, bool)
+	Jobs() []download.Job
+}
+
+type Executor interface {
+	Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, onDelta func(string) error) error
+}
+
+type Config struct {
+	Catalog        []catalog.Entry
+	Store          *store.Store
+	Downloads      Downloader
+	Executor       Executor
+	Token          string
+	AllowedHosts   []string
+	AllowedOrigins []string
+	Device         hardware.Profile
+	ValidateModel  func(path string) error // defaults to gguf.ValidateFile
+}
+
+type Server struct {
+	catalog       []catalog.Entry
+	entries       map[string]catalog.Entry
+	store         *store.Store
+	downloads     Downloader
+	executor      Executor
+	token         string
+	allowedHosts  map[string]bool
+	allowedOrigin map[string]bool
+	device        hardware.Profile
+	validateModel func(path string) error
+}
+
+func New(cfg Config) (*Server, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("api: missing store")
+	}
+	if cfg.Token == "" {
+		return nil, errors.New("api: missing token")
+	}
+	s := &Server{
+		catalog:       append([]catalog.Entry(nil), cfg.Catalog...),
+		entries:       map[string]catalog.Entry{},
+		store:         cfg.Store,
+		downloads:     cfg.Downloads,
+		executor:      cfg.Executor,
+		token:         cfg.Token,
+		allowedHosts:  map[string]bool{},
+		allowedOrigin: map[string]bool{},
+		device:        cfg.Device,
+		validateModel: cfg.ValidateModel,
+	}
+	if s.validateModel == nil {
+		s.validateModel = gguf.ValidateFile
+	}
+	for _, e := range cfg.Catalog {
+		s.entries[e.ID] = e
+	}
+	for _, h := range cfg.AllowedHosts {
+		if h != "" {
+			s.allowedHosts[strings.ToLower(h)] = true
+		}
+	}
+	for _, o := range cfg.AllowedOrigins {
+		if o != "" {
+			s.allowedOrigin[o] = true
+		}
+	}
+	return s, nil
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": Version})
+	})
+	mux.HandleFunc("GET /api/status", s.handleStatus)
+	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
+	mux.HandleFunc("GET /api/models/{id}", s.handleModel)
+	mux.HandleFunc("POST /api/models/{id}/download", s.handleDownloadStart)
+	mux.HandleFunc("POST /api/models/{id}/pause", s.handleDownloadPause)
+	mux.HandleFunc("POST /api/models/{id}/cancel", s.handleDownloadCancel)
+	mux.HandleFunc("DELETE /api/models/{id}", s.handleModelDelete)
+	mux.HandleFunc("GET /api/downloads", s.handleDownloads)
+	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
+	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
+	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			if !s.allowedOrigin[origin] {
+				writeError(w, http.StatusForbidden, "origin not allowed")
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				if !s.allowedHosts[strings.ToLower(r.Host)] {
+					writeError(w, http.StatusMisdirectedRequest, "bad host")
+					return
+				}
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Max-Age", "600")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		if !s.allowedHosts[strings.ToLower(r.Host)] {
+			writeError(w, http.StatusMisdirectedRequest, "bad host")
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		token := strings.TrimPrefix(auth, "Bearer ")
+		if !strings.HasPrefix(auth, "Bearer ") ||
+			subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) != 1 {
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+type ModelView struct {
+	ID          string        `json:"id"`
+	Name        string        `json:"name"`
+	Family      string        `json:"family"`
+	Variant     string        `json:"variant"`
+	Description string        `json:"description"`
+	SizeBytes   uint64        `json:"sizeBytes"`
+	VRAMGb      float64       `json:"vramGb"`
+	RAMGb       float64       `json:"ramGb"`
+	Context     string        `json:"context"`
+	License     string        `json:"license"`
+	Source      string        `json:"source"`
+	Trust       string        `json:"trust"`
+	Tags        []string      `json:"tags"`
+	Downloaded  bool          `json:"downloaded"`
+	Job         *download.Job `json:"job,omitempty"`
+}
+
+func (s *Server) modelView(e catalog.Entry) ModelView {
+	size := uint64(0)
+	if len(e.Manifest.Files) > 0 {
+		size = e.Manifest.Files[0].Size
+	}
+	v := ModelView{
+		ID:          e.ID,
+		Name:        e.Name,
+		Family:      e.Family,
+		Variant:     e.Variant,
+		Description: e.Description,
+		SizeBytes:   size,
+		VRAMGb:      e.VRAMGb,
+		RAMGb:       e.RAMGb,
+		Context:     e.Context,
+		License:     e.License,
+		Source:      e.Source,
+		Trust:       e.Trust,
+		Tags:        e.Tags,
+	}
+	if v.Tags == nil {
+		v.Tags = []string{}
+	}
+	if local, ok := s.store.LocalModel(e.ID); ok {
+		if _, err := os.Stat(local.Path); err == nil {
+			v.Downloaded = true
+		}
+	}
+	if s.downloads != nil {
+		if job, ok := s.downloads.Job(e.ID); ok {
+			j := job
+			v.Job = &j
+		}
+	}
+	return v
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	active := 0
+	if s.downloads != nil {
+		for _, job := range s.downloads.Jobs() {
+			if job.Status == download.StatusDownloading || job.Status == download.StatusPaused {
+				active++
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":         Version,
+		"device":          s.device,
+		"sharing":         s.store.Donation(),
+		"activeDownloads": active,
+		"downloaded":      len(s.store.LocalModels()),
+	})
+}
+
+func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	views := make([]ModelView, 0, len(s.catalog))
+	for _, e := range s.catalog {
+		views = append(views, s.modelView(e))
+	}
+	writeJSON(w, http.StatusOK, views)
+}
+
+func (s *Server) handleModel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	e, ok := s.entries[id]
+	if !ok {
+		writeError(w, http.StatusNotFound, "model not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.modelView(e))
+}
+
+func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.entries[id]; !ok {
+		writeError(w, http.StatusNotFound, "model not found")
+		return
+	}
+	if s.downloads == nil {
+		writeError(w, http.StatusServiceUnavailable, "downloader unavailable")
+		return
+	}
+	job, err := s.downloads.Start(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *Server) handleDownloadPause(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.downloads == nil {
+		writeError(w, http.StatusServiceUnavailable, "downloader unavailable")
+		return
+	}
+	job, err := s.downloads.Pause(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (s *Server) handleDownloadCancel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.downloads == nil {
+		writeError(w, http.StatusServiceUnavailable, "downloader unavailable")
+		return
+	}
+	if err := s.downloads.Cancel(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleModelDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.entries[id]; !ok {
+		writeError(w, http.StatusNotFound, "model not found")
+		return
+	}
+	if s.downloads == nil {
+		writeError(w, http.StatusServiceUnavailable, "downloader unavailable")
+		return
+	}
+	if err := s.downloads.RemoveLocal(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
+	jobs := []download.Job{}
+	if s.downloads != nil {
+		jobs = s.downloads.Jobs()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jobs":    jobs,
+		"library": s.store.LocalModels(),
+	})
+}
+
+func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.Donation())
+}
+
+func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, 64<<10)
+	var next store.DonationSettings
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&next); err != nil {
+		writeError(w, http.StatusBadRequest, "bad settings JSON")
+		return
+	}
+	updated, err := s.store.UpdateDonation(next)
+	if err != nil {
+		if errors.Is(err, store.ErrCapRaise) {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+type chatRequest struct {
+	Messages []infer.Message `json:"messages"`
+}
+
+func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.entries[id]; !ok {
+		writeError(w, http.StatusNotFound, "model not found")
+		return
+	}
+	if s.executor == nil {
+		writeError(w, http.StatusServiceUnavailable, "executor unavailable")
+		return
+	}
+	local, ok := s.store.LocalModel(id)
+	if !ok {
+		writeError(w, http.StatusConflict, "model is not downloaded")
+		return
+	}
+	if _, err := os.Stat(local.Path); err != nil {
+		writeError(w, http.StatusConflict, "model file is missing")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, 1<<20)
+	var req chatRequest
+	dec := json.NewDecoder(body)
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad chat JSON")
+		return
+	}
+	if len(req.Messages) == 0 || len(req.Messages) > 100 {
+		writeError(w, http.StatusBadRequest, "messages must be 1..100")
+		return
+	}
+	total := 0
+	for _, m := range req.Messages {
+		switch m.Role {
+		case "system", "user", "assistant":
+		default:
+			writeError(w, http.StatusBadRequest, "invalid message role")
+			return
+		}
+		if strings.TrimSpace(m.Content) == "" {
+			writeError(w, http.StatusBadRequest, "empty message content")
+			return
+		}
+		total += len(m.Content)
+	}
+	if total > 256<<10 {
+		writeError(w, http.StatusBadRequest, "messages too large")
+		return
+	}
+	if err := s.validateModel(local.Path); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "model failed GGUF validation: "+err.Error())
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	var writeMu sync.Mutex
+	send := func(v any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+	err := s.executor.Chat(r.Context(), id, local.Path, req.Messages, func(delta string) error {
+		return send(map[string]string{"delta": delta})
+	})
+	if err != nil {
+		_ = send(map[string]string{"error": err.Error()})
+		return
+	}
+	writeMu.Lock()
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	flusher.Flush()
+	writeMu.Unlock()
+}
