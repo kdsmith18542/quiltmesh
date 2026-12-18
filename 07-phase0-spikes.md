@@ -46,6 +46,18 @@ file, not just the family.
 | N5 hostile ISP | 100 / 10 Mbit/s | 30 ms | any | UDP dropped, BitTorrent ports/signatures dropped, TCP 443 only |
 | N6 lossy Wi-Fi | 100 / 20 Mbit/s | 25 ms ±15 | port-restricted | 1% loss |
 
+**GPU runs on the dev machine (GTX 1080, 8 GB, Pascal)** — after a
+crash on 18 Dec 2026 that followed a flash-attention-off CUDA benchmark
+on an older llama.cpp build:
+- use the current **Vulkan** build of llama.cpp, not the old CUDA build;
+- always set flash attention explicitly (`-fa on`); defaults differ
+  between builds (older `llama-bench` turns it off);
+- cap memory: `--fit on` and `-c 4096` or less unless a test needs more;
+  the full Qwen3 context (~40k tokens) needs ~6 GB of KV cache on top
+  of the 4.7 GB 8B model and doesn't fit in 8 GB;
+- use Qwen3-0.6B wherever any model will do;
+- builds at `-j8` at most; log CPU temperature on long builds.
+
 **Real-world check:** at least 5 volunteer home connections (different
 ISPs, at least one CGNAT/mobile), running a headless test peer, for
 S1 and the Phase 0 gate. Volunteers get a plain-words consent note on
