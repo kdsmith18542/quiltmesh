@@ -122,3 +122,102 @@ func TestCanSeedRequiresRedistributeLicense(t *testing.T) {
 		t.Fatal("non-redistributable model accepted for seeding")
 	}
 }
+
+func TestMonthlyUploadQuotaStopsSeedingAndResets(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	svc := New(Config{
+		Store:          st,
+		Now:            func() time.Time { return now },
+		UploadCapBytes: 100,
+		Logf:           func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+
+	seedAllowed := func() bool {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return svc.shouldSeedLocked()
+	}
+	if !seedAllowed() {
+		t.Fatal("seeding should be allowed before the cap")
+	}
+	svc.handleUploadBytes(60)
+	if !seedAllowed() {
+		t.Fatal("seeding paused below the monthly cap")
+	}
+	svc.handleUploadBytes(50)
+	if seedAllowed() {
+		t.Fatal("seeding still allowed above the monthly cap")
+	}
+	if month, used := st.UploadUsage(now); month != "2026-12" || used != 110 {
+		t.Fatalf("persisted usage = %q %d, want 2026-12 110", month, used)
+	}
+
+	// A new UTC month resets the quota and lets seeding resume.
+	now = time.Date(2027, 1, 1, 0, 0, 1, 0, time.UTC)
+	svc.checkUploadMonthRollover()
+	if !seedAllowed() {
+		t.Fatal("seeding not resumed in the new month")
+	}
+	svc.handleUploadBytes(10)
+	if _, used := st.UploadUsage(now); used != 10 {
+		t.Fatalf("new-month usage = %d, want 10", used)
+	}
+}
+
+func TestSidecarUploadEventsRecorded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(dir, "fake-upload-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$cmd" in
+    set_rate)
+      printf '{"ev":"ack","id":%s}\n' "$id"
+      printf '{"ev":"upload","bytes":12345}\n'
+      ;;
+    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Store:       st,
+		SidecarPath: scriptPath,
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		_, used := st.UploadUsage(time.Now())
+		if used >= 12345 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("upload usage = %d, want >= 12345", used)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

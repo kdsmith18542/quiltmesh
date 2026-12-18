@@ -1,0 +1,31 @@
+name: P2P Gate
+
+on:
+  push:
+    paths: ["sidecar/**", "daemon/**", ".github/workflows/p2p-gate.yml"]
+  pull_request:
+    paths: ["sidecar/**", "daemon/**", ".github/workflows/p2p-gate.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  five-seeder-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Rust toolchain
+        working-directory: sidecar
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build sidecar
+        working-directory: sidecar
+        run: cargo build -j 2 --locked --release
+      - name: Five-seeder gate lab
+        working-directory: daemon
+        env:
+          QUILTMESH_SIDECAR: ${{ github.workspace }}/sidecar/target/release/qm-transfer
+        run: go test -tags gate -p 8 -count=1 -v ./internal/transfer -run TestFiveSeedersGate

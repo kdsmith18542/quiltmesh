@@ -47,10 +47,22 @@ func DefaultDonation() DonationSettings {
 	}
 }
 
+// MonthlyUploadLimitBytes is the default hard monthly upload ceiling
+// (50 GiB, 06 #4). The daemon enforces it before starting or continuing
+// seeding.
+const MonthlyUploadLimitBytes uint64 = 50 << 30
+
+// UploadUsage is the seeding upload counter for one UTC calendar month.
+type UploadUsage struct {
+	Month string `json:"month"` // YYYY-MM (UTC)
+	Bytes uint64 `json:"bytes"`
+}
+
 type stateFile struct {
 	Version  int                   `json:"version"`
 	Models   map[string]LocalModel `json:"models"`
 	Donation DonationSettings      `json:"donation"`
+	Upload   UploadUsage           `json:"upload"`
 }
 
 type Store struct {
@@ -138,6 +150,38 @@ func (s *Store) RemoveLocal(id string) error {
 	defer s.mu.Unlock()
 	delete(s.state.Models, id)
 	return s.saveLocked()
+}
+
+// MonthKey returns the UTC calendar-month key used for upload quota resets.
+func MonthKey(t time.Time) string { return t.UTC().Format("2006-01") }
+
+// UploadUsage returns the current UTC month's seeding upload counter.
+func (s *Store) UploadUsage(now time.Time) (string, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	month := MonthKey(now)
+	if s.state.Upload.Month != month {
+		return month, 0
+	}
+	return month, s.state.Upload.Bytes
+}
+
+// AddUploadBytes records uploaded seeding bytes in the current UTC month and
+// persists the counter. A new month starts from zero.
+func (s *Store) AddUploadBytes(n uint64, now time.Time) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	month := MonthKey(now)
+	if s.state.Upload.Month != month {
+		s.state.Upload = UploadUsage{Month: month}
+	}
+	if n > ^uint64(0)-s.state.Upload.Bytes {
+		s.state.Upload.Bytes = ^uint64(0)
+	} else {
+		s.state.Upload.Bytes += n
+	}
+	err := s.saveLocked()
+	return s.state.Upload.Bytes, err
 }
 
 func (s *Store) Donation() DonationSettings {

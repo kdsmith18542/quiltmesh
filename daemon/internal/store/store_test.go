@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOpenAndPersist(t *testing.T) {
@@ -66,5 +67,45 @@ func TestDonationCannotRaiseCaps(t *testing.T) {
 	future.CPU = true
 	if _, err := s.UpdateDonation(future); err == nil {
 		t.Fatal("accepted CPU donation in MVP build")
+	}
+}
+
+func TestMonthlyUploadUsagePersistsAndResets(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	month, used := s.UploadUsage(dec)
+	if month != "2026-12" || used != 0 {
+		t.Fatalf("initial usage = %q %d", month, used)
+	}
+	if got, err := s.AddUploadBytes(100, dec); err != nil || got != 100 {
+		t.Fatalf("add 100 = %d err=%v", got, err)
+	}
+	if got, err := s.AddUploadBytes(50, dec); err != nil || got != 150 {
+		t.Fatalf("add 50 = %d err=%v", got, err)
+	}
+	if _, used := s.UploadUsage(dec); used != 150 {
+		t.Fatalf("same-month usage = %d, want 150", used)
+	}
+	// Same calendar month in another timezone is the same UTC month.
+	if _, used := s.UploadUsage(time.Date(2026, 12, 31, 23, 30, 0, 0, time.FixedZone("x", 2*3600))); used != 150 {
+		t.Fatalf("timezone month usage = %d, want 150", used)
+	}
+	// Next month reports zero before any new bytes are added.
+	if month, used := s.UploadUsage(time.Date(2027, 1, 1, 0, 0, 1, 0, time.UTC)); month != "2027-01" || used != 0 {
+		t.Fatalf("next-month usage = %q %d", month, used)
+	}
+	if got, err := s.AddUploadBytes(7, time.Date(2027, 1, 1, 0, 0, 1, 0, time.UTC)); err != nil || got != 7 {
+		t.Fatalf("next-month add = %d err=%v", got, err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if month, used := reopened.UploadUsage(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)); month != "2027-01" || used != 7 {
+		t.Fatalf("persisted usage = %q %d", month, used)
 	}
 }
