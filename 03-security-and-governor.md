@@ -1,9 +1,11 @@
 # Security and Resource Governor
 
 Requirement (17 Dec 2026): hackers must not hijack the network
-or clients as an AI/crypto farm. Donation is opt-in with a hard cap
-users can lower; even hijacked, a user loses at most the capped slice
-(~10%), never the whole machine.
+or clients as an AI/crypto farm. Donation is opt-in, per resource type,
+with a hard cap users can lower; when enabled, even a hijacked client
+loses at most the capped slice (~10% of each enabled resource), never
+the whole machine. The caps are ceilings, not usage targets: a user can
+set them lower or disable a resource type at any time.
 
 ## Three hijacks, three defenses
 
@@ -52,7 +54,9 @@ users can lower; even hijacked, a user loses at most the capped slice
     (no TCP port), **and** needs a per-session API key passed in its
     environment, never on the command line. Windows, if its socket
     mode fails: loopback on a random port with the key (only
-    `/health` stays open). Never TCP without a key.
+    `/health` stays open). Never TCP without a key. On platforms where
+    a same-user process can read the environment/token file, S5's
+    sandbox is the boundary, not the key alone.
   - The daemon is its only client and passes on only the routes the
     app uses, never llama-server's whole API.
   - The daemon's own API: the GUI talks to it over a socket/named pipe
@@ -61,7 +65,10 @@ users can lower; even hijacked, a user loses at most the capped slice
     preflights, and needs a bearer token from a file only the app can
     read.
   - S6 result: every browser and local-process attack failed; the
-    proxy adds <0.5 ms per token.
+    proxy adds <0.5 ms per token. The per-session key blocks processes
+    that lack it, not same-user malware that can read the process
+    environment or token file; S5's sandbox is that boundary.
+  - Normative requirements are in SPEC §7.1.
 - **Updates can't be shipped by one person** (06 #13): 2-of-3 threshold
   with no person holding two keys; every release logged publicly
   (transparency log) and built reproducibly, with an independent
@@ -125,9 +132,31 @@ users can lower; even hijacked, a user loses at most the capped slice
   Default caps (06 #4; user can only lower): CPU ≤10% of total CPU
   time over 10 s; GPU ≤10% busy duty over 10 s and only when the GPU
   is otherwise idle; VRAM ≤10% (max 1 GiB); RAM ≤10% (max 2 GiB);
-  tile cache for others ≤10% of free disk (max 50 GiB); bandwidth
+  tile cache for others ≤10% of free disk (max 50 GiB, only when
+  storage/cache donation is opted in); bandwidth
   ≤10% of measured up/down; upload 50 GiB/month, 0 on connections
   the OS marks metered; nothing on battery; idle-only by default.
+- **Storage consent:** a model or tile is stored locally only when the
+  user chooses to download/run it, or explicitly opts in to cache or
+  seed it. The user can see and delete local models at any time.
+  Seeding, a bounded cache for other users, CPU donation and GPU
+  donation are separate opt-ins; no background download or retention of
+  models for others happens without opt-in. Stopping sharing stops
+  seeding and removes the router mapping; it does not silently delete
+  the user's chosen local files.
+- **What donated capacity serves:** v1 donation is seeding tiles the
+  user already has, plus spot-check CPU later; donated CPU/GPU is not
+  used to serve other users' inference in v1. In Phase 3, opted-in
+  CPU/GPU runs public-swarm stage inference within the caps, for
+  eligible models requested by the network (general content label by
+  default, subject to content-category opt-ins), not arbitrary
+  workloads. It is not necessarily limited to the donor's own selected
+  model; whether donors get per-model allowlists is an open policy
+  question (06 #29). Donated capacity is never used for premium
+  servers: premium is maintainer-hosted and funded from
+  premium/sponsor revenue. Donation remains opt-in for the public swarm
+  even if that revenue later covers hosting; surplus expands free
+  capacity rather than removing donation.
 - **Nobody remote can raise the cap:** no peer/index/update path
   raises it; updates preserve or lower. The GUI web view can only
   *lower* caps; raising one goes through a native OS dialog shown by
@@ -145,7 +174,8 @@ users can lower; even hijacked, a user loses at most the capped slice
   alert on sustained pinned-at-cap usage.
 - **Work ranked by intrusiveness** (cheapest first): seeding tiles,
   then CPU draft/embeddings/spot-checks, then bursty GPU stages. Donation
-  is opt-in per resource type (separate seeding / CPU / GPU toggles).
+  is opt-in per resource type (separate storage/cache, seeding, CPU and
+  GPU toggles); all are off until the user enables them.
 - **Foreground protection:** idle/battery/fullscreen/game detection,
   frame-time/input-latency/memory-pressure watchdog; donation drops
   to zero before the user notices.

@@ -25,6 +25,10 @@ Key words MUST, SHOULD, MAY are used as in RFC 2119.
 
 ## 2. Tiles = verified byte ranges of upstream files
 
+Clients store models/tiles only when the user chooses to download or
+run them, or explicitly opts in to cache or seed them; there is no
+unsolicited background download or caching for other users (06 #28).
+
 A model variant is one or more upstream files (v1: GGUF, e.g. a
 Hugging Face repo's `*.Q4_K_M.gguf`, possibly split into
 `-00001-of-0000N.gguf`). A **tile** is a contiguous byte range of one
@@ -55,7 +59,9 @@ Given a GGUF file, the tiler produces, in file order:
   tile `layer/<i>/<k>`.
 - `experts/<i>/<g>` — for MoE files, expert tensors of block i split
   into fixed-size groups g (group size in the manifest), so prefetch
-  is by group, never per token over WAN.
+  is by group, never per token over WAN. Tiler 0.2.0 emits one
+  `experts/<i>` tile per contiguous expert run; group splitting is
+  pending and bumps the tiler version when added (see §4 `experts`).
 - `embed`, `head`, `other/<k>` — remaining tensor runs (token
   embeddings, output norm/head, anything else), split at tensor
   boundaries.
@@ -143,6 +149,11 @@ Field notes:
   tiler operator; they are claims, and indexes MAY re-run them.
 - `content_labels` drive donor content-category opt-ins (03).
 - `trackers` are hints; clients also use their own configured ones.
+- `experts` is `null`, or `{ "group_size": <int> }` for MoE manifests
+  that split `blk.<i>.*_exps` tensors into `experts/<i>/<g>` groups of
+  that many expert tensors each (positive integer). `null` means one
+  tile per contiguous expert run (tiler 0.2.0 behavior; adding group
+  splitting requires a tiler version bump).
 
 ### 4.1 Signatures
 
@@ -256,7 +267,14 @@ rejects:
   toward whichever is faster. A download is never blocked on peers.
 - **Never via relays:** if a peer is only reachable through an iroh
   relay, the client uses it for control messages only; tile bytes
-  come from direct peers or HTTPS.
+  come from direct peers or HTTPS. The selected path is re-checked
+  during transfer; if a direct connection migrates to a relay, bulk
+  transfer stops and the peer is dropped/re-queued.
+- **Resume durability:** a piece is recorded in the resume journal
+  (`.have`) only after its bytes are durable (`fdatasync`), or the
+  client re-verifies persisted pieces against the tile id before
+  trusting `.have`. Batching the model-file sync with the journal flush
+  (for example every 1–2 s) is acceptable.
 - **Work unit = piece:** a 1 MiB range inside a tile (last piece of a
   tile shorter), verified on its own against the tile id. Pieces of
   one tile can come from different peers and from HTTPS (06 #25).
@@ -273,6 +291,27 @@ rejects:
 - Storage: seeding from an HDD is fine (S1: 1.2 Gbit/s from 20
   parallel streams); loading a model from a cold HDD is slow (~28 s for
   5 GB), so the app tells HDD users to expect slower model starts.
+  Storage/cache donation is a separate opt-in: only models the user
+  downloaded or explicitly chose to cache are stored (06 #28).
+
+### 7.1 Local executor and daemon API isolation (S6)
+
+- `llama-server` MUST listen only on a Unix domain socket inside a
+  0700 directory where supported (Linux/macOS; Windows named pipe or
+  Unix socket where supported), with a per-session API key passed in
+  the environment, never on the command line. Otherwise it uses
+  loopback on a random port with the key. Never TCP without a key.
+- The daemon is the executor's only client and MUST expose only the
+  routes the app needs, never llama-server's whole API.
+- The GUI SHOULD talk to the daemon over IPC (Unix socket/named pipe).
+  Any daemon TCP listener MUST require an exact `Host`
+  (`127.0.0.1:<port>` or `localhost:<port>`), refuse foreign `Origin`s
+  and CORS preflights, and require a bearer token stored in a 0600
+  file.
+- The per-session key stops processes that lack it; it is not a
+  defense against same-user malware able to read the process
+  environment or token file. OS sandboxing/privilege separation (S5)
+  provides that boundary.
 
 ## 8. Wire protocol
 
@@ -349,8 +388,12 @@ Fixed (starting values, revisable with evidence in 06):
 
 Open:
 - Hugging Face's egress allowance for anonymous app traffic (S2: no
-  published number; ask them). Mirror: project server (06 #12).
-- Symmetric / double NAT direct-path rate (S1 not done).
+  published number; ask them). Mirror: project server (06 #12; public
+  hostname/TLS pending).
+- Symmetric / double NAT direct-path rate (S1 open).
 - Rekor DSSE acceptance (§4.1 spike).
-- MoE expert group size per model family.
+- MoE expert grouping implementation and per-model group sizes
+  (`experts.group_size`, §4).
 - Exact ONNX contrib-op allowlist (before Phase 3).
+- Full manifest signing/verification, tracker/index/tombstone and
+  combined peer+HTTPS scheduler prototypes (Phase 0 work).

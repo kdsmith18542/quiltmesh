@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,12 +33,44 @@ import (
 var allow = []string{"huggingface.co", ".hf.co"}
 
 func allowed(host string) bool {
+	host = strings.ToLower(host)
 	for _, a := range allow {
-		if host == strings.TrimPrefix(a, ".") || strings.HasSuffix(host, a) {
+		if strings.HasPrefix(a, ".") {
+			if strings.HasSuffix(host, a) && len(host) > len(a) {
+				return true
+			}
+		} else if host == a {
 			return true
 		}
 	}
 	return false
+}
+
+// retryDelay returns the server's Retry-After (seconds or HTTP date),
+// bounded to one minute, or fallback if absent/unparseable.
+func retryDelay(v string, fallback time.Duration) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return fallback
+	}
+	if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+		d := time.Duration(n) * time.Second
+		if d > time.Minute {
+			return time.Minute
+		}
+		return d
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		d := time.Until(t)
+		if d < 0 {
+			return 0
+		}
+		if d > time.Minute {
+			return time.Minute
+		}
+		return d
+	}
+	return fallback
 }
 
 type resolved struct {
@@ -275,8 +308,9 @@ func ranges(r *resolved, resolveURL, manPath, out string, par int, s *stats) err
 						continue
 					}
 					if resp.StatusCode == 429 {
+						wait := retryDelay(resp.Header.Get("Retry-After"), 5*time.Second)
 						resp.Body.Close()
-						time.Sleep(5 * time.Second)
+						time.Sleep(wait)
 						continue
 					}
 					if resp.StatusCode != 206 {
@@ -285,9 +319,9 @@ func ranges(r *resolved, resolveURL, manPath, out string, par int, s *stats) err
 					}
 					buf = buf[:0]
 					h := blake3.New(32, nil)
-					data, err := io.ReadAll(io.TeeReader(resp.Body, h))
+					data, err := io.ReadAll(io.TeeReader(io.LimitReader(resp.Body, t.Length+1), h))
 					resp.Body.Close()
-					if err != nil || int64(len(data)) != t.Length {
+					if err != nil || t.Length < 0 || int64(len(data)) != t.Length {
 						continue
 					}
 					if "tile:"+hex.EncodeToString(h.Sum(nil)) != t.ID {

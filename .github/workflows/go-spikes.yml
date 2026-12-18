@@ -1,0 +1,67 @@
+name: Go spike checks
+
+on:
+  push:
+    paths:
+      - "spikes/S2-https/**"
+      - "spikes/S6-lockdown/**"
+      - "infra/mirror/**"
+      - ".github/workflows/go-spikes.yml"
+  pull_request:
+    paths:
+      - "spikes/S2-https/**"
+      - "spikes/S6-lockdown/**"
+      - "infra/mirror/**"
+      - ".github/workflows/go-spikes.yml"
+  schedule:
+    - cron: "0 6 * * 1" # weekly: catch newly published vulnerabilities
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  s2-https:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spikes/S2-https
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: spikes/S2-https/go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  s6-lockdown:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spikes/S6-lockdown
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: spikes/S6-lockdown/go.mod
+      - run: go vet ./...
+      - run: go build -o /tmp/qm-s6 .
+
+  mirror:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/mirror
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: infra/mirror/go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: go build -o /tmp/qm-mirror .
+      - run: go build -o /tmp/qm-mirror-sync ./cmd/qm-mirror-sync
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
