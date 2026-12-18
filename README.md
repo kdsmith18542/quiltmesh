@@ -10,10 +10,10 @@ token, and light monetization (sponsor zone, ad-boost, premium servers)
 that never paywalls access.
 
 **Status (18 Dec 2026): local + LAN/tracker P2P MVP working.** Design
-documents, the protocol draft (v0.3) and five of the eight pre-Phase 0
-spike reports (S1, S2, S3, S6, S8; with open follow-ups recorded in their
-reports and in 06) are in place; the remaining spikes (S4 signed install,
-S5 sandboxed daemon, S7 transparency log) are not started. Throwaway spike
+documents, the protocol draft (v0.3) and six of the eight pre-Phase 0
+spike reports (S1, S2, S3, S5 Linux, S6, S8; with open follow-ups
+recorded in their reports and in 06) are in place; S4 signed install
+and S7 transparency log are not started. Throwaway spike
 code lives under `spikes/`, the loopback-only mirror under
 `infra/mirror/`, the Tauri v2 + React/TypeScript desktop UI under `app/`,
 the Go daemon MVP under `daemon/` (preview catalogue, verified HTTPS tile
@@ -48,7 +48,7 @@ sandbox and installers are still pending. Decisions are recorded in
 - [06-decisions.md](06-decisions.md) — accepted decisions, name research, open items
 - [07-phase0-spikes.md](07-phase0-spikes.md) — the 8 pre-Phase 0 spikes (question, method, pass line, fallback, timebox), status and the Phase 0 test plan
 - [SPEC.md](SPEC.md) — protocol spec v0 draft: tiles, manifest, peer discovery, transfer (own QUIC protocol + HTTPS fallback), wire messages, receipts
-- [spikes/results/](spikes/results/) — measurement reports for completed spikes (S1, S2, S3, S6, S8)
+- [spikes/results/](spikes/results/) — measurement reports for completed spikes (S1, S2, S3, S5, S6, S8)
 - [infra/mirror/README.md](infra/mirror/README.md) — project HTTPS mirror deployment notes
 - [app/README.md](app/README.md) — Phase 0 desktop UI (Tauri v2 + React/TypeScript, wired to daemon API)
 - [daemon/README.md](daemon/README.md) — Phase 0 Go daemon MVP (catalogue, verified downloads, local llama-server API)

@@ -42,6 +42,11 @@ set them lower or disable a resource type at any time.
   job/cgroup, schedule tasks, or reach user files. Escaping then needs
   a separate sandbox-escape exploit. Honest limit: on macOS there is
   no hard CPU cap for the daemon, only the sandbox and watchdog.
+  Linux (S5): a systemd user service holds the cgroup caps and hides
+  the user runtime directory and D-Bus; Landlock limits files and TCP
+  ports; a seccomp filter refuses Multipath TCP sockets, which Landlock
+  (ABI ≤ 8) does not check. Known gaps on ABI 8: UDP ports and listen
+  addresses are not restricted (UDP from ABI 10).
 - **Own inference is only unrestricted while the user is there.**
   Uncapped local inference runs only for a request the user started in
   the GUI with recent user input; anything else falls under the cap.
