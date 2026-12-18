@@ -109,7 +109,7 @@ fn default_per_peer() -> usize {
     4
 }
 fn default_piece_kib() -> u64 {
-    1024
+    256
 }
 fn default_discover_ms() -> u64 {
     800

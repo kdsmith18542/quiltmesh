@@ -35,8 +35,9 @@ Commands (one JSON object per line on stdin):
 Transport: iroh 1.7.0 QUIC, ALPN `quiltmesh/0`, BBRv3 congestion control,
 relay mode disabled (direct IP paths only; relayed bulk refused). Tile
 requests are 48 bytes (32-byte BLAKE3 tile root + 1 KiB chunk range); data
-uses bao-tree verified streaming in 16 KiB chunk groups. Fetch uses 1 MiB
-pieces and a 5 s verified-byte stall watchdog; each peer gets up to 4 workers.
+uses bao-tree verified streaming in 16 KiB chunk groups. Fetch defaults to
+256 KiB pieces (small enough to keep every peer busy even on models with few
+tiles) with a 5 s verified-byte stall watchdog; each peer gets up to 4 workers.
 Seeding verifies every tile root at startup and only serves the tiles of the
 requested file. Upload rate limiting is a shared token bucket across all seed
 streams.
