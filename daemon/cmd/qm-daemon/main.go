@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -89,6 +90,8 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8791", "loopback listen address")
 	llamaPath := flag.String("llama-server", "", "path to llama-server (default: QUILTMESH_LLAMA_SERVER or PATH)")
 	sidecarPath := flag.String("sidecar", "", "path to qm-transfer sidecar (default: QUILTMESH_SIDECAR, beside daemon, or PATH)")
+	signedCatalog := flag.String("signed-catalog", "", "directory with signed tiler-list.json and manifests/*.json to add to the catalogue")
+	trustRoots := flag.String("trust-roots", "", "JSON file pinning index keys for -signed-catalog")
 	uplinkMbit := flag.Float64("uplink-mbit", 20, "assumed/measured uplink capacity Mbit/s (upload cap = pct% of this)")
 	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096 in this MVP)")
 	gpu := flag.Bool("gpu", false, "allow llama-server to use GPU offload (off by default for 8 GB safety)")
@@ -114,12 +117,12 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs); err != nil {
+	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(stateDir, addr, llamaPath, sidecarPath string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs []string) error {
+func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs []string) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
@@ -129,6 +132,33 @@ func run(stateDir, addr, llamaPath, sidecarPath string, uplinkMbit float64, cont
 	entries, err := catalog.Load()
 	if err != nil {
 		return err
+	}
+	var signedHosts []string
+	if signedCatalog != "" || trustRoots != "" {
+		if signedCatalog == "" || trustRoots == "" {
+			return errors.New("-signed-catalog and -trust-roots must be provided together")
+		}
+		roots, err := catalog.LoadTrustRoots(trustRoots)
+		if err != nil {
+			return err
+		}
+		signed, hosts, err := catalog.LoadSignedDir(signedCatalog, roots, time.Now())
+		if err != nil {
+			return fmt.Errorf("signed catalog: %w", err)
+		}
+		known := map[string]bool{}
+		for _, e := range entries {
+			known[e.ID] = true
+		}
+		for _, e := range signed {
+			if known[e.ID] {
+				return fmt.Errorf("signed catalog entry %s collides with another catalogue entry", e.ID)
+			}
+			known[e.ID] = true
+			entries = append(entries, e)
+		}
+		signedHosts = hosts
+		log.Printf("signed catalog: %d verified entries, %d mirror host(s)", len(signed), len(hosts))
 	}
 	st, err := store.Open(stateDir)
 	if err != nil {
@@ -147,10 +177,22 @@ func run(stateDir, addr, llamaPath, sidecarPath string, uplinkMbit float64, cont
 	} else {
 		log.Printf("transfer sidecar unavailable: downloads use HTTPS only")
 	}
+	allowHost := download.AllowHost
+	if len(signedHosts) > 0 {
+		allowed := map[string]bool{}
+		for _, h := range signedHosts {
+			allowed[strings.ToLower(h)] = true
+		}
+		allowHost = func(host string) bool {
+			h := strings.ToLower(host)
+			return download.AllowHost(h) || allowed[h]
+		}
+	}
 	dl, err := download.New(download.Config{
 		Entries:   entries,
 		Store:     st,
 		ModelsDir: filepath.Join(stateDir, "models"),
+		AllowHost: allowHost,
 		P2P:       xfer,
 	})
 	if err != nil {

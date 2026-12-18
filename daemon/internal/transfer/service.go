@@ -135,6 +135,12 @@ func (s *Service) shouldSeedLocked() bool {
 	return s.settings.Seeding && !s.settings.Paused && s.settings.UploadCapPct > 0
 }
 
+// canSeed enforces the redistribution license rule: v1 seeds only manifests
+// whose license allows redistribution (SPEC §5 step 5, 06 #10).
+func canSeed(e catalog.Entry) bool {
+	return e.Manifest.License.Redistribute
+}
+
 // ApplySettings starts/stops seeding and updates the upload cap according to
 // the user's opt-in settings. It is safe to call at startup and on every PUT.
 func (s *Service) ApplySettings(settings store.DonationSettings) {
@@ -168,6 +174,10 @@ func (s *Service) startMissingSeeds() {
 		if !ok {
 			continue
 		}
+		if !canSeed(e) {
+			s.logf("transfer: not seeding %s: license %q does not allow redistribution", lm.ID, e.Manifest.License.SPDX)
+			continue
+		}
 		if _, err := os.Stat(lm.Path); err != nil {
 			continue
 		}
@@ -189,6 +199,10 @@ func (s *Service) startMissingSeeds() {
 }
 
 func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState) {
+	if !canSeed(e) {
+		s.dropSeed(lm.ID, st)
+		return
+	}
 	digest, err := manifest.Digest(&e.Manifest)
 	if err != nil {
 		s.dropSeed(lm.ID, st)

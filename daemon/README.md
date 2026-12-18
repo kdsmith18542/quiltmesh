@@ -40,6 +40,12 @@ Go daemon behind the Tauri UI.
   20 Mbit/s assumption -> 2 Mbit/s at 10%; real uplink measurement is
   pending). Pausing/removing a model stops its seeder; no other files are
   served.
+- **Signed catalogue path:** `-signed-catalog DIR -trust-roots FILE` adds
+  manifests verified with the DSSE hybrid Ed25519 + ML-DSA-65 layer
+  (`internal/provenance`) against a signed, unexpired tiler list pinned to
+  the configured index keys. Trusted mirror hosts in that list join the
+  HTTPS source allowlist. Seeding only runs for manifests whose license has
+  `redistribute: true` (both preview and signed entries).
 - **Tracker:** `qm-tracker` implements `POST /v0/announce` per SPEC §6 plus
   `GET /v0/peers?man=...` for lookups; run it with
   `go run ./cmd/qm-tracker -addr 127.0.0.1:8787` and pass
@@ -72,15 +78,40 @@ Go daemon behind the Tauri UI.
   seed handles and re-seeds opted-in local models after a capped backoff
   (1s doubling to 32s; reset on a successful seed). Pending peer fetches
   fail over to HTTPS.
-- Preview catalogue manifests are still labelled preview data: the DSSE
-  hybrid signature and signed tiler-list verification layer is implemented
-  in `internal/provenance` with tests, but wiring signed catalog loading,
-  index trust lists and the Rekor inclusion proof (S7, needs maintainer
-  approval for public entries) is still pending.
+- Built-in preview catalogue manifests are still labelled preview data.
+  Signed catalogue loading verifies hybrid signatures and signed tiler
+  lists, but no production signing keys exist yet (06 #13 custody decision)
+  and the Rekor inclusion proof requirement (S7, public permanent entries
+  need maintainer approval) is not wired yet.
 - Single-model llama-server process; switching models restarts the executor.
 - Relay mode is disabled in the MVP sidecar: direct IP paths only (LAN or
   port-forwarded home connections); relay/hole-punching integration is
   pending.
+
+## Signed catalogue files
+
+`-signed-catalog` layout (everything is a DSSE envelope):
+
+```
+<catalog-dir>/tiler-list.json    signed by a pinned index key
+<catalog-dir>/manifests/*.json   each signed by a tiler in that list
+```
+
+`-trust-roots` is JSON pinning index hybrid keys:
+
+```json
+{
+  "index_keys": [
+    { "ed25519": "ed25519:<base64url>", "mldsa65": "mldsa65:<base64url>" }
+  ]
+}
+```
+
+Load fails closed on a bad/expired tiler list, untrusted index or tiler,
+non-canonical payload, unsupported schema, bad manifest, or unsupported
+multi-file manifest. Signed entries get digest-derived IDs (`qm-<hex>`) and
+show `Signed manifest · <tiler>` in the UI trust pill. Key generation/custody
+and index publishing tooling remain pending (see 06 #13 and S7).
 
 ## Run
 

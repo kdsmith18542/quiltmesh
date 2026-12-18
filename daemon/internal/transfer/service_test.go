@@ -107,3 +107,18 @@ done
 		t.Fatalf("service state after crash reseed: closed=%v hasSeed=%v", closed, hasSeed)
 	}
 }
+
+func TestCanSeedRequiresRedistributeLicense(t *testing.T) {
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := entries[0]
+	if !canSeed(e) {
+		t.Fatal("redistributable model rejected")
+	}
+	e.Manifest.License.Redistribute = false
+	if canSeed(e) {
+		t.Fatal("non-redistributable model accepted for seeding")
+	}
+}

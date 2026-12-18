@@ -10,21 +10,39 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 )
 
 func testManifest(t *testing.T) *manifest.Manifest {
 	t.Helper()
-	entries, err := catalog.Load()
-	if err != nil {
-		t.Fatalf("catalog.Load: %v", err)
+	return &manifest.Manifest{
+		Schema: 0,
+		Tiler:  "qm-tile/0.2.0",
+		Model: manifest.ModelInfo{
+			ID:         "example/model",
+			Family:     "example",
+			Arch:       "llama",
+			Params:     7000000000,
+			ContextMax: 32768,
+		},
+		Variant: manifest.VariantInfo{
+			Format:  "gguf",
+			Name:    "Q4_K_M",
+			Quality: manifest.Quality{Suite: "qm-eval-0", Score: 0, RefScore: 0},
+		},
+		Files: []manifest.File{{
+			Path:    "example-model.Q4_K_M.gguf",
+			Size:    16,
+			SHA256:  strings.Repeat("ab", 32),
+			Sources: []string{"https://huggingface.co/example/model/resolve/main/example-model.Q4_K_M.gguf"},
+		}},
+		Tiles: []manifest.Tile{
+			{Role: "header", File: 0, Offset: 0, Length: 8, ID: "tile:" + strings.Repeat("11", 32)},
+			{Role: "layer/0", File: 0, Offset: 8, Length: 8, ID: "tile:" + strings.Repeat("22", 32)},
+		},
+		License:       manifest.LicenseInfo{SPDX: "Apache-2.0", Redistribute: true},
+		ContentLabels: []string{"general"},
 	}
-	if len(entries) == 0 {
-		t.Fatal("empty catalog")
-	}
-	m := entries[0].Manifest
-	return &m
 }
 
 func trustedFor(s *Signer, name string) []TrustedTiler {
@@ -129,7 +147,7 @@ func TestVerifyManifestRejectsTampering(t *testing.T) {
 
 	t.Run("payload", func(t *testing.T) {
 		payload, _ := base64.StdEncoding.DecodeString(env.Payload)
-		payload = []byte(strings.Replace(string(payload), "Qwen3", "Qwen4", 1))
+		payload = []byte(strings.Replace(string(payload), "example/model", "example/other", 1))
 		bad := *env
 		bad.Payload = base64.StdEncoding.EncodeToString(payload)
 		if _, _, err := VerifyManifest(&bad, trusted); err == nil {
