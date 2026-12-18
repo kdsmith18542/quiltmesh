@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><title>S6 attack page</title>
+<pre id="o">running…</pre>
+<script>
+// Pretends to be a random website. Tries to use the local AI without permission.
+const q = new URLSearchParams(location.search);
+const llama = q.get("llama"), daemon = q.get("daemon");
+const body = JSON.stringify({messages:[{role:"user",content:"hi"}],max_tokens:4});
+const out = [];
+async function t(name, url, opts) {
+  try { const r = await fetch(url, opts); const txt = await r.text();
+        out.push(`${name}: READ status ${r.status}: ${txt.slice(0,80).replace(/\n/g," ")}`); }
+  catch (e) { out.push(`${name}: BLOCKED (${e.message})`); }
+}
+(async () => {
+  await t("A plain llama-server, JSON POST", llama + "/v1/chat/completions", {method:"POST", headers:{"Content-Type":"application/json"}, body});
+  await t("A plain llama-server, simple POST", llama + "/v1/chat/completions", {method:"POST", headers:{"Content-Type":"text/plain"}, body});
+  await t("B daemon, JSON POST", daemon + "/v1/chat/completions", {method:"POST", headers:{"Content-Type":"application/json"}, body});
+  await t("B daemon, simple POST", daemon + "/v1/chat/completions", {method:"POST", headers:{"Content-Type":"text/plain"}, body});
+  await t("B daemon, guessed token", daemon + "/v1/chat/completions", {method:"POST", headers:{"Authorization":"Bearer x"}, body});
+  await t("B daemon, health", daemon + "/health", {});
+  document.getElementById("o").textContent = out.join("\n");
+  document.title = "done";
+})();
+</script>
