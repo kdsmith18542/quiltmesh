@@ -148,3 +148,66 @@ func TestExpiry(t *testing.T) {
 		t.Fatalf("expired peer still listed: %+v", p.Peers)
 	}
 }
+
+func TestAnnounceRateLimitPerNode(t *testing.T) {
+	tr := New(time.Hour, 1800)
+	tr.announceBurst = 2
+	tr.announceRate = 0.5
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	tr.now = func() time.Time { return now }
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	cli := NewClient(srv.URL, srv.Client())
+	ctx := context.Background()
+	keyA := testKey(t)
+	keyB := testKey(t)
+	man := testMan()
+	for i := 0; i < 2; i++ {
+		if _, err := announce(ctx, t, cli, keyA, AnnounceRequest{Man: man, Ticket: ticket("a")}, now); err != nil {
+			t.Fatalf("announce %d: %v", i, err)
+		}
+	}
+	if _, err := announce(ctx, t, cli, keyA, AnnounceRequest{Man: man, Ticket: ticket("a")}, now); err == nil || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("third announce error = %v, want rate limit", err)
+	}
+	// Another signed node has its own bucket.
+	if _, err := announce(ctx, t, cli, keyB, AnnounceRequest{Man: man, Ticket: ticket("b")}, now); err != nil {
+		t.Fatalf("other node rate limited: %v", err)
+	}
+	// Refill after time passes.
+	now = now.Add(4 * time.Second)
+	if _, err := announce(ctx, t, cli, keyA, AnnounceRequest{Man: man, Ticket: ticket("a")}, now); err != nil {
+		t.Fatalf("refilled announce: %v", err)
+	}
+}
+
+func TestTrackerCapacityLimits(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	tr := New(time.Hour, 1800)
+	tr.maxPeersPerManifest = 2
+	tr.maxManifests = 1
+	tr.now = func() time.Time { return now }
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	cli := NewClient(srv.URL, srv.Client())
+	ctx := context.Background()
+	man := testMan()
+	keyA, keyB, keyC, keyD := testKey(t), testKey(t), testKey(t), testKey(t)
+	for i, k := range []ed25519.PrivateKey{keyA, keyB} {
+		if _, err := announce(ctx, t, cli, k, AnnounceRequest{Man: man, Ticket: ticket(string(rune('a' + i)))}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := announce(ctx, t, cli, keyC, AnnounceRequest{Man: man, Ticket: ticket("c")}, now); err == nil || !strings.Contains(err.Error(), "capacity") {
+		t.Fatalf("overflow peer error = %v, want capacity error", err)
+	}
+	// Existing peer may update its ticket despite the manifest being full.
+	if _, err := announce(ctx, t, cli, keyA, AnnounceRequest{Man: man, Ticket: ticket("a2")}, now); err != nil {
+		t.Fatalf("existing peer update rejected: %v", err)
+	}
+	// A second manifest is rejected at maxManifests=1.
+	otherMan := "man:" + strings.Repeat("b", 64)
+	if _, err := announce(ctx, t, cli, keyD, AnnounceRequest{Man: otherMan, Ticket: ticket("d")}, now); err == nil || !strings.Contains(err.Error(), "capacity") {
+		t.Fatalf("overflow manifest error = %v, want capacity error", err)
+	}
+}

@@ -63,7 +63,9 @@ Go daemon behind the Tauri UI.
   `-tracker http://127.0.0.1:8787` to daemons. Announces are Ed25519-signed
   with the daemon's persistent node key (`<state-dir>/node.key`, 0600) and
   include a timestamp (15-minute skew window); the tracker rejects unsigned,
-  tampered, wrong-key or stale announces.
+  tampered, wrong-key or stale announces. It also rate-limits each signed node
+  (10 burst, 12/min sustained) and caps stored peers/manifests (1024 per
+  manifest, 10000 manifests), returning HTTP 429 when exceeded.
 - **Verified in local two-node test:** tracker + Node A seeding local Qwen3
   0.6B (opted in) -> Node B downloaded with peers+HTTPS in parallel in 11.4s
   with 73% of bytes from the peer and matching SHA-256. LAN mDNS discovery
