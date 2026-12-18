@@ -8,7 +8,6 @@
 use std::{
     fs::{File, OpenOptions},
     net::SocketAddr,
-    os::unix::fs::FileExt,
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -43,7 +42,7 @@ pub async fn seed(
     let f = File::open(&file)?;
     for (i, t) in m.tiles.iter().enumerate() {
         let mut buf = vec![0u8; t.length as usize];
-        f.read_exact_at(&mut buf, t.offset)?;
+        positioned_io::ReadAt::read_exact_at(&f, t.offset, &mut buf)?;
         let tag = store.blobs().add_bytes(buf).await?;
         if tag.hash.as_bytes() != t.hash()?.as_bytes() {
             bail!("tile {i}: iroh-blobs hash differs from the manifest tile id");
@@ -99,7 +98,9 @@ pub async fn fetch(
             first.lock().unwrap().get_or_insert_with(Instant::now);
             let te = Instant::now();
             let bytes = store.blobs().get_bytes(hash).await?;
-            outf.write_all_at(&bytes, t.offset)?;
+            // own handle per tile: positioned writes on Windows need &mut File
+            let mut fh = outf.try_clone()?;
+            positioned_io::WriteAt::write_all_at(&mut fh, t.offset, &bytes)?;
             export_ns.fetch_add(te.elapsed().as_nanos() as u64, Ordering::Relaxed);
             fetched.fetch_add(t.length, Ordering::Relaxed);
             anyhow::Ok(())
