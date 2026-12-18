@@ -91,18 +91,25 @@ func main() {
 	gpu := flag.Bool("gpu", false, "allow llama-server to use GPU offload (off by default for 8 GB safety)")
 	watchStdin := flag.Bool("watch-stdin", false, "exit when stdin closes (for the Tauri supervisor)")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	var extraOrigins []string
+	flag.Func("allow-origin", "additional allowed browser Origin (repeatable; dev shells only)", func(v string) error {
+		if v != "" {
+			extraOrigins = append(extraOrigins, v)
+		}
+		return nil
+	})
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *contextSize, *gpu, *watchStdin); err != nil {
+	if err := run(*stateDir, *addr, *llamaPath, *contextSize, *gpu, *watchStdin, extraOrigins); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(stateDir, addr, llamaPath string, contextSize int, gpu, watchStdin bool) error {
+func run(stateDir, addr, llamaPath string, contextSize int, gpu, watchStdin bool, extraOrigins []string) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
@@ -147,6 +154,7 @@ func run(stateDir, addr, llamaPath string, contextSize int, gpu, watchStdin bool
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	url := fmt.Sprintf("http://127.0.0.1:%d", port)
+	allowedOrigins := append([]string{"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}, extraOrigins...)
 	apiSrv, err := api.New(api.Config{
 		Catalog:        entries,
 		Store:          st,
@@ -154,7 +162,7 @@ func run(stateDir, addr, llamaPath string, contextSize int, gpu, watchStdin bool
 		Executor:       exec,
 		Token:          token,
 		AllowedHosts:   []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)},
-		AllowedOrigins: []string{"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"},
+		AllowedOrigins: allowedOrigins,
 		Device:         device,
 	})
 	if err != nil {
