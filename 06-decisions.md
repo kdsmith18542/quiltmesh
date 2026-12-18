@@ -264,11 +264,12 @@ Blocking before Phase 0 development starts:
   split GGUF; expert grouping (`experts/<i>/<g>`) implementation and
   manifest group-size tuning; hostile files fed to `llama-server` inside
   the S5 sandbox; ggml type-table comparison on each llama.cpp bump.
-- **Protocol/product open items:** resume durability implementation
-  (SPEC §7), replay/re-verification after power loss, full manifest
-  signing/DSSE and trust-list implementation, tracker/index/tombstone
-  implementation, combined peer+HTTPS scheduler validation, and legal
-  review before Phase 3.
+- **Protocol/product open items:** hosted bootstrap index publishing and
+  production key custody / Rekor proofs (S7), public tracker deployment with
+  TLS, multi-file manifests, idle/metered governor detection, router port
+  mapping (UPnP/NAT-PMP/PCP), and legal review before Phase 3. Signed
+  manifests/tiler lists/tombstones, signed tracker announces, the resume
+  journal and parallel peer+HTTPS scheduling are implemented in the MVP.
 - **Brand/legal:** trademark search and domain purchase for Quiltmesh
   before any public release (06 #19).
 
