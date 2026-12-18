@@ -27,9 +27,10 @@ jobs:
       - run: go test -p 8 -count=1 ./...
       - run: go build -p 8 -o /tmp/qm-daemon ./cmd/qm-daemon
       - run: go build -p 8 -o /tmp/qm-tracker ./cmd/qm-tracker
+      - run: go build -p 8 -o /tmp/qm-sign ./cmd/qm-sign
       - name: Cross-build Windows and macOS targets
         run: |
-          GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-tracker
-          GOOS=darwin GOARCH=arm64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-tracker
+          GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-tracker ./cmd/qm-sign
+          GOOS=darwin GOARCH=arm64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-tracker ./cmd/qm-sign
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
