@@ -243,19 +243,36 @@ rejects:
 
 - Connections: iroh (QUIC, encrypted, dial by node id; hole-punched
   direct path where possible). ALPN `quiltmesh/0`. No pretending to be other
-  traffic.
+  traffic. Congestion control BBRv3 (06 #24).
+- **Port:** each install keeps one stable UDP port. While sharing is
+  on, the daemon asks the router to open it (UPnP-IGD, NAT-PMP or PCP)
+  and removes the mapping when sharing stops; no mapping needed for
+  download-only use (06 #26).
+- **Hole punching:** a peer first reached over a relay gets up to 10 s
+  to find a direct path; otherwise it is used for control only (next
+  rule). S1: a home router punched through in 152 ms.
 - **Always parallel:** the scheduler runs HTTPS range requests to
   `files[].sources` alongside peers from the start, and moves load
   toward whichever is faster. A download is never blocked on peers.
 - **Never via relays:** if a peer is only reachable through an iroh
   relay, the client uses it for control messages only; tile bytes
   come from direct peers or HTTPS.
+- **Work unit = piece:** a 1 MiB range inside a tile (last piece of a
+  tile shorter), verified on its own against the tile id. Pieces of
+  one tile can come from different peers and from HTTPS (06 #25).
+- **Stalls:** a source that delivers no verified bytes for 5 s is
+  dropped and its pieces re-queued; a source that sends bad data is
+  dropped at once (06 #27).
 - Order: compiler priority first (`header`, then draft model, then
   tiles the plan needs, then the rest), rarest-first among equals.
 - Upload slots and rates come from the governor's envelope (03);
   peers that upload to us get upload priority back (tit-for-tat).
-- **SPIKE:** iroh-blobs as the transfer layer vs §8's messages on raw
-  iroh streams with BLAKE3 verified streaming.
+- Transfer layer: §8's messages on raw iroh streams with BLAKE3
+  verified streaming (bao-tree); not iroh-blobs (06 #23). Tile bytes
+  are written straight into the upstream file; no second store.
+- Storage: seeding from an HDD is fine (S1: 1.2 Gbit/s from 20
+  parallel streams); loading a model from a cold HDD is slow (~28 s for
+  5 GB), so the app tells HDD users to expect slower model starts.
 
 ## 8. Wire protocol
 
@@ -268,8 +285,8 @@ per node id.
 |---|---|---|---|
 | `hello` | both | node id, version, caps (envelope class, content opt-ins) | coarse classes only — no hardware fingerprint |
 | `have` | both | man digest, tile bitmap | sent on connect and on change |
-| `get` | requester→peer | man digest, tile id, byte range | |
-| `data` | peer→requester | tile id, range, bytes, verification proof | requester verifies before writing |
+| `get` | requester→peer | man digest, tile id, chunk range | one piece (§7); range in 1 KiB BLAKE3 chunks, aligned to 16 KiB groups |
+| `data` | peer→requester | tile id, range, bao-encoded bytes + proof | requester verifies each 16 KiB group before writing |
 | `refuse` | peer→requester | reason (busy / cap / not-shared) | |
 | `peers` | both | up to 20 node ids for a man digest | peer exchange |
 | `manifest_get` / `manifest` | req/resp | man digest / envelope + log proof | |
@@ -326,12 +343,14 @@ Fixed (starting values, revisable with evidence in 06):
   an MMLU subset, GSM8K, IFEval — run identically on the quant and the
   full-precision reference.
 - Tracker announce interval 30 min; peer-exchange cap 20.
+- Piece 1 MiB; stall limit 5 s; hole-punch wait 10 s (S1).
+- HTTPS: 8 parallel ranges, re-resolve hourly (06 #21).
 - Spot-check rate and tolerance as in §10.
 
 Open:
-- iroh-blobs vs custom messages on iroh streams (§7 spike).
-- Upstream host terms and rate limits for HTTPS fallback; mirror
-  pricing (06 #12).
+- Hugging Face's egress allowance for anonymous app traffic (S2: no
+  published number; ask them). Mirror: project server (06 #12).
+- Symmetric / double NAT direct-path rate (S1 not done).
 - Rekor DSSE acceptance (§4.1 spike).
 - MoE expert group size per model family.
 - Exact ONNX contrib-op allowlist (before Phase 3).
