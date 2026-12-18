@@ -50,7 +50,9 @@ TypeScript (GUI frontend), plus native C/C++ runtimes in executors.
   success (IMC '26, 4.4M attempts) and ~50% end-to-end in IPFS.
   Go daemon keeps control/policy; iroh sidecar moves tiles (writing
   verified bytes straight into the tile store) and, later, activation
-  streams; supervised by governor, IPC via local socket.
+  streams; supervised by governor, IPC = JSON lines over the
+  sidecar's stdin/stdout (S3: one code path on every OS, nothing other
+  programs can connect to, sidecar exits when the daemon dies).
   Self-host relays (regional) — never depend on n0 defaults.
   Runner-up: go-libp2p + own quic-go bulk relay (one language, slower
   expected direct-path rate, more relay infrastructure to build).
