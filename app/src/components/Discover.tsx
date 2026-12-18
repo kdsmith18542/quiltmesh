@@ -119,7 +119,7 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
                 <p className="model-description">{model.description}</p>
 
                 <div className="tag-row">
-                  <span className="pill pill-verified"><Icon name="shield" size={13} /> Verified</span>
+                  <span className="pill pill-quiet"><Icon name="shield" size={13} /> {model.trust}</span>
                   {model.tags.map((tag) => (
                     <span key={tag} className="pill pill-quiet">{tag}</span>
                   ))}
