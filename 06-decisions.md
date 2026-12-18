@@ -246,7 +246,9 @@ Blocking before Phase 0 development starts:
   started. S7 requires maintainer approval because
   entries are public and permanent. Code-signing certificates have lead
   time and should be ordered before S4.
-- **S1:** symmetric/double NAT and the direct-path rate; volunteer
+- **S1:** symmetric/double NAT and the direct-path rate — a product
+  seeder behind carrier-grade NAT could not be reached by an internet
+  peer even with a relay (no direct path in 10 s; S5 real-internet run); volunteer
   connections; Windows/macOS runs; N6 with a reorder-free jitter model
   and real Wi-Fi (BBRv3 still fails loss+jitter in the netem lab);
   fixed-port/router-mapping and relay-migration behavior in the product
@@ -257,7 +259,9 @@ Blocking before Phase 0 development starts:
   mirror.
 - **S6:** Windows socket/loopback path and lifecycle; a browser pass
   beyond Chromium. (Same-user boundary: closed on Linux by S5.)
-- **S5:** Windows Job Object + AppContainer; macOS App Sandbox and
+- **S5:** idle detection must not fail open inside the sandbox, and
+  UPnP mapping must be done by the governor or allowed through
+  (S5 finding 3); Windows Job Object + AppContainer; macOS App Sandbox and
   watchdog; a tighter executor-only sandbox; UDP port limits on
   Landlock ABI 10 kernels; distributions without user cgroup
   delegation.
