@@ -64,8 +64,10 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   the peers/HTTPS split via `peerShare`.
 - Streaming chat through `POST /api/models/{id}/chat` SSE from the local
   `llama-server` (`internal/infer`), with stop/copy and plain-language errors.
-- Honest preview trust label: built-in manifests are not signed/transparency
-  logged yet (S7/S4 pending).
+- Honest trust labels: built-in preview manifests are unsigned preview data;
+  a daemon given `-signed-catalog` and `-trust-roots` verifies hybrid-signed
+  manifests against a signed tiler list and labels them
+  `Signed manifest · <tiler>`. Transparency-log proofs are still pending S7.
 
 ## Still pending
 
@@ -74,5 +76,5 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 - No governor process/sandbox yet (S5 pending).
 - No sponsor ad manifests/serving yet; the sidebar slot is a static labelled
   placeholder.
-- Full signed manifest verification and index lists arrive with provenance
-  work.
+- Rekor transparency-log inclusion proofs, production signing-key custody
+  (06 #13) and a hosted/index publishing flow are pending.

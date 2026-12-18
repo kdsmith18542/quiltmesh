@@ -32,15 +32,18 @@ Go daemon behind the Tauri UI.
   else LAN), the sidecar fetches missing tiles concurrently with the HTTPS
   range workers. HTTPS workers skip tiles already completed by peers; when
   HTTPS finishes remaining tiles the peer job is cancelled, so a slow or
-  missing peer never delays a download. Pause cancels both; resume uses the
-  completed-tile journal.
+  missing peer never delays a download. HTTPS sources resolve lazily; peers
+  can finish a download even if the HTTPS source is refused or fails, and
+  both sources are tried before a download is marked failed. Pause cancels
+  both; resume uses the completed-tile journal.
 - **Opt-in seeding:** with **Share models I downloaded** enabled, the daemon
   starts seeding only local library files already chosen by the user. The
   upload cap is `uploadCapPct` × `-uplink-mbit` (conservative default
   20 Mbit/s assumption -> 2 Mbit/s at 10%; real uplink measurement is
   pending). Pausing/removing a model stops its seeder; no other files are
   served.
-- **Signed catalogue path:** `-signed-catalog DIR -trust-roots FILE` adds
+- **Signed catalogue path:** `-signed-catalog DIR -trust-roots FILE` (or
+  `QUILTMESH_SIGNED_CATALOG` / `QUILTMESH_TRUST_ROOTS`) adds
   manifests verified with the DSSE hybrid Ed25519 + ML-DSA-65 layer
   (`internal/provenance`) against a signed, unexpired tiler list pinned to
   the configured index keys. Trusted mirror hosts in that list join the

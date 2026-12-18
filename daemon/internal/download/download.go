@@ -30,6 +30,13 @@ import (
 	"lukechampine.com/blake3"
 )
 
+var (
+	// ErrSourceNotAllowed and ErrSourceNotHTTPS are permanent refusals for
+	// the configured manifest sources; retrying cannot help.
+	ErrSourceNotAllowed = errors.New("not allowlisted")
+	ErrSourceNotHTTPS   = errors.New("not https")
+)
+
 const (
 	StatusDownloading = "downloading"
 	StatusPaused      = "paused"
@@ -381,11 +388,11 @@ func (m *Manager) resolve(ctx context.Context, sources []string) (string, error)
 		for hop := 0; hop < 6; hop++ {
 			u, err := url.Parse(cur)
 			if err != nil || u.Scheme != "https" || u.Hostname() == "" {
-				lastErr = fmt.Errorf("refusing source %q: not https", cur)
+				lastErr = fmt.Errorf("refusing source %q: %w", cur, ErrSourceNotHTTPS)
 				break
 			}
 			if !m.allowHost(u.Hostname()) {
-				lastErr = fmt.Errorf("refusing source host %q: not allowlisted", u.Hostname())
+				lastErr = fmt.Errorf("refusing source host %q: %w", u.Hostname(), ErrSourceNotAllowed)
 				break
 			}
 			req, err := http.NewRequestWithContext(ctx, http.MethodHead, cur, nil)
@@ -512,6 +519,7 @@ type runState struct {
 	totalBytes    uint64
 	cdnMu         sync.Mutex
 	cdnURL        string
+	resolveMu     sync.Mutex
 	entry         catalog.Entry
 	modelID       string
 	modelDir      string
@@ -527,6 +535,32 @@ func (r *runState) setURL(u string) {
 	r.cdnMu.Lock()
 	defer r.cdnMu.Unlock()
 	r.cdnURL = u
+}
+
+// resolveURL resolves the HTTPS source once, lazily. Peers can complete a
+// download without HTTPS ever resolving; concurrent HTTPS workers share one
+// resolution attempt.
+func (r *runState) resolveURL(ctx context.Context, m *Manager) (string, error) {
+	if u := r.currentURL(); u != "" {
+		return u, nil
+	}
+	r.resolveMu.Lock()
+	defer r.resolveMu.Unlock()
+	if u := r.currentURL(); u != "" {
+		return u, nil
+	}
+	u, err := m.resolve(ctx, r.entry.Manifest.Files[0].Sources)
+	if err != nil {
+		return "", err
+	}
+	r.setURL(u)
+	return u, nil
+}
+
+func (r *runState) allCompleted(n int) bool {
+	r.completedMu.Lock()
+	defer r.completedMu.Unlock()
+	return len(r.completed) >= n
 }
 
 func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
@@ -584,15 +618,6 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 			rs.completedByte.Add(int64(e.Manifest.Tiles[i].Length))
 		}
 	}
-
-	resolved, err := m.resolve(ctx, fileSpec.Sources)
-	if err != nil {
-		if ctx.Err() == nil {
-			m.setError(modelID, err)
-		}
-		return
-	}
-	rs.setURL(resolved)
 
 	// Progress ticker: progress is verified/total while completed bytes and
 	// in-flight received bytes are tracked separately.
@@ -708,26 +733,74 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 			}()
 		}
 	}
-	waitP2P := func() {
-		if p2pCancel != nil {
-			p2pCancel()
+	// waitP2P joins the peer fetch. With cancelFirst it asks the sidecar to
+	// stop (HTTPS already covered everything) and gives it 3s to acknowledge.
+	// Without cancelFirst it waits for the peer fetch to finish on its own,
+	// which is what happens when HTTPS fails and peers are the remaining hope.
+	waitP2P := func(cancelFirst bool) error {
+		if p2pDone == nil {
+			if cancelFirst && p2pCancel != nil {
+				p2pCancel()
+				p2pCancel = nil
+			}
+			return nil
 		}
-		if p2pDone != nil {
+		if cancelFirst {
+			if p2pCancel != nil {
+				p2pCancel()
+			}
+			select {
+			case err := <-p2pDone:
+				p2pDone, p2pCancel = nil, nil
+				return err
+			case <-time.After(3 * time.Second):
+				p2pDone, p2pCancel = nil, nil
+				return nil
+			}
+		}
+		select {
+		case err := <-p2pDone:
+			p2pDone, p2pCancel = nil, nil
+			return err
+		case <-ctx.Done():
+			if p2pCancel != nil {
+				p2pCancel()
+			}
 			select {
 			case <-p2pDone:
 			case <-time.After(3 * time.Second):
 			}
-			p2pDone = nil
+			p2pDone, p2pCancel = nil, nil
+			return ctx.Err()
 		}
 	}
 	httpsErr := m.downloadHTTPS(ctx, rs, httpsIndices)
-	waitP2P()
+	var p2pErr error
+	if httpsErr == nil {
+		_ = waitP2P(true)
+	} else {
+		if p2pDone != nil {
+			p2pErr = waitP2P(false)
+		}
+		if ctx.Err() != nil {
+			// Paused or cancelled: keep partial state for resume.
+			return
+		}
+		if !rs.allCompleted(len(e.Manifest.Tiles)) {
+			if p2pErr != nil && !errors.Is(p2pErr, context.Canceled) {
+				m.setError(modelID, fmt.Errorf("HTTPS: %v; peers: %v", httpsErr, p2pErr))
+			} else {
+				m.setError(modelID, httpsErr)
+			}
+			return
+		}
+	}
 	if ctx.Err() != nil {
 		// Paused or cancelled: keep partial state for resume.
 		return
 	}
-	if httpsErr != nil {
-		m.setError(modelID, httpsErr)
+	if !rs.allCompleted(len(e.Manifest.Tiles)) {
+		m.setError(modelID, errors.New("download finished with missing tiles"))
 		return
 	}
 	rs.p2pVerified.Store(rs.p2pCompleted.Load())
@@ -946,15 +1019,13 @@ func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Til
 			case <-time.After(time.Duration(attempt) * 300 * time.Millisecond):
 			}
 		}
-		cdn := rs.currentURL()
-		if cdn == "" {
-			u, err := m.resolve(ctx, rs.entry.Manifest.Files[0].Sources)
-			if err != nil {
-				lastErr = err
-				continue
+		cdn, err := rs.resolveURL(ctx, m)
+		if err != nil {
+			lastErr = err
+			if errors.Is(err, ErrSourceNotAllowed) || errors.Is(err, ErrSourceNotHTTPS) {
+				return "", err
 			}
-			rs.setURL(u)
-			cdn = u
+			continue
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cdn, nil)
 		if err != nil {

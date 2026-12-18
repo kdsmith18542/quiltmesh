@@ -170,7 +170,7 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
             <Icon name="shield" size={18} />
             <div>
               <strong>{model.trust}</strong>
-              <span>Source allowlist and tile/file hashes are checked before running. Signed manifests and the transparency log are pending S7/S4.</span>
+              <span>Source allowlist and tile/file hashes are checked before running. Built-in preview manifests are unsigned; configured signed catalogues use hybrid signatures. Transparency-log proofs are pending S7.</span>
             </div>
           </div>
         </section>

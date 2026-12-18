@@ -5,12 +5,10 @@ package hardware
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -38,17 +36,6 @@ func Detect(stateDir string) Profile {
 	return p
 }
 
-func readMeminfo(p *Profile) {
-	if runtime.GOOS != "linux" {
-		return
-	}
-	raw, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return
-	}
-	parseMeminfo(string(raw), p)
-}
-
 func parseMeminfo(raw string, p *Profile) {
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
@@ -66,17 +53,6 @@ func parseMeminfo(raw string, p *Profile) {
 			p.RAMAvailableBytes = kb * 1024
 		}
 	}
-}
-
-func diskFree(dir string) uint64 {
-	if dir == "" {
-		dir = "."
-	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0
-	}
-	return st.Bavail * uint64(st.Bsize)
 }
 
 func detectNVIDIA(p *Profile) {
