@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatView } from './components/ChatView';
 import { Discover } from './components/Discover';
 import { Downloads } from './components/Downloads';
@@ -8,13 +8,18 @@ import { Onboarding } from './components/Onboarding';
 import { Settings } from './components/Settings';
 import { ShareDonate } from './components/ShareDonate';
 import { Sidebar } from './components/Sidebar';
-import { catalogue } from './data/catalog';
-import type { ChatMessage, DonationSettings, DownloadJob, Model, View } from './types';
+import {
+  daemonApi,
+  type ApiChatMessage,
+  type ApiDonationSettings,
+  type ApiModel,
+  type ApiStatus,
+} from './lib/daemon';
+import type { ChatMessage, DownloadJob, Model, View } from './types';
 
 const STORAGE_ONBOARDED = 'qm.preview.onboarded';
-const STORAGE_DOWNLOADED = 'qm.preview.downloaded';
 
-const defaultDonation: DonationSettings = {
+const defaultSettings: ApiDonationSettings = {
   seeding: false,
   storageCache: false,
   cpu: false,
@@ -33,118 +38,107 @@ function loadOnboarded(): boolean {
   }
 }
 
-function loadDownloaded(): string[] {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_DOWNLOADED);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.every((id) => typeof id === 'string' && catalogue.some((m) => m.id === id))) {
-      return parsed;
-    }
-  } catch {
-    // ignore corrupt prototype state
-  }
-  return [];
-}
-
-function makeJob(model: Model): DownloadJob {
-  return {
-    modelId: model.id,
-    progress: 0,
-    status: 'downloading',
-    durationMs: Math.min(9000, Math.max(5000, 4500 + (model.sizeBytes / 1_000_000_000) * 900)),
-    speedMbps: 180 + Math.round((model.sizeBytes / 1_000_000_000) * 24),
-    peerShare: 62,
-  };
-}
-
-function prototypeReply(input: string, modelName: string): string {
-  const text = input.toLowerCase();
-  if (text.includes('birthday')) {
-    return 'Happy birthday! Wishing you a day full of good company, great food, and a year ahead with plenty of reasons to smile. Here’s to making today a memorable one!';
-  }
-  if (text.includes('sharing')) {
-    return 'Sharing is completely optional and off by default. You choose whether to share models you already downloaded, and you can set a lower limit than the 10% ceiling or pause it anytime. Downloading and local chats stay free without donating.';
-  }
-  return `This is a simulated preview reply from ${modelName}. In the Phase 0 app, the real model will run on this PC and stream its answer here — nothing leaves your computer.`;
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return String(err);
 }
 
 export default function App() {
   const [onboarded, setOnboarded] = useState(loadOnboarded);
-  const [donation, setDonation] = useState<DonationSettings>(defaultDonation);
-  const [downloadedIds, setDownloadedIds] = useState<string[]>(loadDownloaded);
-  const [jobs, setJobs] = useState<Record<string, DownloadJob>>({});
-  const [pendingChatModel, setPendingChatModel] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [models, setModels] = useState<ApiModel[]>([]);
+  const [status, setStatus] = useState<ApiStatus | null>(null);
+  const [settings, setSettings] = useState<ApiDonationSettings>(defaultSettings);
   const [view, setView] = useState<View>({ name: 'discover' });
   const [sessions, setSessions] = useState<Record<string, ChatMessage[]>>({});
-  const timersRef = useRef<Map<string, number>>(new Map());
+  const [streamingModel, setStreamingModel] = useState<string | null>(null);
+  const [pendingChatModel, setPendingChatModel] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const abortRef = useRef<Map<string, AbortController>>(new Map());
 
-  const activeDownloadCount = Object.values(jobs).filter((job) => job.status !== 'done').length;
-  const hasActiveDownload = Object.values(jobs).some((job) => job.status === 'downloading');
-
-  useEffect(() => {
+  const load = useCallback(async (showLoading: boolean) => {
+    if (showLoading) setLoading(true);
     try {
-      window.localStorage.setItem(STORAGE_DOWNLOADED, JSON.stringify(downloadedIds));
-    } catch {
-      // storage is optional for the prototype
+      const [catalog, apiStatus, apiSettings] = await Promise.all([
+        daemonApi.catalog(),
+        daemonApi.status(),
+        daemonApi.settings(),
+      ]);
+      setModels(catalog);
+      setStatus(apiStatus);
+      setSettings(apiSettings);
+      setBootError(null);
+    } catch (err) {
+      const message = errorMessage(err);
+      if (showLoading) setBootError(message);
+      else setNotice(message);
+    } finally {
+      if (showLoading) setLoading(false);
     }
-  }, [downloadedIds]);
+  }, []);
 
-  useEffect(() => {
-    const timers = timersRef.current;
-    return () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      timers.clear();
-    };
+  const refresh = useCallback(async () => {
+    try {
+      const [catalog, apiStatus] = await Promise.all([daemonApi.catalog(), daemonApi.status()]);
+      setModels(catalog);
+      setStatus(apiStatus);
+    } catch (err) {
+      setNotice(errorMessage(err));
+    }
   }, []);
 
   useEffect(() => {
-    if (!hasActiveDownload) return;
-    const interval = window.setInterval(() => {
-      setJobs((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const [id, job] of Object.entries(next)) {
-          if (job.status !== 'downloading') continue;
-          const step = 100 / (job.durationMs / 350);
-          const progress = Math.min(100, job.progress + step);
-          next[id] = {
-            ...job,
-            progress,
-            status: progress >= 100 ? 'done' : 'downloading',
-          };
-          changed = true;
-        }
-        return changed ? next : prev;
-      });
-    }, 350);
-    return () => window.clearInterval(interval);
-  }, [hasActiveDownload]);
+    void load(true);
+  }, [load]);
 
   useEffect(() => {
-    const newlyDone = Object.values(jobs).filter(
-      (job) => job.status === 'done' && !downloadedIds.includes(job.modelId),
-    );
-    if (newlyDone.length === 0) return;
-    setDownloadedIds((prev) => {
-      const additions = newlyDone.map((job) => job.modelId).filter((id) => !prev.includes(id));
-      return additions.length > 0 ? [...prev, ...additions] : prev;
-    });
-  }, [jobs, downloadedIds]);
+    return () => {
+      abortRef.current.forEach((controller) => controller.abort());
+      abortRef.current.clear();
+    };
+  }, []);
+
+  const hasActiveDownload = models.some((model) => model.job?.status === 'downloading');
+  useEffect(() => {
+    if (!hasActiveDownload) return;
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [hasActiveDownload, refresh]);
 
   useEffect(() => {
     if (!pendingChatModel) return;
-    const job = jobs[pendingChatModel];
-    if (job?.status === 'done' && downloadedIds.includes(pendingChatModel)) {
-      setView({ name: 'chat', modelId: pendingChatModel });
+    const model = models.find((item) => item.id === pendingChatModel);
+    if (!model) return;
+    if (model.downloaded) {
+      setView({ name: 'chat', modelId: model.id });
+      setPendingChatModel(null);
+    } else if (model.job?.status === 'error') {
       setPendingChatModel(null);
     }
-  }, [pendingChatModel, jobs, downloadedIds]);
+  }, [pendingChatModel, models]);
+
+  const downloadedIds = useMemo(() => models.filter((m) => m.downloaded).map((m) => m.id), [models]);
+  const jobs = useMemo(() => {
+    const out: Record<string, DownloadJob> = {};
+    for (const model of models) {
+      if (model.job) out[model.id] = model.job;
+    }
+    return out;
+  }, [models]);
+
+  const featuredModel = useMemo(() => {
+    if (view.name === 'model') return models.find((model) => model.id === view.id);
+    if (view.name === 'chat') return models.find((model) => model.id === view.modelId);
+    return undefined;
+  }, [models, view]);
 
   const lastDownloaded = downloadedIds.length > 0 ? downloadedIds[downloadedIds.length - 1] : undefined;
-  const sharingState: 'off' | 'paused' | 'on' = donation.paused
+  const sharingState: 'off' | 'paused' | 'on' = settings.paused
     ? 'paused'
-    : donation.seeding
+    : settings.seeding || settings.storageCache || settings.cpu || settings.gpu
       ? 'on'
       : 'off';
 
@@ -156,8 +150,16 @@ export default function App() {
     setView(next);
   };
 
-  const finishOnboarding = (prefs: { seeding: boolean }) => {
-    setDonation((current) => ({ ...current, seeding: prefs.seeding, paused: false }));
+  const finishOnboarding = async (prefs: { seeding: boolean }) => {
+    try {
+      if (prefs.seeding !== settings.seeding) {
+        const saved = await daemonApi.updateSettings({ ...settings, seeding: prefs.seeding, paused: false });
+        setSettings(saved);
+        setStatus((current) => (current ? { ...current, sharing: saved } : current));
+      }
+    } catch (err) {
+      setNotice(errorMessage(err));
+    }
     setOnboarded(true);
     try {
       window.localStorage.setItem(STORAGE_ONBOARDED, '1');
@@ -166,150 +168,215 @@ export default function App() {
     }
   };
 
-  const startDownload = (model: Model) => {
-    if (downloadedIds.includes(model.id)) {
+  const showNotice = (err: unknown) => setNotice(errorMessage(err));
+
+  const startDownload = async (model: Model) => {
+    const apiModel = models.find((item) => item.id === model.id);
+    if (!apiModel) return;
+    if (apiModel.downloaded || apiModel.job?.status === 'done') {
       setView({ name: 'chat', modelId: model.id });
       return;
     }
-    const existing = jobs[model.id];
-    if (existing && existing.status !== 'done') {
-      setView({ name: 'downloads' });
-      return;
-    }
-    setJobs((prev) => ({ ...prev, [model.id]: makeJob(model) }));
     setPendingChatModel(model.id);
+    try {
+      await daemonApi.startDownload(model.id);
+      await refresh();
+    } catch (err) {
+      setPendingChatModel(null);
+      showNotice(err);
+    }
   };
 
-  const pauseDownload = (modelId: string) => {
-    setJobs((prev) => {
-      const job = prev[modelId];
-      if (!job || job.status !== 'downloading') return prev;
-      return { ...prev, [modelId]: { ...job, status: 'paused' } };
-    });
+  const pauseDownload = async (modelId: string) => {
+    try {
+      await daemonApi.pauseDownload(modelId);
+      await refresh();
+    } catch (err) {
+      showNotice(err);
+    }
   };
 
-  const resumeDownload = (modelId: string) => {
-    setJobs((prev) => {
-      const job = prev[modelId];
-      if (!job || job.status !== 'paused') return prev;
-      return { ...prev, [modelId]: { ...job, status: 'downloading' } };
-    });
+  const resumeDownload = async (modelId: string) => {
+    try {
+      setPendingChatModel(modelId);
+      await daemonApi.startDownload(modelId);
+      await refresh();
+    } catch (err) {
+      setPendingChatModel(null);
+      showNotice(err);
+    }
   };
 
-  const cancelDownload = (modelId: string) => {
-    setJobs((prev) => {
-      const next = { ...prev };
-      delete next[modelId];
-      return next;
-    });
-    setPendingChatModel((current) => (current === modelId ? null : current));
+  const cancelDownload = async (modelId: string) => {
+    try {
+      await daemonApi.cancelDownload(modelId);
+      setPendingChatModel((current) => (current === modelId ? null : current));
+      await refresh();
+    } catch (err) {
+      showNotice(err);
+    }
   };
 
-  const removeModel = (modelId: string) => {
-    setDownloadedIds((prev) => prev.filter((id) => id !== modelId));
-    setJobs((prev) => {
-      const next = { ...prev };
-      delete next[modelId];
-      return next;
-    });
-    setSessions((prev) => {
-      const next = { ...prev };
-      delete next[modelId];
-      return next;
-    });
-    setPendingChatModel((current) => (current === modelId ? null : current));
-    if (view.name === 'chat' && view.modelId === modelId) setView({ name: 'downloads' });
-    if (view.name === 'model' && view.id === modelId) setView({ name: 'discover' });
+  const removeModel = async (modelId: string) => {
+    try {
+      await daemonApi.removeModel(modelId);
+      setSessions((prev) => {
+        const next = { ...prev };
+        delete next[modelId];
+        return next;
+      });
+      if (view.name === 'chat' && view.modelId === modelId) setView({ name: 'downloads' });
+      if (view.name === 'model' && view.id === modelId) setView({ name: 'discover' });
+      await refresh();
+    } catch (err) {
+      showNotice(err);
+    }
   };
 
-  const ensureSessionKey = (modelId: string, existing: Record<string, ChatMessage[]>) =>
-    existing[modelId] ?? [];
+  const changeSettings = async (next: ApiDonationSettings) => {
+    try {
+      const saved = await daemonApi.updateSettings(next);
+      setSettings(saved);
+      setStatus((current) => (current ? { ...current, sharing: saved } : current));
+    } catch (err) {
+      showNotice(err);
+      try {
+        setSettings(await daemonApi.settings());
+      } catch {
+        // leave current UI state
+      }
+    }
+  };
 
   const sendMessage = (modelId: string, text: string) => {
-    const model = catalogue.find((item) => item.id === modelId);
-    if (!model) return;
-    const userMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content: text,
-    };
+    const existing = sessions[modelId] ?? [];
+    const apiMessages: ApiChatMessage[] = [
+      ...existing
+        .filter((message) => message.content.trim().length > 0)
+        .map((message) => ({ role: message.role, content: message.content })),
+      { role: 'user', content: text },
+    ];
+    const userMessage: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: text };
     const assistantId = crypto.randomUUID();
-    const full = prototypeReply(text, model.name);
-    const words = full.split(/(\s+)/).filter(Boolean);
-    let cursor = 0;
-
     setSessions((prev) => ({
       ...prev,
       [modelId]: [
-        ...ensureSessionKey(modelId, prev),
+        ...(prev[modelId] ?? []),
         userMessage,
         { id: assistantId, role: 'assistant', content: '', streaming: true },
       ],
     }));
-
-    const tick = () => {
-      cursor = Math.min(words.length, cursor + 2);
-      const partial = words.slice(0, cursor).join('');
-      const done = cursor >= words.length;
-      setSessions((prev) => ({
-        ...prev,
-        [modelId]: (prev[modelId] ?? []).map((message) =>
-          message.id === assistantId ? { ...message, content: partial, streaming: !done } : message,
-        ),
-      }));
-      if (done) {
-        timersRef.current.delete(assistantId);
-      } else {
-        timersRef.current.set(assistantId, window.setTimeout(tick, 45));
-      }
-    };
-    timersRef.current.set(assistantId, window.setTimeout(tick, 220));
+    setStreamingModel(modelId);
+    const controller = new AbortController();
+    abortRef.current.set(modelId, controller);
+    daemonApi
+      .chat(
+        modelId,
+        apiMessages,
+        (delta) => {
+          setSessions((prev) => ({
+            ...prev,
+            [modelId]: (prev[modelId] ?? []).map((message) =>
+              message.id === assistantId ? { ...message, content: message.content + delta } : message,
+            ),
+          }));
+        },
+        controller.signal,
+      )
+      .then(() => {
+        setSessions((prev) => ({
+          ...prev,
+          [modelId]: (prev[modelId] ?? []).map((message) =>
+            message.id === assistantId
+              ? { ...message, streaming: false, content: message.content || 'The model returned an empty reply.' }
+              : message,
+          ),
+        }));
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          setSessions((prev) => ({
+            ...prev,
+            [modelId]: (prev[modelId] ?? []).map((message) =>
+              message.id === assistantId ? { ...message, streaming: false } : message,
+            ),
+          }));
+          return;
+        }
+        const msg = errorMessage(err);
+        setSessions((prev) => ({
+          ...prev,
+          [modelId]: (prev[modelId] ?? []).map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  streaming: false,
+                  content: message.content
+                    ? `${message.content}\n\n[Stopped: ${msg}]`
+                    : `Could not complete the reply: ${msg}`,
+                }
+              : message,
+          ),
+        }));
+        setNotice(msg);
+      })
+      .finally(() => {
+        if (abortRef.current.get(modelId) === controller) abortRef.current.delete(modelId);
+        setStreamingModel((current) => (current === modelId ? null : current));
+      });
   };
 
   const stopStreaming = (modelId: string) => {
-    const messages = sessions[modelId] ?? [];
-    const streaming = [...messages].reverse().find((message) => message.streaming);
-    if (!streaming) return;
-    const timer = timersRef.current.get(streaming.id);
-    if (timer) {
-      window.clearTimeout(timer);
-      timersRef.current.delete(streaming.id);
-    }
-    setSessions((prev) => ({
-      ...prev,
-      [modelId]: (prev[modelId] ?? []).map((message) =>
-        message.id === streaming.id ? { ...message, streaming: false } : message,
-      ),
-    }));
+    abortRef.current.get(modelId)?.abort();
   };
 
-  const resetPreview = () => {
-    timersRef.current.forEach((timer) => window.clearTimeout(timer));
-    timersRef.current.clear();
-    setDonation(defaultDonation);
-    setDownloadedIds([]);
-    setJobs({});
-    setSessions({});
-    setPendingChatModel(null);
-    setView({ name: 'discover' });
-    setOnboarded(false);
-    try {
-      window.localStorage.removeItem(STORAGE_ONBOARDED);
-      window.localStorage.removeItem(STORAGE_DOWNLOADED);
-    } catch {
-      // ignore
-    }
-  };
+  if (loading) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <div className="boot-mark" aria-hidden="true">
+            <span className="brand-tile tile-a" />
+            <span className="brand-tile tile-b" />
+            <span className="brand-tile tile-c" />
+            <span className="brand-tile tile-d" />
+          </div>
+          <h1>Starting Quiltmesh…</h1>
+          <p>Looking for the local daemon.</p>
+        </div>
+      </div>
+    );
+  }
 
-  const featuredModel = useMemo(() => {
-    if (view.name === 'model') return catalogue.find((model) => model.id === view.id);
-    if (view.name === 'chat') return catalogue.find((model) => model.id === view.modelId);
-    return undefined;
-  }, [view]);
+  if (bootError) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <div className="boot-mark" aria-hidden="true">
+            <span className="brand-tile tile-a" />
+            <span className="brand-tile tile-b" />
+            <span className="brand-tile tile-c" />
+            <span className="brand-tile tile-d" />
+          </div>
+          <h1>Quiltmesh can’t reach its daemon</h1>
+          <p>{bootError}</p>
+          <p className="boot-hint">
+            Start <code>qm-daemon</code> and try again. The UI never starts inference or downloads on its own.
+          </p>
+          <button type="button" className="btn btn-primary btn-lg" onClick={() => void load(true)}>
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!onboarded) {
-    return <Onboarding initialSeeding={donation.seeding} onFinish={finishOnboarding} />;
+    return <Onboarding initialSeeding={settings.seeding} onFinish={(prefs) => void finishOnboarding(prefs)} />;
   }
+
+  const activeDownloadCount = models.filter(
+    (model) => model.job?.status === 'downloading' || model.job?.status === 'paused',
+  ).length;
 
   return (
     <div className="app-shell">
@@ -323,9 +390,10 @@ export default function App() {
       <main className="main">
         {view.name === 'discover' && (
           <Discover
-            models={catalogue}
+            models={models}
             downloadedIds={downloadedIds}
             jobs={jobs}
+            device={status?.device ?? null}
             onOpenModel={(id) => setView({ name: 'model', id })}
             onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
           />
@@ -334,10 +402,10 @@ export default function App() {
           (featuredModel ? (
             <ModelDetail
               model={featuredModel}
-              downloaded={downloadedIds.includes(featuredModel.id)}
-              job={jobs[featuredModel.id]}
+              downloaded={featuredModel.downloaded}
+              job={featuredModel.job}
               onBack={() => setView({ name: 'discover' })}
-              onGetAndRun={startDownload}
+              onGetAndRun={(model) => void startDownload(model)}
               onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
               onOpenDownloads={() => setView({ name: 'downloads' })}
             />
@@ -354,39 +422,55 @@ export default function App() {
           ))}
         {view.name === 'downloads' && (
           <Downloads
-            models={catalogue}
+            models={models}
             jobs={jobs}
             downloadedIds={downloadedIds}
             onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
             onOpenModel={(id) => setView({ name: 'model', id })}
-            onPause={pauseDownload}
-            onResume={resumeDownload}
-            onCancel={cancelDownload}
-            onRemove={removeModel}
+            onPause={(id) => void pauseDownload(id)}
+            onResume={(id) => void resumeDownload(id)}
+            onCancel={(id) => void cancelDownload(id)}
+            onRemove={(id) => void removeModel(id)}
             onBrowse={() => setView({ name: 'discover' })}
           />
         )}
         {view.name === 'chat' && (
           <ChatView
             model={featuredModel}
-            downloaded={featuredModel ? downloadedIds.includes(featuredModel.id) : false}
+            downloaded={featuredModel?.downloaded ?? false}
             messages={featuredModel ? sessions[featuredModel.id] ?? [] : []}
-            streaming={featuredModel ? (sessions[featuredModel.id] ?? []).some((m) => m.streaming) : false}
-            onSend={(text) => featuredModel && sendMessage(featuredModel.id, text)}
-            onStop={() => featuredModel && stopStreaming(featuredModel.id)}
+            streaming={featuredModel ? streamingModel === featuredModel.id : false}
+            onSend={(text) => {
+              if (featuredModel) sendMessage(featuredModel.id, text);
+            }}
+            onStop={() => {
+              if (featuredModel) stopStreaming(featuredModel.id);
+            }}
             onOpenModel={(id) => setView({ name: 'model', id })}
             onBrowse={() => setView({ name: 'discover' })}
           />
         )}
-        {view.name === 'share' && <ShareDonate settings={donation} onChange={setDonation} />}
+        {view.name === 'share' && (
+          <ShareDonate settings={settings} onChange={(next) => void changeSettings(next)} />
+        )}
         {view.name === 'settings' && (
           <Settings
+            device={status?.device ?? null}
             onReviewConsent={() => {
               setOnboarded(false);
               setView({ name: 'discover' });
             }}
-            onResetPreview={resetPreview}
+            onReload={() => void load(false)}
           />
+        )}
+
+        {notice && (
+          <div className="toast" role="alert">
+            <span>{notice}</span>
+            <button type="button" aria-label="Dismiss message" onClick={() => setNotice(null)}>
+              <Icon name="x" size={15} />
+            </button>
+          </div>
         )}
       </main>
     </div>

@@ -2063,3 +2063,101 @@ h3 {
     padding: 12px;
   }
 }
+
+/* ---------- Real daemon boot / error states ---------- */
+
+.boot-screen {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background:
+    radial-gradient(60% 70% at 0% 0%, color-mix(in srgb, var(--accent-soft) 80%, transparent), transparent 70%),
+    var(--bg);
+}
+
+.boot-card {
+  max-width: 480px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 34px;
+  text-align: center;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.boot-mark {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 14px;
+  background: var(--surface-tint);
+  border: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+
+.boot-card h1 {
+  font-size: 1.7rem;
+}
+
+.boot-card p {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.boot-hint code {
+  background: var(--surface-tint);
+  padding: 2px 5px;
+  border-radius: 5px;
+  font-size: 12.5px;
+}
+
+.boot-card .btn {
+  margin-top: 10px;
+}
+
+.toast {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  max-width: min(440px, calc(100vw - 44px));
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--ink);
+  color: var(--surface);
+  border-radius: 12px;
+  padding: 11px 12px 11px 15px;
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.25);
+  z-index: 50;
+}
+
+.toast button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 2px;
+  display: inline-grid;
+  place-items: center;
+  opacity: 0.75;
+  flex: none;
+}
+
+.toast button:hover {
+  opacity: 1;
+}
+
+.error-card {
+  border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+  background: var(--red-soft);
+}

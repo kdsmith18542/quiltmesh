@@ -65,7 +65,8 @@ export function Downloads({
               const model = models.find((item) => item.id === job.modelId);
               if (!model) return null;
               const remaining = model.sizeBytes * (1 - job.progress / 100);
-              const eta = job.status === 'paused' ? '—' : formatEta(etaSeconds(remaining, job.speedMbps));
+              const failed = job.status === 'error';
+              const eta = job.status === 'paused' || failed ? '—' : formatEta(etaSeconds(remaining, job.speedMbps));
               return (
                 <article key={job.modelId} className="card download-card">
                   <div className="download-card-head">
@@ -79,7 +80,11 @@ export function Downloads({
                       </div>
                     </div>
                     <div className="download-actions">
-                      {job.status === 'downloading' ? (
+                      {failed ? (
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onResume(job.modelId)}>
+                          <Icon name="play" size={15} /> Retry
+                        </button>
+                      ) : job.status === 'downloading' ? (
                         <button type="button" className="btn btn-secondary btn-sm" onClick={() => onPause(job.modelId)}>
                           <Icon name="pause" size={15} /> Pause
                         </button>
@@ -96,10 +101,11 @@ export function Downloads({
 
                   <div className="progress-head">
                     <div>
-                      <strong>{job.status === 'paused' ? 'Paused' : 'Downloading safely'}</strong>
+                      <strong>{failed ? 'Download failed' : job.status === 'paused' ? 'Paused' : 'Downloading safely'}</strong>
                       <span className="muted-text">
-                        {formatBytes(model.sizeBytes * (job.progress / 100))} of {formatBytes(model.sizeBytes)}
-                        {job.status === 'downloading' && ` · ${formatSpeed(job.speedMbps)} · ${eta} left`}
+                        {failed
+                          ? job.error ?? 'The daemon could not finish this download.'
+                          : `${formatBytes(model.sizeBytes * (job.progress / 100))} of ${formatBytes(model.sizeBytes)}${job.status === 'downloading' ? ` · ${formatSpeed(job.speedMbps)} · ${eta} left` : ''}`}
                       </span>
                     </div>
                     <span className="progress-number">{Math.round(job.progress)}%</span>

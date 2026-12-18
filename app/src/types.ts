@@ -24,15 +24,17 @@ export interface Model {
   tags: string[];
 }
 
-export type DownloadStatus = 'downloading' | 'paused' | 'done';
+export type DownloadStatus = 'downloading' | 'paused' | 'done' | 'error';
 
 export interface DownloadJob {
   modelId: string;
   progress: number;
   status: DownloadStatus;
-  durationMs: number;
   speedMbps: number;
   peerShare: number;
+  bytesDone?: number;
+  totalBytes?: number;
+  error?: string;
 }
 
 export interface ChatMessage {

@@ -15,11 +15,12 @@ protocol draft (v0.3) and five of the eight pre-Phase 0 spike reports
 and in 06) are in place; the remaining spikes (S4 signed install,
 S5 sandboxed daemon, S7 transparency log) are not started. Throwaway
 spike implementations live under `spikes/`, the loopback-only mirror under
-`infra/mirror/`, the first Phase 0 desktop UI prototype under `app/`
-(Tauri v2 + React/TypeScript, still mock data), and the working Go daemon
-MVP under `daemon/` (preview catalogue, verified HTTPS tile downloads,
-GGUF validation, local llama-server supervisor/streaming chat, loopback
-API). Decisions are recorded in [06-decisions.md](06-decisions.md).
+`infra/mirror/`, the Phase 0 desktop UI prototype under `app/`
+(Tauri v2 + React/TypeScript, wired to the local daemon API), and the
+working Go daemon MVP under `daemon/` (preview catalogue, verified HTTPS
+tile downloads, GGUF validation, local llama-server supervisor/streaming
+chat, loopback API). Decisions are recorded in
+[06-decisions.md](06-decisions.md).
 
 ## Docs
 
@@ -34,7 +35,7 @@ API). Decisions are recorded in [06-decisions.md](06-decisions.md).
 - [SPEC.md](SPEC.md) — protocol spec v0 draft: tiles, manifest, peer discovery, transfer (own QUIC protocol + HTTPS fallback), wire messages, receipts
 - [spikes/results/](spikes/results/) — measurement reports for completed spikes (S1, S2, S3, S6, S8)
 - [infra/mirror/README.md](infra/mirror/README.md) — project HTTPS mirror deployment notes
-- [app/README.md](app/README.md) — Phase 0 desktop UI prototype (Tauri v2 + React/TypeScript, mock data)
+- [app/README.md](app/README.md) — Phase 0 desktop UI (Tauri v2 + React/TypeScript, wired to daemon API)
 - [daemon/README.md](daemon/README.md) — Phase 0 Go daemon MVP (catalogue, verified downloads, local llama-server API)
 
 ## Evidence base
