@@ -187,14 +187,17 @@ func tombstoneApplies(tombstones []verifiedTombstone, digest string, roots []pro
 }
 
 func signedEntry(m *manifest.Manifest, tilerName, digest string) (Entry, error) {
-	if len(m.Files) != 1 {
-		return Entry{}, fmt.Errorf("this build supports single-file GGUF manifests only (got %d files)", len(m.Files))
+	if len(m.Files) == 0 {
+		return Entry{}, fmt.Errorf("manifest has no files")
 	}
 	sum := strings.TrimPrefix(digest, "man:")
 	if len(sum) < 16 {
 		return Entry{}, fmt.Errorf("bad manifest digest %q", digest)
 	}
-	size := m.Files[0].Size
+	var size uint64
+	for _, f := range m.Files {
+		size += f.Size
+	}
 	weightsGB := float64(size) / 1e9
 	vram := math.Max(1, math.Ceil(weightsGB*1.2*2)/2)
 	ram := math.Max(2, math.Ceil(weightsGB*1.5*2)/2)

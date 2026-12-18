@@ -8,9 +8,11 @@ Go daemon behind the Tauri UI.
   Q4_K_M) embedded from the documented pinned Hugging Face URLs.
 - Downloads files **only from `huggingface.co` / `*.hf.co`**, following
   allowlisted HTTPS redirects (HEAD resolve, then up to 4 parallel range
-  workers).
+  workers). Single-file and multi-file manifests are supported: each file is
+  downloaded/resumed independently and verified against its own SHA-256;
+  complete files are skipped on resume.
 - Verifies every tile with BLAKE3 before writing it into the sparse model
-  file, syncs the file before journalling a completed tile (`<file>.have`),
+  file(s), syncs the file before journalling a completed tile (`<file>.have`),
   resumes from the journal, and finally verifies the whole-file SHA-256.
 - Strict GGUF validation from the S8 rules is run before an executor starts
   (`internal/gguf`).
@@ -44,7 +46,8 @@ Go daemon behind the Tauri UI.
   pending). Uploaded bytes are reported by the sidecar, persisted per UTC
   calendar month, and seeding stops at the 50 GiB/month hard ceiling (it
   resumes automatically in the next month). Pausing/removing a model stops
-  its seeder; no other files are served. The stable seeding port is
+  its seeder; no other files are served. Multi-file models seed each file's
+  tiles through the same shared sidecar endpoint/port. The stable seeding port is
   `-p2p-port` (default 41641; 0 = random), asks the router for a matching
   UDP forwarding rule (UPnP-IGD/NAT-PMP/PCP) while seeding is active, pauses
   while the machine runs on battery power, and pauses during idle-only mode
@@ -101,6 +104,9 @@ Go daemon behind the Tauri UI.
   and the Rekor inclusion proof requirement (S7, public permanent entries
   need maintainer approval) is not wired yet.
 - Single-model llama-server process; switching models restarts the executor.
+  For multi-file models, chat passes the first verified file as the
+  llama-server model path (split-shard discovery by llama.cpp is not yet
+  exercised by an end-to-end test).
 - Relays are disabled unless configured with `-relay-url` (repeatable) or
   `QUILTMESH_RELAYS` (comma-separated). With a relay, the sidecar gets up to
   10 s to find a direct IP path (hole punching); if the selected path stays on
@@ -136,9 +142,10 @@ a tombstone for another digest or from an unrelated signer is ignored.
 ```
 
 Load fails closed on a bad/expired tiler list, untrusted index or tiler,
-non-canonical payload, unsupported schema, bad manifest, or unsupported
-multi-file manifest. Signed entries get digest-derived IDs (`qm-<hex>`) and
-show `Signed manifest · <tiler>` in the UI trust pill.
+non-canonical payload, unsupported schema or bad manifest. Multi-file
+manifests are accepted and downloaded/resumed file-by-file. Signed entries
+get digest-derived IDs (`qm-<hex>`) and show `Signed manifest · <tiler>` in
+the UI trust pill.
 
 ### Operator signing CLI (`qm-sign`)
 

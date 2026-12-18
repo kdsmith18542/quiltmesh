@@ -492,3 +492,210 @@ func TestDownloadSucceedsFromPeersWhenHTTPSUnavailable(t *testing.T) {
 		t.Fatal("HTTPS was never attempted; test did not exercise the fallback ordering")
 	}
 }
+
+type multiRangeServer struct {
+	files map[string][]byte
+	mu    sync.Mutex
+	reqs  map[string][]string
+}
+
+func (s *multiRangeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/")
+	data, ok := s.files[name]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	rng := r.Header.Get("Range")
+	if !strings.HasPrefix(rng, "bytes=") {
+		http.Error(w, "missing range", http.StatusBadRequest)
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(rng, "bytes="), "-")
+	start, err1 := strconv.Atoi(parts[0])
+	end, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || start < 0 || end >= len(data) || start > end {
+		http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	s.mu.Lock()
+	if s.reqs == nil {
+		s.reqs = map[string][]string{}
+	}
+	s.reqs[name] = append(s.reqs[name], rng)
+	s.mu.Unlock()
+	body := data[start : end+1]
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(http.StatusPartialContent)
+	_, _ = w.Write(body)
+}
+
+func makeMultiEntry(t *testing.T, id string, files [][]byte, tileSizes [][]int, sourceBase string) catalog.Entry {
+	t.Helper()
+	m := manifest.Manifest{
+		Schema:        0,
+		Tiler:         "qm-tile/0.2.0",
+		Model:         manifest.ModelInfo{ID: "test/" + id, Family: "test", Arch: "test", Params: 1, ContextMax: 1024},
+		Variant:       manifest.VariantInfo{Format: "gguf", Name: "test", Quality: manifest.Quality{Suite: "qm-eval-0"}},
+		License:       manifest.LicenseInfo{SPDX: "Apache-2.0", Redistribute: true},
+		ContentLabels: []string{"general"},
+	}
+	for fi, data := range files {
+		sum := sha256.Sum256(data)
+		path := fmt.Sprintf("part-%d.gguf", fi)
+		m.Files = append(m.Files, manifest.File{
+			Path: path, Size: uint64(len(data)), SHA256: hex.EncodeToString(sum[:]),
+			Sources: []string{sourceBase + "/" + path},
+		})
+		off := 0
+		for ti, size := range tileSizes[fi] {
+			if off+size > len(data) {
+				t.Fatalf("file %d tile %d out of bounds", fi, ti)
+			}
+			h := blake3.Sum256(data[off : off+size])
+			m.Tiles = append(m.Tiles, manifest.Tile{
+				Role: fmt.Sprintf("file%d/tile%d", fi, ti), File: fi,
+				Offset: uint64(off), Length: uint64(size), ID: "tile:" + hex.EncodeToString(h[:]),
+			})
+			off += size
+		}
+		if off != len(data) {
+			t.Fatalf("file %d tiles cover %d of %d", fi, off, len(data))
+		}
+	}
+	if err := manifest.Validate(&m); err != nil {
+		t.Fatal(err)
+	}
+	return catalog.Entry{
+		ID: id, Name: id, Family: "test", Variant: "test", Description: "multi-file test",
+		License: "Apache-2.0", Source: "test", Trust: "test", Manifest: m,
+	}
+}
+
+func TestDownloadMultiFileModel(t *testing.T) {
+	d0 := make([]byte, 1200)
+	d1 := make([]byte, 2300)
+	for i := range d0 {
+		d0[i] = byte(i*7 + 1)
+	}
+	for i := range d1 {
+		d1[i] = byte(i*11 + 9)
+	}
+	srv := httptest.NewTLSServer(&multiRangeServer{files: map[string][]byte{"part-0.gguf": d0, "part-1.gguf": d1}})
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeMultiEntry(t, "multi-test", [][]byte{d0, d1}, [][]int{{400, 800}, {1000, 1300}}, srv.URL)
+	modelsDir := filepath.Join(dir, "models")
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: modelsDir,
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusDone || job.Progress != 100 || job.TotalBytes != uint64(len(d0)+len(d1)) || job.BytesDone != job.TotalBytes {
+		t.Fatalf("multi-file job = %+v", job)
+	}
+	for fi, want := range [][]byte{d0, d1} {
+		got, err := os.ReadFile(filepath.Join(modelsDir, entry.ID, fmt.Sprintf("part-%d.gguf", fi)))
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("file %d mismatch: err=%v len=%d", fi, err, len(got))
+		}
+	}
+	local, ok := st.LocalModel(entry.ID)
+	if !ok || len(local.Files) != 2 || local.Size != uint64(len(d0)+len(d1)) || local.Path != filepath.Join(modelsDir, entry.ID, "part-0.gguf") {
+		t.Fatalf("local model = %+v ok=%v", local, ok)
+	}
+	for fi, lf := range local.Files {
+		if lf.Path != filepath.Join(modelsDir, entry.ID, fmt.Sprintf("part-%d.gguf", fi)) || lf.SHA256 != entry.Manifest.Files[fi].SHA256 {
+			t.Fatalf("local file %d = %+v", fi, lf)
+		}
+		if _, err := os.Stat(journalPath(lf.Path)); !os.IsNotExist(err) {
+			t.Fatalf("journal %d not removed: %v", fi, err)
+		}
+	}
+}
+
+func TestDownloadMultiFileResumesSkippingVerifiedFile(t *testing.T) {
+	d0 := make([]byte, 1200)
+	d1 := make([]byte, 2300)
+	for i := range d0 {
+		d0[i] = byte(i*13 + 5)
+	}
+	for i := range d1 {
+		d1[i] = byte(i*17 + 3)
+	}
+	handler := &multiRangeServer{files: map[string][]byte{"part-0.gguf": d0, "part-1.gguf": d1}}
+	srv := httptest.NewTLSServer(handler)
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeMultiEntry(t, "multi-resume", [][]byte{d0, d1}, [][]int{{400, 800}, {1000, 1300}}, srv.URL)
+	modelDir := filepath.Join(dir, "models", entry.ID)
+	if err := os.MkdirAll(modelDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// File 0 is already complete; file 1 has tile 0 done and journaled.
+	if err := os.WriteFile(filepath.Join(modelDir, "part-0.gguf"), d0, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partial := make([]byte, len(d1))
+	copy(partial[:1000], d1[:1000])
+	if err := os.WriteFile(filepath.Join(modelDir, "part-1.gguf"), partial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := manifest.Digest(&entry.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath(filepath.Join(modelDir, "part-1.gguf")), []byte("# "+digest+"\n0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusDone || job.Progress != 100 {
+		t.Fatalf("resume job = %+v", job)
+	}
+	handler.mu.Lock()
+	defer handler.mu.Unlock()
+	if len(handler.reqs["part-0.gguf"]) != 0 {
+		t.Fatalf("verified file 0 was re-fetched: %v", handler.reqs["part-0.gguf"])
+	}
+	if reqs := handler.reqs["part-1.gguf"]; len(reqs) != 1 || reqs[0] != "bytes=1000-2299" {
+		t.Fatalf("file 1 ranges = %v, want only remaining tile", reqs)
+	}
+}

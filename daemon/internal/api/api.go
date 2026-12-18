@@ -193,8 +193,8 @@ type ModelView struct {
 
 func (s *Server) modelView(e catalog.Entry) ModelView {
 	size := uint64(0)
-	if len(e.Manifest.Files) > 0 {
-		size = e.Manifest.Files[0].Size
+	for _, f := range e.Manifest.Files {
+		size += f.Size
 	}
 	v := ModelView{
 		ID:          e.ID,

@@ -46,7 +46,7 @@ type Config struct {
 }
 
 type seedState struct {
-	seedID  uint64
+	seedIDs []uint64
 	ticket  json.RawMessage
 	pending bool
 }
@@ -372,7 +372,7 @@ func (s *Service) startMissingSeeds() {
 			s.logf("transfer: not seeding %s: license %q does not allow redistribution", lm.ID, e.Manifest.License.SPDX)
 			continue
 		}
-		if _, err := os.Stat(lm.Path); err != nil {
+		if !localModelExists(lm) {
 			continue
 		}
 		s.mu.Lock()
@@ -390,6 +390,68 @@ func (s *Service) startMissingSeeds() {
 		s.mu.Unlock()
 		go s.startSeed(e, lm, st)
 	}
+}
+
+func localModelPaths(lm store.LocalModel) []string {
+	if len(lm.Files) > 0 {
+		out := make([]string, 0, len(lm.Files))
+		for _, f := range lm.Files {
+			if f.Path != "" {
+				out = append(out, f.Path)
+			}
+		}
+		return out
+	}
+	if lm.Path != "" {
+		return []string{lm.Path}
+	}
+	return nil
+}
+
+func localModelExists(lm store.LocalModel) bool {
+	paths := localModelPaths(lm)
+	if len(paths) == 0 {
+		return false
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+type seedFile struct {
+	path  string
+	tiles []manifest.Tile
+}
+
+func seedFilesFor(lm store.LocalModel, m *manifest.Manifest) ([]seedFile, error) {
+	if len(lm.Files) == 0 {
+		if lm.Path == "" {
+			return nil, errors.New("local model has no file")
+		}
+		return []seedFile{{path: lm.Path, tiles: m.Tiles}}, nil
+	}
+	if len(lm.Files) != len(m.Files) {
+		return nil, fmt.Errorf("local model has %d files, manifest has %d", len(lm.Files), len(m.Files))
+	}
+	out := make([]seedFile, 0, len(lm.Files))
+	for fi, lf := range lm.Files {
+		var tiles []manifest.Tile
+		for _, t := range m.Tiles {
+			if t.File == fi {
+				tiles = append(tiles, t)
+			}
+		}
+		if len(tiles) > 0 {
+			out = append(out, seedFile{path: lf.Path, tiles: tiles})
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("manifest has no tiles to seed")
+	}
+	return out, nil
 }
 
 func (s *Service) seedBind() string {
@@ -410,32 +472,52 @@ func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState)
 		s.logf("transfer: seed %s digest: %v", lm.ID, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	seed, err := s.sidecar.Seed(ctx, lm.Path, e.Manifest.Tiles, digest, s.seedBind())
-	cancel()
+	filesToSeed, err := seedFilesFor(lm, &e.Manifest)
 	if err != nil {
 		s.dropSeed(lm.ID, st)
-		s.logf("transfer: seed %s failed: %v", lm.ID, err)
+		s.logf("transfer: seed %s files: %v", lm.ID, err)
 		return
+	}
+	var seedIDs []uint64
+	var ticket json.RawMessage
+	stopStarted := func() {
+		for _, id := range seedIDs {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.sidecar.StopSeed(ctx, id)
+			cancel()
+		}
+	}
+	for _, sf := range filesToSeed {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		seed, err := s.sidecar.Seed(ctx, sf.path, sf.tiles, digest, s.seedBind())
+		cancel()
+		if err != nil {
+			stopStarted()
+			s.dropSeed(lm.ID, st)
+			s.logf("transfer: seed %s failed: %v", lm.ID, err)
+			return
+		}
+		if len(ticket) == 0 {
+			ticket = seed.Ticket
+		}
+		seedIDs = append(seedIDs, seed.SeedID)
 	}
 	s.mu.Lock()
 	current, ok := s.seeds[lm.ID]
 	should := s.shouldSeedLocked()
 	if !ok || current != st || !should {
 		s.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.sidecar.StopSeed(ctx, seed.SeedID)
-		cancel()
+		stopStarted()
 		return
 	}
 	st.pending = false
-	st.seedID = seed.SeedID
-	st.ticket = append(json.RawMessage(nil), seed.Ticket...)
+	st.seedIDs = seedIDs
+	st.ticket = append(json.RawMessage(nil), ticket...)
 	s.reseedAttempt = 0
 	s.mu.Unlock()
 
-	s.announceSeed(lm.ID, digest, seed.Ticket)
-	s.logf("transfer: seeding %s (seed id %d)", lm.ID, seed.SeedID)
+	s.announceSeed(lm.ID, digest, ticket)
+	s.logf("transfer: seeding %s (%d file(s), %d seeder(s))", lm.ID, len(filesToSeed), len(seedIDs))
 }
 
 func (s *Service) dropSeed(modelID string, st *seedState) {
@@ -477,12 +559,14 @@ func (s *Service) stopAllSeeds() {
 }
 
 func (s *Service) stopSeedState(modelID string, st *seedState) {
-	if st == nil || st.pending || st.seedID == 0 || s.sidecar == nil {
+	if st == nil || st.pending || len(st.seedIDs) == 0 || s.sidecar == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = s.sidecar.StopSeed(ctx, st.seedID)
-	cancel()
+	for _, id := range st.seedIDs {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.sidecar.StopSeed(ctx, id)
+		cancel()
+	}
 }
 
 // handleSidecarExit is called asynchronously when the supervised sidecar

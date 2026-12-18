@@ -15,6 +15,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
@@ -604,4 +605,144 @@ done
 	idle = true
 	svc.guardTick()
 	waitFor("reseed when idle", func() bool { return count("seed") >= 2 })
+}
+
+func TestSeedFilesForMultiFileModel(t *testing.T) {
+	m := &manifest.Manifest{
+		Files: []manifest.File{{Path: "a.gguf"}, {Path: "b.gguf"}},
+		Tiles: []manifest.Tile{
+			{File: 0, ID: "tile:" + strings.Repeat("11", 32), Offset: 0, Length: 4},
+			{File: 0, ID: "tile:" + strings.Repeat("22", 32), Offset: 4, Length: 4},
+			{File: 1, ID: "tile:" + strings.Repeat("33", 32), Offset: 0, Length: 4},
+		},
+	}
+	lm := store.LocalModel{
+		Path:  "/models/a.gguf",
+		Files: []store.LocalFile{{Path: "/models/a.gguf", Size: 8}, {Path: "/models/b.gguf", Size: 4}},
+	}
+	files, err := seedFilesFor(lm, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 || files[0].path != "/models/a.gguf" || len(files[0].tiles) != 2 || files[1].path != "/models/b.gguf" || len(files[1].tiles) != 1 {
+		t.Fatalf("seed files = %+v", files)
+	}
+	dir := t.TempDir()
+	p0 := filepath.Join(dir, "a.gguf")
+	p1 := filepath.Join(dir, "b.gguf")
+	if err := os.WriteFile(p0, []byte("1234"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p1, []byte("5678"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	realLM := store.LocalModel{Files: []store.LocalFile{{Path: p0}, {Path: p1}}}
+	if !localModelExists(realLM) {
+		t.Fatal("existing multi-file local model not detected")
+	}
+	if err := os.Remove(p1); err != nil {
+		t.Fatal(err)
+	}
+	if localModelExists(realLM) {
+		t.Fatal("missing second file not detected")
+	}
+	if _, err := seedFilesFor(store.LocalModel{Path: p0, Files: []store.LocalFile{{Path: p0}}}, m); err == nil {
+		t.Fatal("accepted file count mismatch")
+	}
+}
+
+func TestSeedingMultiFileModelStartsSeederPerFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p0 := filepath.Join(dir, "part-0.gguf")
+	p1 := filepath.Join(dir, "part-1.gguf")
+	if err := os.WriteFile(p0, []byte("file-zero"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p1, []byte("file-one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := catalog.Entry{
+		ID: "multi-seed",
+		Manifest: manifest.Manifest{
+			Schema: 0,
+			Tiler:  "qm-tile/0.2.0",
+			Model:  manifest.ModelInfo{ID: "multi/seed"},
+			Files: []manifest.File{
+				{Path: "part-0.gguf", Size: 9, SHA256: strings.Repeat("aa", 32), Sources: []string{"https://huggingface.co/x/y"}},
+				{Path: "part-1.gguf", Size: 8, SHA256: strings.Repeat("bb", 32), Sources: []string{"https://huggingface.co/x/y"}},
+			},
+			Tiles: []manifest.Tile{
+				{Role: "a", File: 0, Offset: 0, Length: 9, ID: "tile:" + strings.Repeat("11", 32)},
+				{Role: "b", File: 1, Offset: 0, Length: 8, ID: "tile:" + strings.Repeat("22", 32)},
+			},
+			License: manifest.LicenseInfo{SPDX: "MIT", Redistribute: true},
+		},
+	}
+	if err := st.MarkDownloaded(store.LocalModel{
+		ID: e.ID, Path: p0, Size: 17,
+		Files: []store.LocalFile{{Path: p0, Size: 9}, {Path: p1, Size: 8}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "seed-cmds.log")
+	scriptPath := filepath.Join(dir, "fake-multi-seed-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  if [ "$cmd" = "seed" ]; then
+    printf '%s\n' "$line" >> "` + logPath + `"
+    printf '{"ev":"seeding","id":%s,"seed_id":%s,"ticket":{"id":"fake","addrs":[]}}\n' "$id" "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Entries:     []catalog.Entry{e},
+		Store:       st,
+		SidecarPath: scriptPath,
+		OnIdle:      func() bool { return true },
+		OnBattery:   func() bool { return false },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		raw, _ := os.ReadFile(logPath)
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) >= 2 && strings.TrimSpace(lines[0]) != "" {
+			paths := map[string]int{}
+			for _, line := range lines {
+				var cmd map[string]any
+				if err := json.Unmarshal([]byte(line), &cmd); err != nil {
+					t.Fatalf("seed command JSON: %v", err)
+				}
+				p, _ := cmd["file"].(string)
+				tiles, _ := cmd["tiles"].([]any)
+				paths[p] = len(tiles)
+			}
+			if paths[p0] == 1 && paths[p1] == 1 {
+				break
+			}
+			t.Fatalf("seed commands = %v, want one tile for each of %s and %s", paths, p0, p1)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for two seed commands: %q", string(raw))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
