@@ -5,9 +5,11 @@ non-technical users. Institutions are out of scope, not a later tier.
 Search for a model, click run, and the network
 figures out the rest — download it, relay it, split it, cache it — based
 on your hardware, connection, quality/trust/speed preferences, and how
-much you opt in to contribute back. Every machine is simultaneously a
-consumer, seeder, cache, and optionally a compute donor, within a hard
-cap the user sets and the app cannot exceed.
+much you opt in to contribute back. A machine is a consumer by default;
+each user can opt in to seeding, a bounded tile cache for others, and/or
+compute donation, within a hard cap the user sets and the app cannot
+exceed. Models are stored locally only when the user chooses to download
+or run them, or explicitly opts in to cache/share them (06 #28).
 
 ## Pillars
 

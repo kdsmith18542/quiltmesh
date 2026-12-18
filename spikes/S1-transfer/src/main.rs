@@ -563,20 +563,22 @@ impl<R: Read> Read for CountingReader<R> {
     }
 }
 
-/// Writes verified data into the output file; records first-write time.
+/// Writes verified data into the output file; records first-write time and
+/// counts verified bytes written for the stall watchdog.
 struct TileWriter {
     file: Slice<File>,
     first: Arc<Mutex<Option<Instant>>>,
+    verified: Arc<AtomicU64>,
 }
 impl WriteAt for TileWriter {
     fn write_at(&mut self, pos: u64, buf: &[u8]) -> io::Result<usize> {
-        {
-            let mut f = self.first.lock().unwrap();
-            if f.is_none() {
-                *f = Some(Instant::now());
-            }
+        let n = self.file.write_at(pos, buf)?;
+        self.verified.fetch_add(n as u64, Ordering::Relaxed);
+        let mut f = self.first.lock().unwrap();
+        if f.is_none() {
+            *f = Some(Instant::now());
         }
-        self.file.write_at(pos, buf)
+        Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
@@ -590,9 +592,16 @@ pub struct Shared {
     pub notify: tokio::sync::Notify,
 }
 
+/// Resume journal path: `<out>.have` (append, never replacing the suffix).
+pub fn have_path(out: &Path) -> PathBuf {
+    let mut p = out.as_os_str().to_os_string();
+    p.push(".have");
+    PathBuf::from(p)
+}
+
 /// Loads the resume list: (tile, piece start) pairs already verified.
 pub fn load_have(out: &Path) -> Result<(std::collections::HashSet<(usize, u64)>, File)> {
-    let p = out.with_extension("have");
+    let p = have_path(out);
     let mut done = std::collections::HashSet::new();
     if let Ok(s) = std::fs::read_to_string(&p) {
         for l in s.lines() {
@@ -890,6 +899,9 @@ enum TileErr {
 
 async fn get_tile(conn: &Connection, t: &MTile, pc: Piece, out: &Path, first: Arc<Mutex<Option<Instant>>>) -> Result<(), TileErr> {
     let o = |e: &dyn std::fmt::Display| TileErr::Other(e.to_string());
+    if path_kind(conn) != "direct" {
+        return Err(TileErr::Other("path is no longer direct".into()));
+    }
     let root = t.hash().map_err(|e| o(&e))?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| o(&e))?;
     let (c0, c1) = (pc.start / 1024, (pc.start + pc.len).div_ceil(1024));
@@ -905,17 +917,24 @@ async fn get_tile(conn: &Connection, t: &MTile, pc: Piece, out: &Path, first: Ar
         return Err(TileErr::Other("peer refused tile".into()));
     }
     let n = Arc::new(AtomicU64::new(0));
+    let verified = Arc::new(AtomicU64::new(0));
     let reader = CountingReader { inner: SyncIoBridge::new(recv), n: n.clone() };
     let (off, len, out) = (t.offset, t.length, out.to_path_buf());
-    // Stall watchdog: a peer that stops sending for STALL is dropped (its
-    // tile goes back in the queue) instead of waiting for QUIC's idle timeout.
+    // Stall watchdog: a peer that delivers no verified bytes for STALL is
+    // dropped (its piece goes back in the queue) instead of waiting for
+    // QUIC's idle timeout. It also stops bulk transfer if the selected path
+    // migrates from direct to a relay.
     let wd = {
-        let (n, conn) = (n.clone(), conn.clone());
+        let (verified, conn) = (verified.clone(), conn.clone());
         tokio::spawn(async move {
-            let (mut last, mut since) = (n.load(Ordering::Relaxed), Instant::now());
+            let (mut last, mut since) = (verified.load(Ordering::Relaxed), Instant::now());
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let now = n.load(Ordering::Relaxed);
+                if path_kind(&conn) != "direct" {
+                    conn.close(3u32.into(), b"left direct path");
+                    return;
+                }
+                let now = verified.load(Ordering::Relaxed);
                 if now != last {
                     (last, since) = (now, Instant::now());
                 } else if since.elapsed() >= STALL {
@@ -927,7 +946,7 @@ async fn get_tile(conn: &Connection, t: &MTile, pc: Piece, out: &Path, first: Ar
     };
     let r = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let f = OpenOptions::new().write(true).open(&out).map_err(|e| e.to_string())?;
-        let target = TileWriter { file: Slice::new(f, off, Some(len)), first };
+        let target = TileWriter { file: Slice::new(f, off, Some(len)), first, verified };
         let ob = EmptyOutboard { tree: BaoTree::new(len, BLOCK), root };
         let ranges = ChunkRanges::from(ChunkNum(c0)..ChunkNum(c1));
         bao_tree::io::sync::decode_ranges(reader, &ranges, target, ob).map_err(|e| format!("{e:?}"))
@@ -940,5 +959,36 @@ async fn get_tile(conn: &Connection, t: &MTile, pc: Piece, out: &Path, first: Ar
         Ok(()) => Ok(()),
         Err(e) if e.contains("HashMismatch") => Err(TileErr::Corrupt(n.load(Ordering::Relaxed))),
         Err(e) => Err(TileErr::Other(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn have_path_appends_suffix() {
+        assert_eq!(have_path(Path::new("/models/qwen.Q4_K_M.gguf")), PathBuf::from("/models/qwen.Q4_K_M.gguf.have"));
+        assert_eq!(have_path(Path::new("/models/model")), PathBuf::from("/models/model.have"));
+    }
+
+    #[test]
+    fn tile_hash_parses_and_rejects_prefix() {
+        let h = MTile {
+            id: format!("tile:{}", "00".repeat(32)),
+            offset: 0,
+            length: 1,
+            role: "header".into(),
+        }
+        .hash()
+        .expect("valid tile id should parse");
+        assert_eq!(h.to_hex().to_string().len(), 64);
+        let bad = MTile {
+            id: "bad:00".into(),
+            offset: 0,
+            length: 1,
+            role: "header".into(),
+        };
+        assert!(bad.hash().is_err());
     }
 }

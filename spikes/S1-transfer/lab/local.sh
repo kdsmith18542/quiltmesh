@@ -31,7 +31,7 @@ usage() { # pid -> "cpu_s rss_mib"
   awk '/VmHWM/{print $2/1024}' /proc/$1/status
 }
 stopall() { for p in "${PIDS[@]}"; do kill -INT $p 2>/dev/null; done; wait 2>/dev/null; PIDS=(); rm -f $W/*.t; }
-fresh() { rm -f $W/out.gguf $W/out.have; }
+fresh() { rm -f $W/out.gguf $W/out.gguf.have; }
 fetch() { # stats-name peers...
   local s=$1; shift; local args=()
   for p in "$@"; do args+=(--peer $W/$p.t); done
@@ -75,7 +75,7 @@ PY
        ;;
 vanish) fresh; seed s1; seed s2; ( sleep 1.0; kill -9 $(cat $W/s2.pid) ) & fetch vanish s1 s2; show vanish; stopall;;
 resume) fresh; seed s1 --up-mbit 2000; $BIN fetch --manifest $M --out $W/out.gguf --peer $W/s1.t >/dev/null 2>&1 & FP=$!
-       sleep 1.5; kill -9 $FP; wait $FP 2>/dev/null; echo "have after kill: $(wc -l < $W/out.have) tiles"
+       sleep 1.5; kill -9 $FP; wait $FP 2>/dev/null; echo "have after kill: $(wc -l < $W/out.gguf.have) tiles"
        fetch resume s1; show resume; stopall;;
 cap)   fresh; seed s1 --up-mbit 100; fetch cap s1; echo "seeder cpu/rss: $(usage $(cat $W/s1.pid))"; show cap; stopall;;
 blobs1) fresh; rm -rf $W/fs.store; bseed b1; echo "b1 import: $(grep imported $W/b1.log)"; $BIN blobs-fetch --manifest $M --out $W/out.gguf --peer $W/b1.t --store $W/fs.store --stats $W/res/blobs1.json >/dev/null 2>$W/res/blobs1.err; echo exit=$?

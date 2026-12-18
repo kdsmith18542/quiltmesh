@@ -9,7 +9,7 @@
 │ Governor/Watchdog (separate process, caps)   │
 │ Daemon                                       │
 │  Compiler/Planner ── decides per request     │
-│  Tile Store (CAS) ── content-addressed cache │
+│  Tile Store ── verified files + index        │
 │  Transfer Engine ── LAN / peers / HTTPS      │
 │  Inference Engine ─ local + relay stages     │
 │  Reciprocity ─────── credits, reputation     │
@@ -26,11 +26,14 @@ a separate process above the daemon/executors (see 03).
 
 ## Subsystems
 
-1. **Manifest + tile store.** Signed manifest → content-addressed tiles
-   (layers/experts/quants/deltas/tokenizer/draft). Local CAS cache with
-   pinning, LRU eviction, whole-file dedup, HF-cache-compatible layout.
-   The manifest schema is the protocol; get it right first.
-   Concrete schema, packing rules and acceptance checks: [SPEC.md](SPEC.md).
+1. **Manifest + tile store.** Signed manifest → byte ranges of
+   content-addressed upstream files (tiles: layers/experts/quants/
+   tokenizer/draft). The tiles of a file are written directly into one
+   sparse file in place; there is **no second copy** in a CAS. SQLite
+   (metadata/hash index only) tracks files, tile ranges, pinning, LRU
+   eviction and dedup by whole-file SHA-256. The manifest schema is the
+   protocol; get it right first. Concrete schema, packing rules and
+   acceptance checks: [SPEC.md](SPEC.md).
    **Tile format (decided, 06 #2):** tiles are verified byte ranges of
    the upstream files (GGUF in v1), so the assembled file is upstream
    byte-for-byte and executors load it directly. Data-only formats
@@ -78,9 +81,12 @@ a separate process above the daemon/executors (see 03).
 
 ## Network roles (same binary, different caps)
 
-Leaf consumer, seeder, home-LAN cache, compute donor, index operator,
-transparency-log witness, premium server. ("Ultrapeer" is a candidate
-internal name for well-connected seeder/relay nodes.)
+Leaf consumer (the default), plus opt-in seeder, home-LAN cache and
+compute-donor roles; operator roles are index operator, transparency-log
+witness and premium server. A seeder/cache stores only files the user
+downloaded or explicitly chose to cache; there is no unsolicited
+background model download or caching (06 #28). ("Ultrapeer" is a
+candidate internal name for well-connected seeder/relay nodes.)
 Indexes/log are federated public-good infrastructure, not a company
 server. Premium servers are well-provisioned nodes speaking the same
 protocol; entitlement is a signed capability token from a small
@@ -96,9 +102,11 @@ cache → receipts update reciprocity → seed/donate within envelope.
 
 ## Open decisions
 
-- Stack per layer: web-verified in 02; spikes pending (see 05).
-- Requester-coordinated vs federated coordination for slow tier
-  (lean: requester coordinates; federated only batch/indexes).
-- Credit ledger: local pairwise first vs federated clearing.
-- Identity friction vs Sybil surface on consume side.
-- (Most former open items are now decided — see 06.)
+Remaining open technical and product items are tracked in
+[06-decisions.md](06-decisions.md) ("Still open") and
+[SPEC.md](SPEC.md) §12. The main architecture choices are settled:
+stack (02), transfer protocol and work unit (S1 / 06 #23–27), daemon ↔
+sidecar IPC over stdin/stdout JSON lines (S3), in-place verified file
+storage (06 #2), local pairwise credit ledger (06 #7), and
+requester-coordinated pipelines with federated coordination only for
+batch/indexes (subsystem 4).

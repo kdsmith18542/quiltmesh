@@ -38,7 +38,7 @@ crun() { # name ip cmd...
 }
 cleanup() { for c in qf qs1 qs2 qs3 qs4 qs5; do docker rm -f $c >/dev/null 2>&1; done; }
 trap cleanup EXIT
-cleanup; rm -f $N/*.t $N/*.log $W/net-out.gguf $W/net-out.have
+cleanup; rm -f $N/*.t $N/*.log $W/net-out.gguf $W/net-out.gguf.have
 for i in $(seq $NS); do
   crun qs$i 10.77.0.1$i "$SHAPE && exec env QM_CC=${CC:-cubic} qm-s1 seed --file /model.gguf --manifest /w/$MAN --bind 0.0.0.0:7000 \
      --advertise 10.77.0.1$i:7000 --ticket /w/net/s$i.t --up-mbit $SEEDCAP 2>/w/net/s$i.log"

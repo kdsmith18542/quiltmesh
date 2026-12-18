@@ -1,6 +1,6 @@
 # Phase 0 Spike Specs
 
-Draft 0.1, 17 Dec 2026. Covers every "Pre-Phase 0" spike in 05 plus
+Draft 0.2, 18 Dec 2026. Covers every "Pre-Phase 0" spike in 05 plus
 the Phase 0 prototype test plan. Each spike answers one question with
 measurements, has a pass line, a named fallback, and a timebox. No
 spike result is "it seemed fine": each ends in a short report with
@@ -15,8 +15,8 @@ numbers, and the decision it settles is recorded in 06.
   promoted into the product as-is; the product is written fresh using
   what the spike learned.
 - **Timebox:** if a spike hits its timebox without an answer, that
-  counts as fail and the fallback is adopted unless Keith extends it
-  once, in writing in 06.
+  counts as fail and the fallback is adopted unless the project owner
+  extends it once, in writing in 06.
 - **Pinned versions:** record exact versions of iroh, llama.cpp,
   Go, Tauri, OS builds. Re-run a spike if a pinned dependency jumps a
   major version before Phase 0 ships.
@@ -316,14 +316,14 @@ are the original specs; where a result changed a choice, 06 records it.
 
 | Spike | Status |
 |---|---|
-| S1 transfer | partial pass: own protocol (06 #23), BBRv3 (#24), 1 MiB pieces (#25); symmetric NAT, volunteers, Windows/macOS open |
-| S2 HTTPS fallback | pass on one connection; week-long host check, other networks, HF egress question open |
-| S3 daemon ↔ sidecar | pass on Linux, macOS, Windows; IPC = stdin/stdout, not a socket |
-| S4 signed install | not started |
-| S5 sandboxed daemon | not started |
-| S6 llama-server lock-down | pass on Linux; Windows open |
-| S7 Rekor | not started (needs Keith's OK: entries are public and permanent) |
-| S8 tiler + validator | pass |
+| S1 transfer | partial pass: own protocol (06 #23), BBRv3 (#24), 1 MiB pieces (#25); N6 loss+jitter still needs reorder-free/real-Wi-Fi retest; symmetric/double NAT, volunteers, Windows/macOS, fixed-port mapping and product-path relay monitoring open |
+| S2 HTTPS fallback | pass on one connection; week-long host check, N1–N3 and volunteer connections, Hugging Face egress question, public mirror hostname/TLS open |
+| S3 daemon ↔ sidecar | pass on Linux, macOS, Windows; IPC = stdin/stdout, not a socket; resume-durability rule added (SPEC §7), product implementation pending |
+| S4 signed install | not started (order code-signing certificates first) |
+| S5 sandboxed daemon | not started (hardest spike) |
+| S6 llama-server lock-down | pass on Linux; Windows path, other browsers, lifecycle handling and same-user/S5 boundary open |
+| S7 Rekor | not started (requires project-owner approval: entries are public and permanent) |
+| S8 tiler + validator | pass with carry-overs: 24h fuzz, wider real-file sample (MoE/split), expert grouping, hostile files in S5 sandbox |
 
 ## Order and calendar
 
@@ -346,8 +346,8 @@ start the Phase 0 prototype.
 
 Built on the spike winners. Scope: search the project index, one-click
 download (peers + HTTPS in parallel), run in a simple chat window,
-share while idle under the default caps. No compiler, no relay, no
-accounts.
+opt in to share while idle under the default caps. No compiler, no
+relay, no accounts.
 
 **Gate tests (05 Phase 0):**
 - *Never slower than plain download:* 7–8B test model on N1–N6 and all

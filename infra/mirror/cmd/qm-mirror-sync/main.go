@@ -27,8 +27,13 @@ import (
 var allow = []string{"huggingface.co", ".hf.co"}
 
 func allowed(h string) bool {
+	h = strings.ToLower(h)
 	for _, a := range allow {
-		if h == strings.TrimPrefix(a, ".") || strings.HasSuffix(h, a) {
+		if strings.HasPrefix(a, ".") {
+			if strings.HasSuffix(h, a) && len(h) > len(a) {
+				return true
+			}
+		} else if h == a {
 			return true
 		}
 	}
@@ -37,16 +42,23 @@ func allowed(h string) bool {
 
 func die(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...); os.Exit(1) }
 
-func dirSize(d string) (n int64) {
-	filepath.WalkDir(d, func(_ string, e os.DirEntry, _ error) error {
-		if e != nil && !e.IsDir() {
-			if i, err := e.Info(); err == nil {
-				n += i.Size()
-			}
+func dirSize(d string) (int64, error) {
+	var n int64
+	err := filepath.WalkDir(d, func(_ string, e os.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
+		if e.IsDir() {
+			return nil
+		}
+		i, err := e.Info()
+		if err != nil {
+			return err
+		}
+		n += i.Size()
 		return nil
 	})
-	return
+	return n, err
 }
 
 func main() {
@@ -60,7 +72,14 @@ func main() {
 		strings.ContainsAny(*file, "/\\") {
 		die("need -repo, a 40-hex -commit and a plain -file name")
 	}
-	cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	cl := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: 30 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+		},
+	}
 	cur := fmt.Sprintf("https://huggingface.co/%s/resolve/%s/%s", *repo, *commit, url.PathEscape(*file))
 	var sha string
 	var size int64
@@ -101,7 +120,11 @@ func main() {
 		fmt.Printf("already mirrored: %s\n", sha)
 		return
 	}
-	if used := dirSize(*dir); float64(used+size) > *budget*1e9 {
+	used, err := dirSize(*dir)
+	if err != nil {
+		die("size check: %v", err)
+	}
+	if float64(used+size) > *budget*1e9 {
 		die("over budget: %.1f GB used + %.1f GB > %.0f GB", float64(used)/1e9, float64(size)/1e9, *budget)
 	}
 	tmp, err := os.CreateTemp(*dir, ".partial-*")
@@ -121,8 +144,12 @@ func main() {
 	if err := tmp.Sync(); err != nil {
 		die("sync: %v", err)
 	}
-	tmp.Close()
-	os.Chmod(tmp.Name(), 0o444)
+	if err := tmp.Close(); err != nil {
+		die("close: %v", err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o444); err != nil {
+		die("chmod: %v", err)
+	}
 	if err := os.Rename(tmp.Name(), dst); err != nil {
 		die("rename: %v", err)
 	}
