@@ -1,6 +1,16 @@
 package transfer
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+)
 
 func TestUploadRateMbit(t *testing.T) {
 	if got := uploadRateMbit(10, 20); got != 2 {
@@ -14,5 +24,86 @@ func TestUploadRateMbit(t *testing.T) {
 	}
 	if got := uploadRateMbit(50, 100); got != 10 {
 		t.Fatalf("above 10%% must clamp: %v", got)
+	}
+}
+
+func TestSidecarCrashReseedsOptedInModels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "fake.log")
+	scriptPath := filepath.Join(dir, "fake-sidecar.sh")
+	// First process answers seed, then crashes after a second. Later
+	// processes stay alive and answer IPC until stdin closes.
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$cmd" in
+    seed)
+      printf 'seed\n' >> "` + logPath + `"
+      printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+      if [ ! -f "` + dir + `/crashed" ]; then
+        : > "` + dir + `/crashed"
+        sleep 1
+        exit 1
+      fi
+      ;;
+    set_rate) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+    stop_seed) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+    discover) printf '{"ev":"peers","id":%s,"peers":[]}\n' "$id" ;;
+    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	settings.UploadCapPct = 10
+	svc.ApplySettings(settings)
+
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		raw, err := os.ReadFile(logPath)
+		if err == nil && strings.Count(string(raw), "seed\n") >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected sidecar to be restarted and re-seed after crash; seed log=%q", string(raw))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	svc.mu.Lock()
+	closed := svc.closed
+	_, hasSeed := svc.seeds[entry.ID]
+	svc.mu.Unlock()
+	if closed || !hasSeed {
+		t.Fatalf("service state after crash reseed: closed=%v hasSeed=%v", closed, hasSeed)
 	}
 }
