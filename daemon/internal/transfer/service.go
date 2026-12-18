@@ -35,9 +35,10 @@ type Config struct {
 	// NodeKey signs tracker announcements; if empty a process-ephemeral key
 	// is generated (main passes the persistent identity key).
 	NodeKey ed25519.PrivateKey
-	// OnBattery and OnIdle are optional test hooks; defaults use the OS.
+	// OnBattery, OnIdle and OnMetered are optional test hooks; defaults use the OS.
 	OnBattery func() bool
 	OnIdle    func() bool
+	OnMetered func() bool
 	Logf      func(format string, args ...any)
 	// Now and UploadCapBytes are optional test hooks; production uses
 	// time.Now and store.MonthlyUploadLimitBytes (50 GiB per UTC month).
@@ -52,18 +53,19 @@ type seedState struct {
 }
 
 type Service struct {
-	entries   map[string]catalog.Entry
-	store     *store.Store
-	sidecar   *sidecar
-	path      string
-	trackers  []*tracker.Client
-	uplink    float64
-	p2pPort   int
-	onBattery func() bool
-	userIdle  func() bool
-	nodeKey   ed25519.PrivateKey
-	logf      func(format string, args ...any)
-	now       func() time.Time
+	entries     map[string]catalog.Entry
+	store       *store.Store
+	sidecar     *sidecar
+	path        string
+	trackers    []*tracker.Client
+	uplink      float64
+	p2pPort     int
+	onBattery   func() bool
+	userIdle    func() bool
+	userMetered func() bool
+	nodeKey     ed25519.PrivateKey
+	logf        func(format string, args ...any)
+	now         func() time.Time
 
 	mu             sync.Mutex
 	settings       store.DonationSettings
@@ -127,6 +129,10 @@ func New(cfg Config) *Service {
 	if userIdle == nil {
 		userIdle = hardware.IsIdle
 	}
+	userMetered := cfg.OnMetered
+	if userMetered == nil {
+		userMetered = hardware.IsMetered
+	}
 	nodeKey := cfg.NodeKey
 	if len(nodeKey) != ed25519.PrivateKeySize {
 		_, generated, err := ed25519.GenerateKey(rand.Reader)
@@ -143,6 +149,7 @@ func New(cfg Config) *Service {
 		p2pPort:        cfg.P2PPort,
 		onBattery:      onBattery,
 		userIdle:       userIdle,
+		userMetered:    userMetered,
 		nodeKey:        nodeKey,
 		logf:           logf,
 		now:            now,
@@ -216,12 +223,16 @@ func (s *Service) idleNowLocked() bool {
 	return s.userIdle()
 }
 
-func (s *Service) shouldSeedLocked() bool {
-	return s.shouldSeedLockedWith(s.onBatteryNow(), s.idleNowLocked())
+func (s *Service) meteredNow() bool {
+	return s.userMetered != nil && s.userMetered()
 }
 
-func (s *Service) shouldSeedLockedWith(onBattery, idle bool) bool {
-	if !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 || onBattery {
+func (s *Service) shouldSeedLocked() bool {
+	return s.shouldSeedLockedWith(s.onBatteryNow(), s.idleNowLocked(), s.meteredNow())
+}
+
+func (s *Service) shouldSeedLockedWith(onBattery, idle, metered bool) bool {
+	if !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 || onBattery || metered {
 		return false
 	}
 	if s.settings.IdleOnly && !idle {
@@ -290,6 +301,7 @@ func (s *Service) checkUploadMonthRollover() { s.guardTick() }
 func (s *Service) guardTick() {
 	now := s.now()
 	onBattery := s.onBatteryNow()
+	metered := s.meteredNow()
 	s.mu.Lock()
 	idleOnly := s.settings.IdleOnly
 	s.mu.Unlock()
@@ -302,16 +314,19 @@ func (s *Service) guardTick() {
 	s.refreshUploadLocked(now)
 	monthChanged := s.uploadMonth != before
 	wasGuardPaused := s.guardPaused
-	paused := onBattery || (s.settings.IdleOnly && !idle)
+	paused := onBattery || metered || (s.settings.IdleOnly && !idle)
 	s.guardPaused = paused
 	active := len(s.seeds) > 0
-	should := s.shouldSeedLockedWith(onBattery, idle)
+	should := s.shouldSeedLockedWith(onBattery, idle, metered)
 	s.mu.Unlock()
 	if paused {
 		if active {
-			if onBattery {
+			switch {
+			case metered:
+				s.logf("transfer: metered connection; pausing seeding")
+			case onBattery:
 				s.logf("transfer: on battery power; pausing seeding")
-			} else {
+			default:
 				s.logf("transfer: user active (idle-only); pausing seeding")
 			}
 			s.stopAllSeeds()
