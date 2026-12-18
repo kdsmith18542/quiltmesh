@@ -14,7 +14,7 @@ seed() { local n=$1; shift
   $S1 seed --file "$MODEL" --manifest $M --ticket $W/$n.t "$@" 2>$W/$n.log >/dev/null &
   PIDS+=($!); for _ in $(seq 300); do [ -s $W/$n.t ] && return; sleep 0.2; done; echo "seed $n failed"; }
 stopall() { for p in "${PIDS[@]}"; do kill -INT $p 2>/dev/null; done; wait 2>/dev/null; PIDS=(); rm -f $W/s1.t $W/s2.t $W/s3.t $W/s4.t $W/s5.t $W/d.t; }
-fresh() { rm -f $W/out.gguf $W/out.have; }
+fresh() { rm -f $W/out.gguf $W/out.gguf.have; }
 peers() { for i in $(seq $1); do printf -- "--peer $W/s%d.t " $i; done; }
 direct() { fresh; $S1 fetch --manifest $M --out $W/out.gguf --stats $W/res/$1.json $(peers $2) >/dev/null 2>$W/res/$1.err; echo "$1 exit=$? $(python3 -c "import json;d=json.load(open('$W/res/$1.json'));print(f\"{d['mbit_per_s']:.0f} Mbit/s sha={d['sha256_ok']} cpu={d['cpu_seconds']} rss={d['peak_rss_mib']:.0f}MiB\")")"; }
 viad() { local n=$1 k=$2; shift 2; [ "${KEEP:-}" = 1 ] || fresh; $D fetch --sidecar $S1 --manifest $M --out $W/out.gguf --stats $W/res/$n.json $(peers $k) "$@" >/dev/null 2>$W/res/$n.err

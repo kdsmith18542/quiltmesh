@@ -1,9 +1,9 @@
 # Quiltmesh HTTPS mirror (06 #12)
 
 The mirror is the last-resort HTTPS source when peers and the upstream
-host can't serve a file (e.g. upstream deleted it). It runs on the project's
-project server, next to other projects, so it
-is boxed in hard.
+host can't serve a file (e.g. upstream deleted it). It runs on the
+project's project server, next to other services, so it is boxed
+in hard.
 
 ## What's deployed (18 Dec 2026)
 
@@ -16,10 +16,15 @@ is boxed in hard.
 | Port | 8790 claimed in `/etc/proxy/SITES-README.txt` |
 | Account | system user `quiltmesh` (uid 990, gid 979, no login) |
 
+The container is loopback-only until a mirror hostname and Caddy TLS
+configuration are activated. The Go server has unit tests (see
+`main_test.go`) and a CI workflow (`.github/workflows/go-spikes.yml`).
+
 Container limits:
 - read-only root filesystem, all capabilities dropped, no-new-privileges;
 - runs as uid 990;
-- 256 MiB memory, 2 CPUs, 128 pids;
+- 16 GiB memory cap (no swap; raised from 256 MiB on 18 Dec 2026 after
+  server free/available memory check), 2 CPUs, 128 pids;
 - models mounted read-only;
 - **400 Mbit/s total upload cap** (the port is 1 Gbit/s, shared with
   other services);
@@ -53,7 +58,7 @@ On the server:
 cd ~/quiltmesh-mirror-build && docker build -t quiltmesh-mirror:0.1 .
 docker rm -f quiltmesh-mirror; docker run -d --name quiltmesh-mirror --restart unless-stopped \
   --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --memory 256m --cpus 2 --pids-limit 128 -v /srv/qm/models:/data:ro \
+  --memory 16g --memory-swap 16g --cpus 2 --pids-limit 128 -v /srv/qm/models:/data:ro \
   quiltmesh-mirror:0.1 -addr 127.0.0.1:8790 -dir /data -up-mbit 400 -per-ip 16 -trusted-proxy 127.0.0.1
 ```
 

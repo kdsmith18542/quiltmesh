@@ -19,12 +19,16 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
 - Spike: tile transfer over iroh — iroh-blobs vs a small custom tile
   protocol. Measure throughput, direct-path % on real home NATs,
   time-to-first-byte, and behaviour on networks that block UDP.
-  **S1: partial pass** — own protocol chosen; symmetric NAT,
-  volunteers and Windows/macOS still to do ([results](spikes/results/S1.md)).
+  **S1: partial pass** — own protocol chosen; N6 loss+jitter
+  real-Wi-Fi retest, symmetric/double NAT, volunteers, Windows/macOS,
+  fixed-port mapping and selected-path monitoring open
+  ([results](spikes/results/S1.md)).
 - Spike: HTTPS fallback — range requests to the upstream host
   (Hugging Face) for tile-sized ranges: speed, rate limits, terms of
   use; project mirror (now the dedicated server, 06 #12).
-  **S2: pass** on one connection ([results](spikes/results/S2.md)).
+  **S2: pass** on one connection; week-long allowlist re-check,
+  other networks/volunteers, Hugging Face egress question and public
+  mirror TLS/hostname open ([results](spikes/results/S2.md)).
 - Spike: Go daemon ↔ iroh sidecar over local IPC writing verified tiles
   straight into the store (if painful, switch to all-Rust daemon, 06 #3).
   **S3: pass** on Linux, macOS, Windows ([results](spikes/results/S3.md)).
@@ -36,11 +40,15 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
   **S5: not started.**
 - Spike: `llama-server` over a Unix socket / named pipe; otherwise
   loopback random port + API key behind the daemon.
-  **S6: pass on Linux**; Windows untested ([results](spikes/results/S6.md)).
+  **S6: pass on Linux**; Windows, other browsers, lifecycle handling
+  and same-user/S5 boundary open ([results](spikes/results/S6.md)).
 - Spike: public Sigstore Rekor accepts our manifest/release entries
-  (else run a small own log). **S7: not started.**
+  (else run a small own log). **S7: not started** (requires
+  maintainer approval: public, permanent entries).
 - Spike: tiler cuts real GGUF files deterministically; strict GGUF
-  validator survives fuzzing. **S8: pass** ([results](spikes/results/S8.md)).
+  validator survives fuzzing. **S8: pass with carry-overs** (24h fuzz,
+  wider real-file sample incl. MoE/split, expert grouping, hostile files
+  in the S5 sandbox) ([results](spikes/results/S8.md)).
 - Gate: each spike passes or the named fallback is adopted.
 
 ## Phase 0 — Consumer manifest + tile fetch prototype
@@ -82,7 +90,9 @@ Hardware profiler, cost model, quant choice, draft-first start.
 
 ## Phase 2 — Governor + donation
 Watchdog, OS caps, lease-based fail-closed, GPU duty cycle, meters,
-opt-in flow. Donation in v1 = seeding tiles (+ spot-check CPU later).
+opt-in flow. Donation in v1 = seeding tiles (+ spot-check CPU later);
+storage/cache and seeding are separate opt-ins (06 #28). No
+donor-served model inference in v1 (06 #29).
 - Gate: foreground degradation <5%, zero VRAM-pressure events on a
   mid-range Windows gaming PC, a budget Windows laptop and a MacBook.
 - Gate: red-team, per layer (full criteria in 03 Kill gate) —
@@ -99,6 +109,11 @@ opt-in flow. Donation in v1 = seeding tiles (+ spot-check CPU later).
 ## Phase 3 — Slow public relay inference (v2)
 ONNX stage executor, requester-coordinated pipeline over iroh, queue,
 portable receipts, spot audits, trust labels. Legal review first (06 #10).
+Only opted-in CPU/GPU donors execute stages, within the caps (ceilings;
+user can lower or disable per resource). Stage work is eligible
+public-swarm inference for models requested by the network (general
+label by default), not arbitrary workloads; per-model donor allowlists
+are an open policy question (06 #29).
 - Spike first: ONNX Runtime stage executor runs one signed subgraph
   with explicit hidden-state + KV tensors, matching full-model output
   within tolerance.
@@ -114,7 +129,10 @@ portable receipts, spot audits, trust labels. Legal review first (06 #10).
 - Gate: Sybil cost > value extractable in priority; queue fairness holds.
 
 ## Phase 4 — Monetization
-Order (06 #14): premium, then flat-rate sponsor zone, then ad-boost.
+Order (06 #14): static sponsor zone at launch, premium servers 1–3
+months after launch (small, funded by sponsor/premium revenue), then
+ad-boost last after the farming gate. Premium nodes are
+maintainer-hosted; donated capacity serves the public swarm only.
 - Gate: premium subscribers × net price ≥ monthly relay + index +
   mirror + signing + update-server costs (compute the subscriber
   number from real costs at Phase 4 start); ads remain supplementary

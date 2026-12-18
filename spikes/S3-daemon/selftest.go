@@ -88,7 +88,7 @@ func selftest(args []string) {
 
 	// 3. kill a child daemon mid-fetch; its sidecar must exit by itself
 	_ = os.Remove(dst)
-	_ = os.Remove(filepath.Join(dir, "dst.have"))
+	_ = os.Remove(dst + ".have")
 	self, _ := os.Executable()
 	child := exec.Command(self, "fetch", "--sidecar", *side, "--manifest", man, "--out", dst, "--peer", tf)
 	stderr, _ := child.StderrPipe()

@@ -4,7 +4,7 @@ Everything here is decided unless it sits under "Still open". Numbers
 are starting values: spikes and gate results may revise them, and a
 revision is recorded here with its evidence.
 
-## Accepted 17 Dec 2026 
+## Accepted 17 Dec 2026
 
 - **Audience:** ordinary people only — a network and app for home
   users. Institutions are out of scope entirely (no institutional
@@ -19,10 +19,10 @@ revision is recorded here with its evidence.
 - **Foundations:** token-free; inference included, slow acceptable;
   opt-in donation, hard cap users can only lower; anti-hijack by
   construction; monetize speed not access; leaderboard opt-in
-  profile/anonymous, no leecher shaming; Go core + Tauri + two
+  profile/anonymous, no consumption shaming; Go core + Tauri + two
   executors.
 
-## Decided 17 Dec 2026 
+## Decided 17 Dec 2026
 
 Guiding rule for these: ship the smallest thing ordinary people will
 actually use, with the fewest moving parts, and add the hard parts
@@ -63,7 +63,8 @@ only behind passed gates.
    - GPU: ≤10% busy duty over 10 s, and only while nothing else is
      using the GPU.
    - VRAM: ≤10% of VRAM, max 1 GiB. RAM: ≤10% of physical, max 2 GiB.
-   - Disk (tile cache for others): ≤10% of free space, max 50 GiB.
+   - Disk (tile cache for others, only if storage/cache donation is
+     opted in): ≤10% of free space, max 50 GiB.
    - Bandwidth: ≤10% of measured up and down capacity;
      data/month 50 GiB upload default, 0 on connections Windows/macOS
      mark as metered.
@@ -138,10 +139,13 @@ only behind passed gates.
     emergency releases skip the wait only with all 3 signatures.
     Written succession note. Rotation and rollback protection via TUF
     root metadata (go-tuf).
-14. **Monetization launch order:** premium first; flat-rate sponsor
-    zone second; ad-boost last and only after the Phase 4 farming gate
-    passes. Starting premium price: about US$8/month (revise with
-    real server costs); reward pool 10% of revenue; credit→premium
+14. **Monetization launch order:** static sponsor zone at launch; premium
+    servers 1–3 months after launch, starting small and only when early
+    sponsor revenue and paid demand justify server cost; ad-boost last
+    and only after the Phase 4 farming gate passes. Premium servers are
+    maintainer-hosted GPU-backed nodes and funded separately, never from
+    donated resources. Starting premium price: about US$8/month (revise
+    with real server costs); reward pool 10% of revenue; credit→premium
     conversion off until the farming gate passes.
 15. **Business shape:** sole maintainer to start; take payments
     through a merchant-of-record payment provider so it handles
@@ -163,8 +167,7 @@ only behind passed gates.
     and the daemon API unreachable from web pages; HTTPS download
     sources limited to an allowlist.
 
-19. **Name: Quiltmesh** (decided 18 Dec 2026; the project owner: "you pick and
-    move on"). A quilt is a patchwork of pieces sewn together — the
+19. **Name: Quiltmesh** (decided 18 Dec 2026). A quilt is a patchwork of pieces sewn together — the
     network is a patchwork of ordinary people's computers. Chosen over
     PitchIn because a coined word is a much stronger trademark and is
     findable in search ("pitch in" is an everyday phrase anyone can
@@ -214,16 +217,66 @@ only behind passed gates.
     5 s is dropped and its pieces re-queued (QUIC's idle timeout alone
     took 32 s). Scale the limit with measured RTT if bufferbloat
     causes false drops.
+28. **Storage consent** (18 Dec 2026): users' machines store only
+    models/tiles they chose to download or run, or explicitly opted
+    in to seed/cache. No unsolicited background download or retention
+    of models for other users. Seeding, tile cache for others, CPU and
+    GPU donation are separate opt-ins; local models are visible and
+    deletable; stopping sharing stops seeding/router mapping but does
+    not silently delete the user's chosen files.
+29. **Donation scope** (18 Dec 2026): the ≤10% caps are ceilings, not
+    usage targets; users can lower or disable any resource type. v1
+    donation is seeding (+ spot-check CPU later), with no donor-served
+    inference. Phase 3 opted-in CPU/GPU donation serves eligible
+    public-swarm stage inference within caps, for models requested by
+    the network (`general` label by default), not arbitrary workloads
+    and not restricted to the donor's own selected model. Donated
+    capacity is never used for premium servers; premium is
+    maintainer-hosted and funded from premium/sponsor revenue. Donation
+    remains for the public swarm even if that revenue later covers
+    hosting; surplus expands free capacity. Per-model donor allowlists
+    remain an open policy question.
 
 ## Still open
 
-- Nothing blocking. Trademark search and domain purchase for Quiltmesh
-  (#19) before any public release.
+Blocking before Phase 0 development starts:
 
-## Name research (record)
+- **S4 signed install**, **S5 sandboxed daemon** and **S7 Rekor
+  acceptance** are not started. S7 requires maintainer approval because
+  entries are public and permanent. Code-signing certificates have lead
+  time and should be ordered before S4.
+- **S1:** symmetric/double NAT and the direct-path rate; volunteer
+  connections; Windows/macOS runs; N6 with a reorder-free jitter model
+  and real Wi-Fi (BBRv3 still fails loss+jitter in the netem lab);
+  fixed-port/router-mapping and relay-migration behavior in the product
+  path; capped multi-seeder behavior beyond N1.
+- **S2:** week-long CDN allowlist re-check; N1–N3 and volunteer
+  connections; reply on Hugging Face's anonymous egress allowance;
+  public hostname/TLS exposure and a Caddy validation pass for the
+  mirror.
+- **S6:** Windows socket/loopback path and lifecycle; a browser pass
+  beyond Chromium; same-user boundary confirmed inside S5's sandbox.
+- **Donation policy:** whether donors get per-model allowlists for
+  Phase 3 inference donation (beyond content-category opt-ins) is
+  undecided (06 #29).
+- **S8:** 24 CPU-hour fuzz run; wider real-file sample including MoE and
+  split GGUF; expert grouping (`experts/<i>/<g>`) implementation and
+  manifest group-size tuning; hostile files fed to `llama-server` inside
+  the S5 sandbox; ggml type-table comparison on each llama.cpp bump.
+- **Protocol/product open items:** resume durability implementation
+  (SPEC §7), replay/re-verification after power loss, full manifest
+  signing/DSSE and trust-list implementation, tracker/index/tombstone
+  implementation, combined peer+HTTPS scheduler validation, and legal
+  review before Phase 3.
+- **Brand/legal:** trademark search and domain purchase for Quiltmesh
+  before any public release (06 #19).
 
-Name research so far (17 Dec 2026; deeper check from the docs agent's
-later revision, not re-verified here):
+Non-blocking for development: credit-ledger format, compiler cost model
+and ONNX stage executor remain scheduled for Phase 1/3 per 05.
+
+## Name research
+
+Research record (17–18 Dec 2026; search results not re-verified since):
 - Taken/crowded: Seedloom, TileLoom, MeshLoom, ShardLoom, Peerloom,
   SwarmMesh, OpenMesh, Seedvault, Hearthloom, Patchloom; Seedcommons
   (Seed Commons loan-fund network), Hearthseed (household app + RPG),

@@ -13,15 +13,22 @@ people only — no institutional tier or revenue.
 - **Ad-boost:** optional short ad/sponsor view → temporary queue
   priority or premium-server session. Capped frequency, labelled.
   Buy speed with attention instead of money.
-- **Premium:** modest subscription; fast maintainer-run servers,
-  bigger models, longer context, private sessions, API, no ads.
-  The tier that can actually pay bills.
+- **Premium:** modest subscription; fast maintainer-run GPU-backed
+  servers, bigger models, longer context, private sessions, API, no
+  ads. Not offered at launch; planned 1–3 months after launch once
+  early sponsor revenue and demand justify starting the servers. The
+  tier that can actually pay bills long-term.
 
 ## Launch order (06 #14)
 
-1. **Premium** first — starting price about US$8/month, revised
-   against real server costs.
-2. **Flat-rate sponsor zone** second — sponsors buy a period, not views.
+1. **Static sponsor zone at launch** — one small, non-invasive static
+   ad zone (flat-rate sponsors, no SDK/tracking) from day one; early
+   revenue helps fund infrastructure and prepares for premium server
+   startup.
+2. **Premium servers 1–3 months after launch** — starting price about
+   US$8/month, revised against real server costs; start with small,
+   capacity-limited maintainer-hosted servers only when sponsor revenue
+   and paid demand justify the cost.
 3. **Ad-boost** last, and only after the Phase 4 farming gate passes.
 Reward pool: 10% of revenue; credit→premium conversion off until the
 farming gate passes. Payments through a merchant-of-record provider
@@ -68,20 +75,26 @@ Yes — ad and boost prices move, so design for it explicitly:
 
 ## Architecture
 
-Premium servers = well-provisioned nodes, same protocol/manifests/
-receipts. Entitlement = signed capability token from a small billing
-service outside the protocol. Network runs without the maintainer;
-premium is a service on top, not a leash. Revenue allocation published
-openly (seed servers, indexes, log, development).
+Premium servers = well-provisioned maintainer-hosted nodes, same
+protocol/manifests/receipts, funded from premium/sponsor revenue and
+never from donated user resources. Entitlement = signed capability
+token from a small billing service outside the protocol. Network runs
+without the maintainer; premium is a service on top, not a leash.
+Donation stays opt-in for the public swarm even if premium/sponsor
+revenue later covers hosting; surplus expands free capacity instead of
+removing donation. Revenue allocation published openly (seed servers,
+indexes, log, development).
 
 ## Honest economics
 
 Stationary ads alone won't pay bills until real scale. With no
-institutional revenue, the realistic stack is: premium subscriptions
-first, ads/boosts + user donations/grants as supplement. That makes
-premium conversion the number that decides sustainability — set a
-concrete target before Phase 4 (paying users needed to cover seed
-servers, indexes, log, relays, code-signing and development).
+institutional revenue, the realistic stack is: a small static sponsor
+zone from launch, then premium subscriptions once ad revenue and demand
+justify premium server capacity, with ads/boosts + user
+donations/grants as supplement. Premium conversion is the number that
+decides long-term sustainability — set a concrete target before Phase 4
+(paying users needed to cover seed servers, indexes, log, relays,
+code-signing and development).
 
 ## Charter (bake in from start)
 
@@ -98,7 +111,7 @@ announced with rationale. Prevents enshittification pressure.
   top seeders (verified bytes/rare-tile availability), top inference
   donors (verified stage work), reliability/uptime, opt-in household/
   team boards, weekly/monthly/all-time windows. No public
-  "top leechers" board — consumption/ratio is private to the user;
+  consumption-ratio board — consumption is private to the user;
   shaming harms mass adoption and privacy. At most an opt-in
   "power users" board framed positively.
 - **Metrics = measured useful work only:** signed receipts, spot-check
