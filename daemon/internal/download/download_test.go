@@ -416,3 +416,79 @@ func TestDownloadAcceptsPeerCompletedTiles(t *testing.T) {
 		t.Fatalf("peer download mismatch: err=%v len=%d path=%s", err, len(got), outPath)
 	}
 }
+
+func TestDownloadSucceedsFromPeersWhenHTTPSUnavailable(t *testing.T) {
+	data := make([]byte, 2048)
+	for i := range data {
+		data[i] = byte(i*17 + i/1024*31 + 3)
+	}
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "peer-only", data, []int{1024, 1024}, "https://blocked.example/peer-only.gguf")
+	var allowCalls int
+	var allowMu sync.Mutex
+	p2p := &fakeP2P{
+		peers: []json.RawMessage{json.RawMessage(`{"id":"peer"}`)},
+		fetchFn: func(ctx context.Context, out, digest string, tiles []manifest.Tile, peers []json.RawMessage, onTile func(string) error, onProgress func(uint64)) error {
+			select {
+			case <-time.After(150 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			f, err := os.OpenFile(out, os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			for _, tile := range tiles {
+				if _, err := f.WriteAt(data[tile.Offset:tile.Offset+tile.Length], int64(tile.Offset)); err != nil {
+					return err
+				}
+				if err := onTile(tile.ID); err != nil {
+					return err
+				}
+			}
+			onProgress(uint64(len(data)))
+			return nil
+		},
+	}
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		AllowHost: func(string) bool {
+			allowMu.Lock()
+			allowCalls++
+			allowMu.Unlock()
+			return false
+		},
+		Workers: 2,
+		P2P:     p2p,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusDone || job.Progress != 100 {
+		t.Fatalf("job = %+v, want done from peers despite HTTPS failure", job)
+	}
+	got, err := os.ReadFile(filepath.Join(mgr.modelsDir, entry.ID, entry.Manifest.Files[0].Path))
+	if err != nil || string(got) != string(data) {
+		t.Fatalf("peer-only content mismatch: err=%v len=%d", err, len(got))
+	}
+	if len(p2p.downloaded) != 1 || p2p.downloaded[0] != entry.ID {
+		t.Fatalf("ModelDownloaded = %v", p2p.downloaded)
+	}
+	allowMu.Lock()
+	calls := allowCalls
+	allowMu.Unlock()
+	if calls == 0 {
+		t.Fatal("HTTPS was never attempted; test did not exercise the fallback ordering")
+	}
+}
