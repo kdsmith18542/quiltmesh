@@ -103,7 +103,15 @@ Go daemon behind the Tauri UI.
 ```
 <catalog-dir>/tiler-list.json    signed by a pinned index key
 <catalog-dir>/manifests/*.json   each signed by a tiler in that list
+<catalog-dir>/tombstones/*.json  optional DSSE tombstone records
 ```
+
+Tombstone payloads (`application/vnd.quiltmesh.tombstone+json; v=0`) carry
+`{tombstone, reason, by, time}` and follow SPEC §4.2: a valid tombstone is
+hybrid-signed by a followed index key or by the manifest's own tiler. A
+tombstoned manifest is omitted from the catalogue and is not seeded; its local
+file is not deleted. Tampered tombstone envelopes fail the load closed, while
+a tombstone for another digest or from an unrelated signer is ignored.
 
 `-trust-roots` is JSON pinning index hybrid keys:
 

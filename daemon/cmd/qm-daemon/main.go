@@ -154,7 +154,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		if err != nil {
 			return err
 		}
-		signed, hosts, err := catalog.LoadSignedDir(signedCatalog, roots, time.Now())
+		signed, hosts, tombstoned, err := catalog.LoadSignedDir(signedCatalog, roots, time.Now())
 		if err != nil {
 			return fmt.Errorf("signed catalog: %w", err)
 		}
@@ -170,7 +170,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 			entries = append(entries, e)
 		}
 		signedHosts = hosts
-		log.Printf("signed catalog: %d verified entries, %d mirror host(s)", len(signed), len(hosts))
+		log.Printf("signed catalog: %d verified entries, %d mirror host(s), %d tombstoned", len(signed), len(hosts), len(tombstoned))
 	}
 	st, err := store.Open(stateDir)
 	if err != nil {

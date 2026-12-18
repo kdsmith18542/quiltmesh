@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -54,37 +55,47 @@ func LoadTrustRoots(path string) ([]provenance.SignerKeys, error) {
 	return keys, nil
 }
 
+type verifiedTombstone struct {
+	record *provenance.Tombstone
+	keys   *provenance.VerifiedEnvelope
+}
+
 // LoadSignedDir verifies and loads a signed catalog directory. It returns the
-// runnable entries and the normalized mirror host allowlist from the signed
-// tiler list. Any bad signature, expired list, untrusted signer or malformed
-// manifest fails the whole load (fail closed).
-func LoadSignedDir(dir string, roots []provenance.SignerKeys, now time.Time) ([]Entry, []string, error) {
+// runnable entries, normalized mirror host allowlist and any delisted manifest
+// digests from tombstones/*.json. Any bad signature, expired list, untrusted
+// signer or malformed manifest/tombstone fails the whole load (fail closed).
+func LoadSignedDir(dir string, roots []provenance.SignerKeys, now time.Time) ([]Entry, []string, []string, error) {
 	if len(roots) == 0 {
-		return nil, nil, errors.New("signed catalog needs at least one pinned index key")
+		return nil, nil, nil, errors.New("signed catalog needs at least one pinned index key")
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "tiler-list.json"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("read tiler list: %w", err)
+		return nil, nil, nil, fmt.Errorf("read tiler list: %w", err)
 	}
 	var listEnv provenance.Envelope
 	if err := json.Unmarshal(raw, &listEnv); err != nil {
-		return nil, nil, fmt.Errorf("parse tiler list envelope: %w", err)
+		return nil, nil, nil, fmt.Errorf("parse tiler list envelope: %w", err)
 	}
 	list, err := provenance.VerifyTilerList(&listEnv, roots, now)
 	if err != nil {
-		return nil, nil, fmt.Errorf("verify tiler list: %w", err)
+		return nil, nil, nil, fmt.Errorf("verify tiler list: %w", err)
 	}
 	hosts, err := NormalizeHosts(list.Hosts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tiler list hosts: %w", err)
+		return nil, nil, nil, fmt.Errorf("tiler list hosts: %w", err)
+	}
+	tombstones, err := loadTombstones(dir)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	manifestDir := filepath.Join(dir, "manifests")
 	dirents, err := os.ReadDir(manifestDir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read signed manifests: %w", err)
+		return nil, nil, nil, fmt.Errorf("read signed manifests: %w", err)
 	}
 	entries := make([]Entry, 0, len(dirents))
 	seen := map[string]bool{}
+	tombstonedSet := map[string]bool{}
 	for _, de := range dirents {
 		name := de.Name()
 		if de.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
@@ -92,23 +103,27 @@ func LoadSignedDir(dir string, roots []provenance.SignerKeys, now time.Time) ([]
 		}
 		raw, err := os.ReadFile(filepath.Join(manifestDir, name))
 		if err != nil {
-			return nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
 		}
 		var env provenance.Envelope
 		if err := json.Unmarshal(raw, &env); err != nil {
-			return nil, nil, fmt.Errorf("signed manifest %s: parse envelope: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("signed manifest %s: parse envelope: %w", name, err)
 		}
 		m, tiler, err := provenance.VerifyManifest(&env, list.Tilers)
 		if err != nil {
-			return nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
 		}
 		digest, err := manifest.Digest(m)
 		if err != nil {
-			return nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
+		}
+		if tombstoneApplies(tombstones, digest, roots, tiler.Keys) {
+			tombstonedSet[digest] = true
+			continue
 		}
 		entry, err := signedEntry(m, tiler.Name, digest)
 		if err != nil {
-			return nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
 		}
 		if seen[entry.ID] {
 			continue
@@ -116,7 +131,59 @@ func LoadSignedDir(dir string, roots []provenance.SignerKeys, now time.Time) ([]
 		seen[entry.ID] = true
 		entries = append(entries, entry)
 	}
-	return entries, hosts, nil
+	tombstoned := make([]string, 0, len(tombstonedSet))
+	for digest := range tombstonedSet {
+		tombstoned = append(tombstoned, digest)
+	}
+	sort.Strings(tombstoned)
+	return entries, hosts, tombstoned, nil
+}
+
+func loadTombstones(dir string) ([]verifiedTombstone, error) {
+	tombDir := filepath.Join(dir, "tombstones")
+	dirents, err := os.ReadDir(tombDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read tombstones: %w", err)
+	}
+	var out []verifiedTombstone
+	for _, de := range dirents {
+		name := de.Name()
+		if de.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(tombDir, name))
+		if err != nil {
+			return nil, fmt.Errorf("tombstone %s: %w", name, err)
+		}
+		var env provenance.Envelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil, fmt.Errorf("tombstone %s: parse envelope: %w", name, err)
+		}
+		rec, keys, err := provenance.VerifyTombstone(&env)
+		if err != nil {
+			return nil, fmt.Errorf("tombstone %s: %w", name, err)
+		}
+		out = append(out, verifiedTombstone{record: rec, keys: keys})
+	}
+	return out, nil
+}
+
+// tombstoneApplies returns true when a valid tombstone for digest is signed
+// by a followed index key or by the manifest's tiler. Tombstones from other
+// keys are ignored.
+func tombstoneApplies(tombstones []verifiedTombstone, digest string, roots []provenance.SignerKeys, manifestTiler provenance.SignerKeys) bool {
+	for _, t := range tombstones {
+		if t.record.Manifest != digest {
+			continue
+		}
+		if t.keys.HasAnySigner(roots) || t.keys.HasSigner(manifestTiler) {
+			return true
+		}
+	}
+	return false
 }
 
 func signedEntry(m *manifest.Manifest, tilerName, digest string) (Entry, error) {
