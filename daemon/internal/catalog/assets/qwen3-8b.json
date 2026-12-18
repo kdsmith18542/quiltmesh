@@ -1,0 +1,366 @@
+{
+  "id": "qwen3-8b-q4km",
+  "name": "Qwen3 8B",
+  "family": "Qwen3",
+  "variant": "Q4_K_M · 5.03 GB",
+  "description": "Strong general assistant for writing, reasoning and everyday questions. A tight but usable fit on an 8 GB GPU at a 4K context.",
+  "vramGb": 6.5,
+  "ramGb": 8,
+  "context": "32K max · 4K on this PC",
+  "license": "Apache-2.0",
+  "source": "Qwen official GGUF · pinned commit 7c41481f",
+  "trust": "Built-in preview catalog",
+  "tags": [
+    "Best quality",
+    "General",
+    "Tight fit"
+  ],
+  "manifest": {
+    "files": [
+      {
+        "path": "Qwen3-8B-Q4_K_M.gguf",
+        "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+        "size": 5027783488,
+        "sources": [
+          "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf"
+        ]
+      }
+    ],
+    "schema": 0,
+    "tiler": "qm-tile/0.2.0",
+    "tiles": [
+      {
+        "file": 0,
+        "id": "tile:8387a156ad6ba5d66fdb8ab2a44a6cf722a22c2e1c5fe2a55b1d3db607b3f7e6",
+        "length": 5956416,
+        "offset": 0,
+        "role": "header"
+      },
+      {
+        "file": 0,
+        "id": "tile:2e804bcd3f1bc61394f85b1dab496dad92c4ae10928a0f6aa6e2adc841209924",
+        "length": 134217728,
+        "offset": 5956416,
+        "role": "head/p0"
+      },
+      {
+        "file": 0,
+        "id": "tile:a1025a8509f60f49a33f8434f6e6ec1c9b4c45bce63d293f83cc9c58099f0263",
+        "length": 134217728,
+        "offset": 140174144,
+        "role": "head/p1"
+      },
+      {
+        "file": 0,
+        "id": "tile:af5f7019f1ff1d0ba9f966c7761ce13bcc8cfc4cdab38e8d0e0d3eb30ac55bf8",
+        "length": 134217728,
+        "offset": 274391872,
+        "role": "head/p2"
+      },
+      {
+        "file": 0,
+        "id": "tile:f65ec22fff83cc59df271fd96779c217d167d3fd13f4485d1f047dd100a43892",
+        "length": 107868160,
+        "offset": 408609600,
+        "role": "head/p3"
+      },
+      {
+        "file": 0,
+        "id": "tile:0093f6d8d33e1f1b366c8696c2fba9d924fa15e82d7ca0be0d63031ab7d7c1a6",
+        "length": 134217728,
+        "offset": 516477760,
+        "role": "embed/p0"
+      },
+      {
+        "file": 0,
+        "id": "tile:f79d57dd53a803db9ffacfae31f14a2519948ec68f44022012d69f23a044bd1c",
+        "length": 134217728,
+        "offset": 650695488,
+        "role": "embed/p1"
+      },
+      {
+        "file": 0,
+        "id": "tile:b6faf1c3ad4941bb864886fd055cad87ab734297de2fe118eaae1ad85152d932",
+        "length": 81625088,
+        "offset": 784913216,
+        "role": "embed/p2"
+      },
+      {
+        "file": 0,
+        "id": "tile:9cd8154c15e5842921dc5199bea762b37cff03089fd5c963e2006bd7ac791ee0",
+        "length": 122618880,
+        "offset": 866538304,
+        "role": "layer/0"
+      },
+      {
+        "file": 0,
+        "id": "tile:17f3cb2481678b66df7d4d35bd877b97427b68e4a250ce2b771e3d2db28a7b37",
+        "length": 122618880,
+        "offset": 989157184,
+        "role": "layer/1"
+      },
+      {
+        "file": 0,
+        "id": "tile:98e0adf0f43523f428679d53d9094a3a1f0d27abaf387efbfe871127f732f487",
+        "length": 122618880,
+        "offset": 1111776064,
+        "role": "layer/2"
+      },
+      {
+        "file": 0,
+        "id": "tile:8ecd77a236425c19e437c37389bdd5b8224f58edb56c9de4571b142717e02ae3",
+        "length": 122618880,
+        "offset": 1234394944,
+        "role": "layer/3"
+      },
+      {
+        "file": 0,
+        "id": "tile:76b37987e49c0082ac33e7b2593f1e610b600f1f360e5526889a04a2cb6966ae",
+        "length": 108561408,
+        "offset": 1357013824,
+        "role": "layer/4"
+      },
+      {
+        "file": 0,
+        "id": "tile:b3707aa7bd12574da32409b39da2cd21ffd1be1c0af5dc8001e067e4cd9cd644",
+        "length": 108561408,
+        "offset": 1465575232,
+        "role": "layer/5"
+      },
+      {
+        "file": 0,
+        "id": "tile:f0b97461f3329cdace648d654424aa1cbdbb53eabeed323bd7b4e647d035554b",
+        "length": 122618880,
+        "offset": 1574136640,
+        "role": "layer/6"
+      },
+      {
+        "file": 0,
+        "id": "tile:a02b32981b1e669e991bcb8e77a18a9031130887f9898081064dbb28aa1c1fa6",
+        "length": 108561408,
+        "offset": 1696755520,
+        "role": "layer/7"
+      },
+      {
+        "file": 0,
+        "id": "tile:05546dcdc9181f765a9efd2ab75f0d0a4cbaa63a7a5a6cad796fac2373410f1a",
+        "length": 108561408,
+        "offset": 1805316928,
+        "role": "layer/8"
+      },
+      {
+        "file": 0,
+        "id": "tile:88d4deca0e3f0c1b3c788b292cb3f923cfc78aadaac573018bd60cb3c7d1f511",
+        "length": 122618880,
+        "offset": 1913878336,
+        "role": "layer/9"
+      },
+      {
+        "file": 0,
+        "id": "tile:9a0595b40aedbc547863bbc5619b5a3c43a6afc49cbbdc48086446c4c2760205",
+        "length": 108561408,
+        "offset": 2036497216,
+        "role": "layer/10"
+      },
+      {
+        "file": 0,
+        "id": "tile:6c56509647d0951689a652e85e559549de655f891dfe74debcfc049aa5a07171",
+        "length": 108561408,
+        "offset": 2145058624,
+        "role": "layer/11"
+      },
+      {
+        "file": 0,
+        "id": "tile:3c6cc6a6e1cfd65c1c9b665c4f8072d78976eb685dcbb7fc11c48128c6e21a51",
+        "length": 122618880,
+        "offset": 2253620032,
+        "role": "layer/12"
+      },
+      {
+        "file": 0,
+        "id": "tile:01e1fe4ac3df9d70099e4a0b2ae17b913b73d6857eb949da9b6d8409dfcad359",
+        "length": 108561408,
+        "offset": 2376238912,
+        "role": "layer/13"
+      },
+      {
+        "file": 0,
+        "id": "tile:04b53420e8db42cb06aae433c6fa5afbdaba3cab010386ff282f39cef1d8f588",
+        "length": 108561408,
+        "offset": 2484800320,
+        "role": "layer/14"
+      },
+      {
+        "file": 0,
+        "id": "tile:5d1e2e9456b67c11db8b76f3fd6a1fc6ac76e0792a927c10c5f16fe4f37dd948",
+        "length": 122618880,
+        "offset": 2593361728,
+        "role": "layer/15"
+      },
+      {
+        "file": 0,
+        "id": "tile:cd710fb0409906ebdb5eced408bcbcd6de2ef9d8f195b7721eef154144ccf06d",
+        "length": 108561408,
+        "offset": 2715980608,
+        "role": "layer/16"
+      },
+      {
+        "file": 0,
+        "id": "tile:679511f0adbd4534433a1f0459f6a3890af0d387634bee04462826a29843a2c0",
+        "length": 108561408,
+        "offset": 2824542016,
+        "role": "layer/17"
+      },
+      {
+        "file": 0,
+        "id": "tile:8f5564486f44b5eed5d20a81f707441878c5870e957eb1863492e76a7f628e56",
+        "length": 122618880,
+        "offset": 2933103424,
+        "role": "layer/18"
+      },
+      {
+        "file": 0,
+        "id": "tile:bce86784800a5ff7f0a4aaf642cf41fbc8baea1b9ea4137a56caf5d449bef36c",
+        "length": 108561408,
+        "offset": 3055722304,
+        "role": "layer/19"
+      },
+      {
+        "file": 0,
+        "id": "tile:2d2f0bc076d0419a1836418a48309091047c9595196e6faa41771afdec5b83f3",
+        "length": 108561408,
+        "offset": 3164283712,
+        "role": "layer/20"
+      },
+      {
+        "file": 0,
+        "id": "tile:527f9dd4682a994c1c965233cdeeeb72a77273e59bffc530635d7d1eccfbc5a7",
+        "length": 122618880,
+        "offset": 3272845120,
+        "role": "layer/21"
+      },
+      {
+        "file": 0,
+        "id": "tile:5eb6ec05bf91dba9a75befd7ae824e1d28d5a2dcdfa88e404ae811a686cf7da5",
+        "length": 108561408,
+        "offset": 3395464000,
+        "role": "layer/22"
+      },
+      {
+        "file": 0,
+        "id": "tile:a339054013beaf4eb43a73ebb0261c941089acd5c2e8746770b84e3e9cc3d4d8",
+        "length": 108561408,
+        "offset": 3504025408,
+        "role": "layer/23"
+      },
+      {
+        "file": 0,
+        "id": "tile:aaeb5fe2ebcc959b205e22adbdd85da114d577fc2080e68429eb75fd8558e3c2",
+        "length": 122618880,
+        "offset": 3612586816,
+        "role": "layer/24"
+      },
+      {
+        "file": 0,
+        "id": "tile:192170520bcc782f082c1b8be6d6685f2e3b12378ef641cdcd205398c264ed80",
+        "length": 108561408,
+        "offset": 3735205696,
+        "role": "layer/25"
+      },
+      {
+        "file": 0,
+        "id": "tile:49d31d0d54f5b47538e6f0fdad9bb16e1f3f24b0adfd6286744f577994610fa6",
+        "length": 108561408,
+        "offset": 3843767104,
+        "role": "layer/26"
+      },
+      {
+        "file": 0,
+        "id": "tile:00d92995712e5690a4b337957dbcd732581f4b1f91916a52067ee8d5fd4ea893",
+        "length": 122618880,
+        "offset": 3952328512,
+        "role": "layer/27"
+      },
+      {
+        "file": 0,
+        "id": "tile:1e346e333cc9066c2ffb94f23a731155225ddb16bad64880a8041935c007e60d",
+        "length": 108561408,
+        "offset": 4074947392,
+        "role": "layer/28"
+      },
+      {
+        "file": 0,
+        "id": "tile:2d5c52b28cb8c98648ba53cce1549758f10538e385e0b412656a7025ad1fc906",
+        "length": 108561408,
+        "offset": 4183508800,
+        "role": "layer/29"
+      },
+      {
+        "file": 0,
+        "id": "tile:401ba2b9c2c3e76550c08ed56b823e401a9c02d20c2f537e32d504cc1334c15d",
+        "length": 122618880,
+        "offset": 4292070208,
+        "role": "layer/30"
+      },
+      {
+        "file": 0,
+        "id": "tile:19205d1a467b6e8aca21f9ae2ecbd8e4962707f7d1df025bd847d628232467cc",
+        "length": 122618880,
+        "offset": 4414689088,
+        "role": "layer/31"
+      },
+      {
+        "file": 0,
+        "id": "tile:f6dc598ced84d4bbf9289a694cfe87883769c7d30af212ec4c337b1be9089266",
+        "length": 122618880,
+        "offset": 4537307968,
+        "role": "layer/32"
+      },
+      {
+        "file": 0,
+        "id": "tile:f7145ac4becb0e6139e8d4cbddcb4d344b69434a7ea0b63747ffdbd43a645ffc",
+        "length": 122618880,
+        "offset": 4659926848,
+        "role": "layer/33"
+      },
+      {
+        "file": 0,
+        "id": "tile:a92354c5540686925044b7e12ed7cfb2cf43a60912af0a1d5e38463f23da62a1",
+        "length": 122618880,
+        "offset": 4782545728,
+        "role": "layer/34"
+      },
+      {
+        "file": 0,
+        "id": "tile:faa57e0cf6baa780cd871453be26ce92b2b86b245b3a04585ac0a067cce9fc08",
+        "length": 122618880,
+        "offset": 4905164608,
+        "role": "layer/35"
+      }
+    ],
+    "model": {
+      "id": "Qwen/Qwen3-8B-GGUF",
+      "family": "Qwen3",
+      "arch": "qwen3",
+      "params": 8000000000,
+      "context_max": 32768
+    },
+    "variant": {
+      "format": "gguf",
+      "name": "Q4_K_M",
+      "quality": {
+        "suite": "qm-eval-0",
+        "score": 0.0,
+        "ref_score": 0.0
+      }
+    },
+    "license": {
+      "spdx": "Apache-2.0",
+      "redistribute": true
+    },
+    "content_labels": [
+      "general"
+    ],
+    "experts": null
+  }
+}

@@ -1,0 +1,225 @@
+package manifest
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Manifest is the product v0 manifest shape (SPEC §4). Signature envelopes are
+// added by the provenance layer; this struct is the signed payload.
+type Manifest struct {
+	Schema        int         `json:"schema"`
+	Tiler         string      `json:"tiler"`
+	Model         ModelInfo   `json:"model"`
+	Variant       VariantInfo `json:"variant"`
+	Files         []File      `json:"files"`
+	Tiles         []Tile      `json:"tiles"`
+	Experts       *ExpertSpec `json:"experts"`
+	Base          *string     `json:"base,omitempty"`
+	Draft         *string     `json:"draft,omitempty"`
+	License       LicenseInfo `json:"license"`
+	ContentLabels []string    `json:"content_labels"`
+	Trackers      []string    `json:"trackers,omitempty"`
+}
+
+type ModelInfo struct {
+	ID         string `json:"id"`
+	Family     string `json:"family"`
+	Arch       string `json:"arch"`
+	Params     uint64 `json:"params"`
+	ContextMax uint32 `json:"context_max"`
+}
+
+type VariantInfo struct {
+	Format  string  `json:"format"`
+	Name    string  `json:"name"`
+	Quality Quality `json:"quality"`
+}
+
+type Quality struct {
+	Suite    string  `json:"suite"`
+	Score    float64 `json:"score"`
+	RefScore float64 `json:"ref_score"`
+}
+
+type File struct {
+	Path    string   `json:"path"`
+	Size    uint64   `json:"size"`
+	SHA256  string   `json:"sha256"`
+	Sources []string `json:"sources"`
+}
+
+type Tile struct {
+	Role   string `json:"role"`
+	File   int    `json:"file"`
+	Offset uint64 `json:"offset"`
+	Length uint64 `json:"length"`
+	ID     string `json:"id"`
+}
+
+type ExpertSpec struct {
+	GroupSize int `json:"group_size"`
+}
+
+type LicenseInfo struct {
+	SPDX         string `json:"spdx"`
+	Redistribute bool   `json:"redistribute"`
+}
+
+var (
+	sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	tileIDRE = regexp.MustCompile(`^tile:[0-9a-f]{64}$`)
+)
+
+// Validate checks the structural invariants clients MUST enforce before
+// fetching or running a manifest (SPEC §5 steps 1 and 7, plus source policy).
+func Validate(m *Manifest) error {
+	if m == nil {
+		return errors.New("nil manifest")
+	}
+	if m.Schema != 0 {
+		return fmt.Errorf("unsupported manifest schema %d", m.Schema)
+	}
+	if strings.TrimSpace(m.Tiler) == "" {
+		return errors.New("missing tiler version")
+	}
+	if len(m.Files) == 0 {
+		return errors.New("manifest has no files")
+	}
+	if len(m.Tiles) == 0 {
+		return errors.New("manifest has no tiles")
+	}
+	if m.License.SPDX == "" {
+		return errors.New("missing license spdx")
+	}
+	seenPaths := map[string]bool{}
+	for i, f := range m.Files {
+		if err := validateFileName(f.Path); err != nil {
+			return fmt.Errorf("file %d: %w", i, err)
+		}
+		if seenPaths[strings.ToLower(f.Path)] {
+			return fmt.Errorf("file %d: duplicate path %q", i, f.Path)
+		}
+		seenPaths[strings.ToLower(f.Path)] = true
+		if f.Size == 0 {
+			return fmt.Errorf("file %d: zero size", i)
+		}
+		if !sha256RE.MatchString(f.SHA256) {
+			return fmt.Errorf("file %d: bad sha256 %q", i, f.SHA256)
+		}
+		if len(f.Sources) == 0 {
+			return fmt.Errorf("file %d: no HTTPS sources", i)
+		}
+		for _, source := range f.Sources {
+			u, err := url.Parse(source)
+			if err != nil || u.Scheme != "https" || u.Host == "" {
+				return fmt.Errorf("file %d: source %q is not an https URL", i, source)
+			}
+		}
+	}
+	byFile := make([][]Tile, len(m.Files))
+	seenTiles := map[string]bool{}
+	for i, t := range m.Tiles {
+		if t.File < 0 || t.File >= len(m.Files) {
+			return fmt.Errorf("tile %d: bad file index %d", i, t.File)
+		}
+		if strings.TrimSpace(t.Role) == "" {
+			return fmt.Errorf("tile %d: empty role", i)
+		}
+		if t.Length == 0 {
+			return fmt.Errorf("tile %d: zero length", i)
+		}
+		if !tileIDRE.MatchString(t.ID) {
+			return fmt.Errorf("tile %d: bad id %q", i, t.ID)
+		}
+		if seenTiles[t.ID] {
+			return fmt.Errorf("tile %d: duplicate id %q", i, t.ID)
+		}
+		seenTiles[t.ID] = true
+		byFile[t.File] = append(byFile[t.File], t)
+	}
+	for fi, tiles := range byFile {
+		sort.Slice(tiles, func(i, j int) bool { return tiles[i].Offset < tiles[j].Offset })
+		var pos uint64
+		for _, t := range tiles {
+			if t.Offset != pos {
+				return fmt.Errorf("file %d: tile gap/overlap at offset %d (want %d)", fi, t.Offset, pos)
+			}
+			next := pos + t.Length
+			if next < pos || next > m.Files[fi].Size {
+				return fmt.Errorf("file %d: tiles exceed file size", fi)
+			}
+			pos = next
+		}
+		if pos != m.Files[fi].Size {
+			return fmt.Errorf("file %d: tiles cover %d of %d bytes", fi, pos, m.Files[fi].Size)
+		}
+	}
+	return nil
+}
+
+// ValidateFileName enforces the plain-file-name rule from SPEC §5 step 6.
+func ValidateFileName(name string) error { return validateFileName(name) }
+
+func validateFileName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	if strings.ContainsAny(name, `/\`) || name != path.Base(name) {
+		return fmt.Errorf("file name %q contains a path separator", name)
+	}
+	if strings.ContainsAny(name, "\x00<>:\"|?*") {
+		return fmt.Errorf("file name %q contains forbidden characters", name)
+	}
+	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return fmt.Errorf("file name %q has a trailing dot or space", name)
+	}
+	base := strings.ToUpper(strings.TrimSuffix(name, path.Ext(name)))
+	for _, reserved := range []string{"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"} {
+		if base == reserved {
+			return fmt.Errorf("file name %q is reserved on Windows", name)
+		}
+	}
+	return nil
+}
+
+// CanonicalJSON emits deterministic canonical JSON for hashing/digests:
+// sorted object keys, no HTML escaping, no trailing newline. Objects are
+// ASCII-keyed in manifests; this is the MVP digest form for manifest IDs.
+func CanonicalJSON(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	var generic any
+	if err := dec.Decode(&generic); err != nil {
+		return nil, err
+	}
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(generic); err != nil {
+		return nil, err
+	}
+	return []byte(strings.TrimRight(out.String(), "\n")), nil
+}
+
+// Digest returns man:<sha256 hex> of the canonical payload bytes.
+func Digest(m *Manifest) (string, error) {
+	b, err := CanonicalJSON(m)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return "man:" + hex.EncodeToString(sum[:]), nil
+}

@@ -1,0 +1,47 @@
+package catalog
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+)
+
+func TestLoadBuiltInCatalogue(t *testing.T) {
+	entries, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("got %d catalogue entries, want 2", len(entries))
+	}
+	ids := map[string]bool{}
+	for _, e := range entries {
+		ids[e.ID] = true
+		if err := manifest.Validate(&e.Manifest); err != nil {
+			t.Errorf("%s: invalid manifest: %v", e.ID, err)
+		}
+		if !strings.Contains(e.Trust, "preview") {
+			t.Errorf("%s: trust %q should honestly mark the preview catalogue", e.ID, e.Trust)
+		}
+		if len(e.Manifest.Files) != 1 || len(e.Manifest.Files[0].Sources) != 1 {
+			t.Errorf("%s: unexpected file/source layout", e.ID)
+		}
+	}
+	if !ids["qwen3-0.6b-q8"] || !ids["qwen3-8b-q4km"] {
+		t.Fatalf("missing expected models: %v", ids)
+	}
+}
+
+func TestGet(t *testing.T) {
+	e, ok := Get("qwen3-0.6b-q8")
+	if !ok {
+		t.Fatal("qwen3-0.6b-q8 not found")
+	}
+	if e.Manifest.Files[0].Size != 639446688 || e.Manifest.Files[0].SHA256[:8] != "9465e63a" {
+		t.Fatalf("unexpected file manifest: %+v", e.Manifest.Files[0])
+	}
+	if _, ok := Get("missing"); ok {
+		t.Fatal("unexpected model found")
+	}
+}
