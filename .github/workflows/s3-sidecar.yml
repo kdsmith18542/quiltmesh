@@ -1,12 +1,17 @@
 name: S3 daemon + sidecar
 
+# Every push: one build per OS (cached) + self-test, so a platform break
+# shows up at once. The double-build reproducibility check (slower, no
+# cache) runs weekly, on release tags, or by hand.
 on:
   push:
     paths: ["spikes/S1-transfer/**", "spikes/S3-daemon/**", ".github/workflows/s3-sidecar.yml"]
+    tags: ["v*"]
   pull_request:
     paths: ["spikes/S1-transfer/**", "spikes/S3-daemon/**", ".github/workflows/s3-sidecar.yml"]
   schedule:
-    - cron: "0 6 * * 1" # weekly: catch newly published vulnerabilities
+    - cron: "0 6 * * 1" # weekly: reproducibility + newly published vulnerabilities
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,10 +22,67 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: linux-x64, exe: "" }
-          - { os: macos-latest, target: macos-arm64, exe: "" }
-          - { os: windows-latest, target: windows-x64, exe: ".exe" }
+          - { os: ubuntu-latest, exe: "" }
+          - { os: macos-latest, exe: "" }
+          - { os: windows-latest, exe: ".exe" }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: spikes/S3-daemon/go.mod
+          cache: false
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        working-directory: spikes/S1-transfer
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            spikes/S1-transfer/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('spikes/S1-transfer/Cargo.lock', 'spikes/S1-transfer/rust-toolchain.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Build
+        run: |
+          set -euo pipefail
+          ( cd spikes/S1-transfer && cargo build --release --locked )
+          ( cd spikes/S3-daemon && go vet ./... && CGO_ENABLED=0 go build -trimpath -o qm-s3${{ matrix.exe }} . )
+      - name: Self-test (seed, fetch with a sidecar crash, orphan check)
+        working-directory: spikes/S3-daemon
+        run: ./qm-s3${{ matrix.exe }} selftest --sidecar ../S1-transfer/target/release/qm-s1${{ matrix.exe }}
+      - name: Self-test without Linux parent-death signal (EOF path only)
+        if: runner.os == 'Linux'
+        working-directory: spikes/S3-daemon
+        env:
+          QM_NO_PDEATHSIG: "1"
+        run: ./qm-s3 selftest --sidecar ../S1-transfer/target/release/qm-s1
+      - name: Known vulnerabilities (Go)
+        if: runner.os == 'Linux'
+        working-directory: spikes/S3-daemon
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Known vulnerabilities (Rust)
+        if: runner.os == 'Linux'
+        working-directory: spikes/S1-transfer
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+  reproducible:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, exe: "" }
+          - { os: macos-latest, exe: "" }
+          - { os: windows-latest, exe: ".exe" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -32,10 +94,10 @@ jobs:
         with:
           go-version-file: a/spikes/S3-daemon/go.mod
           cache: false
-      - name: Rust toolchain (pinned by rust-toolchain.toml)
+      - name: Rust toolchain
         working-directory: a/spikes/S1-transfer
         run: rustup show active-toolchain || rustup toolchain install
-      - name: Second copy at another path (reproducibility check)
+      - name: Second copy at another path
         run: cp -r a b
       - name: Build both copies
         run: |
@@ -50,7 +112,7 @@ jobs:
             ( cd $d/spikes/S3-daemon
               CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags=-buildid= -o qm-s3${{ matrix.exe }} . )
           done
-      - name: Reproducible?
+      - name: Compare
         run: |
           set -euo pipefail
           for f in spikes/S1-transfer/target/release/qm-s1${{ matrix.exe }} spikes/S3-daemon/qm-s3${{ matrix.exe }}; do
@@ -59,22 +121,3 @@ jobs:
             echo "$f  $ha  $hb"
             [ "$ha" = "$hb" ] || { echo "::error::$f differs between the two builds"; exit 1; }
           done
-      - name: Self-test (seed, fetch with a sidecar crash, orphan check)
-        working-directory: a/spikes/S3-daemon
-        run: ./qm-s3${{ matrix.exe }} selftest --sidecar ../S1-transfer/target/release/qm-s1${{ matrix.exe }}
-      - name: Self-test without Linux parent-death signal (EOF path only)
-        if: runner.os == 'Linux'
-        working-directory: a/spikes/S3-daemon
-        env:
-          QM_NO_PDEATHSIG: "1"
-        run: ./qm-s3 selftest --sidecar ../S1-transfer/target/release/qm-s1
-      - name: Known vulnerabilities (Go)
-        if: runner.os == 'Linux'
-        working-directory: a/spikes/S3-daemon
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-      - name: Known vulnerabilities (Rust)
-        if: runner.os == 'Linux'
-        working-directory: a/spikes/S1-transfer
-        run: |
-          cargo install cargo-audit --locked
-          cargo audit
