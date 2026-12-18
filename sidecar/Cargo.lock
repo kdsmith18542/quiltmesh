@@ -2404,6 +2404,7 @@ dependencies = [
  "iroh",
  "mdns-sd",
  "noq-proto",
+ "portmapper",
  "positioned-io",
  "serde",
  "serde_json",
