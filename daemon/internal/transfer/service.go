@@ -26,6 +26,10 @@ type Config struct {
 	SidecarPath string
 	UplinkMbps  float64
 	Logf        func(format string, args ...any)
+	// Now and UploadCapBytes are optional test hooks; production uses
+	// time.Now and store.MonthlyUploadLimitBytes (50 GiB per UTC month).
+	Now            func() time.Time
+	UploadCapBytes uint64
 }
 
 type seedState struct {
@@ -42,12 +46,19 @@ type Service struct {
 	trackers []*tracker.Client
 	uplink   float64
 	logf     func(format string, args ...any)
+	now      func() time.Time
 
-	mu            sync.Mutex
-	settings      store.DonationSettings
-	seeds         map[string]*seedState
-	closed        bool
-	reseedAttempt int
+	mu             sync.Mutex
+	settings       store.DonationSettings
+	seeds          map[string]*seedState
+	closed         bool
+	reseedAttempt  int
+	uploadMonth    string
+	uploadBytes    uint64
+	uploadCapBytes uint64
+	quotaNotified  bool
+	stopWatch      chan struct{}
+	stopWatchOnce  sync.Once
 }
 
 func findSidecar(explicit string) string {
@@ -82,13 +93,23 @@ func New(cfg Config) *Service {
 	if u <= 0 {
 		u = 20 // conservative default assumption until a real uplink measurement exists
 	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	capBytes := cfg.UploadCapBytes
+	if capBytes == 0 {
+		capBytes = store.MonthlyUploadLimitBytes
+	}
 	s := &Service{
-		entries:  map[string]catalog.Entry{},
-		store:    cfg.Store,
-		trackers: nil,
-		uplink:   u,
-		logf:     logf,
-		seeds:    map[string]*seedState{},
+		entries:        map[string]catalog.Entry{},
+		store:          cfg.Store,
+		trackers:       nil,
+		uplink:         u,
+		logf:           logf,
+		now:            now,
+		seeds:          map[string]*seedState{},
+		uploadCapBytes: capBytes,
 	}
 	for _, e := range cfg.Entries {
 		s.entries[e.ID] = e
@@ -102,9 +123,15 @@ func New(cfg Config) *Service {
 	if s.path != "" {
 		s.sidecar = newSidecar(s.path)
 		s.sidecar.setOnExit(s.handleSidecarExit)
+		s.sidecar.setOnUpload(s.handleUploadBytes)
 	}
 	if cfg.Store != nil {
 		s.settings = cfg.Store.Donation()
+		s.uploadMonth, s.uploadBytes = cfg.Store.UploadUsage(now())
+	}
+	if s.sidecar != nil {
+		s.stopWatch = make(chan struct{})
+		go s.watchUploadMonth()
 	}
 	return s
 }
@@ -131,8 +158,86 @@ func uploadRateMbit(pct int, uplink float64) float64 {
 	return uplink * float64(pct) / 100.0
 }
 
+func (s *Service) refreshUploadLocked(now time.Time) {
+	month := store.MonthKey(now)
+	if s.uploadMonth != month {
+		s.uploadMonth = month
+		s.uploadBytes = 0
+		s.quotaNotified = false
+	}
+}
+
 func (s *Service) shouldSeedLocked() bool {
-	return s.settings.Seeding && !s.settings.Paused && s.settings.UploadCapPct > 0
+	if !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 {
+		return false
+	}
+	s.refreshUploadLocked(s.now())
+	return s.uploadBytes < s.uploadCapBytes
+}
+
+// handleUploadBytes accumulates seeding upload bytes reported by the
+// sidecar, persists them, and stops all seeders at the monthly hard cap.
+func (s *Service) handleUploadBytes(n uint64) {
+	if s == nil || n == 0 {
+		return
+	}
+	now := s.now()
+	s.mu.Lock()
+	s.refreshUploadLocked(now)
+	if n > ^uint64(0)-s.uploadBytes {
+		s.uploadBytes = ^uint64(0)
+	} else {
+		s.uploadBytes += n
+	}
+	reached := s.uploadBytes >= s.uploadCapBytes && !s.quotaNotified
+	if reached {
+		s.quotaNotified = true
+	}
+	s.mu.Unlock()
+
+	if s.store != nil {
+		total, err := s.store.AddUploadBytes(n, now)
+		if err != nil {
+			s.logf("transfer: persist upload usage: %v", err)
+		} else {
+			s.mu.Lock()
+			if store.MonthKey(now) == s.uploadMonth && total > s.uploadBytes {
+				s.uploadBytes = total
+			}
+			s.mu.Unlock()
+		}
+	}
+	if reached {
+		s.logf("transfer: monthly upload quota reached (%d GiB); pausing seeding", s.uploadCapBytes>>30)
+		s.stopAllSeeds()
+	}
+}
+
+func (s *Service) watchUploadMonth() {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopWatch:
+			return
+		case <-ticker.C:
+			s.checkUploadMonthRollover()
+		}
+	}
+}
+
+func (s *Service) checkUploadMonthRollover() {
+	now := s.now()
+	s.mu.Lock()
+	before := s.uploadMonth
+	s.refreshUploadLocked(now)
+	changed := s.uploadMonth != before
+	should := s.shouldSeedLocked()
+	s.mu.Unlock()
+	if changed && should {
+		s.logf("transfer: new upload quota month; resuming seeding")
+		s.startMissingSeeds()
+	}
 }
 
 // canSeed enforces the redistribution license rule: v1 seeds only manifests
@@ -437,6 +542,9 @@ func (s *Service) Close() {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
+	if s.stopWatch != nil {
+		s.stopWatchOnce.Do(func() { close(s.stopWatch) })
+	}
 	if s.sidecar != nil {
 		s.stopAllSeeds()
 		s.sidecar.Close()

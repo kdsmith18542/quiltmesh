@@ -224,6 +224,24 @@ pub async fn run_sidecar() -> Result<()> {
     }));
 
     let limiter = Arc::new(seed::Limiter::new(0.0));
+    {
+        let upload_tx = tx.clone();
+        let upload_limiter = limiter.clone();
+        tokio::spawn(async move {
+            let mut last = 0u64;
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let now = upload_limiter.total();
+                if now > last {
+                    let delta = now - last;
+                    last = now;
+                    let _ = upload_tx.send(json!({"ev": "upload", "bytes": delta}));
+                }
+            }
+        });
+    }
     let seeds: Arc<tokio::sync::Mutex<HashMap<u64, seed::SeedHandle>>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let cancels: Arc<std::sync::Mutex<HashMap<u64, Arc<AtomicBool>>>> =
@@ -424,6 +442,16 @@ fn _unused() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limiter_counts_uploaded_bytes() {
+        let limiter = seed::Limiter::new(0.0);
+        limiter.take(1234);
+        limiter.take(66);
+        assert_eq!(limiter.total(), 1300);
+        limiter.set(2.0);
+        assert_eq!(limiter.total(), 1300);
+    }
 
     #[test]
     fn chunk_ticket_roundtrip() {

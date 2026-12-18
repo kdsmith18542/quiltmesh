@@ -5,7 +5,10 @@ use std::{
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -28,18 +31,24 @@ const BLOCK: BlockSize = BlockSize::from_chunk_log(4);
 
 pub struct Limiter {
     st: Mutex<(Instant, u64, f64)>, // start, bytes sent since start, bytes/s
+    total: AtomicU64,              // monotonic bytes written, for quota reporting
 }
 
 impl Limiter {
     pub fn new(mbit: f64) -> Self {
         Limiter {
             st: Mutex::new((Instant::now(), 0, mbit * 1e6 / 8.0)),
+            total: AtomicU64::new(0),
         }
     }
     pub fn set(&self, mbit: f64) {
         *self.st.lock().unwrap() = (Instant::now(), 0, mbit * 1e6 / 8.0);
     }
-    fn take(&self, n: usize) {
+    pub fn total(&self) -> u64 {
+        self.total.load(Ordering::Relaxed)
+    }
+    pub fn take(&self, n: usize) {
+        self.total.fetch_add(n as u64, Ordering::Relaxed);
         let wait = {
             let mut g = self.st.lock().unwrap();
             if g.2 <= 0.0 {

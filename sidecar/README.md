@@ -24,6 +24,8 @@ Commands (one JSON object per line on stdin):
 - `stop_seed {id, seed_id}` -> `ack`; stops router and mDNS registration.
 - `set_rate {id, up_mbit}` -> `ack`; global seeding upload cap in Mbit/s
   (0 disables the limiter).
+- Events include `upload {bytes}` every 500 ms while bytes are sent so the
+  daemon can enforce its persistent monthly upload ceiling.
 - `fetch {id, out, tiles, peers:[EndpointAddr], per_peer?, piece_kib?}` ->
   `progress {id, bytes}`, `tile {id, tile:<tile id>}`, then
   `done {id, ok, missing, bytes, cancelled}` or `error {id, msg}`.

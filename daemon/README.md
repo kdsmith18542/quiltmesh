@@ -40,8 +40,10 @@ Go daemon behind the Tauri UI.
   starts seeding only local library files already chosen by the user. The
   upload cap is `uploadCapPct` × `-uplink-mbit` (conservative default
   20 Mbit/s assumption -> 2 Mbit/s at 10%; real uplink measurement is
-  pending). Pausing/removing a model stops its seeder; no other files are
-  served.
+  pending). Uploaded bytes are reported by the sidecar, persisted per UTC
+  calendar month, and seeding stops at the 50 GiB/month hard ceiling (it
+  resumes automatically in the next month). Pausing/removing a model stops
+  its seeder; no other files are served.
 - **Signed catalogue path:** `-signed-catalog DIR -trust-roots FILE` (or
   `QUILTMESH_SIGNED_CATALOG` / `QUILTMESH_TRUST_ROOTS`) adds
   manifests verified with the DSSE hybrid Ed25519 + ML-DSA-65 layer

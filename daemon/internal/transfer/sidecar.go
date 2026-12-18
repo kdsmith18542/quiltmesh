@@ -33,12 +33,13 @@ type sidecarEvent struct {
 type sidecar struct {
 	path string
 
-	startMu sync.Mutex
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	done    chan struct{}
-	closed  bool
-	onExit  func()
+	startMu  sync.Mutex
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	done     chan struct{}
+	closed   bool
+	onExit   func()
+	onUpload func(uint64)
 
 	writeMu sync.Mutex
 
@@ -56,6 +57,13 @@ func newSidecar(path string) *sidecar {
 func (s *sidecar) setOnExit(fn func()) {
 	s.startMu.Lock()
 	s.onExit = fn
+	s.startMu.Unlock()
+}
+
+// setOnUpload registers a callback for daemon-bound upload byte accounting.
+func (s *sidecar) setOnUpload(fn func(uint64)) {
+	s.startMu.Lock()
+	s.onUpload = fn
 	s.startMu.Unlock()
 }
 
@@ -98,6 +106,17 @@ func (s *sidecar) readLoop(out io.Reader, cmd *exec.Cmd, done chan struct{}) {
 	for sc.Scan() {
 		var ev sidecarEvent
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			continue
+		}
+		if ev.Ev == "upload" {
+			if ev.Bytes > 0 {
+				s.startMu.Lock()
+				fn := s.onUpload
+				s.startMu.Unlock()
+				if fn != nil {
+					go fn(ev.Bytes)
+				}
+			}
 			continue
 		}
 		s.subsMu.Lock()
