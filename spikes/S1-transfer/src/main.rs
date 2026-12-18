@@ -187,8 +187,20 @@ async fn main() -> Result<()> {
 /// Lab endpoint: no relay, no DNS lookup; peers are dialled by address.
 /// (Relay + hole punching is tested separately with a local iroh-relay.)
 pub async fn lab_endpoint(bind: SocketAddr, alpns: Vec<Vec<u8>>) -> Result<Endpoint> {
+    // QM_CC=bbr3 switches congestion control (default: the stack's CUBIC).
+    let mut tc = iroh::endpoint::QuicTransportConfig::builder();
+    match std::env::var("QM_CC").as_deref() {
+        Ok("bbr3") => tc = tc.congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default())),
+        Ok("newreno") => tc = tc.congestion_controller_factory(Arc::new(noq_proto::congestion::NewRenoConfig::default())),
+        _ => {}
+    }
     let ep = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
+        .transport_config(tc.build())
+        // QM_RELAY=<url>: use one relay (hole-punching test); otherwise none.
+        .relay_mode(match std::env::var("QM_RELAY") {
+            Ok(u) => RelayMode::Custom(iroh::RelayMap::from(u.parse::<iroh::RelayUrl>()?)),
+            Err(_) => RelayMode::Disabled,
+        })
         .clear_address_lookup()
         .bind_addr(bind)?
         .alpns(alpns)
@@ -197,8 +209,15 @@ pub async fn lab_endpoint(bind: SocketAddr, alpns: Vec<Vec<u8>>) -> Result<Endpo
     Ok(ep)
 }
 
-pub fn write_ticket(ep: &Endpoint, advertise: Option<SocketAddr>, ticket: Option<&Path>) -> Result<()> {
+pub async fn write_ticket(ep: &Endpoint, advertise: Option<SocketAddr>, ticket: Option<&Path>) -> Result<()> {
+    let relay = std::env::var("QM_RELAY").ok();
     let addr = match advertise {
+        // relay test: the ticket carries only the id and the relay, so any
+        // direct path must come from hole punching
+        _ if relay.is_some() => {
+            ep.online().await;
+            EndpointAddr::new(ep.id()).with_relay_url(relay.unwrap().parse()?)
+        }
         Some(a) => EndpointAddr::new(ep.id()).with_ip_addr(a),
         None => {
             let mut a = EndpointAddr::new(ep.id());
@@ -356,7 +375,7 @@ async fn seed(
         injected: Arc::new(AtomicU64::new(0)),
     };
     let ep = lab_endpoint(bind, vec![ALPN.to_vec()]).await?;
-    write_ticket(&ep, advertise, ticket.as_deref())?;
+    write_ticket(&ep, advertise, ticket.as_deref()).await?;
     let router = Router::builder(ep).accept(ALPN, seeder.clone()).spawn();
     tokio::signal::ctrl_c().await?;
     let (cpu, rss) = proc_usage();
@@ -622,7 +641,9 @@ async fn fetch(
     let retries = Arc::new(AtomicU64::new(0));
     let fetched = Arc::new(AtomicU64::new(0));
 
-    let ep = lab_endpoint("0.0.0.0:0".parse()?, vec![]).await?;
+    // QM_BIND: fixed local port (e.g. a firewall-opened one); default random
+    let bind = std::env::var("QM_BIND").unwrap_or_else(|_| "0.0.0.0:0".into());
+    let ep = lab_endpoint(bind.parse()?, vec![]).await?;
     let t0 = Instant::now();
     let mut handles = vec![];
     for p in &peers {
@@ -647,7 +668,19 @@ async fn fetch(
             };
             ps.connect_ms = tc.elapsed().as_millis();
             ps.path = path_kind(&conn).into();
+            // Started on the relay: wait up to 10 s for hole punching to
+            // find a direct path before giving up on this peer.
             if ps.path != "direct" {
+                let th = Instant::now();
+                while th.elapsed() < Duration::from_secs(10) && path_kind(&conn) != "direct" {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if path_kind(&conn) == "direct" {
+                    eprintln!("PUNCH direct after {} ms on relay", th.elapsed().as_millis());
+                    ps.path = "direct (hole-punched)".into();
+                }
+            }
+            if !ps.path.starts_with("direct") {
                 // SPEC §7: bulk tiles never go through a relay.
                 ps.dropped_for = Some("no direct path (bulk over relay refused)".into());
                 return ps;
