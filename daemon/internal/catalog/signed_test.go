@@ -103,12 +103,12 @@ func TestLoadTrustRoots(t *testing.T) {
 func TestLoadSignedDir(t *testing.T) {
 	dir, index, _, wantManifest, now := signedFixture(t)
 	roots := []provenance.SignerKeys{index.Keys()}
-	entries, hosts, err := LoadSignedDir(dir, roots, now)
+	entries, hosts, tombstoned, err := LoadSignedDir(dir, roots, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 {
-		t.Fatalf("entries = %d, want 1", len(entries))
+	if len(entries) != 1 || len(tombstoned) != 0 {
+		t.Fatalf("entries = %d tombstoned=%v, want 1/empty", len(entries), tombstoned)
 	}
 	e := entries[0]
 	wantDigest, err := manifest.Digest(&wantManifest)
@@ -147,7 +147,7 @@ func TestLoadSignedDirDedupesDuplicateManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeJSONFile(t, filepath.Join(dir, "manifests", "copy.json"), env)
-	entries, _, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now)
+	entries, _, _, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,12 +161,12 @@ func TestLoadSignedDirRejectsBadInputs(t *testing.T) {
 	roots := []provenance.SignerKeys{index.Keys()}
 
 	t.Run("empty roots", func(t *testing.T) {
-		if _, _, err := LoadSignedDir(dir, nil, now); err == nil {
+		if _, _, _, err := LoadSignedDir(dir, nil, now); err == nil {
 			t.Fatal("loaded without pinned roots")
 		}
 	})
 	t.Run("wrong index root", func(t *testing.T) {
-		if _, _, err := LoadSignedDir(dir, []provenance.SignerKeys{genSigner(t).Keys()}, now); err == nil {
+		if _, _, _, err := LoadSignedDir(dir, []provenance.SignerKeys{genSigner(t).Keys()}, now); err == nil {
 			t.Fatal("untrusted index accepted")
 		}
 	})
@@ -190,7 +190,7 @@ func TestLoadSignedDirRejectsBadInputs(t *testing.T) {
 		}
 		writeJSONFile(t, filepath.Join(dir, "tiler-list.json"), expired)
 		defer writeJSONFile(t, filepath.Join(dir, "tiler-list.json"), env)
-		if _, _, err := LoadSignedDir(dir, roots, now); err == nil {
+		if _, _, _, err := LoadSignedDir(dir, roots, now); err == nil {
 			t.Fatal("expired list accepted")
 		}
 	})
@@ -208,7 +208,7 @@ func TestLoadSignedDirRejectsBadInputs(t *testing.T) {
 		env.Payload = base64.StdEncoding.EncodeToString(payload)
 		writeJSONFile(t, filepath.Join(dir, "manifests", "model.json"), env)
 		defer writeJSONFile(t, filepath.Join(dir, "manifests", "model.json"), rawEnvelope(t, m, tiler))
-		if _, _, err := LoadSignedDir(dir, roots, now); err == nil {
+		if _, _, _, err := LoadSignedDir(dir, roots, now); err == nil {
 			t.Fatal("tampered manifest accepted")
 		}
 	})
@@ -219,7 +219,7 @@ func TestLoadSignedDirRejectsBadInputs(t *testing.T) {
 		}
 		writeJSONFile(t, filepath.Join(dir, "manifests", "model.json"), env)
 		defer writeJSONFile(t, filepath.Join(dir, "manifests", "model.json"), rawEnvelope(t, m, tiler))
-		if _, _, err := LoadSignedDir(dir, roots, now); err == nil {
+		if _, _, _, err := LoadSignedDir(dir, roots, now); err == nil {
 			t.Fatal("untrusted tiler accepted")
 		}
 	})
@@ -230,7 +230,7 @@ func TestLoadSignedDirRejectsBadInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer os.WriteFile(path, orig, 0o600)
-		if _, _, err := LoadSignedDir(dir, roots, now); err == nil {
+		if _, _, _, err := LoadSignedDir(dir, roots, now); err == nil {
 			t.Fatal("malformed envelope accepted")
 		}
 	})
@@ -249,7 +249,7 @@ func TestLoadSignedDirRejectsBadInputs(t *testing.T) {
 		orig, _ := os.ReadFile(listPath)
 		writeJSONFile(t, listPath, env)
 		defer os.WriteFile(listPath, orig, 0o600)
-		if _, _, err := LoadSignedDir(dir, roots, now); err == nil {
+		if _, _, _, err := LoadSignedDir(dir, roots, now); err == nil {
 			t.Fatal("bad host accepted")
 		}
 	})
@@ -259,7 +259,7 @@ func TestLoadSignedDirRejectsBadInputs(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(empty, "tiler-list.json"), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := LoadSignedDir(empty, roots, now); err == nil {
+		if _, _, _, err := LoadSignedDir(empty, roots, now); err == nil {
 			t.Fatal("missing manifests directory accepted")
 		}
 	})
@@ -294,4 +294,136 @@ func TestNormalizeHosts(t *testing.T) {
 			t.Fatalf("host %q accepted", bad)
 		}
 	}
+}
+
+func writeTombstone(t *testing.T, dir string, signer *provenance.Signer, tomb *provenance.Tombstone) *provenance.Envelope {
+	t.Helper()
+	env, err := provenance.SignTombstone(signer, tomb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, filepath.Join(dir, "tombstones", "tombstone.json"), env)
+	return env
+}
+
+func TestLoadSignedDirTombstones(t *testing.T) {
+	tombFor := func(digest string, now time.Time) *provenance.Tombstone {
+		return &provenance.Tombstone{Manifest: digest, Reason: "takedown", By: "test", Time: now}
+	}
+	digestOf := func(t *testing.T, m manifest.Manifest) string {
+		t.Helper()
+		d, err := manifest.Digest(&m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	t.Run("index tombstone delists", func(t *testing.T) {
+		dir, index, _, m, now := signedFixture(t)
+		digest := digestOf(t, m)
+		writeTombstone(t, dir, index, tombFor(digest, now))
+		entries, hosts, tombstoned, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("entries = %d, want 0 for tombstoned manifest", len(entries))
+		}
+		if len(hosts) != 2 {
+			t.Fatalf("hosts = %v", hosts)
+		}
+		if len(tombstoned) != 1 || tombstoned[0] != digest {
+			t.Fatalf("tombstoned = %v, want [%s]", tombstoned, digest)
+		}
+	})
+
+	t.Run("tiler tombstone delists", func(t *testing.T) {
+		dir, index, tiler, m, now := signedFixture(t)
+		digest := digestOf(t, m)
+		writeTombstone(t, dir, tiler, tombFor(digest, now))
+		entries, _, tombstoned, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 || len(tombstoned) != 1 || tombstoned[0] != digest {
+			t.Fatalf("entries=%d tombstoned=%v", len(entries), tombstoned)
+		}
+	})
+
+	t.Run("unrelated digest ignored", func(t *testing.T) {
+		dir, index, _, _, now := signedFixture(t)
+		writeTombstone(t, dir, index, tombFor("man:"+strings.Repeat("cd", 32), now))
+		entries, _, tombstoned, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || len(tombstoned) != 0 {
+			t.Fatalf("entries=%d tombstoned=%v", len(entries), tombstoned)
+		}
+	})
+
+	t.Run("untrusted tombstone signer ignored", func(t *testing.T) {
+		dir, index, _, m, now := signedFixture(t)
+		writeTombstone(t, dir, genSigner(t), tombFor(digestOf(t, m), now))
+		entries, _, tombstoned, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || len(tombstoned) != 0 {
+			t.Fatalf("entries=%d tombstoned=%v", len(entries), tombstoned)
+		}
+	})
+
+	t.Run("other tiler cannot delist", func(t *testing.T) {
+		dir, index, tiler, m, now := signedFixture(t)
+		digest := digestOf(t, m)
+		other := genSigner(t)
+		// Add the other tiler to the signed trust list but keep the manifest
+		// signed only by its own tiler.
+		raw, err := os.ReadFile(filepath.Join(dir, "tiler-list.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listEnv provenance.Envelope
+		if err := json.Unmarshal(raw, &listEnv); err != nil {
+			t.Fatal(err)
+		}
+		list := &provenance.TilerList{
+			Schema: 0,
+			Tilers: []provenance.TrustedTiler{
+				{Name: "tiler-one", Keys: tiler.Keys()},
+				{Name: "tiler-two", Keys: other.Keys()},
+			},
+			Expires: now.Add(24 * time.Hour),
+		}
+		updated, err := provenance.SignTilerList(index, list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeJSONFile(t, filepath.Join(dir, "tiler-list.json"), updated)
+		writeTombstone(t, dir, other, tombFor(digest, now))
+		entries, _, tombstoned, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || len(tombstoned) != 0 {
+			t.Fatalf("entries=%d tombstoned=%v, want other tiler ignored", len(entries), tombstoned)
+		}
+	})
+
+	t.Run("tampered tombstone fails load", func(t *testing.T) {
+		dir, index, _, m, now := signedFixture(t)
+		env := writeTombstone(t, dir, index, tombFor(digestOf(t, m), now))
+		payload, err := base64.StdEncoding.DecodeString(env.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload = []byte(strings.Replace(string(payload), "takedown", "tampered", 1))
+		env.Payload = base64.StdEncoding.EncodeToString(payload)
+		writeJSONFile(t, filepath.Join(dir, "tombstones", "tombstone.json"), env)
+		if _, _, _, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now); err == nil {
+			t.Fatal("tampered tombstone accepted")
+		}
+	})
 }

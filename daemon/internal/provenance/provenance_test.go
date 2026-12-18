@@ -515,3 +515,76 @@ func mustVerifyEnvelope(t *testing.T, env *Envelope) *VerifiedEnvelope {
 	}
 	return v
 }
+
+func TestSignAndVerifyTombstone(t *testing.T) {
+	signer, err := GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := "man:" + strings.Repeat("ab", 32)
+	ts := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	tomb := &Tombstone{Manifest: digest, Reason: "takedown", By: "project-index", Time: ts}
+	env, err := SignTombstone(signer, tomb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, verified, err := VerifyTombstone(envelopeJSONRoundtrip(t, env))
+	if err != nil {
+		t.Fatalf("VerifyTombstone: %v", err)
+	}
+	if got.Manifest != digest || got.Reason != "takedown" || !got.Time.Equal(ts) {
+		t.Fatalf("tombstone = %+v", got)
+	}
+	if !verified.HasSigner(signer.Keys()) || !verified.HasAnySigner([]SignerKeys{signer.Keys()}) {
+		t.Fatal("tombstone signer not reported verified")
+	}
+	if verified.HasAnySigner([]SignerKeys{mustSigner(t).Keys()}) {
+		t.Fatal("tombstone matched unrelated signer")
+	}
+
+	// Tampering the payload is rejected.
+	bad := *env
+	payload, _ := base64.StdEncoding.DecodeString(env.Payload)
+	payload = []byte(strings.Replace(string(payload), "takedown", "other", 1))
+	bad.Payload = base64.StdEncoding.EncodeToString(payload)
+	if _, _, err := VerifyTombstone(&bad); err == nil {
+		t.Fatal("tampered tombstone accepted")
+	}
+
+	// Non-canonical payload is rejected even with valid signatures.
+	canonical, err := manifest.CanonicalJSON(tomb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonCanonical := []byte(strings.Replace(string(canonical), `"reason":"takedown"`, `"reason": "takedown"`, 1))
+	if string(nonCanonical) == string(canonical) {
+		t.Fatal("test setup: canonical payload unchanged")
+	}
+	signedNonCanonical, err := signer.Sign(TombstonePayloadType, nonCanonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := VerifyTombstone(signedNonCanonical); !errors.Is(err, ErrCanonicalMismatch) {
+		t.Fatalf("err = %v, want ErrCanonicalMismatch", err)
+	}
+}
+
+func TestValidateTombstone(t *testing.T) {
+	now := time.Now().UTC()
+	good := &Tombstone{Manifest: "man:" + strings.Repeat("0f", 32), Reason: "copyright", By: "index", Time: now}
+	if err := ValidateTombstone(good); err != nil {
+		t.Fatalf("valid tombstone rejected: %v", err)
+	}
+	cases := []*Tombstone{
+		nil,
+		{Manifest: "bad", Reason: "x", By: "y", Time: now},
+		{Manifest: good.Manifest, Reason: "", By: "y", Time: now},
+		{Manifest: good.Manifest, Reason: "x", By: "", Time: now},
+		{Manifest: good.Manifest, Reason: "x", By: "y"},
+	}
+	for i, c := range cases {
+		if err := ValidateTombstone(c); err == nil {
+			t.Fatalf("case %d invalid tombstone accepted", i)
+		}
+	}
+}

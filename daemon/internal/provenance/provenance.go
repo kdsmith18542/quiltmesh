@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 const (
 	ManifestPayloadType  = "application/vnd.quiltmesh.manifest+json; v=0"
 	TilerListPayloadType = "application/vnd.quiltmesh.tilerlist+json; v=0"
+	TombstonePayloadType = "application/vnd.quiltmesh.tombstone+json; v=0"
 )
 
 var (
@@ -68,6 +70,17 @@ type TilerList struct {
 	Hosts   []string       `json:"hosts,omitempty"`
 	Expires time.Time      `json:"expires"`
 }
+
+// Tombstone is a signed delisting record (SPEC §4.2). It stops seeding and
+// hides the manifest from the catalogue; it never deletes a local copy.
+type Tombstone struct {
+	Manifest string    `json:"tombstone"`
+	Reason   string    `json:"reason"`
+	By       string    `json:"by"`
+	Time     time.Time `json:"time"`
+}
+
+var manifestDigestRE = regexp.MustCompile(`^man:[0-9a-f]{64}$`)
 
 // Signer holds one Ed25519 and one ML-DSA-65 private key that form one
 // signer identity.
@@ -184,6 +197,17 @@ func (v *VerifiedEnvelope) HasSigner(k SignerKeys) bool {
 	return v != nil && v.Ed25519[k.Ed25519] && v.MLDSA65[k.MLDSA65]
 }
 
+// HasAnySigner reports whether any of the allowed signer identities has both
+// algorithm keys present among the verified signatures.
+func (v *VerifiedEnvelope) HasAnySigner(allowed []SignerKeys) bool {
+	for _, k := range allowed {
+		if v.HasSigner(k) {
+			return true
+		}
+	}
+	return false
+}
+
 // Digest returns man:<sha256> of the exact payload bytes (SPEC §3).
 func (v *VerifiedEnvelope) Digest() string {
 	sum := sha256.Sum256(v.Payload)
@@ -288,6 +312,63 @@ func VerifyManifest(env *Envelope, trusted []TrustedTiler) (*manifest.Manifest, 
 		}
 	}
 	return nil, nil, ErrUntrustedSigner
+}
+
+// ValidateTombstone checks the tombstone record fields.
+func ValidateTombstone(t *Tombstone) error {
+	if t == nil {
+		return errors.New("nil tombstone")
+	}
+	if !manifestDigestRE.MatchString(t.Manifest) {
+		return fmt.Errorf("bad tombstone manifest digest %q", t.Manifest)
+	}
+	if strings.TrimSpace(t.Reason) == "" || len(t.Reason) > 128 {
+		return errors.New("tombstone reason must be 1..128 bytes")
+	}
+	if strings.TrimSpace(t.By) == "" || len(t.By) > 256 {
+		return errors.New("tombstone by must be 1..256 bytes")
+	}
+	if t.Time.IsZero() {
+		return errors.New("tombstone missing time")
+	}
+	return nil
+}
+
+// SignTombstone signs a canonical tombstone record.
+func SignTombstone(s *Signer, t *Tombstone) (*Envelope, error) {
+	if err := ValidateTombstone(t); err != nil {
+		return nil, err
+	}
+	payload, err := manifest.CanonicalJSON(t)
+	if err != nil {
+		return nil, err
+	}
+	return s.Sign(TombstonePayloadType, payload)
+}
+
+// VerifyTombstone verifies the hybrid signatures and canonical payload of a
+// tombstone envelope. The caller applies the trust policy (manifest tiler or
+// followed index) via the returned VerifiedEnvelope.
+func VerifyTombstone(env *Envelope) (*Tombstone, *VerifiedEnvelope, error) {
+	verified, err := VerifyEnvelope(env, TombstonePayloadType)
+	if err != nil {
+		return nil, nil, err
+	}
+	var t Tombstone
+	if err := json.Unmarshal(verified.Payload, &t); err != nil {
+		return nil, nil, fmt.Errorf("decode tombstone: %w", err)
+	}
+	canonical, err := manifest.CanonicalJSON(&t)
+	if err != nil {
+		return nil, nil, err
+	}
+	if string(canonical) != string(verified.Payload) {
+		return nil, nil, ErrCanonicalMismatch
+	}
+	if err := ValidateTombstone(&t); err != nil {
+		return nil, nil, err
+	}
+	return &t, verified, nil
 }
 
 func ValidateSignerKeys(keys SignerKeys) error {
