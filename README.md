@@ -9,18 +9,19 @@ opt-in hard-capped resource donation, reciprocity credits instead of a
 token, and light monetization (sponsor zone, ad-boost, premium servers)
 that never paywalls access.
 
-**Status (18 Dec 2026): Phase 0 MVP in progress.** Design documents, the
+**Status (18 Dec 2026): local MVP loop working.** Design documents, the
 protocol draft (v0.3) and five of the eight pre-Phase 0 spike reports
-(S1, S2, S3, S6, S8; with the open follow-ups recorded in their reports
-and in 06) are in place; the remaining spikes (S4 signed install,
-S5 sandboxed daemon, S7 transparency log) are not started. Throwaway
-spike implementations live under `spikes/`, the loopback-only mirror under
-`infra/mirror/`, the Phase 0 desktop UI prototype under `app/`
-(Tauri v2 + React/TypeScript, wired to the local daemon API), and the
-working Go daemon MVP under `daemon/` (preview catalogue, verified HTTPS
-tile downloads, GGUF validation, local llama-server supervisor/streaming
-chat, loopback API). Decisions are recorded in
-[06-decisions.md](06-decisions.md).
+(S1, S2, S3, S6, S8; with open follow-ups recorded in their reports and in
+06) are in place; the remaining spikes (S4 signed install, S5 sandboxed
+daemon, S7 transparency log) are not started. Throwaway spike code lives
+under `spikes/`, the loopback-only mirror under `infra/mirror/`, the
+Tauri v2 + React/TypeScript desktop UI under `app/`, and the working Go
+daemon MVP under `daemon/`: built-in preview catalogue, verified HTTPS
+tile downloads (real Qwen3-0.6B run at ~440 Mbit/s, SHA-256 checked),
+strict GGUF validation, local CPU llama-server supervisor with streaming
+chat, and loopback API with token/Host/Origin checks. The P2P sidecar,
+signing/transparency log, governor sandbox and installers are still
+pending. Decisions are recorded in [06-decisions.md](06-decisions.md).
 
 ## Docs
 

@@ -52,7 +52,7 @@ export function Sidebar({ view, onNavigate, activeDownloads, hasLocalModel, shar
     },
   ];
 
-  const sharingLabel = sharingState === 'on' ? 'Sharing on' : sharingState === 'paused' ? 'Sharing paused' : 'Sharing off';
+  const sharingLabel = sharingState === 'on' ? 'Sharing preference on' : sharingState === 'paused' ? 'Sharing paused' : 'Sharing off';
 
   return (
     <aside className="sidebar">
@@ -110,7 +110,7 @@ export function Sidebar({ view, onNavigate, activeDownloads, hasLocalModel, shar
       <SponsorCard />
 
       <div className="sidebar-foot">
-        <span>Phase 0 preview</span>
+        <span>Phase 0 MVP</span>
         <span>v0.1</span>
       </div>
     </aside>

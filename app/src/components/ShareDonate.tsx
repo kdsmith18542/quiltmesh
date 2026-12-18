@@ -81,6 +81,7 @@ export function ShareDonate({ settings, onChange }: ShareDonateProps) {
                   </div>
                   <p className="fine-print">
                     Hard ceiling is 10% of your upload connection. Idle-only by default; nothing on battery or metered connections.
+                    Your preference is saved locally; live tile seeding starts when the transfer sidecar is connected in the next milestone.
                   </p>
                 </div>
               )}
@@ -153,7 +154,7 @@ export function ShareDonate({ settings, onChange }: ShareDonateProps) {
               </div>
             </div>
             <p className="fine-print">
-              Activity appears here in the real app. Preview values are always zero.
+              Live governor meters arrive with the Phase 2 governor. This MVP build does not seed or donate compute yet.
             </p>
           </section>
         </div>
