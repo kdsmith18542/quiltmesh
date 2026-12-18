@@ -1,0 +1,123 @@
+# Roadmap and Kill Gates
+
+Audience (17 Dec 2026): ordinary people on home PCs, laptops
+and home connections/NAT — not institutions. Every gate is judged on
+that audience.
+
+Phased spikes; each gate can kill or reshape the project. No phase
+starts on vibes — previous gate evidence required. Numbers are
+starting targets (06); a changed number is recorded in 06 with the
+evidence that changed it.
+
+**v1 = Phases 0–2** (download, run, share — useful on its own).
+**v2 = Phase 3** (slow public relay inference). Phase 4 monetization
+can start once v1 has users.
+
+## Pre-Phase 0 — Specs and stack spikes
+Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.md).
+- Protocol spec — draft in [SPEC.md](SPEC.md); close its open items.
+- Spike: tile transfer over iroh — iroh-blobs vs a small custom tile
+  protocol. Measure throughput, direct-path % on real home NATs,
+  time-to-first-byte, and behaviour on networks that block UDP.
+- Spike: HTTPS fallback — range requests to the upstream host
+  (Hugging Face) for tile-sized ranges: speed, rate limits, terms of
+  use; project mirror on zero-egress object storage.
+- Spike: Go daemon ↔ iroh sidecar over local IPC writing verified tiles
+  straight into the store (if painful, switch to all-Rust daemon, 06 #3).
+- Spike: Tauri v2 + sidecars signed/notarized on Windows and macOS;
+  SmartScreen behaviour for a new publisher.
+- Spike: governor launches the daemon inside a Job Object +
+  AppContainer (Windows) / cgroup + Landlock (Linux) / App Sandbox
+  (macOS) and iroh, the tile store and GPU access still work.
+- Spike: `llama-server` over a Unix socket / named pipe; otherwise
+  loopback random port + API key behind the daemon.
+- Spike: public Sigstore Rekor accepts our manifest/release entries
+  (else run a small own log).
+- Spike: tiler cuts real GGUF files deterministically; strict GGUF
+  validator survives fuzzing.
+- Gate: each spike passes or the named fallback is adopted.
+
+## Phase 0 — Consumer manifest + tile fetch prototype
+Signed manifest for one popular Apache/MIT GGUF model family, swarm
+fetch with HTTPS fallback, one-click run for non-technical users on
+home connections/NAT. No compiler yet: whole-model fetch, then run.
+- Gate: never slower than plain download — with peers + HTTPS
+  fallback, completion time ≤1.1× a direct HTTPS download from the
+  upstream host, on every network in the test mix.
+- Gate: peers help — with ≥5 home seeders and HTTPS disabled, the
+  download reaches ≥50% of the user's measured downstream.
+- Gate: works on hostile networks — a network blocking UDP and all
+  BitTorrent traffic still completes via HTTPS with the first gate's
+  numbers.
+- Gate: 7B 4-bit model first token ≤5 s after the download completes
+  on a mid-range Windows PC.
+- Gate: non-technical user installs and runs a model unaided
+  (usability test, ≥4 of 5 participants). Home-LAN sharing is a bonus,
+  not a gate.
+
+## Phase 1 — Compiler + local/progressive run
+Hardware profiler, cost model, quant choice, draft-first start.
+- Gate: compiler predicts TPOT within 20% on 3 heterogeneous home
+  machines (incl. a budget laptop).
+- Gate: picks a quant whose quality is ≤3pp below the full-precision
+  model on the fixed eval suite (SPEC §12: perplexity on a fixed text
+  set + MMLU subset + GSM8K + IFEval); ≤10% is the hard ceiling.
+- Gate: draft-first time-to-first-useful-token ≤30% of full download.
+- Gate: progressive acquisition completes — a model first run in
+  draft mode ends up fully local without user action.
+- Gate: fine-tune/version update downloads ≤25% of full size with the
+  base present, for adapter-style fine-tunes (full fine-tunes change
+  every layer and are honestly a full download).
+
+## Phase 2 — Governor + donation
+Watchdog, OS caps, lease-based fail-closed, GPU duty cycle, meters,
+opt-in flow. Donation in v1 = seeding tiles (+ spot-check CPU later).
+- Gate: foreground degradation <5%, zero VRAM-pressure events on a
+  mid-range Windows gaming PC, a budget Windows laptop and a MacBook.
+- Gate: red-team, per layer (full criteria in 03 Kill gate) —
+  compromised executor: cap holds (Windows/Linux), overshoot ≤2.5 s
+  per incident (macOS); compromised daemon: can't raise the cap,
+  escape its sandbox/OS limits, or run uncapped inference without the
+  user present; injected GUI script: can't raise caps; web page:
+  can't reach `llama-server` or the daemon API; malicious signed
+  model: fuzzed headers rejected, planted exploit stays sandboxed.
+- Gate: plain-language usability test — ≥4 of 5 non-technical users
+  correctly explain what sharing does, how to pause it, and what the
+  public swarm can see of their prompts.
+
+## Phase 3 — Slow public relay inference (v2)
+ONNX stage executor, requester-coordinated pipeline over iroh, queue,
+portable receipts, spot audits, trust labels. Legal review first (06 #10).
+- Spike first: ONNX Runtime stage executor runs one signed subgraph
+  with explicit hidden-state + KV tensors, matching full-model output
+  within tolerance.
+- Gate: ≥2 tokens/s for a model too big for any single test machine,
+  across ≥4 home donors in one region.
+- Gate: node killed mid-generation resumes <10s (recompute path).
+- Gate: spot-check overhead ≤5%; spot audits catch 100% of injected
+  garbage-stage donors within 20 leases.
+- Gate: donor retention ≥20% at day 30 among users who opted in to
+  donating (at default caps); tail-model peer availability ≥50%
+  without HTTPS fallback (NostrFace ~21% is the failure baseline —
+  cite source).
+- Gate: Sybil cost > value extractable in priority; queue fairness holds.
+
+## Phase 4 — Monetization
+Order (06 #14): premium, then flat-rate sponsor zone, then ad-boost.
+- Gate: premium subscribers × net price ≥ monthly relay + index +
+  mirror + signing + update-server costs (compute the subscriber
+  number from real costs at Phase 4 start); ads remain supplementary
+  and tracking-free.
+- Gate: farming test — scripted ad-boost views and Sybil donor farms
+  cannot extract premium requests worth more than their cost; ad-boost
+  and credit→premium conversion stay off until this passes.
+- Gate: free swarm quality not degraded by premium (charter audit).
+
+## Standing risks
+HF/Ollama/LM Studio absorb P2P/LAN features; upstream host changes
+terms or rate limits for HTTPS fallback (mirror mitigates); seed
+health vs listing count; public-tier privacy limits; abuse/liability
+for donor-served generation; relay costs; float nondeterminism limits
+verification to spot-checks, not fraud proofs; consumer-only revenue
+(premium must carry the project); Windows code-signing/SmartScreen
+friction for a new publisher.

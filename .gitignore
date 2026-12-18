@@ -1,0 +1,9 @@
+# build output
+/spikes/S8-tiler/qm-tile
+/spikes/S8-tiler/qm-tile-*
+*.exe
+*.test
+*.out
+# local scratch
+*.local.md
+.DS_Store
