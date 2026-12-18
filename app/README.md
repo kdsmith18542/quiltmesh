@@ -71,8 +71,9 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 
 ## Still pending
 
-- Relay/hole-punching integration in the sidecar (MVP is direct LAN/reachable
-  peers only).
+- Hosted relay deployment, stable UDP port and UPnP/NAT-PMP/PCP mapping are
+  pending (the sidecar accepts `-relay-url` / `QUILTMESH_RELAYS` for relay
+  setup and hole punching, never bulk).
 - No governor process/sandbox yet (S5 pending).
 - No sponsor ad manifests/serving yet; the sidebar slot is a static labelled
   placeholder.

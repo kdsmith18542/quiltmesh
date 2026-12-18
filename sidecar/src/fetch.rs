@@ -156,9 +156,10 @@ where
                     return;
                 }
             };
-            // The selected path is established asynchronously after connect.
-            // Wait briefly for a direct IP path; never use bulk through relay.
-            let wait_until = Instant::now() + Duration::from_secs(3);
+            // The selected path is established asynchronously after connect;
+            // relay-assisted connections get up to 10 s to hole-punch direct.
+            // Bulk is never sent through a relay.
+            let wait_until = Instant::now() + Duration::from_secs(10);
             while Instant::now() < wait_until && !check_direct_path(&conn) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }

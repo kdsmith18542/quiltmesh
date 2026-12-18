@@ -166,6 +166,9 @@ fn ticket_addr(ep: &iroh::Endpoint, bind: SocketAddr) -> Result<EndpointAddr> {
             addr = addr.with_ip_addr(SocketAddr::new(ip, port));
         }
     }
+    for relay in crate::configured_relays()? {
+        addr = addr.with_relay_url(relay);
+    }
     Ok(addr)
 }
 
@@ -248,6 +251,9 @@ pub async fn start_seed(
         limiter: Some(limiter),
     };
     let ep = make_endpoint(bind, vec![ALPN.to_vec()]).await?;
+    if !crate::configured_relays()?.is_empty() {
+        let _ = tokio::time::timeout(Duration::from_secs(5), ep.online()).await;
+    }
     let addr = ticket_addr(&ep, bind)?;
     let ticket_str = serde_json::to_string(&addr)?;
     let ticket: Value = serde_json::from_str(&ticket_str)?;

@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,7 +32,8 @@ type sidecarEvent struct {
 }
 
 type sidecar struct {
-	path string
+	path      string
+	relayURLs []string
 
 	startMu  sync.Mutex
 	cmd      *exec.Cmd
@@ -48,8 +50,18 @@ type sidecar struct {
 	nextID uint64
 }
 
-func newSidecar(path string) *sidecar {
-	return &sidecar{path: path, subs: map[uint64]chan sidecarEvent{}}
+func newSidecar(path string, relayURLs []string) *sidecar {
+	seen := map[string]bool{}
+	var clean []string
+	for _, raw := range relayURLs {
+		u := strings.TrimSpace(raw)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		clean = append(clean, u)
+	}
+	return &sidecar{path: path, relayURLs: clean, subs: map[uint64]chan sidecarEvent{}}
 }
 
 // setOnExit registers a callback fired asynchronously whenever a running
@@ -82,6 +94,9 @@ func (s *sidecar) ensureStarted() (chan struct{}, error) {
 		}
 	}
 	cmd := exec.Command(s.path)
+	if len(s.relayURLs) > 0 {
+		cmd.Env = append(os.Environ(), "QUILTMESH_RELAYS="+strings.Join(s.relayURLs, ","))
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

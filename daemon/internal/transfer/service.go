@@ -25,6 +25,7 @@ type Config struct {
 	TrackerURLs []string
 	SidecarPath string
 	UplinkMbps  float64
+	RelayURLs   []string
 	Logf        func(format string, args ...any)
 	// Now and UploadCapBytes are optional test hooks; production uses
 	// time.Now and store.MonthlyUploadLimitBytes (50 GiB per UTC month).
@@ -121,7 +122,7 @@ func New(cfg Config) *Service {
 	}
 	s.path = findSidecar(cfg.SidecarPath)
 	if s.path != "" {
-		s.sidecar = newSidecar(s.path)
+		s.sidecar = newSidecar(s.path, cfg.RelayURLs)
 		s.sidecar.setOnExit(s.handleSidecarExit)
 		s.sidecar.setOnUpload(s.handleUploadBytes)
 	}
