@@ -12,6 +12,7 @@
 //!               [--per-peer 4] [--stats out.json]
 
 mod blobs;
+mod sidecar;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -81,6 +82,36 @@ pub fn load_manifest(p: &Path) -> Result<Manifest> {
     Ok(m)
 }
 
+fn test_data(out: &Path, mib: u64) -> Result<()> {
+    let mut f = io::BufWriter::new(File::create(out)?);
+    let mut sha = sha2::Sha256::new();
+    let mut tiles = vec![];
+    let mut x: u64 = 0x9E3779B97F4A7C15;
+    let tile = 8u64 << 20;
+    let total = mib << 20;
+    let mut off = 0;
+    while off < total {
+        let len = tile.min(total - off);
+        let mut buf = vec![0u8; len as usize];
+        for c in buf.chunks_mut(8) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            c.copy_from_slice(&x.to_le_bytes()[..c.len()]);
+        }
+        sha.update(&buf);
+        f.write_all(&buf)?;
+        tiles.push(serde_json::json!({"file": 0, "id": format!("tile:{}", blake3::hash(&buf).to_hex()),
+            "offset": off, "length": len, "role": format!("t{}", tiles.len())}));
+        off += len;
+    }
+    f.flush()?;
+    let m = serde_json::json!({"schema": 0, "files": [{"path": "test.bin", "size": total,
+        "sha256": hex::encode(sha.finalize())}], "tiles": tiles});
+    std::fs::write(out.with_extension("json"), serde_json::to_vec_pretty(&m)?)?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------- cli
 
 #[derive(Parser)]
@@ -134,6 +165,16 @@ enum Cmd {
         #[arg(long, default_value_t = 1024)]
         piece_kib: u64,
     },
+    /// S3: run as the daemon's sidecar (JSON lines on stdin/stdout).
+    Sidecar,
+    /// S3 CI: write a pseudo-random test file plus a manifest (<out>.json)
+    /// with 8 MiB tiles, so the smoke test needs no model download.
+    TestData {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        mib: u64,
+    },
     /// Variant (a): serve the same file through iroh-blobs.
     BlobsSeed {
         #[arg(long)]
@@ -173,6 +214,8 @@ async fn main() -> Result<()> {
         Cmd::Fetch { manifest, out, peers, per_peer, stats, limit_bytes, piece_kib } => {
             fetch(manifest, out, peers, per_peer, stats, limit_bytes, piece_kib).await
         }
+        Cmd::Sidecar => sidecar::run().await,
+        Cmd::TestData { out, mib } => test_data(&out, mib),
         Cmd::BlobsSeed { file, manifest, bind, ticket, advertise, store } => {
             blobs::seed(file, manifest, bind, ticket, advertise, store).await
         }
@@ -209,7 +252,7 @@ pub async fn lab_endpoint(bind: SocketAddr, alpns: Vec<Vec<u8>>) -> Result<Endpo
     Ok(ep)
 }
 
-pub async fn write_ticket(ep: &Endpoint, advertise: Option<SocketAddr>, ticket: Option<&Path>) -> Result<()> {
+pub async fn write_ticket(ep: &Endpoint, advertise: Option<SocketAddr>, ticket: Option<&Path>) -> Result<String> {
     let relay = std::env::var("QM_RELAY").ok();
     let addr = match advertise {
         // relay test: the ticket carries only the id and the relay, so any
@@ -233,11 +276,11 @@ pub async fn write_ticket(ep: &Endpoint, advertise: Option<SocketAddr>, ticket: 
         }
     };
     let j = serde_json::to_string(&addr)?;
-    println!("TICKET {j}");
+    eprintln!("TICKET {j}");
     if let Some(p) = ticket {
         std::fs::write(p, &j)?;
     }
-    Ok(())
+    Ok(j)
 }
 
 pub fn read_ticket(p: &Path) -> Result<EndpointAddr> {
@@ -263,27 +306,37 @@ struct SeedTile {
 }
 
 #[derive(Clone)]
-struct Seeder {
+pub struct Seeder {
     file: PathBuf,
     tiles: Arc<HashMap<[u8; 32], (usize, Arc<SeedTile>)>>,
     corrupt_p: f64,
     limiter: Option<Arc<Limiter>>,
-    injected: Arc<AtomicU64>,
+    pub injected: Arc<AtomicU64>,
 }
 
-/// Global token bucket shared by every upload stream (governor cap stand-in).
-struct Limiter {
-    bytes_per_sec: f64,
-    start: Instant,
-    sent: AtomicU64,
+/// Global token bucket shared by every upload stream (governor cap
+/// stand-in). Rate can change at run time; 0 = no cap.
+pub struct Limiter {
+    st: Mutex<(Instant, u64, f64)>, // start, bytes sent since start, bytes/s
 }
 impl Limiter {
+    pub fn new(mbit: f64) -> Self {
+        Limiter { st: Mutex::new((Instant::now(), 0, mbit * 1e6 / 8.0)) }
+    }
+    pub fn set(&self, mbit: f64) {
+        *self.st.lock().unwrap() = (Instant::now(), 0, mbit * 1e6 / 8.0);
+    }
     fn take(&self, n: usize) {
-        let sent = self.sent.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
-        let due = Duration::from_secs_f64(sent as f64 / self.bytes_per_sec);
-        let el = self.start.elapsed();
-        if due > el {
-            std::thread::sleep(due - el);
+        let wait = {
+            let mut g = self.st.lock().unwrap();
+            if g.2 <= 0.0 {
+                return;
+            }
+            g.1 += n as u64;
+            Duration::from_secs_f64(g.1 as f64 / g.2).checked_sub(g.0.elapsed())
+        };
+        if let Some(w) = wait {
+            std::thread::sleep(w);
         }
     }
 }
@@ -327,6 +380,28 @@ async fn seed(
     corrupt_p: f64,
     up_mbit: f64,
 ) -> Result<()> {
+    let t0 = Instant::now();
+    let limiter = (up_mbit > 0.0).then(|| Arc::new(Limiter::new(up_mbit)));
+    let (router, seeder, _) = start_seed(file, manifest, bind, ticket, advertise, corrupt_p, limiter).await?;
+    tokio::signal::ctrl_c().await?;
+    let (cpu, rss) = proc_usage();
+    eprintln!("seed: injected {} corruptions", seeder.injected.load(Ordering::Relaxed));
+    eprintln!("USAGE cpu_s={cpu:.2} peak_rss_mib={rss:.1} uptime_s={:.1}", t0.elapsed().as_secs_f64());
+    router.shutdown().await?;
+    Ok(())
+}
+
+/// Verifies the file against the manifest, then serves its tiles.
+/// Returns the running router, the seeder and the ticket JSON.
+pub async fn start_seed(
+    file: PathBuf,
+    manifest: PathBuf,
+    bind: SocketAddr,
+    ticket: Option<PathBuf>,
+    advertise: Option<SocketAddr>,
+    corrupt_p: f64,
+    limiter: Option<Arc<Limiter>>,
+) -> Result<(Router, Seeder, String)> {
     let m = load_manifest(&manifest)?;
     let t0 = Instant::now();
     // Build bao outboards (the per-tile hash tree) once; check every tile.
@@ -360,13 +435,6 @@ async fn seed(
         ob_bytes / 1024,
         t0.elapsed().as_secs_f64()
     );
-    let limiter = (up_mbit > 0.0).then(|| {
-        Arc::new(Limiter {
-            bytes_per_sec: up_mbit * 1e6 / 8.0,
-            start: Instant::now(),
-            sent: AtomicU64::new(0),
-        })
-    });
     let seeder = Seeder {
         file,
         tiles: Arc::new(tiles),
@@ -375,14 +443,9 @@ async fn seed(
         injected: Arc::new(AtomicU64::new(0)),
     };
     let ep = lab_endpoint(bind, vec![ALPN.to_vec()]).await?;
-    write_ticket(&ep, advertise, ticket.as_deref()).await?;
+    let tk = write_ticket(&ep, advertise, ticket.as_deref()).await?;
     let router = Router::builder(ep).accept(ALPN, seeder.clone()).spawn();
-    tokio::signal::ctrl_c().await?;
-    let (cpu, rss) = proc_usage();
-    eprintln!("seed: injected {} corruptions", seeder.injected.load(Ordering::Relaxed));
-    eprintln!("USAGE cpu_s={cpu:.2} peak_rss_mib={rss:.1} uptime_s={:.1}", t0.elapsed().as_secs_f64());
-    router.shutdown().await?;
-    Ok(())
+    Ok((router, seeder, tk))
 }
 
 impl std::fmt::Debug for Seeder {
@@ -482,6 +545,8 @@ pub struct FetchStats {
     pub cpu_seconds: f64,
     pub peak_rss_mib: f64,
     pub peers: Vec<PeerStats>,
+    /// pieces still missing (no peers left)
+    pub missing: usize,
 }
 
 /// Counts bytes handed to the decoder, so we can see how late a corruption
@@ -596,6 +661,33 @@ async fn fetch(
     limit_bytes: u64,
     piece_kib: u64,
 ) -> Result<()> {
+    let peers = peers.iter().map(|p| read_ticket(p)).collect::<Result<Vec<_>>>()?;
+    let st = fetch_run(manifest, out, peers, per_peer, limit_bytes, piece_kib, Arc::new(AtomicU64::new(0))).await?;
+    let j = serde_json::to_string_pretty(&st)?;
+    println!("{j}");
+    if let Some(p) = stats_path {
+        std::fs::write(p, &j)?;
+    }
+    if st.missing > 0 {
+        bail!("{} tiles still missing (no peers left); resume later", st.missing);
+    }
+    if !st.sha256_ok {
+        bail!("whole-file SHA-256 mismatch");
+    }
+    Ok(())
+}
+
+/// Downloads and verifies; `progress` counts verified bytes of the file
+/// (resumed pieces included) so a supervisor can report it.
+pub async fn fetch_run(
+    manifest: PathBuf,
+    out: PathBuf,
+    peers: Vec<EndpointAddr>,
+    per_peer: usize,
+    limit_bytes: u64,
+    piece_kib: u64,
+    progress: Arc<AtomicU64>,
+) -> Result<FetchStats> {
     let m = Arc::new(load_manifest(&manifest)?);
     let size = m.files[0].size;
     let outf = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&out)?;
@@ -626,6 +718,10 @@ async fn fetch(
         }
     }
     let resumed = pieces.iter().filter(|p| done.contains(&(p.tile, p.start))).count();
+    progress.store(
+        pieces.iter().filter(|p| done.contains(&(p.tile, p.start))).map(|p| p.len).sum(),
+        Ordering::Relaxed,
+    );
     let pieces: Arc<Vec<Piece>> = Arc::new(pieces);
     let queue: VecDeque<usize> =
         (0..pieces.len()).filter(|&k| !done.contains(&(pieces[k].tile, pieces[k].start))).collect();
@@ -646,8 +742,8 @@ async fn fetch(
     let ep = lab_endpoint(bind.parse()?, vec![]).await?;
     let t0 = Instant::now();
     let mut handles = vec![];
-    for p in &peers {
-        let addr = read_ticket(p)?;
+    for addr in peers {
+        let progress = progress.clone();
         let (ep, m, sh, first, detected, max_after, retries, fetched, out, pieces) = (
             ep.clone(), m.clone(), sh.clone(), first.clone(), detected.clone(),
             max_after.clone(), retries.clone(), fetched.clone(), out.clone(), pieces.clone(),
@@ -695,6 +791,7 @@ async fn fetch(
                     max_after.clone(), retries.clone(), fetched.clone(), out.clone(), ps.clone(), dead.clone(),
                     pieces.clone(),
                 );
+                let progress = progress.clone();
                 workers.push(tokio::spawn(async move {
                     while !dead.load(Ordering::Relaxed) {
                         let next = sh.queue.lock().unwrap().pop_front();
@@ -712,6 +809,7 @@ async fn fetch(
                             Ok(()) => {
                                 mark_have(&sh, pc.tile, pc.start);
                                 fetched.fetch_add(pc.len, Ordering::Relaxed);
+                                progress.fetch_add(pc.len, Ordering::Relaxed);
                                 let mut p = ps.lock().unwrap();
                                 p.tiles += 1;
                                 p.bytes += pc.len;
@@ -778,20 +876,10 @@ async fn fetch(
         cpu_seconds: cpu,
         peak_rss_mib: rss,
         peers: peer_stats,
+        missing: left,
     };
-    let j = serde_json::to_string_pretty(&st)?;
-    println!("{j}");
-    if let Some(p) = stats_path {
-        std::fs::write(p, &j)?;
-    }
     ep.close().await;
-    if left > 0 {
-        bail!("{left} tiles still missing (no peers left); resume later");
-    }
-    if !ok {
-        bail!("whole-file SHA-256 mismatch");
-    }
-    Ok(())
+    Ok(st)
 }
 
 enum TileErr {

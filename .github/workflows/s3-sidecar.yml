@@ -1,0 +1,87 @@
+name: S3 daemon + sidecar
+
+on:
+  push:
+    paths: ["spikes/S1-transfer/**", "spikes/S3-daemon/**", ".github/workflows/s3-sidecar.yml"]
+  pull_request:
+    paths: ["spikes/S1-transfer/**", "spikes/S3-daemon/**", ".github/workflows/s3-sidecar.yml"]
+  schedule:
+    - cron: "0 6 * * 1" # weekly: catch newly published vulnerabilities
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: linux-x64, exe: "" }
+          - { os: macos-latest, target: macos-arm64, exe: "" }
+          - { os: windows-latest, target: windows-x64, exe: ".exe" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: a
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: a/spikes/S3-daemon/go.mod
+          cache: false
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        working-directory: a/spikes/S1-transfer
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Second copy at another path (reproducibility check)
+        run: cp -r a b
+      - name: Build both copies
+        run: |
+          set -euo pipefail
+          extra=""
+          [ "${{ runner.os }}" = Windows ] && extra="-C link-arg=/Brepro"
+          for d in a b; do
+            root=$(cd $d && pwd)
+            ( cd $d/spikes/S1-transfer
+              RUSTFLAGS="--remap-path-prefix=$root=/src --remap-path-prefix=$HOME=/home $extra" \
+                cargo build --release --locked )
+            ( cd $d/spikes/S3-daemon
+              CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags=-buildid= -o qm-s3${{ matrix.exe }} . )
+          done
+      - name: Reproducible?
+        run: |
+          set -euo pipefail
+          for f in spikes/S1-transfer/target/release/qm-s1${{ matrix.exe }} spikes/S3-daemon/qm-s3${{ matrix.exe }}; do
+            ha=$(cd a && (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -c1-64)
+            hb=$(cd b && (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -c1-64)
+            echo "$f  $ha  $hb"
+            [ "$ha" = "$hb" ] || { echo "::error::$f differs between the two builds"; exit 1; }
+          done
+      - name: Self-test (seed, fetch with a sidecar crash, orphan check)
+        working-directory: a/spikes/S3-daemon
+        run: ./qm-s3${{ matrix.exe }} selftest --sidecar ../S1-transfer/target/release/qm-s1${{ matrix.exe }}
+      - name: Self-test without Linux parent-death signal (EOF path only)
+        if: runner.os == 'Linux'
+        working-directory: a/spikes/S3-daemon
+        env:
+          QM_NO_PDEATHSIG: "1"
+        run: ./qm-s3 selftest --sidecar ../S1-transfer/target/release/qm-s1
+      - name: Known vulnerabilities (Go)
+        if: runner.os == 'Linux'
+        working-directory: a/spikes/S3-daemon
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Known vulnerabilities (Rust)
+        if: runner.os == 'Linux'
+        working-directory: a/spikes/S1-transfer
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qm-${{ matrix.target }}
+          path: |
+            a/spikes/S1-transfer/target/release/qm-s1${{ matrix.exe }}
+            a/spikes/S3-daemon/qm-s3${{ matrix.exe }}
+          retention-days: 7
