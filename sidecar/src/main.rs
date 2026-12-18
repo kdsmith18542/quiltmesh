@@ -90,6 +90,10 @@ enum Req {
         per_peer: usize,
         #[serde(default = "default_piece_kib")]
         piece_kib: u64,
+        /// Stable P2P bind address; when set, fetch shares the seeding
+        /// endpoint so NAT'd seeders can hole-punch to us.
+        #[serde(default)]
+        bind: Option<String>,
     },
     Cancel {
         id: u64,
@@ -343,7 +347,22 @@ pub async fn run_sidecar() -> Result<()> {
                 peers,
                 per_peer,
                 piece_kib,
+                bind,
             } => {
+                let shared_ep = match bind.as_deref().map(str::parse::<SocketAddr>) {
+                    None => None,
+                    Some(Ok(b)) => match seed_service.endpoint(b).await {
+                        Ok(ep) => Some(ep),
+                        Err(e) => {
+                            eprintln!("qm-transfer: shared endpoint unavailable ({e:#}); fetching on a random port");
+                            None
+                        }
+                    },
+                    Some(Err(e)) => {
+                        let _ = tx.send(json!({"ev": "error", "id": id, "msg": format!("bad bind: {e}")}));
+                        continue;
+                    }
+                };
                 let cancelled = Arc::new(AtomicBool::new(false));
                 cancels.lock().unwrap().insert(id, cancelled.clone());
                 let tx2 = tx.clone();
@@ -369,6 +388,7 @@ pub async fn run_sidecar() -> Result<()> {
                     };
                     let tile_tx = tx2.clone();
                     let result = fetch::fetch_tiles(
+                        shared_ep,
                         out,
                         tiles,
                         peers,

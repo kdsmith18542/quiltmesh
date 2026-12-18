@@ -723,7 +723,7 @@ func (s *Service) FetchTiles(
 	s.logf("transfer: fetching %d tiles from %d peer(s)", len(tiles), len(peers))
 	// Small pieces keep every peer busy (including on models with few tiles)
 	// and shorten the tail when a peer is slow or drops.
-	missing, err := s.sidecar.Fetch(ctx, out, tiles, peers, 4, 256, onTile, onProgress)
+	missing, err := s.sidecar.Fetch(ctx, out, tiles, peers, 4, 256, s.seedBind(), onTile, onProgress)
 	if err != nil {
 		s.logf("transfer: peer fetch ended: %v", err)
 		return err

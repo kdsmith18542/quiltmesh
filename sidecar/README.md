@@ -51,7 +51,11 @@ streams.
 ## Scope and limits (MVP)
 
 - Relay support is client-side and opt-in; no relay deployment is included.
-  The daemon passes its stable `-p2p-port` as the seeding `bind` address.
+  The daemon passes its stable `-p2p-port` as the seeding `bind` address,
+  and as the `bind` of `fetch` too: fetches then share the seeding
+  endpoint, so a seeder behind NAT can hole-punch to the port the
+  fetcher's firewall/router opened. Without `bind`, fetch uses a private
+  endpoint on a random port (direct peers only).
   While at least one seed is active, the sidecar asks the local router for a
   UDP port mapping via UPnP-IGD, NAT-PMP or PCP (released when the last seed
   stops); if no gateway supports mapping, seeding continues normally.

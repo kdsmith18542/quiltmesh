@@ -247,9 +247,9 @@ Blocking before Phase 0 development starts:
   started. S7 requires maintainer approval because
   entries are public and permanent. Code-signing certificates have lead
   time and should be ordered before S4.
-- **S1:** symmetric/double NAT and the direct-path rate — a product
-  seeder behind carrier-grade NAT could not be reached by an internet
-  peer even with a relay (no direct path in 10 s; S5 real-internet run); volunteer
+- **S1:** symmetric/double NAT and the direct-path rate (a seeder
+  behind carrier-grade NAT now works once fetches use the stable port;
+  S5 real-internet run); volunteer
   connections; Windows/macOS runs; N6 with a reorder-free jitter model
   and real Wi-Fi (BBRv3 still fails loss+jitter in the netem lab);
   fixed-port/router-mapping and relay-migration behavior in the product

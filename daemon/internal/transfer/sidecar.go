@@ -281,6 +281,7 @@ func (s *sidecar) Fetch(
 	peers []json.RawMessage,
 	perPeer int,
 	pieceKib int,
+	bind string,
 	onTile func(string) error,
 	onProgress func(uint64),
 ) ([]string, error) {
@@ -291,6 +292,11 @@ func (s *sidecar) Fetch(
 		"peers":     peers,
 		"per_peer":  perPeer,
 		"piece_kib": pieceKib,
+	}
+	if bind != "" {
+		// share the stable seeding endpoint so seeders behind NAT can
+		// hole-punch to this port (it is the one opened/mapped)
+		command["bind"] = bind
 	}
 	id, ch, done, err := s.begin(ctx, command)
 	if err != nil {

@@ -62,6 +62,7 @@ impl WriteAt for TileWriter {
 }
 
 pub async fn fetch_tiles<F>(
+    shared_ep: Option<iroh::Endpoint>,
     out: PathBuf,
     tiles: Vec<TileDef>,
     peers: Vec<EndpointAddr>,
@@ -127,7 +128,15 @@ where
         notify: tokio::sync::Notify::new(),
     });
     let on_tile = Arc::new(on_tile);
-    let ep = make_endpoint("0.0.0.0:0".parse()?, vec![]).await?;
+    // With a shared endpoint the fetch uses the stable (firewall-opened,
+    // router-mapped) port and an already-online relay connection, so
+    // hole-punch packets from a seeder behind NAT can reach us. Without
+    // one, a private endpoint on a random port (direct peers only).
+    let own_ep = shared_ep.is_none();
+    let ep = match shared_ep {
+        Some(ep) => ep,
+        None => make_endpoint("0.0.0.0:0".parse()?, vec![]).await?,
+    };
     let mut handles = Vec::new();
     for addr in peers {
         let (ep, sh, pieces, tiles, out, cancelled, verified, on_tile) = (
@@ -164,6 +173,7 @@ where
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             if !check_direct_path(&conn) {
+                eprintln!("qm-transfer: no direct path to peer within 10 s; bulk over relay refused");
                 conn.close(1u32.into(), b"relay refused");
                 return;
             }
@@ -236,7 +246,9 @@ where
     for h in handles {
         let _ = h.await;
     }
-    ep.close().await;
+    if own_ep {
+        ep.close().await;
+    }
 
     let missing = tiles
         .iter()
