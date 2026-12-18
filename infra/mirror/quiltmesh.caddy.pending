@@ -1,0 +1,26 @@
+# Quiltmesh HTTPS mirror. NOT ACTIVE.
+# To enable (per /etc/caddy/SITES-README.txt):
+#   1. Point DNS for MIRROR_HOST at this server and wait until it resolves.
+#   2. Replace MIRROR_HOST below, copy to /etc/caddy/sites/quiltmesh.caddy
+#   3. caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && systemctl reload caddy
+MIRROR_HOST {
+	@files path_regexp ^/m/[0-9a-f]{64}$
+	handle @files {
+		reverse_proxy 127.0.0.1:8790 {
+			flush_interval -1
+		}
+	}
+	handle /healthz {
+		reverse_proxy 127.0.0.1:8790
+	}
+	handle {
+		respond "Quiltmesh mirror" 404
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	log {
+		output discard
+	}
+}

@@ -200,7 +200,8 @@ rejects:
 6. Every `files[].path` is a plain file name (no separators, no `..`,
    no reserved Windows names); every `sources` URL is `https://` on an
    allowlisted host: Hugging Face and its CDN hosts, project mirrors,
-   and mirror hosts listed by followed indexes (§4.3). Redirects are
+   and mirror hosts listed by followed indexes (§4.3); as of S2 the
+   upstream set is `huggingface.co` → `*.hf.co`. Redirects are
    followed only to allowlisted hosts; per-host rate limits apply.
    This stops a signed manifest from turning clients into a flood
    against someone else's server.
