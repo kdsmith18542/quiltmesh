@@ -2,6 +2,8 @@ package transfer
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +32,9 @@ type Config struct {
 	// P2PPort is the stable UDP port used for seeding endpoints; 0 picks a
 	// random port per sidecar process.
 	P2PPort int
+	// NodeKey signs tracker announcements; if empty a process-ephemeral key
+	// is generated (main passes the persistent identity key).
+	NodeKey ed25519.PrivateKey
 	// OnBattery is an optional test hook; defaults to hardware.OnBattery.
 	OnBattery func() bool
 	Logf      func(format string, args ...any)
@@ -54,6 +59,7 @@ type Service struct {
 	uplink    float64
 	p2pPort   int
 	onBattery func() bool
+	nodeKey   ed25519.PrivateKey
 	logf      func(format string, args ...any)
 	now       func() time.Time
 
@@ -115,6 +121,14 @@ func New(cfg Config) *Service {
 	if onBattery == nil {
 		onBattery = hardware.OnBattery
 	}
+	nodeKey := cfg.NodeKey
+	if len(nodeKey) != ed25519.PrivateKeySize {
+		_, generated, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			panic(fmt.Sprintf("transfer: generate node key: %v", err))
+		}
+		nodeKey = generated
+	}
 	s := &Service{
 		entries:        map[string]catalog.Entry{},
 		store:          cfg.Store,
@@ -122,6 +136,7 @@ func New(cfg Config) *Service {
 		uplink:         u,
 		p2pPort:        cfg.P2PPort,
 		onBattery:      onBattery,
+		nodeKey:        nodeKey,
 		logf:           logf,
 		now:            now,
 		seeds:          map[string]*seedState{},
@@ -402,12 +417,17 @@ func (s *Service) dropSeed(modelID string, st *seedState) {
 
 func (s *Service) announceSeed(modelID, digest string, ticket json.RawMessage) {
 	for _, tr := range s.trackers {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err := tr.Announce(ctx, tracker.AnnounceRequest{
+		req, err := tracker.SignAnnounce(tracker.AnnounceRequest{
 			Man:    digest,
 			Have:   "all",
 			Ticket: ticket,
-		})
+		}, s.nodeKey, s.now())
+		if err != nil {
+			s.logf("transfer: tracker announce %s: sign: %v", modelID, err)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err = tr.Announce(ctx, req)
 		cancel()
 		if err != nil {
 			s.logf("transfer: tracker announce %s: %v", modelID, err)

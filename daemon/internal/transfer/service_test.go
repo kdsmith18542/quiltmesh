@@ -1,6 +1,11 @@
 package transfer
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,7 +14,9 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
 func TestUploadRateMbit(t *testing.T) {
@@ -417,4 +424,85 @@ done
 	battery = false
 	svc.guardTick()
 	waitFor("reseed on AC power", func() bool { return count("seed") >= 2 })
+}
+
+func TestSeedingAnnouncesSignedTrackerTicket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(dir, "fake-announce-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"ticket-a","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan tracker.AnnounceRequest, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v0/announce" && r.Method == http.MethodPost {
+			var req tracker.AnnounceRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+				select {
+				case got <- req:
+				default:
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"peers":[],"interval":1800}`))
+	}))
+	defer srv.Close()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		TrackerURLs: []string{srv.URL},
+		NodeKey:     key,
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+	select {
+	case req := <-got:
+		if err := tracker.VerifyAnnounce(req, time.Now()); err != nil {
+			t.Fatalf("announce verify: %v (req=%+v)", err, req)
+		}
+		wantID := identity.NodeID(key.Public().(ed25519.PublicKey))
+		if req.NodeID != wantID || len(req.Sig) == 0 || string(req.Ticket) != `{"id":"ticket-a","addrs":[]}` {
+			t.Fatalf("announce = %+v, want node %s", req, wantID)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("no tracker announce received")
+	}
 }
