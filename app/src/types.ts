@@ -1,0 +1,54 @@
+export type View =
+  | { name: 'discover' }
+  | { name: 'model'; id: string }
+  | { name: 'chat'; modelId: string }
+  | { name: 'downloads' }
+  | { name: 'share' }
+  | { name: 'settings' };
+
+export type FitTone = 'good' | 'warn' | 'bad';
+
+export interface Model {
+  id: string;
+  name: string;
+  family: string;
+  variant: string;
+  description: string;
+  sizeBytes: number;
+  vramGb: number;
+  ramGb: number;
+  context: string;
+  license: string;
+  source: string;
+  trust: string;
+  tags: string[];
+}
+
+export type DownloadStatus = 'downloading' | 'paused' | 'done';
+
+export interface DownloadJob {
+  modelId: string;
+  progress: number;
+  status: DownloadStatus;
+  durationMs: number;
+  speedMbps: number;
+  peerShare: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  streaming?: boolean;
+}
+
+export interface DonationSettings {
+  seeding: boolean;
+  storageCache: boolean;
+  cpu: boolean;
+  gpu: boolean;
+  uploadCapPct: number;
+  diskCapGb: number;
+  idleOnly: boolean;
+  paused: boolean;
+}

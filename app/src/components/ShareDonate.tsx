@@ -1,0 +1,163 @@
+import type { DonationSettings } from '../types';
+import { Icon } from './Icons';
+import { Toggle } from './Toggle';
+
+interface ShareDonateProps {
+  settings: DonationSettings;
+  onChange: (next: DonationSettings) => void;
+}
+
+export function ShareDonate({ settings, onChange }: ShareDonateProps) {
+  const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
+  const stateLabel = settings.paused ? 'Sharing paused' : anyEnabled ? 'Sharing on' : 'Sharing is off';
+
+  const update = (patch: Partial<DonationSettings>) => onChange({ ...settings, ...patch });
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div>
+          <span className="eyebrow">Share &amp; donate</span>
+          <h1>Your computer, your limits.</h1>
+          <p className="page-lead">
+            Nothing here is on unless you choose it. You never have to donate to download models or chat privately.
+          </p>
+        </div>
+        <div className={`sharing-state state-${settings.paused ? 'paused' : anyEnabled ? 'on' : 'off'}`}>
+          <span className="status-dot" />
+          {stateLabel}
+        </div>
+      </header>
+
+      <section className="card notice-card">
+        <div className="notice-icon"><Icon name="shield" size={20} /></div>
+        <div>
+          <strong>Your files stay yours.</strong>
+          <p>
+            Quiltmesh stores only models you chose to download or explicitly opted to cache. There are no background
+            downloads for other people, and you can delete local models anytime in Library &amp; downloads.
+          </p>
+        </div>
+      </section>
+
+      <div className="share-grid">
+        <section className="card">
+          <div className="card-title-row">
+            <h2 className="card-title">Ways to help</h2>
+            {anyEnabled && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => update({ paused: !settings.paused })}
+              >
+                <Icon name={settings.paused ? 'play' : 'pause'} size={15} />
+                {settings.paused ? 'Resume sharing' : 'Pause sharing'}
+              </button>
+            )}
+          </div>
+
+          <div className="toggle-card-list">
+            <div className="toggle-card">
+              <Toggle
+                checked={settings.seeding && !settings.paused}
+                onChange={(next) => update({ seeding: next, paused: false })}
+                label="Share models I downloaded"
+                description="Help other people download files you already chose to keep on this PC. Only these files — never other models."
+              />
+              {settings.seeding && !settings.paused && (
+                <div className="cap-control">
+                  <label htmlFor="upload-cap">Upload limit</label>
+                  <div className="range-row">
+                    <input
+                      id="upload-cap"
+                      type="range"
+                      min={1}
+                      max={10}
+                      step={1}
+                      value={settings.uploadCapPct}
+                      onChange={(event) => update({ uploadCapPct: Number(event.target.value) })}
+                    />
+                    <span className="range-value">{settings.uploadCapPct}% max</span>
+                  </div>
+                  <p className="fine-print">
+                    Hard ceiling is 10% of your upload connection. Idle-only by default; nothing on battery or metered connections.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="toggle-card is-later">
+              <Toggle
+                checked={settings.storageCache}
+                onChange={(next) => update({ storageCache: next })}
+                label="Store a small cache for others"
+                description="A separate opt-in for caching pieces of models you agree to hold. Never stores models without permission."
+                badge="Later phase"
+                disabled
+              />
+            </div>
+
+            <div className="toggle-card is-later">
+              <Toggle
+                checked={settings.cpu}
+                onChange={(next) => update({ cpu: next })}
+                label="Donate spare CPU time"
+                description="Small draft, embedding and spot-check work during idle time, inside the 10% ceiling."
+                badge="Phase 3"
+                disabled
+              />
+            </div>
+
+            <div className="toggle-card is-later">
+              <Toggle
+                checked={settings.gpu}
+                onChange={(next) => update({ gpu: next })}
+                label="Donate spare GPU time"
+                description="Bursty public-swarm inference stages only when the GPU is otherwise idle, within the 10% ceiling."
+                badge="Phase 3"
+                disabled
+              />
+            </div>
+          </div>
+        </section>
+
+        <div className="share-side">
+          <section className="card">
+            <h2 className="card-title">Hard caps</h2>
+            <p className="muted-text small-text">
+              These are ceilings, not usage targets. You can lower them or pause sharing; nothing remote can raise them.
+            </p>
+            <ul className="cap-list">
+              <li><span><Icon name="cpu" size={15} /> CPU</span><strong>≤ 10%</strong></li>
+              <li><span><Icon name="zap" size={15} /> GPU</span><strong>≤ 10% idle only</strong></li>
+              <li><span><Icon name="drive" size={15} /> Disk cache</span><strong>≤ 10% · max 50 GB</strong></li>
+              <li><span><Icon name="wifi" size={15} /> Upload</span><strong>≤ 10% · 50 GB/month</strong></li>
+              <li><span><Icon name="clock" size={15} /> Hours</span><strong>Idle only</strong></li>
+            </ul>
+          </section>
+
+          <section className="card">
+            <h2 className="card-title">Live usage</h2>
+            <div className="meter-list">
+              <div>
+                <div className="meter-head"><span>Upload</span><span>0 B/s</span></div>
+                <div className="meter-track"><span style={{ width: '0%' }} /></div>
+              </div>
+              <div>
+                <div className="meter-head"><span>CPU</span><span>0%</span></div>
+                <div className="meter-track"><span style={{ width: '0%' }} /></div>
+              </div>
+              <div>
+                <div className="meter-head"><span>GPU</span><span>0%</span></div>
+                <div className="meter-track"><span style={{ width: '0%' }} /></div>
+              </div>
+            </div>
+            <p className="fine-print">
+              Activity appears here in the real app. Preview values are always zero.
+            </p>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
