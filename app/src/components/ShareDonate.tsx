@@ -91,7 +91,7 @@ export function ShareDonate({ settings, upload, onChange }: ShareDonateProps) {
                     <span className="range-value">{settings.uploadCapPct}% max</span>
                   </div>
                   <p className="fine-print">
-                    Hard ceiling is 10% of your upload connection. Pauses on battery power and while you are active; the metered-connection rule arrives with the Phase 2 governor.
+                    Hard ceiling is 10% of your upload connection. Pauses on battery power, while you are active, and on metered connections when detected.
                     When enabled, completed downloads are shared from this PC by the local transfer sidecar. Only the models you
                     chose to download are served; no other model is fetched for other users.
                   </p>

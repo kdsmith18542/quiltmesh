@@ -85,6 +85,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
@@ -140,6 +141,7 @@ func TestMonthlyUploadQuotaStopsSeedingAndResets(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	svc := New(Config{
+		OnMetered:      func() bool { return false },
 		OnIdle:         func() bool { return true },
 		Store:          st,
 		Now:            func() time.Time { return now },
@@ -210,6 +212,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -255,6 +258,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -317,6 +321,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
@@ -384,6 +389,7 @@ done
 	}
 	battery := false
 	svc := New(Config{
+		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
@@ -489,6 +495,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
@@ -555,6 +562,7 @@ done
 	}
 	idle := true
 	svc := New(Config{
+		OnMetered:   func() bool { return false },
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -709,6 +717,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnMetered:   func() bool { return false },
 		Entries:     []catalog.Entry{e},
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -745,4 +754,93 @@ done
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func TestMeteredConnectionPausesAndResumesSeeding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-metered-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '%s\n' "$cmd" >> "` + logPath + `"
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	metered := false
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		OnIdle:      func() bool { return true },
+		OnBattery:   func() bool { return false },
+		OnMetered:   func() bool { return metered },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+	count := func(word string) int {
+		raw, _ := os.ReadFile(logPath)
+		n := 0
+		for _, line := range strings.Split(string(raw), "\n") {
+			if line == word {
+				n++
+			}
+		}
+		return n
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s (seed=%d stop_seed=%d)", desc, count("seed"), count("stop_seed"))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitFor("initial seed", func() bool { return count("seed") >= 1 })
+
+	metered = true
+	svc.guardTick()
+	waitFor("stop_seed on metered link", func() bool { return count("stop_seed") >= 1 })
+	svc.mu.Lock()
+	active := len(svc.seeds)
+	svc.mu.Unlock()
+	if active != 0 {
+		t.Fatalf("seeds map has %d entries on metered link", active)
+	}
+
+	metered = false
+	svc.guardTick()
+	waitFor("reseed after leaving metered", func() bool { return count("seed") >= 2 })
 }
