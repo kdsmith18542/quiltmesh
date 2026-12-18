@@ -43,9 +43,11 @@ type Service struct {
 	uplink   float64
 	logf     func(format string, args ...any)
 
-	mu       sync.Mutex
-	settings store.DonationSettings
-	seeds    map[string]*seedState
+	mu            sync.Mutex
+	settings      store.DonationSettings
+	seeds         map[string]*seedState
+	closed        bool
+	reseedAttempt int
 }
 
 func findSidecar(explicit string) string {
@@ -99,6 +101,7 @@ func New(cfg Config) *Service {
 	s.path = findSidecar(cfg.SidecarPath)
 	if s.path != "" {
 		s.sidecar = newSidecar(s.path)
+		s.sidecar.setOnExit(s.handleSidecarExit)
 	}
 	if cfg.Store != nil {
 		s.settings = cfg.Store.Donation()
@@ -213,6 +216,7 @@ func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState)
 	st.pending = false
 	st.seedID = seed.SeedID
 	st.ticket = append(json.RawMessage(nil), seed.Ticket...)
+	s.reseedAttempt = 0
 	s.mu.Unlock()
 
 	s.announceSeed(lm.ID, digest, seed.Ticket)
@@ -259,6 +263,47 @@ func (s *Service) stopSeedState(modelID string, st *seedState) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = s.sidecar.StopSeed(ctx, st.seedID)
 	cancel()
+}
+
+// handleSidecarExit is called asynchronously when the supervised sidecar
+// process exits without the service closing it. Seed handles from the dead
+// process are gone, so drop their state and re-seed opted-in local models
+// after a capped backoff to avoid tight crash loops.
+func (s *Service) handleSidecarExit() {
+	if s == nil || s.sidecar == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.seeds = map[string]*seedState{}
+	should := s.shouldSeedLocked()
+	if !should {
+		s.mu.Unlock()
+		return
+	}
+	attempt := s.reseedAttempt
+	if attempt > 5 {
+		attempt = 5
+	}
+	s.reseedAttempt++
+	delay := time.Second << attempt
+	s.mu.Unlock()
+	s.logf("transfer: sidecar exited; reseeding opted-in models in %s", delay)
+	time.AfterFunc(delay, s.reseedAfterCrash)
+}
+
+func (s *Service) reseedAfterCrash() {
+	s.mu.Lock()
+	closed := s.closed
+	should := s.shouldSeedLocked()
+	s.mu.Unlock()
+	if closed || !should {
+		return
+	}
+	s.startMissingSeeds()
 }
 
 // StopSeeding stops a single model's seeder.
@@ -373,6 +418,9 @@ func (s *Service) Close() {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	if s.sidecar != nil {
 		s.stopAllSeeds()
 		s.sidecar.Close()
