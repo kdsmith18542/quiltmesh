@@ -95,7 +95,7 @@ export function ChatView({ model, downloaded, messages, streaming, onSend, onSto
           <div className="chat-welcome">
             <div className="welcome-orb"><Icon name="sparkle" size={25} /></div>
             <h2>{model.name} is ready.</h2>
-            <p>It runs on this computer. Nothing you type is sent anywhere.</p>
+            <p>It runs on this computer. Nothing you type is sent anywhere. If the daemon cannot start the executor, the reason appears here in plain language.</p>
             <div className="suggestion-row">
               {suggestions.map((suggestion) => (
                 <button
@@ -169,7 +169,7 @@ export function ChatView({ model, downloaded, messages, streaming, onSend, onSto
           )}
         </form>
         <p className="chat-fineprint">
-          Preview: replies are simulated for UX testing — no model is running yet. Press Enter to send, Shift+Enter for a new line.
+          Replies stream from the local daemon. Prompts stay on this PC and are never logged. Press Enter to send, Shift+Enter for a new line.
         </p>
       </div>
     </div>

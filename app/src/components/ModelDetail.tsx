@@ -1,4 +1,4 @@
-import { getFit, deviceProfile } from '../data/catalog';
+import { getFit } from '../data/catalog';
 import type { DownloadJob, Model } from '../types';
 import { etaSeconds, formatBytes, formatEta, formatSpeed } from '../lib/format';
 import { Icon } from './Icons';
@@ -15,7 +15,7 @@ interface ModelDetailProps {
 
 export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpenChat, onOpenDownloads }: ModelDetailProps) {
   const fit = getFit(model);
-  const activeJob = job && job.status !== 'done' ? job : undefined;
+  const activeJob = job && (job.status === 'downloading' || job.status === 'paused') ? job : undefined;
   const remainingBytes = model.sizeBytes * (1 - (activeJob?.progress ?? 0) / 100);
   const eta = activeJob
     ? formatEta(etaSeconds(remainingBytes, activeJob.status === 'paused' ? 0 : activeJob.speedMbps))
@@ -50,6 +50,10 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
             <button type="button" className="btn btn-secondary btn-lg" onClick={onOpenDownloads}>
               {activeJob.status === 'paused' ? 'Paused' : 'Downloading'} · {Math.round(activeJob.progress)}%
             </button>
+          ) : job?.status === 'error' ? (
+            <button type="button" className="btn btn-primary btn-lg" onClick={() => onGetAndRun(model)}>
+              Try again <Icon name="arrow-right" size={17} />
+            </button>
           ) : (
             <button type="button" className="btn btn-primary btn-lg" onClick={() => onGetAndRun(model)}>
               Get &amp; run <Icon name="arrow-right" size={17} />
@@ -59,6 +63,20 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
       </header>
 
       <p className="detail-description">{model.description}</p>
+
+      {job?.status === 'error' && (
+        <section className="card progress-card error-card" role="alert">
+          <div className="progress-head">
+            <div>
+              <strong>Download failed</strong>
+              <span className="muted-text">{job.error ?? 'The daemon could not finish this download.'}</span>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onGetAndRun(model)}>
+              Try again
+            </button>
+          </div>
+        </section>
+      )}
 
       {activeJob && (
         <section className="card progress-card" aria-label="Download progress">
@@ -117,7 +135,7 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
           <div className={`fit-callout tone-${fit.tone}`}>
             <Icon name={fit.tone === 'good' ? 'check' : 'info'} size={18} />
             <div>
-              <strong>{fit.label} on {deviceProfile.name}</strong>
+              <strong>{fit.label} on this PC</strong>
               <span>{fit.note}. You can lower the context in chat settings if you see memory pressure.</span>
             </div>
           </div>

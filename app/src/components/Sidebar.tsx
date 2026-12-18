@@ -104,7 +104,7 @@ export function Sidebar({ view, onNavigate, activeDownloads, hasLocalModel, shar
           <span className={`status-dot status-${sharingState}`} />
           {sharingLabel}
         </span>
-        <span className="device-line">This PC · 8 GB VRAM</span>
+        <span className="device-line">Local daemon · loopback API</span>
       </div>
 
       <SponsorCard />

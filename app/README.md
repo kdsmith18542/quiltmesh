@@ -1,57 +1,58 @@
-# Quiltmesh Phase 0 UI prototype
+# Quiltmesh Phase 0 UI
 
-This is the first product UI shell, built as a Tauri v2 + React + TypeScript
-app under `app/`. It is intentionally a **mock-data prototype** for UX review
-and the Phase 0 usability gate:
+Tauri v2 + React + TypeScript desktop UI wired to the local Go daemon in
+`../daemon/`.
 
-- No daemon connection yet; models, download progress and chat replies are
-  simulated in-browser.
-- No real model downloads, no `llama-server` execution, no Vulkan/CUDA work,
-  and no peer/HTTPS traffic. Safe to run on the 8 GB GTX 1080 dev machine.
-- The catalogue is sample data only; do not treat model sizes/speeds as
-  production manifest values.
-
-## Run (frontend only)
+## Run the full local MVP
 
 ```bash
-cd app
+# 1. Build and start the daemon (state dir must match what the UI reads)
+cd ../daemon
+go build -p 8 -o /tmp/qm-daemon ./cmd/qm-daemon
+QUILTMESH_STATE_DIR=/tmp/quiltmesh-state /tmp/qm-daemon -addr 127.0.0.1:8791
+
+# 2. In another terminal: browser dev UI (Vite proxies /api to the daemon)
+cd ../app
 npm install
 npm run dev        # http://127.0.0.1:1420
-npm run build      # typecheck + production assets into dist/
-npm test
 ```
 
-## Tauri shell check
+The dev proxy reads `<state-dir>/daemon.json` (0600) written by the daemon
+and injects its bearer token server-side, so the browser never receives the
+token. Tauri production builds use the `daemon_config` Rust command to read
+the same file and call the loopback API directly with strict Host/Origin/token
+checks.
 
-The minimal Tauri v2 shell is in `app/src-tauri/`. Use at most 8 parallel
-compile jobs on the dev machine (`-j 8`):
+## Build and checks
 
 ```bash
-npm run build
-cargo check -j 8 --manifest-path app/src-tauri/Cargo.toml
+npm run build      # typecheck + production assets into dist/
+npm test           # formatter/catalogue tests + mocked daemon UI tests
+cargo check -j 8 --manifest-path src-tauri/Cargo.toml
 ```
 
-Do not run `llama-server` or any model inference as part of UI work; see
-`../07-phase0-spikes.md` for the 8 GB GPU safety rules when GPU work is
-intentionally scheduled.
+Use at most 8 parallel jobs on the 8 GB GPU dev machine. The UI never starts
+inference itself; the daemon defaults to CPU-only llama-server (`-ngl 0`)
+and caps context at 4096. Do not run GPU builds or large-context models as
+part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 
-## What is in the prototype
+## What is wired to the daemon
 
-- First-run welcome/consent flow: donation off by default, separate sharing
-  choices, clear explanation.
-- Discover: search, filters, model cards with plain-language fit indicators.
-- Model detail: size, memory fit, license/trust, one-click "Get & run".
-- Downloads: simulated peer + HTTPS progress, pause/cancel, local library.
-- Chat: simulated streaming response, stop/copy, model trust pill.
-- Share & donate: storage/seeding opt-ins, Phase 3 CPU/GPU preview, caps,
-  pause control, plain-language consent.
-- One static, labelled sponsor slot; no tracking or remote scripts.
+- Catalogue and device profile from `GET /api/catalog`, `/api/status`.
+- First-run onboarding and Share & donate settings from `GET/PUT /api/settings`
+  (the UI can only lower caps; future storage/CPU/GPU toggles are disabled).
+- Verified HTTPS tile downloads: start/pause/resume/cancel/delete and progress
+  polling via `/api/models/{id}/download`, `/pause`, `/cancel`, `DELETE`.
+- Streaming chat through `POST /api/models/{id}/chat` SSE from the local
+  `llama-server` (`internal/infer`), with stop/copy and plain-language errors.
+- Honest preview trust label: built-in manifests are not signed/transparency
+  logged yet (S7/S4 pending).
 
-## Next UI steps
+## Still mock / pending
 
-1. Review this shell with 5 non-technical testers against the birthday-message
-   task in `07-phase0-spikes.md`.
-2. Replace mock state with calls to the Go daemon IPC (when Phase 0 daemon
-   exists) behind a typed client module.
-3. Add real model manifest fields, hardware profile, and live governor meters;
-   never allow the web view to raise caps.
+- P2P swarm transfer sidecar is not wired (HTTPS fallback first; peerShare 0).
+- No governor process/sandbox yet (S5 pending).
+- No sponsor ad manifests/serving yet; the sidebar slot is a static labelled
+  placeholder.
+- Full signed manifest verification and index lists arrive with provenance
+  work.

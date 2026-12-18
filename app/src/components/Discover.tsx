@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { filterCatalogue, getFit, type CatalogueFilter } from '../data/catalog';
 import type { DownloadJob, Model } from '../types';
+import type { DeviceProfile } from '../lib/daemon';
 import { formatBytes } from '../lib/format';
 import { Icon } from './Icons';
 
@@ -8,6 +9,7 @@ interface DiscoverProps {
   models: Model[];
   downloadedIds: string[];
   jobs: Record<string, DownloadJob>;
+  device: DeviceProfile | null;
   onOpenModel: (modelId: string) => void;
   onOpenChat: (modelId: string) => void;
 }
@@ -20,7 +22,7 @@ const filters: { id: CatalogueFilter; label: string }[] = [
   { id: 'downloaded', label: 'Downloaded' },
 ];
 
-export function Discover({ models, downloadedIds, jobs, onOpenModel, onOpenChat }: DiscoverProps) {
+export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onOpenChat }: DiscoverProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<CatalogueFilter>('all');
 
@@ -39,11 +41,15 @@ export function Discover({ models, downloadedIds, jobs, onOpenModel, onOpenChat 
             Pick a model, click once, and Quiltmesh handles the download. It tells you plainly whether it fits.
           </p>
         </div>
-        <div className="device-chip" title="This is a prototype hardware profile">
+        <div className="device-chip" title="Detected by the local daemon">
           <span className="device-dot" />
           <div>
             <strong>This PC</strong>
-            <span>GTX 1080 · 8 GB VRAM · 16 GB RAM</span>
+            <span>
+              {device
+                ? `${device.gpu}${device.vramGb ? ` · ${Math.round(device.vramGb)} GB VRAM` : ''} · ${formatBytes(device.ramTotalBytes)} RAM`
+                : 'Detecting hardware…'}
+            </span>
           </div>
         </div>
       </header>
@@ -142,7 +148,11 @@ export function Discover({ models, downloadedIds, jobs, onOpenModel, onOpenChat 
                     </button>
                   ) : job && job.status !== 'done' ? (
                     <button type="button" className="btn btn-secondary" onClick={() => onOpenModel(model.id)}>
-                      {job.status === 'paused' ? 'Paused' : `Downloading ${Math.round(job.progress)}%`}
+                      {job.status === 'error'
+                        ? 'Download failed'
+                        : job.status === 'paused'
+                          ? 'Paused'
+                          : `Downloading ${Math.round(job.progress)}%`}
                     </button>
                   ) : (
                     <button type="button" className="btn btn-secondary" onClick={() => onOpenModel(model.id)}>
