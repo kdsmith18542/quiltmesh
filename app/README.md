@@ -21,7 +21,23 @@ The dev proxy reads `<state-dir>/daemon.json` (0600) written by the daemon
 and injects its bearer token server-side, so the browser never receives the
 token. Tauri production builds use the `daemon_config` Rust command to read
 the same file and call the loopback API directly with strict Host/Origin/token
-checks.
+checks. If no daemon config exists, the Tauri shell starts `qm-daemon`
+automatically when it finds it via `QUILTMESH_DAEMON`, next to the app
+binary, or on `PATH`, and stops that child on exit.
+
+### Run the desktop shell locally
+
+```bash
+cd app
+npm run build
+cargo build -j 8 --manifest-path src-tauri/Cargo.toml
+cp ../daemon/qm-daemon src-tauri/target/debug/qm-daemon   # or set QUILTMESH_DAEMON
+src-tauri/target/debug/quiltmesh
+```
+
+(`qm-daemon` is built with `go build -p 8 -o qm-daemon ./cmd/qm-daemon` in
+`../daemon`.) The desktop shell starts the daemon on a random loopback port
+and reads its config from `<state-dir>/daemon.json`.
 
 ## Build and checks
 
