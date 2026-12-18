@@ -2725,6 +2725,7 @@ dependencies = [
  "hex",
  "iroh",
  "iroh-blobs",
+ "noq-proto",
  "positioned-io",
  "rand",
  "serde",

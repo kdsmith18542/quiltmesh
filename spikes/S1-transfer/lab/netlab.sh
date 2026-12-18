@@ -17,6 +17,8 @@ N3) UP=10 DOWN=50 D=30 J=0 L=0 UDPB=0;;
 N4) UP=10 DOWN=100 D=15 J=0 L=0 UDPB=1;;
 N5) UP=10 DOWN=100 D=15 J=0 L=0 UDPB=1;;
 N6) UP=20 DOWN=100 D=12 J=7 L=1 UDPB=0;;
+N6L) UP=20 DOWN=100 D=12 J=0 L=1 UDPB=0;;   # N6 split: loss only
+N6J) UP=20 DOWN=100 D=12 J=7 L=0 UDPB=0;;   # N6 split: jitter only (netem reorders)
 *) echo "unknown profile"; exit 2;;
 esac
 MAN=manifest-$(basename "$MODEL" .gguf).json
@@ -38,18 +40,18 @@ cleanup() { for c in qf qs1 qs2 qs3 qs4 qs5; do docker rm -f $c >/dev/null 2>&1;
 trap cleanup EXIT
 cleanup; rm -f $N/*.t $N/*.log $W/net-out.gguf $W/net-out.have
 for i in $(seq $NS); do
-  crun qs$i 10.77.0.1$i "$SHAPE && exec qm-s1 seed --file /model.gguf --manifest /w/$MAN --bind 0.0.0.0:7000 \
+  crun qs$i 10.77.0.1$i "$SHAPE && exec env QM_CC=${CC:-cubic} qm-s1 seed --file /model.gguf --manifest /w/$MAN --bind 0.0.0.0:7000 \
      --advertise 10.77.0.1$i:7000 --ticket /w/net/s$i.t --up-mbit $SEEDCAP 2>/w/net/s$i.log"
 done
 for i in $(seq $NS); do for _ in $(seq 300); do [ -s $N/s$i.t ] && break; sleep 0.2; done; done
 PEERS=$(for i in $(seq $NS); do printf -- "--peer /w/net/s%d.t " $i; done)
-NAME=${P}_${NS}s_${CAP}${BUF_MS:+_buf$BUF_MS}
+NAME=${P}_${NS}s_${CAP}${BUF_MS:+_buf$BUF_MS}${CC:+_$CC}
 T0=$(date +%s.%N)
 HOSTILE=""
 [ $UDPB = 1 ] && HOSTILE="nft add table inet h && nft add chain inet h out '{ type filter hook output priority 0; }' && nft add rule inet h out udp dport != 53 drop && nft add chain inet h in '{ type filter hook input priority 0; }' && nft add rule inet h in udp sport != 53 drop &&"
 docker rm -f qf >/dev/null 2>&1
 docker run --rm --name qf --network $NET --ip 10.77.0.10 --cap-add NET_ADMIN -v $W:/w qm-lab:local sh -c \
-  "$SHAPE && $HOSTILE qm-s1 fetch --manifest /w/$MAN --out /w/net-out.gguf $PEERS --limit-bytes $LIM --stats /w/net/res/$NAME.json >/dev/null 2>/w/net/res/$NAME.err"
+  "$SHAPE && $HOSTILE env QM_CC=${CC:-cubic} qm-s1 fetch --manifest /w/$MAN --out /w/net-out.gguf $PEERS --limit-bytes $LIM --stats /w/net/res/$NAME.json >/dev/null 2>/w/net/res/$NAME.err"
 RC=$?; T1=$(date +%s.%N)
 for i in $(seq $NS); do docker kill --signal INT qs$i >/dev/null; done
 for i in $(seq $NS); do docker wait qs$i >/dev/null; done

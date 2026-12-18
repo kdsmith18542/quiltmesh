@@ -51,7 +51,7 @@ pub async fn seed(
     }
     eprintln!("blobs-seed: {} tiles imported, {:.1}s", m.tiles.len(), t0.elapsed().as_secs_f64());
     let ep = lab_endpoint(bind, vec![iroh_blobs::ALPN.to_vec()]).await?;
-    write_ticket(&ep, advertise, ticket.as_deref())?;
+    write_ticket(&ep, advertise, ticket.as_deref()).await?;
     let blobs = BlobsProtocol::new(&store, None);
     let router = Router::builder(ep).accept(iroh_blobs::ALPN, blobs).spawn();
     tokio::signal::ctrl_c().await?;
