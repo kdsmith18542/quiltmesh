@@ -37,11 +37,12 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
 - Spike: governor launches the daemon inside a Job Object +
   AppContainer (Windows) / cgroup + Landlock (Linux) / App Sandbox
   (macOS) and iroh, the tile store and GPU access still work.
-  **S5: not started.**
+  **S5: pass on Linux** (UDP/listen-address gaps recorded); Windows and
+  macOS not started ([results](spikes/results/S5.md)).
 - Spike: `llama-server` over a Unix socket / named pipe; otherwise
   loopback random port + API key behind the daemon.
   **S6: pass on Linux**; Windows, other browsers, lifecycle handling
-  and same-user/S5 boundary open ([results](spikes/results/S6.md)).
+  open; same-user boundary closed on Linux by S5 ([results](spikes/results/S6.md)).
 - Spike: public Sigstore Rekor accepts our manifest/release entries
   (else run a small own log). **S7: not started** (requires
   maintainer approval: public, permanent entries).

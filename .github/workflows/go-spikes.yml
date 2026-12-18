@@ -4,12 +4,14 @@ on:
   push:
     paths:
       - "spikes/S2-https/**"
+      - "spikes/S5-sandbox/**"
       - "spikes/S6-lockdown/**"
       - "infra/mirror/**"
       - ".github/workflows/go-spikes.yml"
   pull_request:
     paths:
       - "spikes/S2-https/**"
+      - "spikes/S5-sandbox/**"
       - "spikes/S6-lockdown/**"
       - "infra/mirror/**"
       - ".github/workflows/go-spikes.yml"
@@ -33,6 +35,28 @@ jobs:
           go-version-file: spikes/S2-https/go.mod
       - run: go vet ./...
       - run: go test -count=1 ./...
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  s5-sandbox:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spikes/S5-sandbox
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: spikes/S5-sandbox/go.mod
+      - run: go vet ./...
+      - run: go build -o /tmp/qm-s5 .
+      - name: Landlock + MPTCP filter smoke test (inner only; no systemd user session on runners)
+        run: |
+          mkdir -p /tmp/s5state
+          /tmp/qm-s5 inner -state /tmp/s5state -bins /tmp -- /tmp/qm-s5 probe -state /tmp/s5state -tcp-bad 1.1.1.1:22 | tee /tmp/probe.txt || true
+          grep -q "BLOCKED  list home directory" /tmp/probe.txt
+          grep -q "BLOCKED  connect TCP" /tmp/probe.txt
+          grep -q "BLOCKED  listen TCP" /tmp/probe.txt
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 

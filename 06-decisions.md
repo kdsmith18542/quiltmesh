@@ -241,8 +241,9 @@ only behind passed gates.
 
 Blocking before Phase 0 development starts:
 
-- **S4 signed install**, **S5 sandboxed daemon** and **S7 Rekor
-  acceptance** are not started. S7 requires maintainer approval because
+- **S4 signed install** and **S7 Rekor acceptance** are not started.
+  **S5 sandboxed daemon** passes on Linux; Windows and macOS are not
+  started. S7 requires maintainer approval because
   entries are public and permanent. Code-signing certificates have lead
   time and should be ordered before S4.
 - **S1:** symmetric/double NAT and the direct-path rate; volunteer
@@ -255,7 +256,11 @@ Blocking before Phase 0 development starts:
   public hostname/TLS exposure and a Caddy validation pass for the
   mirror.
 - **S6:** Windows socket/loopback path and lifecycle; a browser pass
-  beyond Chromium; same-user boundary confirmed inside S5's sandbox.
+  beyond Chromium. (Same-user boundary: closed on Linux by S5.)
+- **S5:** Windows Job Object + AppContainer; macOS App Sandbox and
+  watchdog; a tighter executor-only sandbox; UDP port limits on
+  Landlock ABI 10 kernels; distributions without user cgroup
+  delegation.
 - **Donation policy:** whether donors get per-model allowlists for
   Phase 3 inference donation (beyond content-category opt-ins) is
   undecided (06 #29).
