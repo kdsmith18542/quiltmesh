@@ -45,8 +45,9 @@ Go daemon behind the Tauri UI.
   calendar month, and seeding stops at the 50 GiB/month hard ceiling (it
   resumes automatically in the next month). Pausing/removing a model stops
   its seeder; no other files are served. The stable seeding port is
-  `-p2p-port` (default 41641; 0 = random) and seeding pauses automatically
-  while the machine runs on battery power.
+  `-p2p-port` (default 41641; 0 = random), asks the router for a matching
+  UDP forwarding rule (UPnP-IGD/NAT-PMP/PCP) while seeding is active, and
+  pauses automatically while the machine runs on battery power.
 - **Signed catalogue path:** `-signed-catalog DIR -trust-roots FILE` (or
   `QUILTMESH_SIGNED_CATALOG` / `QUILTMESH_TRUST_ROOTS`) adds
   manifests verified with the DSSE hybrid Ed25519 + ML-DSA-65 layer
@@ -97,9 +98,9 @@ Go daemon behind the Tauri UI.
 - Relays are disabled unless configured with `-relay-url` (repeatable) or
   `QUILTMESH_RELAYS` (comma-separated). With a relay, the sidecar gets up to
   10 s to find a direct IP path (hole punching); if the selected path stays on
-  a relay it refuses bulk transfer. Public relay deployment, UPnP/NAT-PMP/PCP
-  router port mapping, metered-connection detection and idle detection are
-  still pending (battery pause and the 50 GiB/month cap are enforced).
+  a relay it refuses bulk transfer. Public relay deployment,
+  metered-connection detection and idle detection are still pending (battery
+  pause, the 50 GiB/month cap and router port mapping are implemented).
 
 ## Signed catalogue files
 

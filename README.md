@@ -30,10 +30,10 @@ Ed25519 + ML-DSA-65 manifests, signed tiler lists and tombstones load via
 `-signed-catalog` + pinned `-trust-roots`; tracker announces are
 Ed25519-signed; seeding enforces a persistent 50 GiB/month cap, pauses on
 battery, uses a stable UDP port (`-p2p-port`) with one shared seeding
-endpoint, and can use configured iroh relays for hole punching while
-refusing relayed bulk. Production signing-key custody, transparency-log
-proofs (S7), idle/metered governor detection, router port mapping, the
-governor sandbox and installers are still pending. Decisions are recorded in
+endpoint and automatic UPnP/NAT-PMP/PCP router mapping, and can use
+configured iroh relays for hole punching while refusing relayed bulk.
+Production signing-key custody, transparency-log proofs (S7), idle/metered
+governor detection, the governor sandbox and installers are still pending. Decisions are recorded in
 [06-decisions.md](06-decisions.md).
 
 ## Docs

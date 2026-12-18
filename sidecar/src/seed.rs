@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    num::NonZeroU16,
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -143,7 +144,7 @@ pub struct SeedHandle {
     mdns: Option<MdnsRegistration>,
     pub ticket: Value,
     tiles: Vec<OwnedTile>,
-    shared: Arc<SharedTiles>,
+    service: Arc<SeedService>,
 }
 
 impl SeedHandle {
@@ -152,9 +153,17 @@ impl SeedHandle {
             let _ = mdns.daemon.unregister(&mdns.fullname);
             let _ = mdns.daemon.shutdown();
         }
-        self.shared.remove(&self.tiles);
+        self.service.shared.remove(&self.tiles);
+        self.service.release_mapping().await;
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct MappingState {
+    client: Option<portmapper::Client>,
+    active: usize,
+    port: Option<NonZeroU16>,
 }
 
 struct SharedEndpoint {
@@ -169,6 +178,7 @@ pub struct SeedService {
     limiter: Arc<Limiter>,
     shared: Arc<SharedTiles>,
     endpoint: tokio::sync::Mutex<Option<SharedEndpoint>>,
+    mapping: tokio::sync::Mutex<MappingState>,
 }
 
 impl SeedService {
@@ -177,6 +187,51 @@ impl SeedService {
             limiter,
             shared: Arc::new(SharedTiles::new()),
             endpoint: tokio::sync::Mutex::new(None),
+            mapping: tokio::sync::Mutex::new(MappingState::default()),
+        }
+    }
+
+    async fn acquire_mapping(&self, port: u16) {
+        let Some(port) = NonZeroU16::new(port) else {
+            return;
+        };
+        let mut st = self.mapping.lock().await;
+        if st.client.is_none() {
+            let client = portmapper::Client::new(portmapper::Config::default());
+            let mut changed = client.watch_external_address();
+            tokio::spawn(async move {
+                let mut announced = false;
+                while changed.changed().await.is_ok() {
+                    let addr = *changed.borrow();
+                    if let Some(addr) = addr {
+                        if !announced {
+                            announced = true;
+                            eprintln!("qm-transfer: router port mapping active: {addr}");
+                        }
+                    }
+                }
+            });
+            st.client = Some(client);
+        }
+        if st.active == 0 || st.port != Some(port) {
+            if let Some(client) = &st.client {
+                client.update_local_port(port);
+                st.port = Some(port);
+            }
+        }
+        st.active += 1;
+    }
+
+    async fn release_mapping(&self) {
+        let mut st = self.mapping.lock().await;
+        if st.active > 0 {
+            st.active -= 1;
+        }
+        if st.active == 0 {
+            if let Some(client) = &st.client {
+                client.deactivate();
+            }
+            st.port = None;
         }
     }
 
@@ -210,7 +265,7 @@ impl SeedService {
     }
 
     pub async fn start_seed(
-        &self,
+        self: &Arc<Self>,
         file: PathBuf,
         tiles: Vec<crate::TileDef>,
         bind: SocketAddr,
@@ -269,11 +324,12 @@ impl SeedService {
                 None
             }
         };
+        self.acquire_mapping(port).await;
         Ok(SeedHandle {
             mdns,
             ticket,
             tiles,
-            shared: self.shared.clone(),
+            service: self.clone(),
         })
     }
 }

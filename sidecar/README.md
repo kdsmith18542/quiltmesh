@@ -50,9 +50,11 @@ streams.
 
 ## Scope and limits (MVP)
 
-- Relay support is client-side and opt-in; no relay deployment or
-  UPnP/NAT-PMP/PCP port mapping is included yet. The daemon passes its stable
-  `-p2p-port` as the seeding `bind` address.
+- Relay support is client-side and opt-in; no relay deployment is included.
+  The daemon passes its stable `-p2p-port` as the seeding `bind` address.
+  While at least one seed is active, the sidecar asks the local router for a
+  UDP port mapping via UPnP-IGD, NAT-PMP or PCP (released when the last seed
+  stops); if no gateway supports mapping, seeding continues normally.
 - One shared endpoint/router serves every active seed in a sidecar process
   (the first seed's `bind` address is kept), so multiple local models can be
   seeded on the same stable UDP port. Each seed still registers its own mDNS
