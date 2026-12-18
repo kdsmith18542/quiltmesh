@@ -111,6 +111,7 @@ func TestFiveSeedersGate(t *testing.T) {
 			t.Fatal(err)
 		}
 		svc := New(Config{
+			OnIdle:      func() bool { return true },
 			Entries:     []catalog.Entry{entry},
 			Store:       st,
 			SidecarPath: sidecarBin,
@@ -162,6 +163,7 @@ func TestFiveSeedersGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	fetcher := New(Config{
+		OnIdle:      func() bool { return true },
 		Entries:     []catalog.Entry{entry},
 		Store:       fetchStore,
 		SidecarPath: sidecarBin,

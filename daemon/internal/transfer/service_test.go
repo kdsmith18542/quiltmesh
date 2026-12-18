@@ -84,6 +84,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -138,6 +139,7 @@ func TestMonthlyUploadQuotaStopsSeedingAndResets(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	svc := New(Config{
+		OnIdle:         func() bool { return true },
 		Store:          st,
 		Now:            func() time.Time { return now },
 		UploadCapBytes: 100,
@@ -207,6 +209,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnIdle:      func() bool { return true },
 		Store:       st,
 		SidecarPath: scriptPath,
 		Logf:        func(string, ...any) {},
@@ -251,6 +254,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnIdle:      func() bool { return true },
 		Store:       st,
 		SidecarPath: scriptPath,
 		RelayURLs:   []string{"http://relay-a.example:3340", " http://relay-a.example:3340 ", "https://relay-b.example"},
@@ -312,6 +316,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -378,6 +383,7 @@ done
 	}
 	battery := false
 	svc := New(Config{
+		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -482,6 +488,7 @@ done
 		t.Fatal(err)
 	}
 	svc := New(Config{
+		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -505,4 +512,96 @@ done
 	case <-time.After(4 * time.Second):
 		t.Fatal("no tracker announce received")
 	}
+}
+
+func TestIdleOnlyPausesAndResumesSeeding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-idle-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '%s\n' "$cmd" >> "` + logPath + `"
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	idle := true
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		OnIdle:      func() bool { return idle },
+		OnBattery:   func() bool { return false },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	if !settings.IdleOnly {
+		t.Fatal("test expects IdleOnly default true")
+	}
+	svc.ApplySettings(settings)
+
+	count := func(word string) int {
+		raw, _ := os.ReadFile(logPath)
+		n := 0
+		for _, line := range strings.Split(string(raw), "\n") {
+			if line == word {
+				n++
+			}
+		}
+		return n
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s (seed=%d stop_seed=%d)", desc, count("seed"), count("stop_seed"))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitFor("initial seed", func() bool { return count("seed") >= 1 })
+
+	idle = false
+	svc.guardTick()
+	waitFor("stop_seed while active", func() bool { return count("stop_seed") >= 1 })
+	svc.mu.Lock()
+	activeWhileBusy := len(svc.seeds)
+	svc.mu.Unlock()
+	if activeWhileBusy != 0 {
+		t.Fatalf("seeds map has %d entries while user active", activeWhileBusy)
+	}
+
+	idle = true
+	svc.guardTick()
+	waitFor("reseed when idle", func() bool { return count("seed") >= 2 })
 }

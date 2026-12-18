@@ -35,8 +35,9 @@ type Config struct {
 	// NodeKey signs tracker announcements; if empty a process-ephemeral key
 	// is generated (main passes the persistent identity key).
 	NodeKey ed25519.PrivateKey
-	// OnBattery is an optional test hook; defaults to hardware.OnBattery.
+	// OnBattery and OnIdle are optional test hooks; defaults use the OS.
 	OnBattery func() bool
+	OnIdle    func() bool
 	Logf      func(format string, args ...any)
 	// Now and UploadCapBytes are optional test hooks; production uses
 	// time.Now and store.MonthlyUploadLimitBytes (50 GiB per UTC month).
@@ -59,6 +60,7 @@ type Service struct {
 	uplink    float64
 	p2pPort   int
 	onBattery func() bool
+	userIdle  func() bool
 	nodeKey   ed25519.PrivateKey
 	logf      func(format string, args ...any)
 	now       func() time.Time
@@ -72,7 +74,7 @@ type Service struct {
 	uploadBytes    uint64
 	uploadCapBytes uint64
 	quotaNotified  bool
-	powerPaused    bool
+	guardPaused    bool
 	stopWatch      chan struct{}
 	stopWatchOnce  sync.Once
 }
@@ -121,6 +123,10 @@ func New(cfg Config) *Service {
 	if onBattery == nil {
 		onBattery = hardware.OnBattery
 	}
+	userIdle := cfg.OnIdle
+	if userIdle == nil {
+		userIdle = hardware.IsIdle
+	}
 	nodeKey := cfg.NodeKey
 	if len(nodeKey) != ed25519.PrivateKeySize {
 		_, generated, err := ed25519.GenerateKey(rand.Reader)
@@ -136,6 +142,7 @@ func New(cfg Config) *Service {
 		uplink:         u,
 		p2pPort:        cfg.P2PPort,
 		onBattery:      onBattery,
+		userIdle:       userIdle,
 		nodeKey:        nodeKey,
 		logf:           logf,
 		now:            now,
@@ -202,12 +209,22 @@ func (s *Service) onBatteryNow() bool {
 	return s.onBattery != nil && s.onBattery()
 }
 
-func (s *Service) shouldSeedLocked() bool {
-	return s.shouldSeedLockedWith(s.onBatteryNow())
+func (s *Service) idleNowLocked() bool {
+	if !s.settings.IdleOnly || s.userIdle == nil {
+		return true
+	}
+	return s.userIdle()
 }
 
-func (s *Service) shouldSeedLockedWith(onBattery bool) bool {
+func (s *Service) shouldSeedLocked() bool {
+	return s.shouldSeedLockedWith(s.onBatteryNow(), s.idleNowLocked())
+}
+
+func (s *Service) shouldSeedLockedWith(onBattery, idle bool) bool {
 	if !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 || onBattery {
+		return false
+	}
+	if s.settings.IdleOnly && !idle {
 		return false
 	}
 	s.refreshUploadLocked(s.now())
@@ -268,30 +285,44 @@ func (s *Service) watchUploadMonth() {
 // checkUploadMonthRollover is kept as a direct entry point for tests.
 func (s *Service) checkUploadMonthRollover() { s.guardTick() }
 
-// guardTick enforces the battery pause and handles month-rollover resume.
+// guardTick enforces battery and idle-only pauses and handles month-rollover
+// resume.
 func (s *Service) guardTick() {
 	now := s.now()
 	onBattery := s.onBatteryNow()
 	s.mu.Lock()
+	idleOnly := s.settings.IdleOnly
+	s.mu.Unlock()
+	idle := true
+	if idleOnly && s.userIdle != nil {
+		idle = s.userIdle()
+	}
+	s.mu.Lock()
 	before := s.uploadMonth
 	s.refreshUploadLocked(now)
 	monthChanged := s.uploadMonth != before
-	wasPowerPaused := s.powerPaused
-	s.powerPaused = onBattery
+	wasGuardPaused := s.guardPaused
+	paused := onBattery || (s.settings.IdleOnly && !idle)
+	s.guardPaused = paused
 	active := len(s.seeds) > 0
-	should := s.shouldSeedLockedWith(onBattery)
+	should := s.shouldSeedLockedWith(onBattery, idle)
 	s.mu.Unlock()
-	if onBattery {
+	if paused {
 		if active {
-			s.logf("transfer: on battery power; pausing seeding")
+			if onBattery {
+				s.logf("transfer: on battery power; pausing seeding")
+			} else {
+				s.logf("transfer: user active (idle-only); pausing seeding")
+			}
 			s.stopAllSeeds()
 		}
 		return
 	}
-	if should && (wasPowerPaused || monthChanged) {
-		if wasPowerPaused {
-			s.logf("transfer: back on AC power; resuming seeding")
-		} else {
+	if should && (wasGuardPaused || monthChanged) {
+		switch {
+		case wasGuardPaused:
+			s.logf("transfer: machine idle/on AC again; resuming seeding")
+		case monthChanged:
 			s.logf("transfer: new upload quota month; resuming seeding")
 		}
 		s.startMissingSeeds()
