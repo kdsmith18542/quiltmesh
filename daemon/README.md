@@ -24,17 +24,49 @@ Go daemon behind the Tauri UI.
 - Persistent local library state and donation settings (`state.json` for the
   MVP; SQLite metadata index is the planned replacement). Donation API can
   only lower caps and cannot enable the future CPU/GPU/cache toggles yet.
+- **P2P transfer sidecar (`sidecar/`, `qm-transfer`):** verified piece
+  fetching and seeding over iroh QUIC (ALPN `quiltmesh/0`, BBRv3, direct IP
+  paths only), JSON-lines IPC, LAN mDNS discovery
+  (`_quiltmesh._tcp.local.`) and tracker announces.
+- **Peer+HTTPS parallel scheduler:** when peers are discovered (tracker,
+  else LAN), the sidecar fetches missing tiles concurrently with the HTTPS
+  range workers. HTTPS workers skip tiles already completed by peers; when
+  HTTPS finishes remaining tiles the peer job is cancelled, so a slow or
+  missing peer never delays a download. Pause cancels both; resume uses the
+  completed-tile journal.
+- **Opt-in seeding:** with **Share models I downloaded** enabled, the daemon
+  starts seeding only local library files already chosen by the user. The
+  upload cap is `uploadCapPct` × `-uplink-mbit` (conservative default
+  20 Mbit/s assumption -> 2 Mbit/s at 10%; real uplink measurement is
+  pending). Pausing/removing a model stops its seeder; no other files are
+  served.
+- **Tracker:** `qm-tracker` implements `POST /v0/announce` per SPEC §6 plus
+  `GET /v0/peers?man=...` for lookups; run it with
+  `go run ./cmd/qm-tracker -addr 127.0.0.1:8787` and pass
+  `-tracker http://127.0.0.1:8787` to daemons. Announcements are not signed
+  yet.
+- **Verified in local two-node test:** tracker + Node A seeding local Qwen3
+  0.6B (opted in) -> Node B downloaded with peers+HTTPS in parallel in 11.4s
+  with 73% of bytes from the peer and matching SHA-256. LAN mDNS discovery
+  was verified directly between two `qm-transfer` processes.
 
 ## Known MVP limits
 
 - Built-in preview catalogue is **not signed/transparency-logged yet**
   (S7/S4 pending) and is labelled as preview data in the UI.
-- P2P tile transfer sidecar is not wired yet; HTTPS fallback is implemented
-  first. `peerShare` is therefore 0.
-- No governor process/sandbox yet (S5 pending).
+- Sidecar fetches missing tiles in parallel with HTTPS (some duplicate
+  fetching can occur at the tile level); piece-level scheduling and
+  measurement of real uplink capacity are follow-ups.
+- No governor process/sandbox yet (S5 pending); rate limiting is the
+  sidecar's upload token bucket and settings validation.
+- Sidecar restart currently drops active seed jobs until the next settings
+  change/restart; automatic reseed on crash is pending.
 - Preview manifests are the tile-relevant payload; full DSSE envelope
   verification arrives with the provenance work.
 - Single-model llama-server process; switching models restarts the executor.
+- Relay mode is disabled in the MVP sidecar: direct IP paths only (LAN or
+  port-forwarded home connections); relay/hole-punching integration is
+  pending.
 
 ## Run
 

@@ -38,11 +38,16 @@ type Executor interface {
 	Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, onDelta func(string) error) error
 }
 
+type SettingsHook interface {
+	ApplySettings(settings store.DonationSettings)
+}
+
 type Config struct {
 	Catalog        []catalog.Entry
 	Store          *store.Store
 	Downloads      Downloader
 	Executor       Executor
+	Seeding        SettingsHook
 	Token          string
 	AllowedHosts   []string
 	AllowedOrigins []string
@@ -56,6 +61,7 @@ type Server struct {
 	store         *store.Store
 	downloads     Downloader
 	executor      Executor
+	seeding       SettingsHook
 	token         string
 	allowedHosts  map[string]bool
 	allowedOrigin map[string]bool
@@ -76,6 +82,7 @@ func New(cfg Config) (*Server, error) {
 		store:         cfg.Store,
 		downloads:     cfg.Downloads,
 		executor:      cfg.Executor,
+		seeding:       cfg.Seeding,
 		token:         cfg.Token,
 		allowedHosts:  map[string]bool{},
 		allowedOrigin: map[string]bool{},
@@ -350,6 +357,9 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if s.seeding != nil {
+		s.seeding.ApplySettings(updated)
 	}
 	writeJSON(w, http.StatusOK, updated)
 }

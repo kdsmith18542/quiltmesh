@@ -30,6 +30,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
 )
 
 const version = "0.1.0"
@@ -87,9 +88,18 @@ func main() {
 	stateDir := flag.String("state-dir", defaultStateDir(), "private state directory")
 	addr := flag.String("addr", "127.0.0.1:8791", "loopback listen address")
 	llamaPath := flag.String("llama-server", "", "path to llama-server (default: QUILTMESH_LLAMA_SERVER or PATH)")
+	sidecarPath := flag.String("sidecar", "", "path to qm-transfer sidecar (default: QUILTMESH_SIDECAR, beside daemon, or PATH)")
+	uplinkMbit := flag.Float64("uplink-mbit", 20, "assumed/measured uplink capacity Mbit/s (upload cap = pct% of this)")
 	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096 in this MVP)")
 	gpu := flag.Bool("gpu", false, "allow llama-server to use GPU offload (off by default for 8 GB safety)")
 	watchStdin := flag.Bool("watch-stdin", false, "exit when stdin closes (for the Tauri supervisor)")
+	var trackerURLs []string
+	flag.Func("tracker", "tracker base URL (repeatable)", func(v string) error {
+		if v != "" {
+			trackerURLs = append(trackerURLs, v)
+		}
+		return nil
+	})
 	showVersion := flag.Bool("version", false, "print version and exit")
 	var extraOrigins []string
 	flag.Func("allow-origin", "additional allowed browser Origin (repeatable; dev shells only)", func(v string) error {
@@ -104,12 +114,12 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *contextSize, *gpu, *watchStdin, extraOrigins); err != nil {
+	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(stateDir, addr, llamaPath string, contextSize int, gpu, watchStdin bool, extraOrigins []string) error {
+func run(stateDir, addr, llamaPath, sidecarPath string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs []string) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
@@ -124,10 +134,24 @@ func run(stateDir, addr, llamaPath string, contextSize int, gpu, watchStdin bool
 	if err != nil {
 		return err
 	}
+	xfer := transfer.New(transfer.Config{
+		Entries:     entries,
+		Store:       st,
+		TrackerURLs: trackerURLs,
+		SidecarPath: sidecarPath,
+		UplinkMbps:  uplinkMbit,
+	})
+	defer xfer.Close()
+	if xfer.Enabled() {
+		log.Printf("transfer sidecar: %s", xfer.SidecarPath())
+	} else {
+		log.Printf("transfer sidecar unavailable: downloads use HTTPS only")
+	}
 	dl, err := download.New(download.Config{
 		Entries:   entries,
 		Store:     st,
 		ModelsDir: filepath.Join(stateDir, "models"),
+		P2P:       xfer,
 	})
 	if err != nil {
 		return err
@@ -160,6 +184,7 @@ func run(stateDir, addr, llamaPath string, contextSize int, gpu, watchStdin bool
 		Store:          st,
 		Downloads:      dl,
 		Executor:       exec,
+		Seeding:        xfer,
 		Token:          token,
 		AllowedHosts:   []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)},
 		AllowedOrigins: allowedOrigins,
@@ -196,6 +221,7 @@ func run(stateDir, addr, llamaPath string, contextSize int, gpu, watchStdin bool
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 	log.Printf("qm-daemon %s ready at %s (state %s)", version, url, stateDir)
+	xfer.ApplySettings(st.Donation())
 	err = httpSrv.Serve(ln)
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

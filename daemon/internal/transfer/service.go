@@ -1,0 +1,380 @@
+package transfer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
+)
+
+type Config struct {
+	Entries     []catalog.Entry
+	Store       *store.Store
+	TrackerURLs []string
+	SidecarPath string
+	UplinkMbps  float64
+	Logf        func(format string, args ...any)
+}
+
+type seedState struct {
+	seedID  uint64
+	ticket  json.RawMessage
+	pending bool
+}
+
+type Service struct {
+	entries  map[string]catalog.Entry
+	store    *store.Store
+	sidecar  *sidecar
+	path     string
+	trackers []*tracker.Client
+	uplink   float64
+	logf     func(format string, args ...any)
+
+	mu       sync.Mutex
+	settings store.DonationSettings
+	seeds    map[string]*seedState
+}
+
+func findSidecar(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if env := os.Getenv("QUILTMESH_SIDECAR"); env != "" {
+		return env
+	}
+	name := "qm-transfer"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if exe, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(exe), name)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	return ""
+}
+
+func New(cfg Config) *Service {
+	logf := cfg.Logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	u := cfg.UplinkMbps
+	if u <= 0 {
+		u = 20 // conservative default assumption until a real uplink measurement exists
+	}
+	s := &Service{
+		entries:  map[string]catalog.Entry{},
+		store:    cfg.Store,
+		trackers: nil,
+		uplink:   u,
+		logf:     logf,
+		seeds:    map[string]*seedState{},
+	}
+	for _, e := range cfg.Entries {
+		s.entries[e.ID] = e
+	}
+	for _, u := range cfg.TrackerURLs {
+		if u != "" {
+			s.trackers = append(s.trackers, tracker.NewClient(u, nil))
+		}
+	}
+	s.path = findSidecar(cfg.SidecarPath)
+	if s.path != "" {
+		s.sidecar = newSidecar(s.path)
+	}
+	if cfg.Store != nil {
+		s.settings = cfg.Store.Donation()
+	}
+	return s
+}
+
+func (s *Service) Enabled() bool { return s != nil && s.sidecar != nil }
+func (s *Service) SidecarPath() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
+}
+
+// uploadRateMbit maps the user's upload percentage to the seeding cap:
+// uploadCapPct percent of the assumed/measured uplink capacity (capped at
+// the user's 10% ceiling). Real link measurement is a follow-up; the default
+// assumption is conservative (20 Mbit/s uplink -> 2 Mbit/s at 10%).
+func uploadRateMbit(pct int, uplink float64) float64 {
+	if pct <= 0 || uplink <= 0 {
+		return 0
+	}
+	if pct > 10 {
+		pct = 10
+	}
+	return uplink * float64(pct) / 100.0
+}
+
+func (s *Service) shouldSeedLocked() bool {
+	return s.settings.Seeding && !s.settings.Paused && s.settings.UploadCapPct > 0
+}
+
+// ApplySettings starts/stops seeding and updates the upload cap according to
+// the user's opt-in settings. It is safe to call at startup and on every PUT.
+func (s *Service) ApplySettings(settings store.DonationSettings) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.settings = settings
+	should := s.shouldSeedLocked()
+	s.mu.Unlock()
+	if s.sidecar == nil {
+		return
+	}
+	if !should {
+		s.stopAllSeeds()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := s.sidecar.SetRate(ctx, uploadRateMbit(settings.UploadCapPct, s.uplink))
+	cancel()
+	if err != nil {
+		s.logf("transfer: set_rate failed: %v", err)
+	}
+	s.startMissingSeeds()
+}
+
+func (s *Service) startMissingSeeds() {
+	locals := s.store.LocalModels()
+	for _, lm := range locals {
+		e, ok := s.entries[lm.ID]
+		if !ok {
+			continue
+		}
+		if _, err := os.Stat(lm.Path); err != nil {
+			continue
+		}
+		s.mu.Lock()
+		should := s.shouldSeedLocked()
+		if !should {
+			s.mu.Unlock()
+			return
+		}
+		if _, exists := s.seeds[lm.ID]; exists {
+			s.mu.Unlock()
+			continue
+		}
+		st := &seedState{pending: true}
+		s.seeds[lm.ID] = st
+		s.mu.Unlock()
+		go s.startSeed(e, lm, st)
+	}
+}
+
+func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState) {
+	digest, err := manifest.Digest(&e.Manifest)
+	if err != nil {
+		s.dropSeed(lm.ID, st)
+		s.logf("transfer: seed %s digest: %v", lm.ID, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	seed, err := s.sidecar.Seed(ctx, lm.Path, e.Manifest.Tiles, digest)
+	cancel()
+	if err != nil {
+		s.dropSeed(lm.ID, st)
+		s.logf("transfer: seed %s failed: %v", lm.ID, err)
+		return
+	}
+	s.mu.Lock()
+	current, ok := s.seeds[lm.ID]
+	should := s.shouldSeedLocked()
+	if !ok || current != st || !should {
+		s.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.sidecar.StopSeed(ctx, seed.SeedID)
+		cancel()
+		return
+	}
+	st.pending = false
+	st.seedID = seed.SeedID
+	st.ticket = append(json.RawMessage(nil), seed.Ticket...)
+	s.mu.Unlock()
+
+	s.announceSeed(lm.ID, digest, seed.Ticket)
+	s.logf("transfer: seeding %s (seed id %d)", lm.ID, seed.SeedID)
+}
+
+func (s *Service) dropSeed(modelID string, st *seedState) {
+	s.mu.Lock()
+	if cur, ok := s.seeds[modelID]; ok && cur == st {
+		delete(s.seeds, modelID)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) announceSeed(modelID, digest string, ticket json.RawMessage) {
+	for _, tr := range s.trackers {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := tr.Announce(ctx, tracker.AnnounceRequest{
+			Man:    digest,
+			Have:   "all",
+			Ticket: ticket,
+		})
+		cancel()
+		if err != nil {
+			s.logf("transfer: tracker announce %s: %v", modelID, err)
+		}
+	}
+}
+
+func (s *Service) stopAllSeeds() {
+	s.mu.Lock()
+	seeds := s.seeds
+	s.seeds = map[string]*seedState{}
+	s.mu.Unlock()
+	for id, st := range seeds {
+		s.stopSeedState(id, st)
+	}
+}
+
+func (s *Service) stopSeedState(modelID string, st *seedState) {
+	if st == nil || st.pending || st.seedID == 0 || s.sidecar == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = s.sidecar.StopSeed(ctx, st.seedID)
+	cancel()
+}
+
+// StopSeeding stops a single model's seeder.
+func (s *Service) StopSeeding(modelID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	st := s.seeds[modelID]
+	delete(s.seeds, modelID)
+	s.mu.Unlock()
+	s.stopSeedState(modelID, st)
+}
+
+// ModelDownloaded is called by the download manager after a model completes;
+// it starts seeding if the user enabled it.
+func (s *Service) ModelDownloaded(modelID string) {
+	if s == nil || !s.Enabled() {
+		return
+	}
+	s.mu.Lock()
+	should := s.shouldSeedLocked()
+	s.mu.Unlock()
+	if should {
+		go s.startMissingSeeds()
+	}
+}
+
+// ModelRemoved is called before local files are deleted.
+func (s *Service) ModelRemoved(modelID string) {
+	s.StopSeeding(modelID)
+}
+
+// DiscoverPeers queries configured trackers and falls back to LAN mDNS through
+// the sidecar when the tracker returns no peers.
+func (s *Service) DiscoverPeers(ctx context.Context, manDigest string) []json.RawMessage {
+	if s == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var peers []json.RawMessage
+	for _, tr := range s.trackers {
+		tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		resp, err := tr.Peers(tctx, manDigest)
+		cancel()
+		if err != nil {
+			s.logf("transfer: tracker lookup: %v", err)
+			continue
+		}
+		for _, p := range resp.Peers {
+			if len(p.Ticket) == 0 {
+				continue
+			}
+			key := string(p.Ticket)
+			if !seen[key] {
+				seen[key] = true
+				peers = append(peers, p.Ticket)
+			}
+		}
+	}
+	if len(peers) == 0 && s.sidecar != nil {
+		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		lan, err := s.sidecar.Discover(lctx, manDigest, 700)
+		cancel()
+		if err != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				s.logf("transfer: LAN discovery: %v", err)
+			}
+		}
+		for _, ticket := range lan {
+			key := string(ticket)
+			if !seen[key] {
+				seen[key] = true
+				peers = append(peers, ticket)
+			}
+		}
+	}
+	return peers
+}
+
+// FetchTiles pulls the requested tiles from peers through the sidecar. The
+// sidecar writes verified pieces straight into out and calls onTile when a
+// tile is complete.
+func (s *Service) FetchTiles(
+	ctx context.Context,
+	out, manDigest string,
+	tiles []manifest.Tile,
+	peers []json.RawMessage,
+	onTile func(string) error,
+	onProgress func(uint64),
+) error {
+	if s == nil || s.sidecar == nil {
+		return errors.New("transfer sidecar unavailable")
+	}
+	if len(peers) == 0 {
+		return errors.New("no peers")
+	}
+	s.logf("transfer: fetching %d tiles from %d peer(s)", len(tiles), len(peers))
+	missing, err := s.sidecar.Fetch(ctx, out, tiles, peers, 4, 1024, onTile, onProgress)
+	if err != nil {
+		s.logf("transfer: peer fetch ended: %v", err)
+		return err
+	}
+	if len(missing) > 0 {
+		s.logf("transfer: peer fetch incomplete: %d tile(s) missing", len(missing))
+		return fmt.Errorf("%d tiles still missing via peers", len(missing))
+	}
+	return nil
+}
+
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	if s.sidecar != nil {
+		s.stopAllSeeds()
+		s.sidecar.Close()
+	}
+}

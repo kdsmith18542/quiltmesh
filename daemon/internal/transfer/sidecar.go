@@ -1,0 +1,305 @@
+// Package transfer supervises the product iroh sidecar (qm-transfer) and
+// coordinates tracker/LAN peer discovery, opt-in seeding and P2P fetches for
+// the daemon.
+package transfer
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"time"
+)
+
+type sidecarEvent struct {
+	Ev        string            `json:"ev"`
+	ID        uint64            `json:"id"`
+	SeedID    uint64            `json:"seed_id"`
+	Ticket    json.RawMessage   `json:"ticket"`
+	Bytes     uint64            `json:"bytes"`
+	Tile      string            `json:"tile"`
+	OK        bool              `json:"ok"`
+	Cancelled bool              `json:"cancelled"`
+	Missing   []string          `json:"missing"`
+	Msg       string            `json:"msg"`
+	Peers     []json.RawMessage `json:"peers"`
+}
+
+type sidecar struct {
+	path string
+
+	startMu sync.Mutex
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	done    chan struct{}
+
+	writeMu sync.Mutex
+
+	subsMu sync.Mutex
+	subs   map[uint64]chan sidecarEvent
+	nextID uint64
+}
+
+func newSidecar(path string) *sidecar {
+	return &sidecar{path: path, subs: map[uint64]chan sidecarEvent{}}
+}
+
+func (s *sidecar) ensureStarted() (chan struct{}, error) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.cmd != nil {
+		select {
+		case <-s.done:
+			// exited; start a fresh process below
+		default:
+			return s.done, nil
+		}
+	}
+	cmd := exec.Command(s.path)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	s.cmd, s.stdin, s.done = cmd, in, done
+	go s.readLoop(out, cmd, done)
+	return done, nil
+}
+
+func (s *sidecar) readLoop(out io.Reader, cmd *exec.Cmd, done chan struct{}) {
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 64<<10), 2<<20)
+	for sc.Scan() {
+		var ev sidecarEvent
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			continue
+		}
+		s.subsMu.Lock()
+		ch := s.subs[ev.ID]
+		s.subsMu.Unlock()
+		if ch != nil {
+			select {
+			case ch <- ev:
+			case <-done:
+			}
+		}
+	}
+	_ = cmd.Wait()
+	close(done)
+}
+
+func (s *sidecar) nextIDLocked() uint64 {
+	s.nextID++
+	return s.nextID
+}
+
+func (s *sidecar) begin(ctx context.Context, command map[string]any) (uint64, chan sidecarEvent, chan struct{}, error) {
+	done, err := s.ensureStarted()
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	s.subsMu.Lock()
+	id := s.nextIDLocked()
+	ch := make(chan sidecarEvent, 1024)
+	s.subs[id] = ch
+	s.subsMu.Unlock()
+	command["id"] = id
+	raw, err := json.Marshal(command)
+	if err != nil {
+		s.unregister(id)
+		return 0, nil, nil, err
+	}
+	raw = append(raw, '\n')
+	s.writeMu.Lock()
+	_, werr := s.stdin.Write(raw)
+	s.writeMu.Unlock()
+	if werr != nil {
+		s.unregister(id)
+		return 0, nil, nil, werr
+	}
+	return id, ch, done, nil
+}
+
+func (s *sidecar) unregister(id uint64) {
+	s.subsMu.Lock()
+	delete(s.subs, id)
+	s.subsMu.Unlock()
+}
+
+func (s *sidecar) call(ctx context.Context, command map[string]any, timeout time.Duration, accept func(sidecarEvent) bool) (sidecarEvent, error) {
+	id, ch, done, err := s.begin(ctx, command)
+	if err != nil {
+		return sidecarEvent{}, err
+	}
+	defer s.unregister(id)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Ev == "error" {
+				return ev, errors.New(ev.Msg)
+			}
+			if ev.ID == id && accept(ev) {
+				return ev, nil
+			}
+		case <-done:
+			return sidecarEvent{}, errors.New("transfer sidecar exited")
+		case <-ctx.Done():
+			return sidecarEvent{}, ctx.Err()
+		case <-timer.C:
+			return sidecarEvent{}, fmt.Errorf("transfer sidecar command timed out after %s", timeout)
+		}
+	}
+}
+
+type sidecarSeed struct {
+	SeedID uint64
+	Ticket json.RawMessage
+}
+
+func (s *sidecar) Seed(ctx context.Context, file string, tiles any, man string) (sidecarSeed, error) {
+	ev, err := s.call(ctx, map[string]any{
+		"cmd":   "seed",
+		"file":  file,
+		"tiles": tiles,
+		"man":   man,
+	}, 5*time.Minute, func(ev sidecarEvent) bool { return ev.Ev == "seeding" })
+	if err != nil {
+		return sidecarSeed{}, err
+	}
+	seedID := ev.SeedID
+	if seedID == 0 {
+		seedID = ev.ID
+	}
+	return sidecarSeed{SeedID: seedID, Ticket: ev.Ticket}, nil
+}
+
+func (s *sidecar) StopSeed(ctx context.Context, seedID uint64) error {
+	_, err := s.call(ctx, map[string]any{
+		"cmd":     "stop_seed",
+		"seed_id": seedID,
+	}, 10*time.Second, func(ev sidecarEvent) bool { return ev.Ev == "ack" })
+	return err
+}
+
+func (s *sidecar) SetRate(ctx context.Context, upMbit float64) error {
+	_, err := s.call(ctx, map[string]any{
+		"cmd":     "set_rate",
+		"up_mbit": upMbit,
+	}, 5*time.Second, func(ev sidecarEvent) bool { return ev.Ev == "ack" })
+	return err
+}
+
+func (s *sidecar) Discover(ctx context.Context, man string, timeoutMs uint64) ([]json.RawMessage, error) {
+	ev, err := s.call(ctx, map[string]any{
+		"cmd":        "discover",
+		"man":        man,
+		"timeout_ms": timeoutMs,
+	}, time.Duration(timeoutMs+3000)*time.Millisecond, func(ev sidecarEvent) bool { return ev.Ev == "peers" })
+	if err != nil {
+		return nil, err
+	}
+	return ev.Peers, nil
+}
+
+func (s *sidecar) Fetch(
+	ctx context.Context,
+	out string,
+	tiles any,
+	peers []json.RawMessage,
+	perPeer int,
+	pieceKib int,
+	onTile func(string) error,
+	onProgress func(uint64),
+) ([]string, error) {
+	command := map[string]any{
+		"cmd":       "fetch",
+		"out":       out,
+		"tiles":     tiles,
+		"peers":     peers,
+		"per_peer":  perPeer,
+		"piece_kib": pieceKib,
+	}
+	id, ch, done, err := s.begin(ctx, command)
+	if err != nil {
+		return nil, err
+	}
+	defer s.unregister(id)
+	ctxCh := ctx.Done()
+	var cancelTimer <-chan time.Time
+	for {
+		select {
+		case ev := <-ch:
+			switch ev.Ev {
+			case "tile":
+				if onTile != nil {
+					if err := onTile(ev.Tile); err != nil {
+						return nil, err
+					}
+				}
+			case "progress":
+				if onProgress != nil {
+					onProgress(ev.Bytes)
+				}
+			case "done":
+				if ctx.Err() != nil {
+					return ev.Missing, ctx.Err()
+				}
+				return ev.Missing, nil
+			case "error":
+				if ev.Cancelled || ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, errors.New(ev.Msg)
+			}
+		case <-done:
+			return nil, errors.New("transfer sidecar exited")
+		case <-ctxCh:
+			ctxCh = nil
+			s.subsMu.Lock()
+			cid := s.nextIDLocked()
+			s.subsMu.Unlock()
+			raw, _ := json.Marshal(map[string]any{"cmd": "cancel", "id": cid, "fetch_id": id})
+			raw = append(raw, '\n')
+			s.writeMu.Lock()
+			_, _ = s.stdin.Write(raw)
+			s.writeMu.Unlock()
+			cancelTimer = time.After(3 * time.Second)
+		case <-cancelTimer:
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (s *sidecar) Close() {
+	s.startMu.Lock()
+	cmd, stdin, done := s.cmd, s.stdin, s.done
+	s.cmd = nil
+	s.startMu.Unlock()
+	if cmd == nil {
+		return
+	}
+	_ = stdin.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-done
+	}
+}

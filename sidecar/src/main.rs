@@ -242,7 +242,12 @@ pub async fn run_sidecar() -> Result<()> {
         let req: Req = match serde_json::from_str(&line) {
             Ok(r) => r,
             Err(e) => {
-                let _ = tx.send(json!({"ev": "error", "id": 0, "msg": format!("bad command: {e}")}));
+                let id = serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(|x| x.as_u64()))
+                    .unwrap_or(0);
+                eprintln!("qm-transfer: bad command: {e}");
+                let _ = tx.send(json!({"ev": "error", "id": id, "msg": format!("bad command: {e}")}));
                 continue;
             }
         };
