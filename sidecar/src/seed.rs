@@ -64,15 +64,57 @@ impl Limiter {
 }
 
 struct SeedTile {
+    file: PathBuf,
     offset: u64,
     length: u64,
     outboard: PostOrderMemOutboard,
 }
 
+type OwnedTile = ([u8; 32], Arc<SeedTile>);
+
+struct SharedTiles {
+    map: std::sync::Mutex<HashMap<[u8; 32], Vec<Arc<SeedTile>>>>,
+}
+
+impl SharedTiles {
+    fn new() -> Self {
+        SharedTiles {
+            map: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+    fn insert(&self, prepared: Vec<([u8; 32], SeedTile)>) -> Vec<OwnedTile> {
+        let mut map = self.map.lock().unwrap();
+        let mut owned = Vec::with_capacity(prepared.len());
+        for (id, tile) in prepared {
+            let arc = Arc::new(tile);
+            map.entry(id).or_default().push(arc.clone());
+            owned.push((id, arc));
+        }
+        owned
+    }
+    fn remove(&self, owned: &[OwnedTile]) {
+        let mut map = self.map.lock().unwrap();
+        for (id, arc) in owned {
+            let mut empty = false;
+            if let Some(list) = map.get_mut(id) {
+                if let Some(pos) = list.iter().position(|t| Arc::ptr_eq(t, arc)) {
+                    list.remove(pos);
+                }
+                empty = list.is_empty();
+            }
+            if empty {
+                map.remove(id);
+            }
+        }
+    }
+    fn get(&self, id: &[u8; 32]) -> Option<Arc<SeedTile>> {
+        self.map.lock().unwrap().get(id).and_then(|list| list.first().cloned())
+    }
+}
+
 #[derive(Clone)]
-struct Seeder {
-    file: PathBuf,
-    tiles: Arc<HashMap<[u8; 32], Arc<SeedTile>>>,
+pub struct Seeder {
+    tiles: Arc<SharedTiles>,
     limiter: Option<Arc<Limiter>>,
 }
 
@@ -98,9 +140,10 @@ pub struct MdnsRegistration {
 }
 
 pub struct SeedHandle {
-    router: Router,
     mdns: Option<MdnsRegistration>,
     pub ticket: Value,
+    tiles: Vec<OwnedTile>,
+    shared: Arc<SharedTiles>,
 }
 
 impl SeedHandle {
@@ -109,8 +152,129 @@ impl SeedHandle {
             let _ = mdns.daemon.unregister(&mdns.fullname);
             let _ = mdns.daemon.shutdown();
         }
-        self.router.shutdown().await?;
+        self.shared.remove(&self.tiles);
         Ok(())
+    }
+}
+
+struct SharedEndpoint {
+    _router: Router,
+    ticket: Value,
+    ticket_str: String,
+    port: u16,
+    short: String,
+}
+
+pub struct SeedService {
+    limiter: Arc<Limiter>,
+    shared: Arc<SharedTiles>,
+    endpoint: tokio::sync::Mutex<Option<SharedEndpoint>>,
+}
+
+impl SeedService {
+    pub fn new(limiter: Arc<Limiter>) -> Self {
+        SeedService {
+            limiter,
+            shared: Arc::new(SharedTiles::new()),
+            endpoint: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn ensure_endpoint(&self, bind: SocketAddr) -> Result<(Value, String, u16, String)> {
+        let mut guard = self.endpoint.lock().await;
+        if let Some(ep) = guard.as_ref() {
+            return Ok((ep.ticket.clone(), ep.ticket_str.clone(), ep.port, ep.short.clone()));
+        }
+        let ep = make_endpoint(bind, vec![ALPN.to_vec()]).await?;
+        if !crate::configured_relays()?.is_empty() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), ep.online()).await;
+        }
+        let addr = ticket_addr(&ep, bind)?;
+        let ticket_str = serde_json::to_string(&addr)?;
+        let ticket: Value = serde_json::from_str(&ticket_str)?;
+        let short = ep.id().to_string().chars().take(8).collect::<String>();
+        let port = ep.bound_sockets().first().map(|s| s.port()).unwrap_or(0);
+        let seeder = Seeder {
+            tiles: self.shared.clone(),
+            limiter: Some(self.limiter.clone()),
+        };
+        let router = Router::builder(ep).accept(ALPN, seeder).spawn();
+        *guard = Some(SharedEndpoint {
+            _router: router,
+            ticket: ticket.clone(),
+            ticket_str: ticket_str.clone(),
+            port,
+            short: short.clone(),
+        });
+        Ok((ticket, ticket_str, port, short))
+    }
+
+    pub async fn start_seed(
+        &self,
+        file: PathBuf,
+        tiles: Vec<crate::TileDef>,
+        bind: SocketAddr,
+        man: String,
+    ) -> Result<SeedHandle> {
+        if tiles.is_empty() {
+            bail!("no tiles to seed");
+        }
+        let file_size = std::fs::metadata(&file)
+            .with_context(|| format!("open seed file {}", file.display()))?
+            .len();
+        let file_for_prep = file.clone();
+        let prepared = tokio::task::spawn_blocking(move || -> Result<Vec<([u8; 32], SeedTile)>> {
+            let mut f = File::open(&file_for_prep)?;
+            let mut out = Vec::with_capacity(tiles.len());
+            for (i, tile) in tiles.iter().enumerate() {
+                if tile.length == 0 || tile.offset.checked_add(tile.length).map_or(true, |end| end > file_size) {
+                    bail!("tile {i} out of file bounds");
+                }
+                use std::io::{Seek, SeekFrom};
+                f.seek(SeekFrom::Start(tile.offset))?;
+                let tree = BaoTree::new(tile.length, BLOCK);
+                let mut data = Vec::with_capacity(tree.outboard_size() as usize);
+                let root = bao_tree::io::sync::outboard_post_order(
+                    io::BufReader::with_capacity(1 << 20, (&mut f).take(tile.length)),
+                    tree,
+                    &mut data,
+                )?;
+                let ob = PostOrderMemOutboard { root, tree, data };
+                if ob.root != tile.hash()? {
+                    bail!("tile {i} does not match its BLAKE3 id");
+                }
+                out.push((
+                    *ob.root.as_bytes(),
+                    SeedTile {
+                        file: file_for_prep.clone(),
+                        offset: tile.offset,
+                        length: tile.length,
+                        outboard: ob,
+                    },
+                ));
+            }
+            Ok(out)
+        })
+        .await
+        .context("seed prep task")??;
+
+        let (ticket, ticket_str, port, short) = self.ensure_endpoint(bind).await?;
+        let tiles = self.shared.insert(prepared);
+        let tag = blake3::hash(man.as_bytes()).to_hex();
+        let instance_suffix = format!("{short}-{}", &tag[..8]);
+        let mdns = match register_mdns(&man, &ticket_str, port, &instance_suffix) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("qm-transfer: mDNS registration skipped: {e:#}");
+                None
+            }
+        };
+        Ok(SeedHandle {
+            mdns,
+            ticket,
+            tiles,
+            shared: self.shared.clone(),
+        })
     }
 }
 
@@ -196,84 +360,6 @@ fn register_mdns(man: &str, ticket: &str, port: u16, short: &str) -> Result<Mdns
     Ok(MdnsRegistration { daemon, fullname })
 }
 
-pub async fn start_seed(
-    file: PathBuf,
-    tiles: Vec<crate::TileDef>,
-    bind: SocketAddr,
-    man: String,
-    limiter: Arc<Limiter>,
-    tx: tokio::sync::mpsc::UnboundedSender<Value>,
-) -> Result<SeedHandle> {
-    if tiles.is_empty() {
-        bail!("no tiles to seed");
-    }
-    let file_size = std::fs::metadata(&file)
-        .with_context(|| format!("open seed file {}", file.display()))?
-        .len();
-    let file_for_prep = file.clone();
-    let prepared = tokio::task::spawn_blocking(move || -> Result<HashMap<[u8; 32], Arc<SeedTile>>> {
-        let mut f = File::open(&file_for_prep)?;
-        let mut map = HashMap::new();
-        for (i, tile) in tiles.iter().enumerate() {
-            if tile.length == 0 || tile.offset.checked_add(tile.length).map_or(true, |end| end > file_size) {
-                bail!("tile {i} out of file bounds");
-            }
-            use std::io::{Seek, SeekFrom};
-            f.seek(SeekFrom::Start(tile.offset))?;
-            let tree = BaoTree::new(tile.length, BLOCK);
-            let mut data = Vec::with_capacity(tree.outboard_size() as usize);
-            let root = bao_tree::io::sync::outboard_post_order(
-                io::BufReader::with_capacity(1 << 20, (&mut f).take(tile.length)),
-                tree,
-                &mut data,
-            )?;
-            let ob = PostOrderMemOutboard { root, tree, data };
-            if ob.root != tile.hash()? {
-                bail!("tile {i} does not match its BLAKE3 id");
-            }
-            map.insert(
-                *ob.root.as_bytes(),
-                Arc::new(SeedTile {
-                    offset: tile.offset,
-                    length: tile.length,
-                    outboard: ob,
-                }),
-            );
-        }
-        Ok(map)
-    })
-    .await
-    .context("seed prep task")??;
-
-    let seeder = Seeder {
-        file,
-        tiles: Arc::new(prepared),
-        limiter: Some(limiter),
-    };
-    let ep = make_endpoint(bind, vec![ALPN.to_vec()]).await?;
-    if !crate::configured_relays()?.is_empty() {
-        let _ = tokio::time::timeout(Duration::from_secs(5), ep.online()).await;
-    }
-    let addr = ticket_addr(&ep, bind)?;
-    let ticket_str = serde_json::to_string(&addr)?;
-    let ticket: Value = serde_json::from_str(&ticket_str)?;
-    let short = ep.id().to_string().chars().take(8).collect::<String>();
-    let mdns = match register_mdns(&man, &ticket_str, ep.bound_sockets().first().map(|s| s.port()).unwrap_or(0), &short) {
-        Ok(m) => Some(m),
-        Err(e) => {
-            eprintln!("qm-transfer: mDNS registration skipped: {e:#}");
-            None
-        }
-    };
-    let _ = tx;
-    let router = Router::builder(ep).accept(ALPN, seeder).spawn();
-    Ok(SeedHandle {
-        router,
-        mdns,
-        ticket,
-    })
-}
-
 impl std::fmt::Debug for Seeder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Seeder")
@@ -299,7 +385,7 @@ impl ProtocolHandler for Seeder {
                 if c0 >= c1 {
                     return;
                 }
-                let Some(tile) = me.tiles.get(&id).cloned() else {
+                let Some(tile) = me.tiles.get(&id) else {
                     let _ = send.write_all(&[1]).await; // refuse: don't have it
                     let _ = send.finish();
                     return;
@@ -309,7 +395,7 @@ impl ProtocolHandler for Seeder {
                 }
                 let bridge = SyncIoBridge::new(send);
                 let res = tokio::task::spawn_blocking(move || -> Result<SyncIoBridge<_>> {
-                    let f = File::open(&me.file)?;
+                    let f = File::open(&tile.file)?;
                     let data = Slice::new(f, tile.offset, Some(tile.length));
                     let mut w = UploadWriter {
                         inner: bridge,

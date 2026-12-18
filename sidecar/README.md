@@ -53,6 +53,10 @@ streams.
 - Relay support is client-side and opt-in; no relay deployment or
   UPnP/NAT-PMP/PCP port mapping is included yet. The daemon passes its stable
   `-p2p-port` as the seeding `bind` address.
+- One shared endpoint/router serves every active seed in a sidecar process
+  (the first seed's `bind` address is kept), so multiple local models can be
+  seeded on the same stable UDP port. Each seed still registers its own mDNS
+  record and `stop_seed` removes only that seed's tiles and record.
 - No persistent `have` tracking inside the sidecar: daemon owns the verified
   tile journal (`<model>.have`) and ignores unmatched/duplicate tile events.
 - LAN mDNS properties split the JSON ticket into 180-char chunks (`t0..`);

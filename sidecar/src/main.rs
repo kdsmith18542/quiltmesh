@@ -267,6 +267,7 @@ pub async fn run_sidecar() -> Result<()> {
             }
         });
     }
+    let seed_service = Arc::new(seed::SeedService::new(limiter.clone()));
     let seeds: Arc<tokio::sync::Mutex<HashMap<u64, seed::SeedHandle>>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let cancels: Arc<std::sync::Mutex<HashMap<u64, Arc<AtomicBool>>>> =
@@ -306,10 +307,10 @@ pub async fn run_sidecar() -> Result<()> {
                     .unwrap_or_else(|| "0.0.0.0:0".into())
                     .parse::<SocketAddr>()?;
                 let tx2 = tx.clone();
-                let limiter2 = limiter.clone();
                 let seeds2 = seeds.clone();
+                let service2 = seed_service.clone();
                 tokio::spawn(async move {
-                    match seed::start_seed(file, tiles, bind, man, limiter2, tx2.clone()).await {
+                    match service2.start_seed(file, tiles, bind, man).await {
                         Ok(handle) => {
                             let ticket = handle.ticket.clone();
                             seeds2.lock().await.insert(id, handle);
