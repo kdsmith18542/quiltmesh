@@ -119,12 +119,23 @@ type entry struct {
 	lastSeen time.Time
 }
 
+type rateBucket struct {
+	tokens float64
+	last   time.Time
+}
+
 type Tracker struct {
 	mu       sync.Mutex
 	byMan    map[string]map[string]entry
 	ttl      time.Duration
 	interval int
 	now      func() time.Time
+
+	buckets             map[string]*rateBucket
+	announceRate        float64 // tokens per second per node
+	announceBurst       float64
+	maxPeersPerManifest int
+	maxManifests        int
 }
 
 func New(ttl time.Duration, intervalSeconds int) *Tracker {
@@ -135,10 +146,15 @@ func New(ttl time.Duration, intervalSeconds int) *Tracker {
 		intervalSeconds = 1800
 	}
 	return &Tracker{
-		byMan:    map[string]map[string]entry{},
-		ttl:      ttl,
-		interval: intervalSeconds,
-		now:      time.Now,
+		byMan:               map[string]map[string]entry{},
+		ttl:                 ttl,
+		interval:            intervalSeconds,
+		now:                 time.Now,
+		buckets:             map[string]*rateBucket{},
+		announceRate:        12.0 / 60.0, // 12 announces/min per signed node
+		announceBurst:       10,
+		maxPeersPerManifest: 1024,
+		maxManifests:        10000,
 	}
 }
 
@@ -152,6 +168,41 @@ func (t *Tracker) pruneLocked(man string) {
 	}
 	if len(peers) == 0 {
 		delete(t.byMan, man)
+	}
+}
+
+func (t *Tracker) allowAnnounceLocked(nodeID string, now time.Time) bool {
+	b, ok := t.buckets[nodeID]
+	if !ok {
+		b = &rateBucket{tokens: t.announceBurst, last: now}
+		t.buckets[nodeID] = b
+	}
+	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens += elapsed * t.announceRate
+		if b.tokens > t.announceBurst {
+			b.tokens = t.announceBurst
+		}
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens -= 1
+	return true
+}
+
+func (t *Tracker) pruneBucketsLocked(now time.Time) {
+	cutoff := now.Add(-10 * time.Minute)
+	for id, b := range t.buckets {
+		if b.last.Before(cutoff) {
+			delete(t.buckets, id)
+		}
+	}
+}
+
+func (t *Tracker) pruneAllLocked() {
+	for man := range t.byMan {
+		t.pruneLocked(man)
 	}
 }
 
@@ -203,7 +254,37 @@ func (t *Tracker) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "node key too long")
 		return
 	}
+	now := t.now()
 	t.mu.Lock()
+	if len(t.buckets) > 1024 {
+		t.pruneBucketsLocked(now)
+	}
+	if !t.allowAnnounceLocked(key, now) {
+		t.mu.Unlock()
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusTooManyRequests, "announce rate limit exceeded")
+		return
+	}
+	peers := t.byMan[req.Man]
+	existing := false
+	if peers != nil {
+		_, existing = peers[key]
+	}
+	if !existing {
+		if len(t.byMan) >= t.maxManifests && t.byMan[req.Man] == nil {
+			t.pruneAllLocked()
+		}
+		if t.byMan[req.Man] == nil && len(t.byMan) >= t.maxManifests {
+			t.mu.Unlock()
+			writeError(w, http.StatusTooManyRequests, "tracker manifest capacity reached")
+			return
+		}
+		if len(peers) >= t.maxPeersPerManifest {
+			t.mu.Unlock()
+			writeError(w, http.StatusTooManyRequests, "manifest peer capacity reached")
+			return
+		}
+	}
 	if t.byMan[req.Man] == nil {
 		t.byMan[req.Man] = map[string]entry{}
 	}
@@ -213,7 +294,7 @@ func (t *Tracker) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 			RelayURL: req.RelayURL,
 			Ticket:   append(json.RawMessage(nil), req.Ticket...),
 		},
-		lastSeen: t.now(),
+		lastSeen: now,
 	}
 	resp := Response{Peers: t.peersLocked(req.Man, key), Interval: t.interval}
 	t.mu.Unlock()
