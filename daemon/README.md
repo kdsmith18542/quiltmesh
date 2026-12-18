@@ -132,8 +132,24 @@ a tombstone for another digest or from an unrelated signer is ignored.
 Load fails closed on a bad/expired tiler list, untrusted index or tiler,
 non-canonical payload, unsupported schema, bad manifest, or unsupported
 multi-file manifest. Signed entries get digest-derived IDs (`qm-<hex>`) and
-show `Signed manifest · <tiler>` in the UI trust pill. Key generation/custody
-and index publishing tooling remain pending (see 06 #13 and S7).
+show `Signed manifest · <tiler>` in the UI trust pill.
+
+### Operator signing CLI (`qm-sign`)
+
+```bash
+go build -p 8 -o qm-sign ./cmd/qm-sign
+./qm-sign keygen -out index.key.json -trust-root trust-roots.json
+./qm-sign keygen -out tiler.key.json
+./qm-sign manifest  -key tiler.key.json -in manifest.json  -out signed/manifests/model.json
+./qm-sign tiler-list -key index.key.json -in tiler-list.json -out signed/tiler-list.json
+./qm-sign tombstone -key tiler.key.json -in tombstone.json -out signed/tombstones/t.json
+```
+
+Inputs are raw JSON payloads; outputs are DSSE envelopes ready for
+`-signed-catalog`. `keygen` writes private key files with `0600` and refuses
+to overwrite; signing commands reject group/world-accessible key files. The
+2-of-3 production key custody policy (06 #13) and hosted index publishing
+remain operational decisions.
 
 ## Run
 

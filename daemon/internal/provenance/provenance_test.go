@@ -588,3 +588,37 @@ func TestValidateTombstone(t *testing.T) {
 		}
 	}
 }
+
+func TestSignerKeyFileRoundTrip(t *testing.T) {
+	s, err := GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := EncodeSigner(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodeSigner(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Keys() != s.Keys() {
+		t.Fatalf("decoded keys differ: got %+v want %+v", got.Keys(), s.Keys())
+	}
+	m := testManifest(t)
+	env, err := SignManifest(got, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := VerifyManifest(env, trustedFor(s, "a")); err != nil {
+		t.Fatalf("signature from decoded key failed: %v", err)
+	}
+	if _, err := EncodeSigner(nil); err == nil {
+		t.Fatal("encoded nil signer")
+	}
+	for _, bad := range []string{"not json", `{"schema":1}`, `{"schema":0,"ed25519":"bad","mldsa65":"bad"}`, `{"schema":0,"ed25519":"AAAA","mldsa65":"AAAA"}`} {
+		if _, err := DecodeSigner([]byte(bad)); err == nil {
+			t.Fatalf("accepted bad key file %q", bad)
+		}
+	}
+}
