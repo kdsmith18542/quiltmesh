@@ -31,7 +31,7 @@ use std::{
 use anyhow::{anyhow, bail, Result};
 use iroh::{
     endpoint::{presets, Connection},
-    EndpointAddr, RelayMode,
+    EndpointAddr, RelayMode, RelayUrl,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -43,6 +43,7 @@ use tokio::{
 pub const ALPN: &[u8] = b"quiltmesh/0";
 const MDNS_TYPE: &str = "_quiltmesh._tcp.local.";
 const TICKET_CHUNK: usize = 180;
+const RELAYS_ENV: &str = "QUILTMESH_RELAYS";
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct TileDef {
@@ -124,17 +125,41 @@ pub fn check_direct_path(conn: &Connection) -> bool {
     false
 }
 
-/// Endpoint builder used by both seeding and fetching: no relay, no DNS
-/// address lookup (peers come from tickets/tracker/LAN discovery), BBRv3 per
-/// 06 #24.
+/// Parse the comma-separated relay list. Empty means direct IP paths only.
+pub fn parse_relays(raw: &str) -> Result<Vec<RelayUrl>> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<RelayUrl>().map_err(|e| anyhow!("bad relay URL {s:?}: {e}")))
+        .collect()
+}
+
+pub fn configured_relays() -> Result<Vec<RelayUrl>> {
+    parse_relays(&std::env::var(RELAYS_ENV).unwrap_or_default())
+}
+
+pub fn parse_relay_mode(raw: &str) -> Result<RelayMode> {
+    let urls = parse_relays(raw)?;
+    if urls.is_empty() {
+        Ok(RelayMode::Disabled)
+    } else {
+        Ok(RelayMode::custom(urls))
+    }
+}
+
+/// Endpoint builder used by both seeding and fetching: no address-lookup
+/// services (peers come from tickets/tracker/LAN discovery), BBRv3 per 06 #24.
+/// Relays configured via `QUILTMESH_RELAYS` are used only for connection
+/// setup and hole punching; fetch refuses a connection with no direct path.
 pub async fn make_endpoint(bind: SocketAddr, alpns: Vec<Vec<u8>>) -> Result<iroh::Endpoint> {
     let mut tc = iroh::endpoint::QuicTransportConfig::builder();
     tc = tc.congestion_controller_factory(Arc::new(
         noq_proto::congestion::Bbr3Config::default(),
     ));
+    let relay_mode = parse_relay_mode(&std::env::var(RELAYS_ENV).unwrap_or_default())?;
     let ep = iroh::Endpoint::builder(presets::Minimal)
         .transport_config(tc.build())
-        .relay_mode(RelayMode::Disabled)
+        .relay_mode(relay_mode)
         .clear_address_lookup()
         .bind_addr(bind)?
         .alpns(alpns)
@@ -442,6 +467,15 @@ fn _unused() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_config_parsing() {
+        assert_eq!(parse_relay_mode("").unwrap(), RelayMode::Disabled);
+        assert_eq!(parse_relay_mode("  ,  ").unwrap(), RelayMode::Disabled);
+        let mode = parse_relay_mode("http://127.0.0.1:3340, https://relay.example").unwrap();
+        assert!(matches!(mode, RelayMode::Custom(_)));
+        assert!(parse_relays("not a url").is_err());
+    }
 
     #[test]
     fn limiter_counts_uploaded_bytes() {

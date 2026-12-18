@@ -26,7 +26,8 @@ Go daemon behind the Tauri UI.
   only lower caps and cannot enable the future CPU/GPU/cache toggles yet.
 - **P2P transfer sidecar (`sidecar/`, `qm-transfer`):** verified piece
   fetching and seeding over iroh QUIC (ALPN `quiltmesh/0`, BBRv3, direct IP
-  paths only), JSON-lines IPC, LAN mDNS discovery
+  paths; optional relay URLs for hole punching/connection setup with bulk
+  bytes still refused over relays), JSON-lines IPC, LAN mDNS discovery
   (`_quiltmesh._tcp.local.`) and tracker announces.
 - **Peer+HTTPS parallel scheduler:** when peers are discovered (tracker,
   else LAN), the sidecar fetches missing tiles concurrently with the HTTPS
@@ -89,9 +90,11 @@ Go daemon behind the Tauri UI.
   and the Rekor inclusion proof requirement (S7, public permanent entries
   need maintainer approval) is not wired yet.
 - Single-model llama-server process; switching models restarts the executor.
-- Relay mode is disabled in the MVP sidecar: direct IP paths only (LAN or
-  port-forwarded home connections); relay/hole-punching integration is
-  pending.
+- Relays are disabled unless configured with `-relay-url` (repeatable) or
+  `QUILTMESH_RELAYS` (comma-separated). With a relay, the sidecar gets up to
+  10 s to find a direct IP path (hole punching); if the selected path stays on
+  a relay it refuses bulk transfer. Public relay deployment, the stable UDP
+  port and UPnP/NAT-PMP/PCP port mapping are still pending.
 
 ## Signed catalogue files
 

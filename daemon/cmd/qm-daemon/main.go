@@ -103,6 +103,18 @@ func main() {
 		}
 		return nil
 	})
+	var relayURLs []string
+	for _, u := range strings.Split(os.Getenv("QUILTMESH_RELAYS"), ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			relayURLs = append(relayURLs, u)
+		}
+	}
+	flag.Func("relay-url", "iroh relay URL for hole punching/connection setup (repeatable; relayed bulk is refused)", func(v string) error {
+		if v = strings.TrimSpace(v); v != "" {
+			relayURLs = append(relayURLs, v)
+		}
+		return nil
+	})
 	showVersion := flag.Bool("version", false, "print version and exit")
 	var extraOrigins []string
 	flag.Func("allow-origin", "additional allowed browser Origin (repeatable; dev shells only)", func(v string) error {
@@ -117,12 +129,12 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs); err != nil {
+	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs []string) error {
+func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
@@ -168,6 +180,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		Entries:     entries,
 		Store:       st,
 		TrackerURLs: trackerURLs,
+		RelayURLs:   relayURLs,
 		SidecarPath: sidecarPath,
 		UplinkMbps:  uplinkMbit,
 	})

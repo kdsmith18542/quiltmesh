@@ -34,8 +34,12 @@ Commands (one JSON object per line on stdin):
   mDNS `_quiltmesh._tcp.local.` TXT record (`man` digest + chunked ticket).
 - `shutdown {id}` -> `ack`.
 
-Transport: iroh 1.7.0 QUIC, ALPN `quiltmesh/0`, BBRv3 congestion control,
-relay mode disabled (direct IP paths only; relayed bulk refused). Tile
+Transport: iroh 1.7.0 QUIC, ALPN `quiltmesh/0`, BBRv3 congestion control.
+Relay mode is disabled by default (direct IP paths only). Set
+`QUILTMESH_RELAYS` to one or more comma-separated relay URLs to enable relay
+connection setup and hole punching; seed tickets include the relay URL, the
+fetcher waits up to 10 s for a direct IP path, and relayed bulk is refused.
+Tile
 requests are 48 bytes (32-byte BLAKE3 tile root + 1 KiB chunk range); data
 uses bao-tree verified streaming in 16 KiB chunk groups. Fetch defaults to
 256 KiB pieces (small enough to keep every peer busy even on models with few
@@ -46,9 +50,8 @@ streams.
 
 ## Scope and limits (MVP)
 
-- No relay fallback: sidecar is for direct LAN / reachable peers. Home-router
-  hole punching with self-hosted iroh relays is a later increment (S1 showed a
-  home router punched in 152 ms; that path needs relay tickets/port mapping).
+- Relay support is client-side and opt-in; no relay deployment, stable UDP
+  port or UPnP/NAT-PMP/PCP port mapping is included yet.
 - No persistent `have` tracking inside the sidecar: daemon owns the verified
   tile journal (`<model>.have`) and ignores unmatched/duplicate tile events.
 - LAN mDNS properties split the JSON ticket into 180-char chunks (`t0..`);

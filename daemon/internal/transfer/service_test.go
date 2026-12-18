@@ -221,3 +221,47 @@ done
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestSidecarReceivesRelayURLs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(dir, "relays.txt")
+	scriptPath := filepath.Join(dir, "fake-relay-sidecar.sh")
+	script := `#!/bin/sh
+printf '%s' "$QUILTMESH_RELAYS" > "` + envPath + `"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '{"ev":"ack","id":%s}\n' "$id"
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Store:       st,
+		SidecarPath: scriptPath,
+		RelayURLs:   []string{"http://relay-a.example:3340", " http://relay-a.example:3340 ", "https://relay-b.example"},
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		raw, err := os.ReadFile(envPath)
+		if err == nil && string(raw) == "http://relay-a.example:3340,https://relay-b.example" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sidecar relays env = %q, err=%v", string(raw), err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
