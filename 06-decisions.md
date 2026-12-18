@@ -47,7 +47,10 @@ only behind passed gates.
 3. **Executors in v1:** `llama-server` only. Backends: CPU + Vulkan
    by default (covers NVIDIA/AMD/Intel GPUs on Windows with one
    build), Metal on macOS, CUDA as an optional download for NVIDIA
-   users who want the speed. The ONNX stage executor is built in
+   users who want the speed (must be a CUDA 12.x build: CUDA 13 dropped
+   Pascal/GTX 10-series). Evidence (S6 side result, GTX 1080, Qwen3-8B):
+   Vulkan writes 41.9 tok/s vs 32.5 for an older CUDA build and 4.5 on
+   CPU; Vulkan reads prompts ~2.3× slower than CUDA. The ONNX stage executor is built in
    Phase 3, not before. (The iroh sidecar is in v1 — see #6.)
    Stack note: with BitTorrent gone, Go's "only mature BTv2 library"
    advantage is gone too; Go stays for the daemon on provenance crypto
