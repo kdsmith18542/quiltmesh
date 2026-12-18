@@ -1,6 +1,40 @@
 import { describe, expect, it } from 'vitest';
-import { catalogue, filterCatalogue, getFit } from '../data/catalog';
+import { filterCatalogue, getFit } from '../data/catalog';
+import type { Model } from '../types';
 import { etaSeconds, formatBytes, formatEta, formatSpeed } from './format';
+
+const sampleModels: Model[] = [
+  {
+    id: 'qwen3-0.6b-q8',
+    name: 'Qwen3 0.6B',
+    family: 'Qwen3',
+    variant: 'Q8_0 · 640 MB',
+    description: 'Tiny and quick',
+    sizeBytes: 639_446_688,
+    vramGb: 1,
+    ramGb: 2,
+    context: '32K',
+    license: 'Apache-2.0',
+    source: 'test',
+    trust: 'Built-in preview catalog',
+    tags: ['Small & fast', 'Fits this PC'],
+  },
+  {
+    id: 'qwen3-8b-q4km',
+    name: 'Qwen3 8B',
+    family: 'Qwen3',
+    variant: 'Q4_K_M · 5.03 GB',
+    description: 'Strong general assistant',
+    sizeBytes: 5_027_783_488,
+    vramGb: 6.5,
+    ramGb: 8,
+    context: '32K max · 4K on this PC',
+    license: 'Apache-2.0',
+    source: 'test',
+    trust: 'Built-in preview catalog',
+    tags: ['Best quality', 'General'],
+  },
+];
 
 describe('format helpers', () => {
   it('formats bytes in human units', () => {
@@ -19,25 +53,18 @@ describe('format helpers', () => {
 });
 
 describe('catalogue helpers', () => {
-  it('finds permissive models in the prototype catalogue', () => {
-    expect(catalogue.length).toBeGreaterThan(0);
-    for (const model of catalogue) {
-      expect(model.license).toBe('Apache-2.0');
-      expect(model.trust).toContain('verified');
-    }
-  });
-
   it('filters by search and fit', () => {
-    expect(filterCatalogue(catalogue, 'qwen', 'all', []).length).toBe(3);
-    expect(filterCatalogue(catalogue, '', 'downloaded', ['qwen3-0.6b-q8']).map((m) => m.id)).toEqual([
+    expect(filterCatalogue(sampleModels, 'qwen', 'all', [])).toHaveLength(2);
+    expect(filterCatalogue(sampleModels, 'mistral', 'all', [])).toHaveLength(0);
+    expect(filterCatalogue(sampleModels, '', 'downloaded', ['qwen3-0.6b-q8']).map((m) => m.id)).toEqual([
       'qwen3-0.6b-q8',
     ]);
-    const fits = filterCatalogue(catalogue, '', 'fits', []);
+    const fits = filterCatalogue(sampleModels, '', 'fits', []);
     expect(fits.every((m) => m.vramGb <= 7)).toBe(true);
   });
 
   it('classifies tight and comfortable GPU fits', () => {
-    expect(getFit(catalogue.find((m) => m.id === 'qwen3-0.6b-q8')!).tone).toBe('good');
-    expect(getFit(catalogue.find((m) => m.id === 'qwen3-8b-q4km')!).tone).toBe('warn');
+    expect(getFit(sampleModels[0]).tone).toBe('good');
+    expect(getFit(sampleModels[1]).tone).toBe('warn');
   });
 });

@@ -1,19 +1,23 @@
-import { deviceProfile } from '../data/catalog';
+import { getFit } from '../data/catalog';
+import type { DownloadJob, Model } from '../types';
+import type { DeviceProfile } from '../lib/daemon';
+import { formatBytes } from '../lib/format';
 import { Icon } from './Icons';
 
 interface SettingsProps {
+  device: DeviceProfile | null;
   onReviewConsent: () => void;
-  onResetPreview: () => void;
+  onReload: () => void;
 }
 
-export function Settings({ onReviewConsent, onResetPreview }: SettingsProps) {
+export function Settings({ device, onReviewConsent, onReload }: SettingsProps) {
   return (
     <div className="page">
       <header className="page-head">
         <div>
           <span className="eyebrow">Settings</span>
           <h1>Quiltmesh settings</h1>
-          <p className="page-lead">A small, local-first app. Preview controls for the Phase 0 UI shell.</p>
+          <p className="page-lead">A small, local-first app. Hardware facts come from the local daemon.</p>
         </div>
       </header>
 
@@ -21,25 +25,27 @@ export function Settings({ onReviewConsent, onResetPreview }: SettingsProps) {
         <section className="card">
           <h2 className="card-title">This PC</h2>
           <dl className="detail-list">
-            <div><dt>Device profile</dt><dd>{deviceProfile.name}</dd></div>
-            <div><dt>GPU</dt><dd>{deviceProfile.gpu}</dd></div>
-            <div><dt>Memory</dt><dd>{deviceProfile.ram}</dd></div>
-            <div><dt>OS preview</dt><dd>{deviceProfile.os}</dd></div>
+            <div><dt>Platform</dt><dd>{device ? `${device.os} · ${device.arch}` : 'Unavailable'}</dd></div>
+            <div><dt>CPU</dt><dd>{device ? `${device.cpuCores} cores` : 'Unavailable'}</dd></div>
+            <div><dt>GPU</dt><dd>{device ? device.gpu : 'Unavailable'}</dd></div>
+            <div><dt>VRAM</dt><dd>{device ? `${device.vramGb.toFixed(0)} GB` : 'Unavailable'}</dd></div>
+            <div><dt>RAM</dt><dd>{device ? `${formatBytes(device.ramTotalBytes)} total · ${formatBytes(device.ramAvailableBytes)} available` : 'Unavailable'}</dd></div>
+            <div><dt>State disk free</dt><dd>{device ? formatBytes(device.diskFreeBytes) : 'Unavailable'}</dd></div>
           </dl>
-          <p className="fine-print">Hardware detection will be implemented by the daemon in Phase 0/1.</p>
+          <p className="fine-print">No GPU context is started for detection; only plain hardware facts are read.</p>
         </section>
 
         <section className="card">
-          <h2 className="card-title">Preview controls</h2>
+          <h2 className="card-title">Controls</h2>
           <p className="muted-text small-text">
-            These buttons only affect this browser prototype. No files are stored on your computer by this preview.
+            Sharing choices are stored by the local daemon. Reload to read the current daemon state.
           </p>
           <div className="settings-actions">
             <button type="button" className="btn btn-secondary" onClick={onReviewConsent}>
               <Icon name="heart" size={16} /> Review welcome &amp; sharing choices
             </button>
-            <button type="button" className="btn btn-ghost" onClick={onResetPreview}>
-              Reset preview data
+            <button type="button" className="btn btn-ghost" onClick={onReload}>
+              Reload from daemon
             </button>
           </div>
         </section>
@@ -55,7 +61,7 @@ export function Settings({ onReviewConsent, onResetPreview }: SettingsProps) {
             </div>
             <div>
               <strong>Quiltmesh</strong>
-              <p className="muted-text small-text">Phase 0 UI prototype · v0.1.0 · Apache-2.0</p>
+              <p className="muted-text small-text">Phase 0 UI · v0.1.0 · Apache-2.0</p>
             </div>
           </div>
           <p className="fine-print">

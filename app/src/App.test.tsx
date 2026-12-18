@@ -1,37 +1,137 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
+import type { ApiDonationSettings, ApiModel } from './lib/daemon';
+
+const baseSettings: ApiDonationSettings = {
+  seeding: false,
+  storageCache: false,
+  cpu: false,
+  gpu: false,
+  uploadCapPct: 10,
+  diskCapGb: 50,
+  idleOnly: true,
+  paused: false,
+};
+
+const sampleModels: ApiModel[] = [
+  {
+    id: 'qwen3-0.6b-q8',
+    name: 'Qwen3 0.6B',
+    family: 'Qwen3',
+    variant: 'Q8_0 · 640 MB',
+    description: 'Tiny and quick.',
+    sizeBytes: 639_446_688,
+    vramGb: 1,
+    ramGb: 2,
+    context: '32K max',
+    license: 'Apache-2.0',
+    source: 'Built-in preview',
+    trust: 'Built-in preview catalog',
+    tags: ['Small & fast', 'Fits this PC'],
+    downloaded: false,
+  },
+  {
+    id: 'qwen3-8b-q4km',
+    name: 'Qwen3 8B',
+    family: 'Qwen3',
+    variant: 'Q4_K_M · 5.03 GB',
+    description: 'Strong general assistant.',
+    sizeBytes: 5_027_783_488,
+    vramGb: 6.5,
+    ramGb: 8,
+    context: '32K max · 4K on this PC',
+    license: 'Apache-2.0',
+    source: 'Built-in preview',
+    trust: 'Built-in preview catalog',
+    tags: ['Best quality', 'Tight fit'],
+    downloaded: false,
+  },
+];
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => data,
+  } as Response;
+}
+
+let settings: ApiDonationSettings;
+let models: ApiModel[];
+let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   window.localStorage.clear();
+  settings = { ...baseSettings };
+  models = sampleModels.map((model) => ({ ...model }));
+  fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/api/status')) {
+      return jsonResponse({
+        version: '0.1.0',
+        device: {
+          os: 'linux',
+          arch: 'amd64',
+          cpuCores: 12,
+          ramTotalBytes: 24_000_000_000,
+          ramAvailableBytes: 18_000_000_000,
+          diskFreeBytes: 200_000_000_000,
+          gpu: 'NVIDIA GeForce GTX 1080',
+          vramGb: 8,
+        },
+        sharing: settings,
+        activeDownloads: 0,
+        downloaded: models.filter((m) => m.downloaded).length,
+      });
+    }
+    if (url.endsWith('/api/catalog')) return jsonResponse(models);
+    if (url.endsWith('/api/settings')) {
+      if (init?.method === 'PUT') {
+        const next = JSON.parse(String(init.body)) as ApiDonationSettings;
+        if (next.uploadCapPct > settings.uploadCapPct) {
+          return jsonResponse({ error: 'caps can only be lowered through this API' }, 403);
+        }
+        settings = next;
+        return jsonResponse(settings);
+      }
+      return jsonResponse(settings);
+    }
+    return jsonResponse({ error: 'not found' }, 404);
+  });
+  vi.stubGlobal('fetch', fetchMock);
 });
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
-describe('Quiltmesh prototype shell', () => {
-  it('walks through onboarding into Discover', () => {
+describe('Quiltmesh app with daemon API', () => {
+  it('walks through onboarding into daemon-backed Discover', async () => {
     render(<App />);
-    expect(screen.getByText('Your models. Your computer. Your call.')).toBeTruthy();
+    expect(await screen.findByText('Your models. Your computer. Your call.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     expect(screen.getByText('Sharing is off unless you say so.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
-    expect(screen.getByRole('heading', { name: 'Find a model for your PC.' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Find a model for your PC.' })).toBeTruthy();
     expect(screen.getByText('Qwen3 0.6B')).toBeTruthy();
+    expect(screen.getByText(/NVIDIA GeForce GTX 1080/)).toBeTruthy();
   });
 
-  it('filters models and exposes the sharing consent controls', () => {
+  it('filters real daemon catalogue results and saves lowered caps', async () => {
     render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
 
     const search = screen.getByLabelText('Search models');
-    fireEvent.change(search, { target: { value: 'mistral' } });
-    expect(screen.getByText('Mistral 7B Instruct')).toBeTruthy();
+    fireEvent.change(search, { target: { value: '8b' } });
+    expect(screen.getByText('Qwen3 8B')).toBeTruthy();
     expect(screen.queryByText('Qwen3 0.6B')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
@@ -40,7 +140,14 @@ describe('Quiltmesh prototype shell', () => {
     const seedSwitch = screen.getByRole('switch', { name: 'Share models I downloaded' });
     expect(seedSwitch.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(seedSwitch);
-    expect(seedSwitch.getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByLabelText('Upload limit')).toBeTruthy();
+    await waitFor(() => expect(seedSwitch.getAttribute('aria-checked')).toBe('true'));
+    const range = await screen.findByLabelText('Upload limit');
+    fireEvent.change(range, { target: { value: '5' } });
+
+    await waitFor(() => {
+      expect(settings.seeding).toBe(true);
+      expect(settings.uploadCapPct).toBe(5);
+    });
+    expect(fetchMock).toHaveBeenCalled();
   });
 });
