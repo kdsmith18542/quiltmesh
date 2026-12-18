@@ -93,6 +93,7 @@ func main() {
 	signedCatalog := flag.String("signed-catalog", os.Getenv("QUILTMESH_SIGNED_CATALOG"), "directory with signed tiler-list.json and manifests/*.json to add to the catalogue")
 	trustRoots := flag.String("trust-roots", os.Getenv("QUILTMESH_TRUST_ROOTS"), "JSON file pinning index keys for -signed-catalog")
 	uplinkMbit := flag.Float64("uplink-mbit", 20, "assumed/measured uplink capacity Mbit/s (upload cap = pct% of this)")
+	p2pPort := flag.Int("p2p-port", 41641, "stable UDP port for seeding (0 = random; keep one port open/mapped while sharing)")
 	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096 in this MVP)")
 	gpu := flag.Bool("gpu", false, "allow llama-server to use GPU offload (off by default for 8 GB safety)")
 	watchStdin := flag.Bool("watch-stdin", false, "exit when stdin closes (for the Tauri supervisor)")
@@ -129,12 +130,12 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs); err != nil {
+	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string) error {
+func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
@@ -183,6 +184,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		RelayURLs:   relayURLs,
 		SidecarPath: sidecarPath,
 		UplinkMbps:  uplinkMbit,
+		P2PPort:     p2pPort,
 	})
 	defer xfer.Close()
 	if xfer.Enabled() {

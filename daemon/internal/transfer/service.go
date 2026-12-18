@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
@@ -26,7 +27,12 @@ type Config struct {
 	SidecarPath string
 	UplinkMbps  float64
 	RelayURLs   []string
-	Logf        func(format string, args ...any)
+	// P2PPort is the stable UDP port used for seeding endpoints; 0 picks a
+	// random port per sidecar process.
+	P2PPort int
+	// OnBattery is an optional test hook; defaults to hardware.OnBattery.
+	OnBattery func() bool
+	Logf      func(format string, args ...any)
 	// Now and UploadCapBytes are optional test hooks; production uses
 	// time.Now and store.MonthlyUploadLimitBytes (50 GiB per UTC month).
 	Now            func() time.Time
@@ -40,14 +46,16 @@ type seedState struct {
 }
 
 type Service struct {
-	entries  map[string]catalog.Entry
-	store    *store.Store
-	sidecar  *sidecar
-	path     string
-	trackers []*tracker.Client
-	uplink   float64
-	logf     func(format string, args ...any)
-	now      func() time.Time
+	entries   map[string]catalog.Entry
+	store     *store.Store
+	sidecar   *sidecar
+	path      string
+	trackers  []*tracker.Client
+	uplink    float64
+	p2pPort   int
+	onBattery func() bool
+	logf      func(format string, args ...any)
+	now       func() time.Time
 
 	mu             sync.Mutex
 	settings       store.DonationSettings
@@ -58,6 +66,7 @@ type Service struct {
 	uploadBytes    uint64
 	uploadCapBytes uint64
 	quotaNotified  bool
+	powerPaused    bool
 	stopWatch      chan struct{}
 	stopWatchOnce  sync.Once
 }
@@ -102,11 +111,17 @@ func New(cfg Config) *Service {
 	if capBytes == 0 {
 		capBytes = store.MonthlyUploadLimitBytes
 	}
+	onBattery := cfg.OnBattery
+	if onBattery == nil {
+		onBattery = hardware.OnBattery
+	}
 	s := &Service{
 		entries:        map[string]catalog.Entry{},
 		store:          cfg.Store,
 		trackers:       nil,
 		uplink:         u,
+		p2pPort:        cfg.P2PPort,
+		onBattery:      onBattery,
 		logf:           logf,
 		now:            now,
 		seeds:          map[string]*seedState{},
@@ -168,8 +183,16 @@ func (s *Service) refreshUploadLocked(now time.Time) {
 	}
 }
 
+func (s *Service) onBatteryNow() bool {
+	return s.onBattery != nil && s.onBattery()
+}
+
 func (s *Service) shouldSeedLocked() bool {
-	if !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 {
+	return s.shouldSeedLockedWith(s.onBatteryNow())
+}
+
+func (s *Service) shouldSeedLockedWith(onBattery bool) bool {
+	if !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 || onBattery {
 		return false
 	}
 	s.refreshUploadLocked(s.now())
@@ -215,28 +238,47 @@ func (s *Service) handleUploadBytes(n uint64) {
 }
 
 func (s *Service) watchUploadMonth() {
-	ticker := time.NewTicker(time.Minute)
+	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-s.stopWatch:
 			return
 		case <-ticker.C:
-			s.checkUploadMonthRollover()
+			s.guardTick()
 		}
 	}
 }
 
-func (s *Service) checkUploadMonthRollover() {
+// checkUploadMonthRollover is kept as a direct entry point for tests.
+func (s *Service) checkUploadMonthRollover() { s.guardTick() }
+
+// guardTick enforces the battery pause and handles month-rollover resume.
+func (s *Service) guardTick() {
 	now := s.now()
+	onBattery := s.onBatteryNow()
 	s.mu.Lock()
 	before := s.uploadMonth
 	s.refreshUploadLocked(now)
-	changed := s.uploadMonth != before
-	should := s.shouldSeedLocked()
+	monthChanged := s.uploadMonth != before
+	wasPowerPaused := s.powerPaused
+	s.powerPaused = onBattery
+	active := len(s.seeds) > 0
+	should := s.shouldSeedLockedWith(onBattery)
 	s.mu.Unlock()
-	if changed && should {
-		s.logf("transfer: new upload quota month; resuming seeding")
+	if onBattery {
+		if active {
+			s.logf("transfer: on battery power; pausing seeding")
+			s.stopAllSeeds()
+		}
+		return
+	}
+	if should && (wasPowerPaused || monthChanged) {
+		if wasPowerPaused {
+			s.logf("transfer: back on AC power; resuming seeding")
+		} else {
+			s.logf("transfer: new upload quota month; resuming seeding")
+		}
 		s.startMissingSeeds()
 	}
 }
@@ -304,6 +346,13 @@ func (s *Service) startMissingSeeds() {
 	}
 }
 
+func (s *Service) seedBind() string {
+	if s.p2pPort <= 0 || s.p2pPort > 65535 {
+		return ""
+	}
+	return fmt.Sprintf("0.0.0.0:%d", s.p2pPort)
+}
+
 func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState) {
 	if !canSeed(e) {
 		s.dropSeed(lm.ID, st)
@@ -316,7 +365,7 @@ func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	seed, err := s.sidecar.Seed(ctx, lm.Path, e.Manifest.Tiles, digest)
+	seed, err := s.sidecar.Seed(ctx, lm.Path, e.Manifest.Tiles, digest, s.seedBind())
 	cancel()
 	if err != nil {
 		s.dropSeed(lm.ID, st)

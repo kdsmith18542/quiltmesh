@@ -265,3 +265,156 @@ done
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestSeedingUsesConfiguredPeerPort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	cmdsPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-port-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + cmdsPath + `"
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		P2PPort:     41641,
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		raw, _ := os.ReadFile(cmdsPath)
+		if strings.Contains(string(raw), `"cmd":"seed"`) {
+			if !strings.Contains(string(raw), `"bind":"0.0.0.0:41641"`) {
+				t.Fatalf("seed command missing bind port: %s", raw)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no seed command observed: %s", raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestBatteryPausesAndResumesSeeding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-battery-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '%s\n' "$cmd" >> "` + logPath + `"
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	battery := false
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		OnBattery:   func() bool { return battery },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+
+	count := func(word string) int {
+		raw, _ := os.ReadFile(logPath)
+		n := 0
+		for _, line := range strings.Split(string(raw), "\n") {
+			if line == word {
+				n++
+			}
+		}
+		return n
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s (seed=%d stop_seed=%d)", desc, count("seed"), count("stop_seed"))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitFor("initial seed", func() bool { return count("seed") >= 1 })
+
+	battery = true
+	svc.guardTick()
+	waitFor("stop_seed on battery", func() bool { return count("stop_seed") >= 1 })
+	svc.mu.Lock()
+	activeOnBattery := len(svc.seeds)
+	svc.mu.Unlock()
+	if activeOnBattery != 0 {
+		t.Fatalf("seeds map has %d entries on battery", activeOnBattery)
+	}
+
+	battery = false
+	svc.guardTick()
+	waitFor("reseed on AC power", func() bool { return count("seed") >= 2 })
+}

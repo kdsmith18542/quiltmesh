@@ -225,13 +225,17 @@ type sidecarSeed struct {
 	Ticket json.RawMessage
 }
 
-func (s *sidecar) Seed(ctx context.Context, file string, tiles any, man string) (sidecarSeed, error) {
-	ev, err := s.call(ctx, map[string]any{
+func (s *sidecar) Seed(ctx context.Context, file string, tiles any, man, bind string) (sidecarSeed, error) {
+	command := map[string]any{
 		"cmd":   "seed",
 		"file":  file,
 		"tiles": tiles,
 		"man":   man,
-	}, 5*time.Minute, func(ev sidecarEvent) bool { return ev.Ev == "seeding" })
+	}
+	if bind != "" {
+		command["bind"] = bind
+	}
+	ev, err := s.call(ctx, command, 5*time.Minute, func(ev sidecarEvent) bool { return ev.Ev == "seeding" })
 	if err != nil {
 		return sidecarSeed{}, err
 	}
