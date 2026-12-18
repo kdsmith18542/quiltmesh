@@ -1,0 +1,224 @@
+# Decisions
+
+Everything here is decided unless it sits under "Still open". Numbers
+are starting values: spikes and gate results may revise them, and a
+revision is recorded here with its evidence.
+
+## Accepted 17 Dec 2026 (Keith: go with recommendations)
+
+- **Audience:** ordinary people only — a network and app for home
+  users. Institutions are out of scope entirely (no institutional
+  tier, roles or revenue, not even "later"). Home-LAN cache is a
+  feature, not the wedge.
+- **Relay:** iroh sidecar, spike-gated (runner-up go-libp2p).
+- **Repo/license:** public, Apache-2.0 protocol + client, trademark
+  held separately.
+- **Platforms:** Windows first, macOS second, Linux daemon/donor
+  support alongside.
+- **Foundations:** token-free; inference included, slow acceptable;
+  opt-in donation, hard cap users can only lower; anti-hijack by
+  construction; monetize speed not access; leaderboard opt-in
+  profile/anonymous, no leecher shaming; Go core + Tauri + two
+  executors.
+
+## Decided 17 Dec 2026 (Keith: "choose the best options that will make this project actually work")
+
+Guiding rule for these: ship the smallest thing ordinary people will
+actually use, with the fewest moving parts, and add the hard parts
+only behind passed gates.
+
+1. **What v1 is.** v1 = Phases 0–2: swarm download + one-click local
+   run + progressive acquisition + capped seeding/donation. Public
+   relay inference (Phase 3) is v2. v1 must be worth installing on its
+   own — "the easiest way to get and run open models, downloads get
+   faster the more people use it" — so the project survives even if
+   public relay disappoints.
+   *Why:* relay is the hardest, slowest and leakiest part; making it a
+   launch dependency is the most likely way the project never ships.
+2. **Tile format:** data-only formats only (safetensors, GGUF, ONNX
+   external data, allowlisted ONNX graphs; never pickle or code), and
+   clients never convert numbers. Tiles are verified byte ranges of
+   the upstream model files themselves, cut at layer boundaries
+   (SPEC §2) — no repacking. The assembled file is byte-identical to
+   upstream, so `llama-server` loads it as-is, there is no second
+   copy on disk, and the upstream host (e.g. Hugging Face) is a free
+   HTTPS fallback. v1 ships GGUF models only; ONNX stage variants
+   arrive with Phase 3.
+3. **Executors in v1:** `llama-server` only. Backends: CPU + Vulkan
+   by default (covers NVIDIA/AMD/Intel GPUs on Windows with one
+   build), Metal on macOS, CUDA as an optional download for NVIDIA
+   users who want the speed. The ONNX stage executor is built in
+   Phase 3, not before. (The iroh sidecar is in v1 — see #6.)
+   Stack note: with BitTorrent gone, Go's "only mature BTv2 library"
+   advantage is gone too; Go stays for the daemon on provenance crypto
+   (stdlib Ed25519/ML-DSA, sigstore-go, go-tuf) and process
+   supervision. If the Go↔iroh sidecar boundary proves painful in the
+   Phase 0 spike, an all-Rust daemon is the fallback.
+4. **Hard cap definition** (defaults; user can only lower):
+   - CPU: ≤10% of total CPU time across all cores, 10 s window.
+   - GPU: ≤10% busy duty over 10 s, and only while nothing else is
+     using the GPU.
+   - VRAM: ≤10% of VRAM, max 1 GiB. RAM: ≤10% of physical, max 2 GiB.
+   - Disk (tile cache for others): ≤10% of free space, max 50 GiB.
+   - Bandwidth: ≤10% of measured up and down capacity;
+     data/month 50 GiB upload default, 0 on connections Windows/macOS
+     mark as metered.
+   - Battery: zero donation. Default hours: idle-only.
+   - Governor lease: 2 s; macOS watchdog sample: 250 ms.
+5. **Code-signing and distribution:** budget for it before Phase 0
+   ships to testers. Windows: a cloud code-signing service or OV
+   certificate (check current individual-eligibility and price);
+   distribute via direct download + winget; Microsoft Store later
+   if it helps reach. macOS: Developer ID + notarization, direct
+   download (not the Mac App Store — its sandbox fights a background
+   daemon). Linux: signed tarball/AppImage + package repo later.
+6. **No BitTorrent protocol** (Keith, 17 Dec 2026: some ISPs block or
+   throttle torrent traffic regardless of content). We keep the ideas —
+   content addressing, verified pieces, rarest-first, many sources —
+   and drop the BitTorrent wire protocol, trackers, DHT and
+   anacrolix/torrent. Transport, best first:
+   1. Home LAN peers (local discovery).
+   2. Direct encrypted QUIC to internet peers (iroh), UDP.
+   3. Upstream/mirror HTTPS download (TCP 443) — always works where
+      the web works.
+   Peer-to-peer is an accelerator, never a requirement: if peers are
+   unreachable or slow, the download is never worse than a plain
+   HTTPS download. Bulk tiles are never pushed through our relays
+   (too costly); relays carry only connection setup and, in Phase 3,
+   activations. No disguising traffic as something else — standard
+   QUIC/HTTPS on 443 is simply ordinary web traffic.
+   Peer discovery: HTTPS trackers run by indexes (anyone can run one)
+   + LAN discovery + peer exchange. No PirateFace bridge.
+   *Why:* removes the ISP blocking problem, the MPL dependency and the
+   two riskiest spikes (canonical torrent metainfo, gguf-split), and
+   gives one transport (iroh) for tiles now and activations later.
+   Consequence: the iroh sidecar is in v1's core path, not Phase 3.
+7. **Credit ledger:** local pairwise receipts only in v1. Portable
+   signed receipts come with Phase 3, when there is remote work worth
+   crediting.
+8. **Identity:** anonymous leaf (no account to download or run),
+   device key created silently for donors, passkey only for optional
+   profile, rewards, premium and publishing.
+9. **No dedicated-node mode** in the consumer app. If ever, a separate
+   explicit product.
+10. **Content policy:** v1 has no donor-served generation (seeding
+    only), so liability is that of a downloader/seeder of permissively
+    licensed models: only manifests with `redistribute: true`, honour
+    tombstones. Before Phase 3 opens public relay: legal review,
+    donors serve only `general`-labelled models by default, abuse
+    report button on every public-tier answer, 18+ to donate.
+11. **Telemetry:** opt-in, aggregate, published schema, never prompts
+    or model names tied to a user. Ask once, in plain words, at first
+    run. Gate metrics (retention, fetch times) come from opt-in users
+    plus usability studies.
+12. **Infrastructure in v1:** maintainer runs one bootstrap index +
+    HTTPS tracker, two iroh relays (connection setup only), and the
+    update server. HTTPS fallback is the upstream host; a project
+    mirror on zero-egress-fee object storage keeps models available
+    if upstream deletes them (check pricing and upstream terms of use).
+    Transparency anchoring uses the public Sigstore
+    Rekor log (verify it accepts our DSSE entries) instead of running
+    our own log and witnesses. Self-hosted log only if Rekor can't do
+    what SPEC needs. More regional relays come with Phase 3.
+13. **Signing keys:** 2-of-3 threshold for updates and for the
+    project's own tiler/index keys, with **no person holding two
+    keys**: the maintainer holds one hardware key, two trusted people
+    hold one each (separate places), so malware on one machine or
+    pressure on one person can't ship a release. Releases are built
+    reproducibly and co-signed by an independent rebuilder, logged
+    publicly, and clients auto-install only after 48 h in the log;
+    emergency releases skip the wait only with all 3 signatures.
+    Written succession note. Rotation and rollback protection via TUF
+    root metadata (go-tuf).
+14. **Monetization launch order:** premium first; flat-rate sponsor
+    zone second; ad-boost last and only after the Phase 4 farming gate
+    passes. Starting premium price: about US$8/month (revise with
+    real server costs); reward pool 10% of revenue; credit→premium
+    conversion off until the farming gate passes.
+15. **Business shape:** sole maintainer to start; take payments
+    through a merchant-of-record payment provider so it handles
+    global sales tax/VAT; GitHub Sponsors/Open Collective for
+    donations. Form a company only once revenue justifies it.
+16. **Governance:** monetization charter (04) lives in the repo;
+    protocol changes go through public numbered proposals in the repo
+    with a comment period; maintainer decides until there are other
+    regular contributors; forks are explicitly welcome (Apache-2.0).
+17. **Project priority:** spike-sized commitment until the Phase 0
+    gates pass, then decide what pauses (Keith may override).
+
+18. **Security hardening** (from the 17 Dec 2026 review; details in
+    03 and SPEC): signer trust policy — run only manifests from tilers
+    approved by followed indexes; strict fuzzed GGUF validator before
+    llama.cpp; daemon itself sandboxed and OS-limited; uncapped local
+    inference only with the user present; GUI can only lower caps
+    (raising needs a native dialog from the governor); `llama-server`
+    and the daemon API unreachable from web pages; HTTPS download
+    sources limited to an allowlist.
+
+19. **Name: Quiltmesh** (decided 18 Dec 2026; Keith: "you pick and
+    move on"). A quilt is a patchwork of pieces sewn together — the
+    network is a patchwork of ordinary people's computers. Chosen over
+    PitchIn because a coined word is a much stronger trademark and is
+    findable in search ("pitch in" is an everyday phrase anyone can
+    use), and over PitchInfer because "infer" is jargon. Tagline does
+    the explaining, e.g. "Quiltmesh — run AI models together." Protocol
+    identifiers use `quiltmesh` / `qm` (SPEC). Before public launch:
+    trademark search (US, EU, UK) and buy quiltmesh.com/.org/.app; if
+    either fails, fall back to PitchIn.
+
+## Still open
+
+- Nothing blocking. Trademark search and domain purchase for Quiltmesh
+  (#19) before any public release.
+
+## Name research (record)
+
+Name research so far (17 Dec 2026; deeper check from the docs agent's
+later revision, not re-verified here):
+- Taken/crowded: Seedloom, TileLoom, MeshLoom, ShardLoom, Peerloom,
+  SwarmMesh, OpenMesh, Seedvault, Hearthloom, Patchloom; Seedcommons
+  (Seed Commons loan-fund network), Hearthseed (household app + RPG),
+  Hyphamesh (HyphaMESH networking products).
+- Survivors: Quiltmesh (no exact-name product found), Tessmesh (no
+  exact name, but "Tessera" crowded in AI inference), Weightcommons
+  (no collision notes recorded — check).
+- "Open Weights Network" / "Open Weights Layer" (OWL), checked 17 Dec
+  2026: no exact-name product found, but "open weights" is a generic
+  industry term (OSI, Microsoft, NVIDIA, OpenAI use it; OSS Capital
+  runs an Open-Weights Definition project) — descriptive, hard to
+  protect or rank for. Fine as a tagline. "OWL" as the product name is
+  crowded: W3C Web Ontology Language; CAMEL-AI's OWL open-source agent
+  framework; several 2026 US AI-software trademark filings (OWL, OWL.I,
+  OWLLO — the last covers software for running ML models); Owlto
+  Finance's OWL crypto token (clashes with token-free positioning).
+  OK as an internal codename only. Also: OpenWeight (openweight.com,
+  checked 17 Dec 2026) is an active decentralized open-weight-model
+  network — anything "Open Weight(s)…" now risks direct confusion.
+- Plain-English batch, checked 18 Dec 2026 (web search only):
+  - **PitchIn** — "everyone pitches in"; no exact-name product found.
+    Near names: Pitchit (AI sales), PitchIntel. Best plain-English option.
+  - **Stone Soup** — folk tale of everyone adding an ingredient; perfect
+    metaphor, but taken by the UK Dstl open-source tracking framework and
+    the game Dungeon Crawl Stone Soup; tale not known everywhere.
+  - **Commonpot** — no exact name; "Our Pot" shared-expense app nearby;
+    "pot" reads as cannabis in the US. Weak.
+  - Rejected: Potluck (crowded, incl. a local-AI knowledge platform and an
+    AI recipe app); Barnraiser (food crowdfunding site; BarRaiser AI
+    hiring); Hearthshare/Kinshare (no exact hits, but Hearth*/Kin*
+    family-care apps crowd them); Allotment (UK-only meaning, generic);
+    ChipIn (reads as hardware amid AI-chip companies).
+  - Quiltmesh re-check: still no exact name, but "Quilt" is busy in AI
+    and one Quilt product does container mesh networking.
+- AMAN ("Agent Mesh All Network"), checked 18 Dec 2026: rejected.
+  Aman Group (Aman Resorts) holds AMAN marks across many classes and
+  has enforced them against unrelated businesses; several AI/software
+  products already use the name (legal AI, a compliance platform, an AI
+  sales assistant); common given name, so weak search ranking. "Agent
+  mesh" also misdescribes the product (we don't run agents) and is a
+  crowded term (Solace Agent Mesh, Google Agent Mesh, several AgentMesh
+  projects).
+- Retro names (SoulInfer, NapsTensor, KaZaaM, LimeInfer, NapstAI,
+  OpenGnutella, …): rejected — piracy-era names read as risk to
+  ordinary users, app stores and code-signing reviewers. Ultrapeer
+  kept as internal role term. Generic Swarm*/Peer*/Node* names: weak
+  ownability, crowded.

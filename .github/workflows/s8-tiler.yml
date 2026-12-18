@@ -1,0 +1,33 @@
+name: S8 tiler
+
+on:
+  push:
+    paths: ["spikes/S8-tiler/**", ".github/workflows/s8-tiler.yml"]
+  pull_request:
+    paths: ["spikes/S8-tiler/**", ".github/workflows/s8-tiler.yml"]
+  schedule:
+    - cron: "0 6 * * 1" # weekly: catch newly published vulnerabilities
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: spikes/S8-tiler
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: spikes/S8-tiler/go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - name: Fuzz (short)
+        run: go test -run '^$' -fuzz FuzzParse -fuzztime 2m ./
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

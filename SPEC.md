@@ -1,0 +1,336 @@
+# Protocol Spec v0 — Manifest, Tiles, Transport, Wire, Receipts
+
+Draft 0.3, 18 Dec 2026. Project name: Quiltmesh (06). Protocol
+identifiers use the prefix `quiltmesh` / `qm`.
+
+This is the implementation layer under docs 00–06. It does not restate
+the vision, stack, governor or business model — read those docs for the
+why. Decisions referenced as "06 #n". Things that need a spike before
+they are trusted are marked **SPIKE**.
+
+Key words MUST, SHOULD, MAY are used as in RFC 2119.
+
+## 1. Goals for this layer
+
+1. A client can verify everything it runs from the signed manifest
+   alone; indexes, trackers, peers and HTTPS hosts are untrusted.
+2. Downloads are never worse than a plain HTTPS download: peers
+   accelerate, HTTPS always works (06 #6).
+3. Executors only receive upstream files, byte-identical and verified.
+   No repacking, no client-side numeric conversion.
+4. A peer can ask for exactly two kinds of work: "send me these tile
+   bytes" and (Phase 3) "run stage S of manifest M on this input".
+   Nothing else is expressible.
+5. No BitTorrent wire protocol, trackers or DHT anywhere.
+
+## 2. Tiles = verified byte ranges of upstream files
+
+A model variant is one or more upstream files (v1: GGUF, e.g. a
+Hugging Face repo's `*.Q4_K_M.gguf`, possibly split into
+`-00001-of-0000N.gguf`). A **tile** is a contiguous byte range of one
+upstream file. Reassembling all tiles of a file gives the upstream file
+byte-for-byte, which `llama-server` loads directly.
+
+Consequences:
+- No second copy on disk: the tile store writes tiles into place in
+  the reassembled file (sparse file while downloading).
+- The upstream host is a free, always-on HTTPS fallback via range
+  requests; a project mirror covers upstream deletions (06 #12).
+- Tiling is deterministic from the upstream bytes alone; anyone can
+  re-derive and check a manifest.
+- Dedup is per whole file (same upstream file ⇒ same tiles), not per
+  layer across different quantizations.
+
+Data-only formats only: GGUF and safetensors in v1; ONNX external data
++ op-allowlisted ONNX graphs in Phase 3 (§10). Pickle, scripts, custom
+kernels and ONNX custom-op libraries MUST be rejected.
+
+### 2.1 Cutting rules (GGUF)
+
+Given a GGUF file, the tiler produces, in file order:
+- `header` — bytes from 0 up to the start of the tensor-data section
+  (magic, metadata KV, tensor infos, alignment padding).
+- `layer/<i>` — the contiguous run of tensors named `blk.<i>.*`. If a
+  block's tensors are not contiguous, each contiguous run is its own
+  tile `layer/<i>/<k>`.
+- `experts/<i>/<g>` — for MoE files, expert tensors of block i split
+  into fixed-size groups g (group size in the manifest), so prefetch
+  is by group, never per token over WAN.
+- `embed`, `head`, `other/<k>` — remaining tensor runs (token
+  embeddings, output norm/head, anything else), split at tensor
+  boundaries.
+- Tiles cover the whole file with no gaps or overlaps. Tensor order is
+  whatever the upstream file has; the tiler never reorders.
+- **Large tiles are split:** any tile longer than 256 MiB is cut into
+  128 MiB parts (role suffix `/p<k>`, last part shorter). Found in S8:
+  Gemma 4's `per_layer_token_embd` tensor alone is 1.93 GB, too coarse a
+  unit for peer `have` maps and resume.
+- Padding between tensors belongs to the tile before it; the last tile
+  runs to end of file.
+- Tiler version goes in the manifest; any rule change bumps it
+  (currently `qm-tile/0.2.0`, reference implementation in
+  `spikes/S8-tiler`).
+
+## 3. Hashing and identifiers
+
+- **Tile id** = BLAKE3 root of the tile bytes, written `tile:<64 hex>`.
+  BLAKE3's tree mode lets peers stream any range with a proof
+  (bao-style verified streaming, 16 KiB chunk groups), so corrupt data
+  is caught within one chunk group, from peers or from HTTPS.
+- **File sha256** = plain SHA-256 of each whole upstream file, as
+  published by the upstream host (Hugging Face shows it for LFS files).
+  Checked once after reassembly. This ties our tiles to upstream's
+  own published hash.
+- **Manifest digest** = SHA-256 of the exact DSSE payload bytes,
+  written `man:<64 hex>`. The identity of a model variant everywhere
+  (tracker announces, stage requests, receipts, tombstones).
+- **Node id** = the node's iroh Ed25519 public key.
+- **Signer keys:** `ed25519:<base64url>`, `mldsa65:<base64url>`.
+
+## 4. Manifest
+
+Canonical JSON (RFC 8785 JCS), wrapped in a DSSE envelope.
+`payloadType`: `application/vnd.quiltmesh.manifest+json; v=0`.
+
+```json
+{
+  "schema": 0,
+  "tiler": "qm-tile/0.2.0",
+  "model": {
+    "id": "example-family/7b-instruct",
+    "family": "example-family",
+    "arch": "llama",
+    "params": 7000000000,
+    "context_max": 32768
+  },
+  "variant": {
+    "format": "gguf",
+    "name": "Q4_K_M",
+    "quality": { "suite": "qm-eval-0", "score": 0.0, "ref_score": 0.0 }
+  },
+  "files": [
+    {
+      "path": "example-7b-instruct.Q4_K_M.gguf",
+      "size": 4368439584,
+      "sha256": "<hex>",
+      "sources": [
+        "https://huggingface.co/<org>/<repo>/resolve/<commit>/example-7b-instruct.Q4_K_M.gguf",
+        "https://mirror.example/qm/<sha256>"
+      ]
+    }
+  ],
+  "tiles": [
+    { "role": "header",  "file": 0, "offset": 0,       "length": 7340032,   "id": "tile:<hex>" },
+    { "role": "embed",   "file": 0, "offset": 7340032, "length": 72089600,  "id": "tile:<hex>" },
+    { "role": "layer/0", "file": 0, "offset": 79429632,"length": 125829120, "id": "tile:<hex>" }
+  ],
+  "experts": null,
+  "base": null,
+  "draft": "man:<hex of draft model manifest>",
+  "license": { "spdx": "Apache-2.0", "redistribute": true },
+  "content_labels": ["general"],
+  "trackers": ["https://tracker.example/v0/"]
+}
+```
+
+Field notes:
+- `files[].sources` are HTTPS fallbacks, tried in order. The upstream
+  commit is pinned in the URL so the bytes can't silently change.
+- `base` (fine-tunes): manifest digest of the base model. A client
+  that has the base fetches only the adapter files (LoRA GGUF) this
+  manifest lists. Full fine-tunes are honestly a full download.
+- `quality` scores come from the named eval suite (§12), run by the
+  tiler operator; they are claims, and indexes MAY re-run them.
+- `content_labels` drive donor content-category opt-ins (03).
+- `trackers` are hints; clients also use their own configured ones.
+
+### 4.1 Signatures
+
+- The DSSE envelope MUST carry two signatures over the same PAE bytes,
+  one `ed25519:` and one `mldsa65:`, belonging to one signer identity.
+  Clients MUST require both.
+- Anyone can tile a model: the signer is the **tiler**, not the model's
+  author. Because tiling is deterministic, independent tilers produce
+  the same manifest digest and MAY co-sign; indexes SHOULD show the
+  co-signer count. The upstream file sha256 links it all back to what
+  the author published.
+- Every accepted manifest MUST have a transparency-log inclusion proof
+  for its digest (v1: public Sigstore Rekor — **SPIKE:** confirm it
+  accepts our DSSE entries; the ML-DSA signature is verified by
+  clients locally either way). The proof travels next to the
+  envelope, not inside the signed payload.
+
+### 4.2 Tombstones
+
+Signed record `{ "tombstone": "man:<hex>", "reason": "<code>", "by":
+"<key>", "time": "<RFC 3339>" }`, logged like manifests. Valid if
+signed by the manifest's tiler or by an index the user follows. Effect:
+client stops sharing it and warns before running; it does not delete the
+user's local copy (takedown = delisting, not erasure — 03).
+
+### 4.3 Signer trust policy
+
+A signature that verifies says who signed, not that they're safe.
+Clients MUST also apply a trust policy before running anything:
+
+- **Trusted tilers** come from signed tiler lists published by indexes
+  the user follows (`{ "tilers": [<signer identity>, ...], "hosts":
+  [...], "expires": <time> }`, hybrid-signed by the index key). Out of
+  the box the user follows the project index only.
+- A manifest is **runnable** if its signer, or any co-signer, is a
+  trusted tiler. Indexes SHOULD re-tile independently and co-sign
+  before listing, so the default case has ≥2 signatures.
+- A manifest from an untrusted signer can be fetched and shared but
+  not run, unless the user opts in for that model after a plain-words
+  warning.
+- Index lists expire (default 30 days) so a dead or captured index
+  stops vouching on its own.
+
+## 5. Client acceptance algorithm
+
+Before fetching, sharing or running anything, in order; first failure
+rejects:
+
+1. Envelope parses; `payloadType`, `schema` and `tiler` versions known.
+2. Both hybrid signatures verify for one signer identity.
+3. Log inclusion proof verifies against a log the client trusts.
+4. No valid tombstone for this digest.
+5. License allows the action (`redistribute` for sharing; local use
+   per SPDX id).
+6. Every `files[].path` is a plain file name (no separators, no `..`,
+   no reserved Windows names); every `sources` URL is `https://` on an
+   allowlisted host: Hugging Face and its CDN hosts, project mirrors,
+   and mirror hosts listed by followed indexes (§4.3). Redirects are
+   followed only to allowlisted hosts; per-host rate limits apply.
+   This stops a signed manifest from turning clients into a flood
+   against someone else's server.
+6a. Signer trust policy passes (§4.3) — required before running, not
+   before fetching.
+7. Tiles cover each file exactly: sorted by offset, no gaps, no
+   overlaps, last tile ends at `size`.
+8. While downloading: every chunk group verified against its tile id
+   (from peers or HTTPS alike); failing source is dropped and, for
+   peers, penalised.
+9. After a file completes: whole-file SHA-256 matches `sha256`.
+10. Before an executor opens it, a strict GGUF validator in the daemon
+    (Go, memory-safe) checks: known GGUF version; metadata count, key
+    lengths, string lengths and array sizes within fixed limits; known
+    value types; tensor count and dimensions within limits; every
+    tensor's type known, its size = dims × type size, its offset
+    aligned and inside the file, no two tensors overlapping; tensor
+    table matches the tile roles. Anything unexpected ⇒ reject. The
+    validator is fuzzed in CI. llama.cpp parses the file only after
+    this passes, and only inside the executor sandbox.
+
+## 6. Peer discovery
+
+- **Trackers:** HTTPS (TCP 443) JSON API, run by indexes; anyone can
+  run one. `POST /v0/announce { man, node_id, have: "all"|"partial",
+  relay_url }` → `{ peers: [ { node_id, relay_url, addrs } ], interval }`.
+  Announces are signed by the node key so trackers can rate-limit per
+  node. Privacy note: a tracker sees which models an address shares —
+  same as any download site; sharing is opt-in (03).
+- **LAN:** local network discovery on the home network (iroh's local
+  discovery or mDNS), so a second machine in the house fetches from
+  the first.
+- **Peer exchange:** connected peers MAY return a few other peers for
+  the same manifest (`peers` message, §8).
+- No DHT in v1. Revisit only if tracker capture becomes a real problem;
+  competing trackers are the first defence.
+
+## 7. Transfer
+
+- Connections: iroh (QUIC, encrypted, dial by node id; hole-punched
+  direct path where possible). ALPN `quiltmesh/0`. No pretending to be other
+  traffic.
+- **Always parallel:** the scheduler runs HTTPS range requests to
+  `files[].sources` alongside peers from the start, and moves load
+  toward whichever is faster. A download is never blocked on peers.
+- **Never via relays:** if a peer is only reachable through an iroh
+  relay, the client uses it for control messages only; tile bytes
+  come from direct peers or HTTPS.
+- Order: compiler priority first (`header`, then draft model, then
+  tiles the plan needs, then the rest), rarest-first among equals.
+- Upload slots and rates come from the governor's envelope (03);
+  peers that upload to us get upload priority back (tit-for-tat).
+- **SPIKE:** iroh-blobs as the transfer layer vs §8's messages on raw
+  iroh streams with BLAKE3 verified streaming.
+
+## 8. Wire protocol
+
+Every message is a length-prefixed deterministic CBOR (RFC 8949 §4.2)
+map `{ v: 0, t: <type>, ... }`. Max control message 64 KiB; tile data
+frames ≤1 MiB plus proof. Unknown `t` ⇒ close the stream. Rate limits
+per node id.
+
+| `t` | Direction | Fields | Notes |
+|---|---|---|---|
+| `hello` | both | node id, version, caps (envelope class, content opt-ins) | coarse classes only — no hardware fingerprint |
+| `have` | both | man digest, tile bitmap | sent on connect and on change |
+| `get` | requester→peer | man digest, tile id, byte range | |
+| `data` | peer→requester | tile id, range, bytes, verification proof | requester verifies before writing |
+| `refuse` | peer→requester | reason (busy / cap / not-shared) | |
+| `peers` | both | up to 20 node ids for a man digest | peer exchange |
+| `manifest_get` / `manifest` | req/resp | man digest / envelope + log proof | |
+| `stage_*`, `queue_*`, `receipt`, `spot_check`, `denylist` | — | Phase 3, §10 | |
+
+There is deliberately no message that carries code, a graph, a script,
+a kernel or an arbitrary payload to execute.
+
+## 9. Trust tiers (shown on every response)
+
+| Tier | Who sees prompts/activations | Default |
+|---|---|---|
+| Local | nobody | yes |
+| Household / private relay | machines the user paired | opt-in |
+| Public swarm (Phase 3) | stage operators can reconstruct inputs from activations; first/last layers kept local where possible | opt-in, warning shown |
+| Premium server | the maintainer's servers (private session, no logging) | paid |
+
+## 10. Phase 3 additions (specified before Phase 3 starts)
+
+- **ONNX stage variants:** a tiler-produced variant with `format:
+  "onnx"`: one graph file per stage (no weights; op allowlist =
+  standard `ai.onnx` ops without control flow or I/O ops, plus a named
+  list of ONNX Runtime contrib ops for attention/quantized matmul),
+  plus external-data weight files. Stages target ~1 GiB of weights so
+  2 GiB-VRAM donors can host one. Graphs and weights are files in the
+  manifest like any other, tiled and verified the same way.
+- **Stage messages:** `stage_offer` (man, stage id, max tokens,
+  deadline) → `stage_accept` (lease id) / `stage_decline`;
+  `stage_input` / `stage_output` (lease, step, tensor whose dtype and
+  shape the manifest fixed); `stage_cancel`. Requester-coordinated
+  `queue_join` / `queue_pos`.
+- **Receipts:** deterministic CBOR signed by both node keys:
+  `{ v, man, stage, lease, steps: [from, to], in_hash, out_hash,
+  requester, donor, start, end }`. Proves agreement, not correctness.
+- **Spot checks:** auditors re-run 2% of steps, and 100% of a new
+  donor's first 20 leases. Pass = cosine similarity ≥0.999 for fp16
+  hidden states (starting value; tune in Phase 3). A failure voids the
+  donor's receipts for that lease and is published on the `denylist`
+  channel by auditors the user follows. No fraud proofs or slashing —
+  float kernels differ across GPUs.
+
+## 11. Versioning
+
+- `schema` (manifest), `v` (wire, receipts), `tiler` and tracker API
+  version move independently. A client MUST refuse anything with a
+  version it doesn't know and MUST keep accepting older ones until a
+  published end-of-life date.
+- A new tiler version produces new manifest digests; old ones stay valid.
+
+## 12. Fixed choices and remaining open items
+
+Fixed (starting values, revisable with evidence in 06):
+- Eval suite `qm-eval-0`: perplexity on a fixed public text set,
+  an MMLU subset, GSM8K, IFEval — run identically on the quant and the
+  full-precision reference.
+- Tracker announce interval 30 min; peer-exchange cap 20.
+- Spot-check rate and tolerance as in §10.
+
+Open:
+- iroh-blobs vs custom messages on iroh streams (§7 spike).
+- Upstream host terms and rate limits for HTTPS fallback; mirror
+  pricing (06 #12).
+- Rekor DSSE acceptance (§4.1 spike).
+- MoE expert group size per model family.
+- Exact ONNX contrib-op allowlist (before Phase 3).
