@@ -46,6 +46,9 @@ export interface ApiStatus {
   sharing: ApiDonationSettings;
   activeDownloads: number;
   downloaded: number;
+  uploadMonth: string;
+  uploadBytes: number;
+  uploadCapBytes: number;
 }
 
 export interface ApiDonationSettings {

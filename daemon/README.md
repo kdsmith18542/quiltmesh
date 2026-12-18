@@ -65,7 +65,9 @@ Go daemon behind the Tauri UI.
   include a timestamp (15-minute skew window); the tracker rejects unsigned,
   tampered, wrong-key or stale announces. It also rate-limits each signed node
   (10 burst, 12/min sustained) and caps stored peers/manifests (1024 per
-  manifest, 10000 manifests), returning HTTP 429 when exceeded.
+  manifest, 10000 manifests), returning HTTP 429 when exceeded. Operational
+  probes are `GET /healthz` and `GET /v0/stats` (counts/limits only, no peers
+  or addresses).
 - **Verified in local two-node test:** tracker + Node A seeding local Qwen3
   0.6B (opted in) -> Node B downloaded with peers+HTTPS in parallel in 11.4s
   with 73% of bytes from the peer and matching SHA-256. LAN mDNS discovery
@@ -185,7 +187,9 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
 
 ## API (v0.1)
 
-- `GET /api/status`
+- `GET /api/status` — daemon version, device profile, sharing settings,
+  active downloads and persisted monthly upload usage (`uploadMonth`,
+  `uploadBytes`, `uploadCapBytes`)
 - `GET /api/catalog` — model views with size/fit/download state/job
 - `GET /api/models/{id}`
 - `POST /api/models/{id}/download` — start/resume verified download
