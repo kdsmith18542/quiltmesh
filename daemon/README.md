@@ -44,7 +44,9 @@ Go daemon behind the Tauri UI.
   pending). Uploaded bytes are reported by the sidecar, persisted per UTC
   calendar month, and seeding stops at the 50 GiB/month hard ceiling (it
   resumes automatically in the next month). Pausing/removing a model stops
-  its seeder; no other files are served.
+  its seeder; no other files are served. The stable seeding port is
+  `-p2p-port` (default 41641; 0 = random) and seeding pauses automatically
+  while the machine runs on battery power.
 - **Signed catalogue path:** `-signed-catalog DIR -trust-roots FILE` (or
   `QUILTMESH_SIGNED_CATALOG` / `QUILTMESH_TRUST_ROOTS`) adds
   manifests verified with the DSSE hybrid Ed25519 + ML-DSA-65 layer
@@ -93,8 +95,9 @@ Go daemon behind the Tauri UI.
 - Relays are disabled unless configured with `-relay-url` (repeatable) or
   `QUILTMESH_RELAYS` (comma-separated). With a relay, the sidecar gets up to
   10 s to find a direct IP path (hole punching); if the selected path stays on
-  a relay it refuses bulk transfer. Public relay deployment, the stable UDP
-  port and UPnP/NAT-PMP/PCP port mapping are still pending.
+  a relay it refuses bulk transfer. Public relay deployment, UPnP/NAT-PMP/PCP
+  router port mapping, metered-connection detection and idle detection are
+  still pending (battery pause and the 50 GiB/month cap are enforced).
 
 ## Signed catalogue files
 
@@ -137,6 +140,11 @@ go test -p 8 ./...
 go build -p 8 -o qm-daemon ./cmd/qm-daemon
 ./qm-daemon -state-dir /tmp/quiltmesh-state -addr 127.0.0.1:8791
 ```
+
+Useful P2P flags: `-sidecar /path/to/qm-transfer`, `-tracker URL`,
+`-relay-url URL` (repeatable; or `QUILTMESH_RELAYS`),
+`-p2p-port 41641` (stable seeding UDP port) and `-uplink-mbit 20` (assumed
+uplink for the 10% cap).
 
 The daemon writes `<state-dir>/daemon.json` with `{url, token, pid}` (0600).
 All API routes require `Authorization: Bearer <token>`, an exact loopback

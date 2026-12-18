@@ -50,8 +50,9 @@ streams.
 
 ## Scope and limits (MVP)
 
-- Relay support is client-side and opt-in; no relay deployment, stable UDP
-  port or UPnP/NAT-PMP/PCP port mapping is included yet.
+- Relay support is client-side and opt-in; no relay deployment or
+  UPnP/NAT-PMP/PCP port mapping is included yet. The daemon passes its stable
+  `-p2p-port` as the seeding `bind` address.
 - No persistent `have` tracking inside the sidecar: daemon owns the verified
   tile journal (`<model>.have`) and ignores unmatched/duplicate tile events.
 - LAN mDNS properties split the JSON ticket into 180-char chunks (`t0..`);
