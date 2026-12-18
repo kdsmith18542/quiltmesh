@@ -346,3 +346,31 @@ func TestStatusIncludesUploadUsage(t *testing.T) {
 		t.Fatalf("uploadMonth = %q", month)
 	}
 }
+
+func TestIdleReport(t *testing.T) {
+	env := setup(t)
+	h := env.srv.Handler()
+	if w := request(h, http.MethodPut, "/api/idle", `{"idleSeconds":600}`); w.Code != http.StatusNotFound {
+		t.Fatalf("without a tracker: status = %d", w.Code)
+	}
+	env.srv.idle = hardware.NewIdleTracker(false)
+	for _, bad := range []string{`{}`, `{"idleSeconds":-1}`, `{"idleSeconds":1,"x":1}`, `{"idleSeconds":"10"}`} {
+		if w := request(h, http.MethodPut, "/api/idle", bad); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d", bad, w.Code)
+		}
+	}
+	w := request(h, http.MethodPut, "/api/idle", `{"idleSeconds":600}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	w = request(h, http.MethodGet, "/api/status", "")
+	var body struct {
+		Idle hardware.IdleState `json:"idle"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Idle.Idle || body.Idle.Source != hardware.IdleSourceReport || body.Idle.Seconds != 600 {
+		t.Fatalf("status idle = %+v", body.Idle)
+	}
+}
