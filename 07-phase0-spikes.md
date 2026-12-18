@@ -309,6 +309,22 @@ cutting to fixed-size ranges aligned to tensor boundaries (compiler
 loses per-layer prefetch but transfer still works).
 **Timebox:** 6 working days.
 
+## Status (18 Dec 2026)
+
+Results live in [spikes/results](spikes/results/). The spike texts above
+are the original specs; where a result changed a choice, 06 records it.
+
+| Spike | Status |
+|---|---|
+| S1 transfer | partial pass: own protocol (06 #23), BBRv3 (#24), 1 MiB pieces (#25); symmetric NAT, volunteers, Windows/macOS open |
+| S2 HTTPS fallback | pass on one connection; week-long host check, other networks, HF egress question open |
+| S3 daemon ↔ sidecar | pass on Linux, macOS, Windows; IPC = stdin/stdout, not a socket |
+| S4 signed install | not started |
+| S5 sandboxed daemon | not started |
+| S6 llama-server lock-down | pass on Linux; Windows open |
+| S7 Rekor | not started (needs Keith's OK: entries are public and permanent) |
+| S8 tiler + validator | pass |
+
 ## Order and calendar
 
 Dependencies: S1 → S3 → S4; S8 and S2 need nothing; S5 needs S3's
@@ -337,9 +353,11 @@ accounts.
 - *Never slower than plain download:* 7–8B test model on N1–N6 and all
   volunteer connections, 3 runs each; completion ≤1.1× a direct HTTPS
   download measured on the same connection in the same hour.
-- *Peers help:* 5 seeders, HTTPS disabled — ≥50% of downstream.
+- *Peers help:* 5 seeders at default caps, HTTPS disabled — ≥80% of
+  what they're allowed to send (06 #22).
 - *Hostile network:* N5 completes via HTTPS within the first gate.
-- *First token:* 7–8B 4-bit first token ≤5 s after download on M1.
+- *First token:* 7–8B 4-bit first token ≤5 s after download on M1
+  with an SSD (or the file still in the OS cache).
 - *Usability:* 5 non-technical participants (not developers, mixed
   ages), fresh Windows laptop, task: "Install this app and ask a model
   to write a short birthday message." Observer doesn't help. Pass:
