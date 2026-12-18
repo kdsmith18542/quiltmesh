@@ -2,11 +2,10 @@ name: S3 daemon + sidecar
 
 # Every push: one build per OS (cached) + self-test, so a platform break
 # shows up at once. The double-build reproducibility check (slower, no
-# cache) runs weekly, on release tags, or by hand.
+# cache) runs weekly or by hand; S4's release workflow will run it on tags.
 on:
   push:
     paths: ["spikes/S1-transfer/**", "spikes/S3-daemon/**", ".github/workflows/s3-sidecar.yml"]
-    tags: ["v*"]
   pull_request:
     paths: ["spikes/S1-transfer/**", "spikes/S3-daemon/**", ".github/workflows/s3-sidecar.yml"]
   schedule:
@@ -73,7 +72,7 @@ jobs:
           cargo audit
 
   reproducible:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
