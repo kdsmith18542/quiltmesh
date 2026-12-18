@@ -49,6 +49,15 @@ Go daemon behind the Tauri UI.
   0.6B (opted in) -> Node B downloaded with peers+HTTPS in parallel in 11.4s
   with 73% of bytes from the peer and matching SHA-256. LAN mDNS discovery
   was verified directly between two `qm-transfer` processes.
+- **Local five-seeder gate lab:** five seeders on one machine, each capped
+  by the default 10% setting (20 Mbit/s assumed uplink -> 2 Mbit/s each),
+  HTTPS disabled: a 16 MiB model downloaded in 13.6s at 9.88 Mbit/s, 98.8%
+  of the seeders' 10 Mbit/s allowed supply, with matching SHA-256. Pieces
+  were reduced to 256 KiB so all five seeders stayed busy instead of one
+  sitting out on a low-piece-count file. This is a loopback lab gate, not
+  the five-volunteer-connection Phase 0 gate. Run with
+  `go test -tags gate -v ./internal/transfer -run TestFiveSeedersGate`
+  (needs a built `qm-transfer`).
 
 ## Known MVP limits
 
