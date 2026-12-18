@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -209,5 +211,57 @@ func TestTrackerCapacityLimits(t *testing.T) {
 	otherMan := "man:" + strings.Repeat("b", 64)
 	if _, err := announce(ctx, t, cli, keyD, AnnounceRequest{Man: otherMan, Ticket: ticket("d")}, now); err == nil || !strings.Contains(err.Error(), "capacity") {
 		t.Fatalf("overflow manifest error = %v, want capacity error", err)
+	}
+}
+
+func TestHealthAndStats(t *testing.T) {
+	tr := New(time.Hour, 1800)
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	tr.now = func() time.Time { return now }
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+
+	resp, err := srv.Client().Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "ok" {
+		t.Fatalf("healthz = %d %q", resp.StatusCode, body)
+	}
+
+	cli := NewClient(srv.URL, srv.Client())
+	key := testKey(t)
+	if _, err := announce(context.Background(), t, cli, key, AnnounceRequest{Man: testMan(), Ticket: ticket("a")}, now); err != nil {
+		t.Fatal(err)
+	}
+	statsResp, err := srv.Client().Get(srv.URL + "/v0/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st Stats
+	if err := json.NewDecoder(statsResp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	statsResp.Body.Close()
+	if st.Manifests != 1 || st.Peers != 1 || st.Nodes != 1 || st.Interval != 1800 || st.MaxPeersPerManifest != 1024 || st.MaxManifests != 10000 {
+		t.Fatalf("stats = %+v", st)
+	}
+	if st.RateLimit.Burst != 10 || st.RateLimit.PerMinute != 12 {
+		t.Fatalf("rate limit stats = %+v", st.RateLimit)
+	}
+
+	now = now.Add(2 * time.Hour)
+	statsResp, err = srv.Client().Get(srv.URL + "/v0/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(statsResp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	statsResp.Body.Close()
+	if st.Manifests != 0 || st.Peers != 0 || st.Nodes != 0 {
+		t.Fatalf("expired stats = %+v", st)
 	}
 }

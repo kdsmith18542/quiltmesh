@@ -55,6 +55,8 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 ## What is wired to the daemon
 
 - Catalogue and device profile from `GET /api/catalog`, `/api/status`.
+- Share & Donate shows the daemon's persisted monthly seeding usage and cap
+  from `/api/status` (polled while the page is open).
 - First-run onboarding and Share & donate settings from `GET/PUT /api/settings`
   (the UI can only lower caps; future storage/CPU/GPU toggles are disabled).
 - Verified HTTPS tile downloads: start/pause/resume/cancel/delete and progress

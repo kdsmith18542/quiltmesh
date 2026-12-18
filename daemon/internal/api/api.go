@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
@@ -236,12 +237,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	uploadMonth, uploadBytes := s.store.UploadUsage(time.Now())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":         Version,
 		"device":          s.device,
 		"sharing":         s.store.Donation(),
 		"activeDownloads": active,
 		"downloaded":      len(s.store.LocalModels()),
+		"uploadMonth":     uploadMonth,
+		"uploadBytes":     uploadBytes,
+		"uploadCapBytes":  store.MonthlyUploadLimitBytes,
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
@@ -319,5 +320,29 @@ func TestChatStreaming(t *testing.T) {
 	w = request(env3.srv.Handler(), http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", body)
 	if !strings.Contains(w.Body.String(), `"error":"llama-server not found"`) {
 		t.Fatalf("SSE error body = %q", w.Body.String())
+	}
+}
+
+func TestStatusIncludesUploadUsage(t *testing.T) {
+	env := setup(t)
+	if _, err := env.st.AddUploadBytes(1_500_000_000, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	w := request(env.srv.Handler(), http.MethodGet, "/api/status", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["uploadBytes"].(float64) != 1_500_000_000 {
+		t.Fatalf("uploadBytes = %v", body["uploadBytes"])
+	}
+	if body["uploadCapBytes"].(float64) != float64(store.MonthlyUploadLimitBytes) {
+		t.Fatalf("uploadCapBytes = %v", body["uploadCapBytes"])
+	}
+	if month, _ := body["uploadMonth"].(string); len(month) != 7 || month[4] != '-' {
+		t.Fatalf("uploadMonth = %q", month)
 	}
 }

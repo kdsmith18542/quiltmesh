@@ -269,8 +269,9 @@ Blocking before Phase 0 development starts:
   TLS, multi-file manifests, metered-connection governor detection, and legal
   review before Phase 3. Signed manifests/tiler lists/tombstones, signed
   tracker announces, the resume journal, parallel peer+HTTPS scheduling,
-  battery/idle-only pausing and automatic UPnP/NAT-PMP/PCP mapping for the
-  stable peer port are implemented in the MVP.
+  battery/idle-only pausing, automatic UPnP/NAT-PMP/PCP mapping for the
+  stable peer port, tracker health/stats probes and the live monthly upload
+  meter are implemented in the MVP.
 - **Brand/legal:** trademark search and domain purchase for Quiltmesh
   before any public release (06 #19).
 

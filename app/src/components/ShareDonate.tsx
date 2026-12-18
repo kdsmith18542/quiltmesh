@@ -1,17 +1,28 @@
 import type { DonationSettings } from '../types';
+import { formatBytes } from '../lib/format';
 import { Icon } from './Icons';
 import { Toggle } from './Toggle';
 
+export interface UploadMeter {
+  month: string;
+  bytes: number;
+  capBytes: number;
+}
+
 interface ShareDonateProps {
   settings: DonationSettings;
+  upload?: UploadMeter | null;
   onChange: (next: DonationSettings) => void;
 }
 
-export function ShareDonate({ settings, onChange }: ShareDonateProps) {
+export function ShareDonate({ settings, upload, onChange }: ShareDonateProps) {
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const stateLabel = settings.paused ? 'Sharing paused' : anyEnabled ? 'Sharing on' : 'Sharing is off';
 
   const update = (patch: Partial<DonationSettings>) => onChange({ ...settings, ...patch });
+  const uploadPercent = upload && upload.capBytes > 0
+    ? Math.min(100, Math.round((upload.bytes / upload.capBytes) * 100))
+    : 0;
 
   return (
     <div className="page">
@@ -133,7 +144,7 @@ export function ShareDonate({ settings, onChange }: ShareDonateProps) {
               <li><span><Icon name="cpu" size={15} /> CPU</span><strong>≤ 10%</strong></li>
               <li><span><Icon name="zap" size={15} /> GPU</span><strong>≤ 10% idle only</strong></li>
               <li><span><Icon name="drive" size={15} /> Disk cache</span><strong>≤ 10% · max 50 GB</strong></li>
-              <li><span><Icon name="wifi" size={15} /> Upload</span><strong>≤ 10% · 50 GB/month</strong></li>
+              <li><span><Icon name="wifi" size={15} /> Upload</span><strong>≤ 10% · 50 GiB/month</strong></li>
               <li><span><Icon name="clock" size={15} /> Hours</span><strong>Idle only</strong></li>
             </ul>
           </section>
@@ -142,8 +153,11 @@ export function ShareDonate({ settings, onChange }: ShareDonateProps) {
             <h2 className="card-title">Live usage</h2>
             <div className="meter-list">
               <div>
-                <div className="meter-head"><span>Upload</span><span>0 B/s</span></div>
-                <div className="meter-track"><span style={{ width: '0%' }} /></div>
+                <div className="meter-head">
+                  <span>Upload{upload ? ` · ${upload.month}` : ''}</span>
+                  <span>{upload ? `${formatBytes(upload.bytes)} of ${formatBytes(upload.capBytes)} this month` : 'Unavailable'}</span>
+                </div>
+                <div className="meter-track"><span style={{ width: `${uploadPercent}%` }} /></div>
               </div>
               <div>
                 <div className="meter-head"><span>CPU</span><span>0%</span></div>
@@ -155,7 +169,7 @@ export function ShareDonate({ settings, onChange }: ShareDonateProps) {
               </div>
             </div>
             <p className="fine-print">
-              Live governor meters arrive with the Phase 2 governor. This MVP does not donate compute; it can seed models you downloaded when sharing is enabled.
+              Upload shows the daemon's persisted monthly seeding total. CPU and GPU donations are off in this MVP; live governor meters arrive with the Phase 2 governor.
             </p>
           </section>
         </div>

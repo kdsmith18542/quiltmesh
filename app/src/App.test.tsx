@@ -84,6 +84,9 @@ beforeEach(() => {
         sharing: settings,
         activeDownloads: 0,
         downloaded: models.filter((m) => m.downloaded).length,
+        uploadMonth: '2026-12',
+        uploadBytes: 1_500_000_000,
+        uploadCapBytes: 50 * 1024 ** 3,
       });
     }
     if (url.endsWith('/api/catalog')) return jsonResponse(models);
@@ -136,6 +139,7 @@ describe('Quiltmesh app with daemon API', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
     expect(screen.getByRole('heading', { name: 'Your computer, your limits.' })).toBeTruthy();
+    expect(screen.getByText(/1\.50 GB of 53\.69 GB this month/)).toBeTruthy();
 
     const seedSwitch = screen.getByRole('switch', { name: 'Share models I downloaded' });
     expect(seedSwitch.getAttribute('aria-checked')).toBe('false');

@@ -220,9 +220,62 @@ func (t *Tracker) peersLocked(man string, excludeKey string) []Peer {
 
 func (t *Tracker) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("GET /v0/stats", t.handleStats)
 	mux.HandleFunc("POST /v0/announce", t.handleAnnounce)
 	mux.HandleFunc("GET /v0/peers", t.handlePeers)
 	return mux
+}
+
+type Stats struct {
+	Manifests  int    `json:"manifests"`
+	Peers      int    `json:"peers"`
+	Nodes      int    `json:"nodes"`
+	TTL        string `json:"ttl"`
+	TTLSeconds int64  `json:"ttlSeconds"`
+	Interval   int    `json:"interval"`
+	RateLimit  struct {
+		Burst     float64 `json:"burst"`
+		PerMinute float64 `json:"perMinute"`
+	} `json:"rateLimit"`
+	MaxPeersPerManifest int `json:"maxPeersPerManifest"`
+	MaxManifests        int `json:"maxManifests"`
+}
+
+func (t *Tracker) handleStats(w http.ResponseWriter, r *http.Request) {
+	t.mu.Lock()
+	peers := 0
+	nodes := map[string]bool{}
+	for man := range t.byMan {
+		t.pruneLocked(man)
+		for key, e := range t.byMan[man] {
+			peers++
+			if e.peer.NodeID != "" {
+				nodes[e.peer.NodeID] = true
+			} else {
+				nodes[key] = true
+			}
+		}
+	}
+	st := Stats{
+		Manifests:           len(t.byMan),
+		Peers:               peers,
+		Nodes:               len(nodes),
+		TTL:                 t.ttl.String(),
+		TTLSeconds:          int64(t.ttl.Seconds()),
+		Interval:            t.interval,
+		MaxPeersPerManifest: t.maxPeersPerManifest,
+		MaxManifests:        t.maxManifests,
+	}
+	st.RateLimit.Burst = t.announceBurst
+	st.RateLimit.PerMinute = t.announceRate * 60
+	t.mu.Unlock()
+	writeJSON(w, http.StatusOK, st)
 }
 
 func validManifestID(man string) bool {

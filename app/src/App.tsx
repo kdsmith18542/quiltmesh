@@ -109,6 +109,14 @@ export default function App() {
   }, [hasActiveDownload, refresh]);
 
   useEffect(() => {
+    if (view.name !== 'share') return;
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [view.name, refresh]);
+
+  useEffect(() => {
     if (!pendingChatModel) return;
     const model = models.find((item) => item.id === pendingChatModel);
     if (!model) return;
@@ -451,7 +459,11 @@ export default function App() {
           />
         )}
         {view.name === 'share' && (
-          <ShareDonate settings={settings} onChange={(next) => void changeSettings(next)} />
+          <ShareDonate
+            settings={settings}
+            upload={status ? { month: status.uploadMonth, bytes: status.uploadBytes, capBytes: status.uploadCapBytes } : null}
+            onChange={(next) => void changeSettings(next)}
+          />
         )}
         {view.name === 'settings' && (
           <Settings
