@@ -1,0 +1,908 @@
+// Package download implements the MVP verified HTTPS range downloader.
+// It resolves redirects only through allowlisted HTTPS hosts, verifies each
+// tile against its BLAKE3 tile id before writing it into the sparse output
+// file, journals completed tiles for resume, and verifies the whole-file
+// SHA-256 before marking a model as downloaded.
+package download
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"lukechampine.com/blake3"
+)
+
+const (
+	StatusDownloading = "downloading"
+	StatusPaused      = "paused"
+	StatusDone        = "done"
+	StatusError       = "error"
+)
+
+type Job struct {
+	ModelID    string  `json:"modelId"`
+	Status     string  `json:"status"`
+	Progress   float64 `json:"progress"`
+	BytesDone  uint64  `json:"bytesDone"`
+	TotalBytes uint64  `json:"totalBytes"`
+	SpeedMbps  float64 `json:"speedMbps"`
+	PeerShare  int     `json:"peerShare"`
+	Error      string  `json:"error,omitempty"`
+}
+
+type jobState struct {
+	job    Job
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+type Config struct {
+	Entries   []catalog.Entry
+	Store     *store.Store
+	ModelsDir string
+	Transport http.RoundTripper
+	AllowHost func(string) bool
+	Workers   int
+}
+
+type Manager struct {
+	entries      map[string]catalog.Entry
+	store        *store.Store
+	modelsDir    string
+	allowHost    func(string) bool
+	workers      int
+	resolveHTTP  *http.Client
+	downloadHTTP *http.Client
+
+	mu   sync.Mutex
+	jobs map[string]*jobState
+}
+
+// AllowHost is the SPEC §5 source allowlist for the built-in preview
+// catalogue (upstream Hugging Face and its CDN hosts). Project mirror hosts
+// are added through the signed index list later.
+func AllowHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "huggingface.co" || (strings.HasSuffix(host, ".hf.co") && len(host) > len(".hf.co"))
+}
+
+func New(cfg Config) (*Manager, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("download: missing store")
+	}
+	if cfg.ModelsDir == "" {
+		return nil, errors.New("download: missing models dir")
+	}
+	if err := os.MkdirAll(cfg.ModelsDir, 0o700); err != nil {
+		return nil, err
+	}
+	allow := cfg.AllowHost
+	if allow == nil {
+		allow = AllowHost
+	}
+	transport := cfg.Transport
+	if transport == nil {
+		tr, ok := http.DefaultTransport.(*http.Transport)
+		if ok {
+			cl := tr.Clone()
+			cl.ResponseHeaderTimeout = 30 * time.Second
+			cl.TLSHandshakeTimeout = 10 * time.Second
+			cl.MaxIdleConnsPerHost = 16
+			transport = cl
+		} else {
+			transport = http.DefaultTransport
+		}
+	}
+	workers := cfg.Workers
+	if workers <= 0 {
+		workers = 4
+	}
+	entries := make(map[string]catalog.Entry, len(cfg.Entries))
+	for _, e := range cfg.Entries {
+		entries[e.ID] = e
+	}
+	return &Manager{
+		entries:   entries,
+		store:     cfg.Store,
+		modelsDir: cfg.ModelsDir,
+		allowHost: allow,
+		workers:   workers,
+		resolveHTTP: &http.Client{
+			Transport:     transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		downloadHTTP: &http.Client{
+			Transport: transport,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("too many redirects")
+				}
+				if req.URL.Scheme != "https" || !allow(req.URL.Hostname()) {
+					return fmt.Errorf("redirect to disallowed host %q", req.URL.Host)
+				}
+				return nil
+			},
+		},
+		jobs: map[string]*jobState{},
+	}, nil
+}
+
+func (m *Manager) entry(id string) (catalog.Entry, bool) {
+	e, ok := m.entries[id]
+	return e, ok
+}
+
+// Job returns a snapshot of a download job.
+func (m *Manager) Job(id string) (Job, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	js, ok := m.jobs[id]
+	if !ok {
+		return Job{}, false
+	}
+	return js.job, true
+}
+
+func (m *Manager) Jobs() []Job {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Job, 0, len(m.jobs))
+	for _, js := range m.jobs {
+		out = append(out, js.job)
+	}
+	return out
+}
+
+func (m *Manager) localPath(id string, e catalog.Entry) (string, error) {
+	if len(e.Manifest.Files) != 1 {
+		return "", errors.New("preview downloader supports single-file manifests only")
+	}
+	name := e.Manifest.Files[0].Path
+	if err := manifest.ValidateFileName(name); err != nil {
+		return "", err
+	}
+	return filepath.Join(m.modelsDir, id, name), nil
+}
+
+// Start begins or resumes a download, or returns a completed job if the model
+// is already present.
+func (m *Manager) Start(id string) (Job, error) {
+	e, ok := m.entry(id)
+	if !ok {
+		return Job{}, fmt.Errorf("unknown model %q", id)
+	}
+	if err := manifest.Validate(&e.Manifest); err != nil {
+		return Job{}, fmt.Errorf("invalid manifest: %w", err)
+	}
+	if local, ok := m.store.LocalModel(id); ok {
+		if local.Path != "" {
+			if _, err := os.Stat(local.Path); err == nil {
+				job := Job{ModelID: id, Status: StatusDone, Progress: 100, BytesDone: local.Size, TotalBytes: local.Size}
+				m.mu.Lock()
+				existing := m.jobs[id]
+				if existing == nil {
+					m.jobs[id] = &jobState{job: job}
+				} else {
+					existing.job = job
+				}
+				m.mu.Unlock()
+				return job, nil
+			}
+		}
+	}
+	m.mu.Lock()
+	if js, ok := m.jobs[id]; ok {
+		switch js.job.Status {
+		case StatusDownloading:
+			job := js.job
+			m.mu.Unlock()
+			return job, nil
+		case StatusPaused:
+			if js.done != nil {
+				done := js.done
+				m.mu.Unlock()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+				}
+				m.mu.Lock()
+				js, ok = m.jobs[id]
+				if !ok {
+					m.mu.Unlock()
+					return m.Start(id)
+				}
+			}
+		}
+	}
+	if js, ok := m.jobs[id]; ok && js.job.Status == StatusDownloading {
+		job := js.job
+		m.mu.Unlock()
+		return job, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	js, ok := m.jobs[id]
+	if !ok {
+		js = &jobState{job: Job{ModelID: id, Status: StatusDownloading, TotalBytes: e.Manifest.Files[0].Size}}
+		m.jobs[id] = js
+	} else {
+		js.job.Status = StatusDownloading
+		js.job.Error = ""
+		js.job.SpeedMbps = 0
+	}
+	js.cancel = cancel
+	js.done = make(chan struct{})
+	job := js.job
+	done := js.done
+	m.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		m.run(ctx, e, js)
+	}()
+	return job, nil
+}
+
+// Pause cancels active transfer goroutines and waits for them to stop,
+// preserving the completed-tile journal for a later resume.
+func (m *Manager) Pause(id string) (Job, error) {
+	m.mu.Lock()
+	js, ok := m.jobs[id]
+	if !ok {
+		m.mu.Unlock()
+		return Job{}, fmt.Errorf("no download for %q", id)
+	}
+	if js.job.Status != StatusDownloading {
+		job := js.job
+		m.mu.Unlock()
+		return job, nil
+	}
+	cancel, done := js.cancel, js.done
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	js, ok = m.jobs[id]
+	if !ok {
+		return Job{}, fmt.Errorf("download disappeared")
+	}
+	if js.job.Status == StatusDownloading {
+		js.job.Status = StatusPaused
+		js.job.SpeedMbps = 0
+	}
+	return js.job, nil
+}
+
+// Cancel stops a download and removes its partial files.
+func (m *Manager) Cancel(id string) error {
+	m.mu.Lock()
+	js, ok := m.jobs[id]
+	if !ok {
+		m.mu.Unlock()
+		return nil
+	}
+	cancel, done := js.cancel, js.done
+	if cancel != nil {
+		cancel()
+	}
+	m.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	m.mu.Lock()
+	delete(m.jobs, id)
+	m.mu.Unlock()
+	if _, ok := m.store.LocalModel(id); ok {
+		return nil
+	}
+	return os.RemoveAll(filepath.Join(m.modelsDir, id))
+}
+
+// RemoveLocal cancels any download and deletes the local model files.
+func (m *Manager) RemoveLocal(id string) error {
+	_ = m.Cancel(id)
+	if err := m.store.RemoveLocal(id); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(m.modelsDir, id))
+}
+
+func (m *Manager) updateJob(id string, fn func(*Job)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if js, ok := m.jobs[id]; ok {
+		fn(&js.job)
+	}
+}
+
+func (m *Manager) setError(id string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if js, ok := m.jobs[id]; ok {
+		js.job.Status = StatusError
+		js.job.Error = err.Error()
+		js.job.SpeedMbps = 0
+	}
+}
+
+func (m *Manager) resolve(ctx context.Context, sources []string) (string, error) {
+	var lastErr error
+	for _, source := range sources {
+		cur := source
+		for hop := 0; hop < 6; hop++ {
+			u, err := url.Parse(cur)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+				lastErr = fmt.Errorf("refusing source %q: not https", cur)
+				break
+			}
+			if !m.allowHost(u.Hostname()) {
+				lastErr = fmt.Errorf("refusing source host %q: not allowlisted", u.Hostname())
+				break
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodHead, cur, nil)
+			if err != nil {
+				lastErr = err
+				break
+			}
+			resp, err := m.resolveHTTP.Do(req)
+			if err != nil {
+				lastErr = err
+				break
+			}
+			resp.Body.Close()
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				loc := resp.Header.Get("Location")
+				if loc == "" {
+					lastErr = errors.New("redirect without Location")
+					break
+				}
+				next, err := u.Parse(loc)
+				if err != nil {
+					lastErr = err
+					break
+				}
+				cur = next.String()
+				continue
+			}
+			if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
+				return cur, nil
+			}
+			lastErr = fmt.Errorf("HEAD %s: %s", u.Hostname(), resp.Status)
+			break
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no usable HTTPS source")
+	}
+	return "", lastErr
+}
+
+func verifyFileSHA256(path, want string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.CopyBuffer(h, f, make([]byte, 1<<20)); err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if got != want {
+		return fmt.Errorf("whole-file SHA-256 mismatch: got %s, want %s", got, want)
+	}
+	return nil
+}
+
+func journalPath(target string) string { return target + ".have" }
+
+func loadJournal(path, digest string, tileCount int) map[int]bool {
+	done := map[int]bool{}
+	f, err := os.Open(path)
+	if err != nil {
+		return done
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	if !sc.Scan() || strings.TrimSpace(sc.Text()) != "# "+digest {
+		return map[int]bool{}
+	}
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		i, err := strconv.Atoi(line)
+		if err == nil && i >= 0 && i < tileCount {
+			done[i] = true
+		}
+	}
+	return done
+}
+
+func openJournal(path, digest string, existing map[int]bool) (*os.File, error) {
+	if len(existing) == 0 {
+		// Start a fresh journal if the file is missing or had a stale digest.
+		_ = os.Remove(path)
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := fmt.Fprintf(f, "# %s\n", digest); err != nil {
+			f.Close()
+			return nil, err
+		}
+		for i := range existing {
+			if _, err := fmt.Fprintf(f, "%d\n", i); err != nil {
+				f.Close()
+				return nil, err
+			}
+		}
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return nil, err
+		}
+		return f, nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+type runState struct {
+	file          *os.File
+	journal       *os.File
+	journalMu     sync.Mutex
+	completedMu   sync.Mutex
+	completed     map[int]bool
+	completedByte atomic.Int64
+	inflightByte  atomic.Int64
+	totalBytes    uint64
+	cdnMu         sync.Mutex
+	cdnURL        string
+	entry         catalog.Entry
+	modelID       string
+	modelDir      string
+}
+
+func (r *runState) currentURL() string {
+	r.cdnMu.Lock()
+	defer r.cdnMu.Unlock()
+	return r.cdnURL
+}
+
+func (r *runState) setURL(u string) {
+	r.cdnMu.Lock()
+	defer r.cdnMu.Unlock()
+	r.cdnURL = u
+}
+
+func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
+	modelID := e.ID
+	fileSpec := e.Manifest.Files[0]
+	modelDir := filepath.Join(m.modelsDir, modelID)
+	if err := os.MkdirAll(modelDir, 0o700); err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	target, err := m.localPath(modelID, e)
+	if err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	_, statErr := os.Stat(target)
+	existed := statErr == nil
+	if !existed {
+		_ = os.Remove(journalPath(target))
+	}
+	digest, err := manifest.Digest(&e.Manifest)
+	if err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	completed := loadJournal(journalPath(target), digest, len(e.Manifest.Tiles))
+	f, err := os.OpenFile(target, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	defer f.Close()
+	if err := f.Truncate(int64(fileSpec.Size)); err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	journal, err := openJournal(journalPath(target), digest, completed)
+	if err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	defer journal.Close()
+
+	rs := &runState{
+		file:       f,
+		journal:    journal,
+		completed:  completed,
+		totalBytes: fileSpec.Size,
+		entry:      e,
+		modelID:    modelID,
+		modelDir:   modelDir,
+	}
+	for i := range completed {
+		if i >= 0 && i < len(e.Manifest.Tiles) {
+			rs.completedByte.Add(int64(e.Manifest.Tiles[i].Length))
+		}
+	}
+
+	resolved, err := m.resolve(ctx, fileSpec.Sources)
+	if err != nil {
+		if ctx.Err() == nil {
+			m.setError(modelID, err)
+		}
+		return
+	}
+	rs.setURL(resolved)
+
+	// Progress ticker: progress is verified/total while completed bytes and
+	// in-flight received bytes are tracked separately.
+	stopTicker := make(chan struct{})
+	var tickerWG sync.WaitGroup
+	tickerWG.Add(1)
+	go func() {
+		defer tickerWG.Done()
+		ticker := time.NewTicker(350 * time.Millisecond)
+		defer ticker.Stop()
+		var lastBytes int64
+		lastTime := time.Now()
+		for {
+			select {
+			case <-stopTicker:
+				return
+			case now := <-ticker.C:
+				bytes := rs.completedByte.Load() + rs.inflightByte.Load()
+				if bytes < 0 {
+					bytes = 0
+				}
+				if bytes > int64(rs.totalBytes) {
+					bytes = int64(rs.totalBytes)
+				}
+				progress := float64(bytes) / float64(rs.totalBytes) * 100
+				if progress > 99 {
+					progress = 99
+				}
+				dt := now.Sub(lastTime).Seconds()
+				speed := 0.0
+				if dt > 0 {
+					delta := bytes - lastBytes
+					if delta < 0 {
+						delta = 0
+					}
+					speed = float64(delta*8) / dt / 1e6
+				}
+				lastBytes = bytes
+				lastTime = now
+				m.updateJob(modelID, func(j *Job) {
+					if j.Status != StatusDownloading {
+						return
+					}
+					j.Progress = progress
+					j.BytesDone = uint64(bytes)
+					j.SpeedMbps = speed
+				})
+			}
+		}
+	}()
+	var stopOnce sync.Once
+	stopProgress := func() {
+		stopOnce.Do(func() {
+			close(stopTicker)
+			tickerWG.Wait()
+		})
+	}
+	defer stopProgress()
+
+	missing := make([]int, 0, len(e.Manifest.Tiles))
+	for i := range e.Manifest.Tiles {
+		if !completed[i] {
+			missing = append(missing, i)
+		}
+	}
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	var firstErr error
+	var once sync.Once
+	fail := func(err error) {
+		once.Do(func() {
+			firstErr = err
+			runCancel()
+		})
+	}
+
+	if len(missing) > 0 {
+		tileCh := make(chan int)
+		var wg sync.WaitGroup
+		workers := m.workers
+		if workers > len(missing) {
+			workers = len(missing)
+		}
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range tileCh {
+					if runCtx.Err() != nil {
+						return
+					}
+					tile := e.Manifest.Tiles[idx]
+					temp, err := m.fetchTile(runCtx, rs, tile)
+					if err != nil {
+						if runCtx.Err() != nil && ctx.Err() == nil {
+							// cancelled due to another tile failing
+							return
+						}
+						if ctx.Err() == nil {
+							fail(fmt.Errorf("tile %d (%s): %w", idx, tile.Role, err))
+						}
+						return
+					}
+					err = rs.commitTile(idx, tile, temp)
+					_ = os.Remove(temp)
+					if err != nil {
+						if ctx.Err() == nil {
+							fail(fmt.Errorf("commit tile %d: %w", idx, err))
+						}
+						return
+					}
+				}
+			}()
+		}
+		for _, idx := range missing {
+			select {
+			case tileCh <- idx:
+			case <-runCtx.Done():
+				break
+			}
+			if runCtx.Err() != nil {
+				break
+			}
+		}
+		close(tileCh)
+		wg.Wait()
+	}
+
+	if ctx.Err() != nil {
+		// Paused or cancelled: keep partial state for resume.
+		return
+	}
+	if firstErr != nil {
+		m.setError(modelID, firstErr)
+		return
+	}
+	stopProgress()
+	if err := rs.file.Sync(); err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	if err := verifyFileSHA256(target, fileSpec.SHA256); err != nil {
+		// A stale/corrupt journal must not make future retries loop on the
+		// same bytes.
+		_ = os.Remove(journalPath(target))
+		m.setError(modelID, err)
+		return
+	}
+	if err := rs.file.Close(); err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	if err := m.store.MarkDownloaded(store.LocalModel{
+		ID:           modelID,
+		Path:         target,
+		Size:         fileSpec.Size,
+		SHA256:       fileSpec.SHA256,
+		Tiler:        e.Manifest.Tiler,
+		DownloadedAt: time.Now().UTC(),
+	}); err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	_ = os.Remove(journalPath(target))
+	m.updateJob(modelID, func(j *Job) {
+		j.Status = StatusDone
+		j.Progress = 100
+		j.BytesDone = rs.totalBytes
+		j.SpeedMbps = 0
+		j.Error = ""
+	})
+}
+
+func (rs *runState) commitTile(idx int, tile manifest.Tile, tempPath string) error {
+	src, err := os.Open(tempPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	buf := make([]byte, 1<<20)
+	off := int64(tile.Offset)
+	written := uint64(0)
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if _, werr := rs.file.WriteAt(buf[:n], off+int64(written)); werr != nil {
+				return werr
+			}
+			written += uint64(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	if written != tile.Length {
+		return fmt.Errorf("short tile copy: %d of %d", written, tile.Length)
+	}
+	if err := rs.file.Sync(); err != nil {
+		return err
+	}
+	rs.journalMu.Lock()
+	_, err = fmt.Fprintf(rs.journal, "%d\n", idx)
+	if err == nil {
+		err = rs.journal.Sync()
+	}
+	rs.journalMu.Unlock()
+	if err != nil {
+		return err
+	}
+	rs.completedMu.Lock()
+	rs.completed[idx] = true
+	rs.completedMu.Unlock()
+	rs.completedByte.Add(int64(tile.Length))
+	return nil
+}
+
+func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Tile) (string, error) {
+	wantHash := strings.TrimPrefix(tile.ID, "tile:")
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Duration(attempt) * 300 * time.Millisecond):
+			}
+		}
+		cdn := rs.currentURL()
+		if cdn == "" {
+			u, err := m.resolve(ctx, rs.entry.Manifest.Files[0].Sources)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			rs.setURL(u)
+			cdn = u
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cdn, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", tile.Offset, tile.Offset+tile.Length-1))
+		resp, err := m.downloadHTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			u, rerr := m.resolve(ctx, rs.entry.Manifest.Files[0].Sources)
+			if rerr == nil {
+				rs.setURL(u)
+			}
+			lastErr = fmt.Errorf("HTTP %d (re-resolve)", resp.StatusCode)
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %s", resp.Status)
+			continue
+		}
+		if resp.StatusCode != http.StatusPartialContent {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("range request returned %s, want 206", resp.Status)
+			continue
+		}
+		temp, err := os.CreateTemp(rs.modelDir, ".tile-*.part")
+		if err != nil {
+			resp.Body.Close()
+			return "", err
+		}
+		tempName := temp.Name()
+		h := blake3.New(32, nil)
+		var received uint64
+		readErr := func() error {
+			defer resp.Body.Close()
+			buf := make([]byte, 64<<10)
+			for {
+				n, rerr := resp.Body.Read(buf)
+				if n > 0 {
+					if received+uint64(n) > tile.Length {
+						return fmt.Errorf("server sent more than %d bytes", tile.Length)
+					}
+					if _, werr := temp.Write(buf[:n]); werr != nil {
+						return werr
+					}
+					_, _ = h.Write(buf[:n])
+					received += uint64(n)
+					rs.inflightByte.Add(int64(n))
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					return rerr
+				}
+			}
+			if received != tile.Length {
+				return fmt.Errorf("short range read: %d of %d bytes", received, tile.Length)
+			}
+			if got := hex.EncodeToString(h.Sum(nil)); got != wantHash {
+				return fmt.Errorf("tile hash mismatch")
+			}
+			return nil
+		}()
+		if readErr != nil {
+			rs.inflightByte.Add(-int64(received))
+			_ = temp.Close()
+			_ = os.Remove(tempName)
+			lastErr = readErr
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			continue
+		}
+		if err := temp.Sync(); err != nil {
+			rs.inflightByte.Add(-int64(received))
+			_ = temp.Close()
+			_ = os.Remove(tempName)
+			return "", err
+		}
+		if err := temp.Close(); err != nil {
+			rs.inflightByte.Add(-int64(received))
+			_ = os.Remove(tempName)
+			return "", err
+		}
+		rs.inflightByte.Add(-int64(received))
+		return tempName, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("tile download failed")
+	}
+	return "", lastErr
+}
