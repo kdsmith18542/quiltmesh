@@ -189,6 +189,29 @@ only behind passed gates.
     the downloader's downstream) was impossible at the 10% upload cap:
     5 cable seeders supply ~3% of 300 Mbit/s. Caps stay as they are.
 
+23. **Transfer layer = own messages on raw iroh streams** (S1, 18 Dec
+    2026), not iroh-blobs. Same speed; iroh-blobs keeps its own store,
+    so every model would sit on disk twice (breaks #2), and its
+    downloader used 490–725 MiB RAM vs ≤58 MiB. bao-tree (the
+    verified-streaming library iroh-blobs uses) does the proofs.
+24. **Congestion control = BBRv3** (Keith, 18 Dec 2026, after S1): on
+    1% random loss CUBIC (the QUIC stack's default) reached 49% of the
+    link, BBRv3 81%; equal on the real internet (477 Mbit/s). Known
+    weakness: heavy packet reordering (lab jitter) drops BBRv3 to 73%;
+    re-check on real Wi-Fi with volunteers.
+25. **Work unit = 1 MiB piece inside a tile** (S1): whole tiles as the
+    unit left 5 seeders at ~30% of supply (the slowest last tile
+    decides); 1 MiB pieces reach 83–93%. `have` stays per tile.
+26. **Fixed peer port + router port mapping** (S1): hole punching
+    worked from a home router in 152 ms, but a firewalled public peer
+    on a random port was unreachable. Each install keeps one stable UDP
+    port and asks the router to open it (UPnP-IGD / NAT-PMP / PCP),
+    only while sharing is on.
+27. **Stall rule** (S1): a peer that delivers no verified bytes for
+    5 s is dropped and its pieces re-queued (QUIC's idle timeout alone
+    took 32 s). Scale the limit with measured RTT if bufferbloat
+    causes false drops.
+
 ## Still open
 
 - Nothing blocking. Trademark search and domain purchase for Quiltmesh
