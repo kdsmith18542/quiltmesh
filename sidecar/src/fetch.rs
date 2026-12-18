@@ -156,6 +156,12 @@ where
                     return;
                 }
             };
+            // The selected path is established asynchronously after connect.
+            // Wait briefly for a direct IP path; never use bulk through relay.
+            let wait_until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < wait_until && !check_direct_path(&conn) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             if !check_direct_path(&conn) {
                 conn.close(1u32.into(), b"relay refused");
                 return;
@@ -279,9 +285,9 @@ async fn get_tile(
     let wd = {
         let (verified, conn, cancelled) = (verified.clone(), conn.clone(), cancelled.clone());
         tokio::spawn(async move {
-            let (mut last, mut since) = (verified.load(Ordering::Relaxed), Instant::now());
+			let (mut last, mut since) = (verified.load(Ordering::Relaxed), Instant::now());
             loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
                 if cancelled.load(Ordering::Relaxed) {
                     conn.close(3u32.into(), b"cancelled");
                     return;

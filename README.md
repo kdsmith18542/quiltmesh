@@ -9,19 +9,23 @@ opt-in hard-capped resource donation, reciprocity credits instead of a
 token, and light monetization (sponsor zone, ad-boost, premium servers)
 that never paywalls access.
 
-**Status (18 Dec 2026): local MVP loop working.** Design documents, the
-protocol draft (v0.3) and five of the eight pre-Phase 0 spike reports
-(S1, S2, S3, S6, S8; with open follow-ups recorded in their reports and in
-06) are in place; the remaining spikes (S4 signed install, S5 sandboxed
-daemon, S7 transparency log) are not started. Throwaway spike code lives
-under `spikes/`, the loopback-only mirror under `infra/mirror/`, the
-Tauri v2 + React/TypeScript desktop UI under `app/`, and the working Go
-daemon MVP under `daemon/`: built-in preview catalogue, verified HTTPS
-tile downloads (real Qwen3-0.6B run at ~440 Mbit/s, SHA-256 checked),
-strict GGUF validation, local CPU llama-server supervisor with streaming
-chat, and loopback API with token/Host/Origin checks. The P2P sidecar,
-signing/transparency log, governor sandbox and installers are still
-pending. Decisions are recorded in [06-decisions.md](06-decisions.md).
+**Status (18 Dec 2026): local + LAN/tracker P2P MVP working.** Design
+documents, the protocol draft (v0.3) and five of the eight pre-Phase 0
+spike reports (S1, S2, S3, S6, S8; with open follow-ups recorded in their
+reports and in 06) are in place; the remaining spikes (S4 signed install,
+S5 sandboxed daemon, S7 transparency log) are not started. Throwaway spike
+code lives under `spikes/`, the loopback-only mirror under
+`infra/mirror/`, the Tauri v2 + React/TypeScript desktop UI under `app/`,
+the Go daemon MVP under `daemon/` (preview catalogue, verified HTTPS tile
+downloads, GGUF validation, local CPU llama-server supervisor with
+streaming chat, loopback API with token/Host/Origin checks), the
+productized iroh transfer sidecar under `sidecar/`, and a minimal Go peer
+tracker under `daemon/cmd/qm-tracker`. A two-daemon local test downloaded
+Qwen3 0.6B with peers+HTTPS in parallel in 11.4s with **73% of bytes from
+the peer** and matching SHA-256; LAN mDNS discovery was verified between
+two sidecars. Signed manifests/transparency log, governor sandbox and
+installers are still pending. Decisions are recorded in
+[06-decisions.md](06-decisions.md).
 
 ## Docs
 
@@ -38,6 +42,7 @@ pending. Decisions are recorded in [06-decisions.md](06-decisions.md).
 - [infra/mirror/README.md](infra/mirror/README.md) — project HTTPS mirror deployment notes
 - [app/README.md](app/README.md) — Phase 0 desktop UI (Tauri v2 + React/TypeScript, wired to daemon API)
 - [daemon/README.md](daemon/README.md) — Phase 0 Go daemon MVP (catalogue, verified downloads, local llama-server API)
+- [sidecar/README.md](sidecar/README.md) — productized iroh transfer sidecar (verified pieces, seeding, LAN/tracker discovery)
 
 ## Evidence base
 

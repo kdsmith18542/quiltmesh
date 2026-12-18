@@ -1,8 +1,11 @@
 package download
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -293,5 +296,123 @@ func TestAllowHost(t *testing.T) {
 		if got := AllowHost(host); got != want {
 			t.Errorf("AllowHost(%q) = %v, want %v", host, got, want)
 		}
+	}
+}
+
+type fakeP2P struct {
+	peers      []json.RawMessage
+	fetchFn    func(ctx context.Context, out, digest string, tiles []manifest.Tile, peers []json.RawMessage, onTile func(string) error, onProgress func(uint64)) error
+	downloaded []string
+	removed    []string
+}
+
+func (f *fakeP2P) DiscoverPeers(ctx context.Context, digest string) []json.RawMessage { return f.peers }
+func (f *fakeP2P) FetchTiles(ctx context.Context, out, digest string, tiles []manifest.Tile, peers []json.RawMessage, onTile func(string) error, onProgress func(uint64)) error {
+	if f.fetchFn != nil {
+		return f.fetchFn(ctx, out, digest, tiles, peers, onTile, onProgress)
+	}
+	return errors.New("peer unavailable")
+}
+func (f *fakeP2P) ModelDownloaded(id string) { f.downloaded = append(f.downloaded, id) }
+func (f *fakeP2P) ModelRemoved(id string)    { f.removed = append(f.removed, id) }
+
+func TestDownloadFallsBackToHTTPSWhenPeersFail(t *testing.T) {
+	data := make([]byte, 1800)
+	for i := range data {
+		data[i] = byte(i*13 + i/900)
+	}
+	srv := httptest.NewTLSServer(&rangeServer{data: data})
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "fallback-test", data, []int{len(data) / 2, len(data) - len(data)/2}, srv.URL+"/resolve")
+	p2p := &fakeP2P{peers: []json.RawMessage{json.RawMessage(`{"id":"peer"}`)}}
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   2,
+		P2P:       p2p,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusDone || job.Progress != 100 {
+		t.Fatalf("job = %+v", job)
+	}
+	got, err := os.ReadFile(filepath.Join(mgr.modelsDir, entry.ID, entry.Manifest.Files[0].Path))
+	if err != nil || string(got) != string(data) {
+		t.Fatalf("fallback download mismatch: err=%v len=%d", err, len(got))
+	}
+	if len(p2p.downloaded) != 1 || p2p.downloaded[0] != entry.ID {
+		t.Fatalf("ModelDownloaded callbacks = %v", p2p.downloaded)
+	}
+}
+
+func TestDownloadAcceptsPeerCompletedTiles(t *testing.T) {
+	data := make([]byte, 2048)
+	for i := range data {
+		data[i] = byte(i*7 + i/1024)
+	}
+	srv := httptest.NewTLSServer(&rangeServer{data: data})
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "peer-test", data, []int{1024, 1024}, srv.URL+"/resolve")
+	outPath := filepath.Join(dir, "models", entry.ID, entry.Manifest.Files[0].Path)
+	p2p := &fakeP2P{
+		peers: []json.RawMessage{json.RawMessage(`{"id":"peer"}`)},
+		fetchFn: func(ctx context.Context, out, digest string, tiles []manifest.Tile, peers []json.RawMessage, onTile func(string) error, onProgress func(uint64)) error {
+			f, err := os.OpenFile(out, os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			for _, tile := range tiles {
+				if _, err := f.WriteAt(data[tile.Offset:tile.Offset+tile.Length], int64(tile.Offset)); err != nil {
+					return err
+				}
+				if err := onTile(tile.ID); err != nil {
+					return err
+				}
+			}
+			onProgress(uint64(len(data)))
+			return nil
+		},
+	}
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   1,
+		P2P:       p2p,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusDone || job.Progress != 100 {
+		t.Fatalf("job = %+v", job)
+	}
+	got, err := os.ReadFile(outPath)
+	if err != nil || string(got) != string(data) {
+		t.Fatalf("peer download mismatch: err=%v len=%d path=%s", err, len(got), outPath)
 	}
 }

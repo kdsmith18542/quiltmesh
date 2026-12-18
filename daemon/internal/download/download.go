@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -53,6 +54,21 @@ type jobState struct {
 	done   chan struct{}
 }
 
+// P2P is the optional peer-transfer backend supplied by the transfer sidecar.
+type P2P interface {
+	DiscoverPeers(ctx context.Context, manDigest string) []json.RawMessage
+	FetchTiles(
+		ctx context.Context,
+		out, manDigest string,
+		tiles []manifest.Tile,
+		peers []json.RawMessage,
+		onTile func(string) error,
+		onProgress func(uint64),
+	) error
+	ModelDownloaded(modelID string)
+	ModelRemoved(modelID string)
+}
+
 type Config struct {
 	Entries   []catalog.Entry
 	Store     *store.Store
@@ -60,6 +76,7 @@ type Config struct {
 	Transport http.RoundTripper
 	AllowHost func(string) bool
 	Workers   int
+	P2P       P2P
 }
 
 type Manager struct {
@@ -68,6 +85,7 @@ type Manager struct {
 	modelsDir    string
 	allowHost    func(string) bool
 	workers      int
+	p2p          P2P
 	resolveHTTP  *http.Client
 	downloadHTTP *http.Client
 
@@ -124,6 +142,7 @@ func New(cfg Config) (*Manager, error) {
 		modelsDir: cfg.ModelsDir,
 		allowHost: allow,
 		workers:   workers,
+		p2p:       cfg.P2P,
 		resolveHTTP: &http.Client{
 			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -327,6 +346,9 @@ func (m *Manager) Cancel(id string) error {
 
 // RemoveLocal cancels any download and deletes the local model files.
 func (m *Manager) RemoveLocal(id string) error {
+	if m.p2p != nil {
+		m.p2p.ModelRemoved(id)
+	}
 	_ = m.Cancel(id)
 	if err := m.store.RemoveLocal(id); err != nil {
 		return err
@@ -485,6 +507,8 @@ type runState struct {
 	completed     map[int]bool
 	completedByte atomic.Int64
 	inflightByte  atomic.Int64
+	p2pVerified   atomic.Int64
+	p2pCompleted  atomic.Int64
 	totalBytes    uint64
 	cdnMu         sync.Mutex
 	cdnURL        string
@@ -586,7 +610,11 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 			case <-stopTicker:
 				return
 			case now := <-ticker.C:
-				bytes := rs.completedByte.Load() + rs.inflightByte.Load()
+				p2pActive := rs.p2pVerified.Load() - rs.p2pCompleted.Load()
+				if p2pActive < 0 {
+					p2pActive = 0
+				}
+				bytes := rs.completedByte.Load() + rs.inflightByte.Load() + p2pActive
 				if bytes < 0 {
 					bytes = 0
 				}
@@ -596,6 +624,13 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 				progress := float64(bytes) / float64(rs.totalBytes) * 100
 				if progress > 99 {
 					progress = 99
+				}
+				peerShare := 0
+				if rs.totalBytes > 0 {
+					peerShare = int(rs.p2pCompleted.Load() * 100 / int64(rs.totalBytes))
+					if peerShare > 100 {
+						peerShare = 100
+					}
 				}
 				dt := now.Sub(lastTime).Seconds()
 				speed := 0.0
@@ -615,6 +650,7 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 					j.Progress = progress
 					j.BytesDone = uint64(bytes)
 					j.SpeedMbps = speed
+					j.PeerShare = peerShare
 				})
 			}
 		}
@@ -634,77 +670,67 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 			missing = append(missing, i)
 		}
 	}
-	runCtx, runCancel := context.WithCancel(ctx)
-	defer runCancel()
-	var firstErr error
-	var once sync.Once
-	fail := func(err error) {
-		once.Do(func() {
-			firstErr = err
-			runCancel()
-		})
-	}
-
-	if len(missing) > 0 {
-		tileCh := make(chan int)
-		var wg sync.WaitGroup
-		workers := m.workers
-		if workers > len(missing) {
-			workers = len(missing)
-		}
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
+	httpsIndices := missing
+	var p2pDone chan error
+	var p2pCancel context.CancelFunc
+	if m.p2p != nil && len(missing) > 0 && ctx.Err() == nil {
+		peers := m.p2p.DiscoverPeers(ctx, digest)
+		if len(peers) > 0 {
+			p2pCtx, cancel := context.WithCancel(ctx)
+			p2pCancel = cancel
+			p2pDone = make(chan error, 1)
+			indexByID := make(map[string]int, len(missing))
+			allTiles := make([]manifest.Tile, 0, len(missing))
+			for _, idx := range missing {
+				tile := e.Manifest.Tiles[idx]
+				indexByID[tile.ID] = idx
+				allTiles = append(allTiles, tile)
+			}
 			go func() {
-				defer wg.Done()
-				for idx := range tileCh {
-					if runCtx.Err() != nil {
-						return
-					}
-					tile := e.Manifest.Tiles[idx]
-					temp, err := m.fetchTile(runCtx, rs, tile)
-					if err != nil {
-						if runCtx.Err() != nil && ctx.Err() == nil {
-							// cancelled due to another tile failing
-							return
+				err := m.p2p.FetchTiles(
+					p2pCtx,
+					target,
+					digest,
+					allTiles,
+					peers,
+					func(tileID string) error {
+						idx, ok := indexByID[tileID]
+						if !ok {
+							return nil
 						}
-						if ctx.Err() == nil {
-							fail(fmt.Errorf("tile %d (%s): %w", idx, tile.Role, err))
-						}
-						return
-					}
-					err = rs.commitTile(idx, tile, temp)
-					_ = os.Remove(temp)
-					if err != nil {
-						if ctx.Err() == nil {
-							fail(fmt.Errorf("commit tile %d: %w", idx, err))
-						}
-						return
-					}
-				}
+						return rs.markExternalTileCompleted(idx, e.Manifest.Tiles[idx])
+					},
+					func(bytes uint64) {
+						rs.p2pVerified.Store(int64(bytes))
+					},
+				)
+				p2pDone <- err
 			}()
 		}
-		for _, idx := range missing {
-			select {
-			case tileCh <- idx:
-			case <-runCtx.Done():
-				break
-			}
-			if runCtx.Err() != nil {
-				break
-			}
-		}
-		close(tileCh)
-		wg.Wait()
 	}
-
+	waitP2P := func() {
+		if p2pCancel != nil {
+			p2pCancel()
+		}
+		if p2pDone != nil {
+			select {
+			case <-p2pDone:
+			case <-time.After(3 * time.Second):
+			}
+			p2pDone = nil
+		}
+	}
+	httpsErr := m.downloadHTTPS(ctx, rs, httpsIndices)
+	waitP2P()
 	if ctx.Err() != nil {
 		// Paused or cancelled: keep partial state for resume.
 		return
 	}
-	if firstErr != nil {
-		m.setError(modelID, firstErr)
+	if httpsErr != nil {
+		m.setError(modelID, httpsErr)
 		return
 	}
+	rs.p2pVerified.Store(rs.p2pCompleted.Load())
 	stopProgress()
 	if err := rs.file.Sync(); err != nil {
 		m.setError(modelID, err)
@@ -739,10 +765,129 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 		j.BytesDone = rs.totalBytes
 		j.SpeedMbps = 0
 		j.Error = ""
+		if rs.totalBytes > 0 {
+			j.PeerShare = int(rs.p2pCompleted.Load() * 100 / int64(rs.totalBytes))
+		}
 	})
+	if m.p2p != nil {
+		m.p2p.ModelDownloaded(modelID)
+	}
 }
 
+func (m *Manager) downloadHTTPS(ctx context.Context, rs *runState, indices []int) error {
+	if len(indices) == 0 {
+		return nil
+	}
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	var firstErr error
+	var once sync.Once
+	fail := func(err error) {
+		once.Do(func() {
+			firstErr = err
+			runCancel()
+		})
+	}
+	tileCh := make(chan int)
+	var wg sync.WaitGroup
+	workers := m.workers
+	if workers > len(indices) {
+		workers = len(indices)
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range tileCh {
+				if runCtx.Err() != nil {
+					return
+				}
+				if rs.isCompleted(idx) {
+					continue // peer transfer already delivered this tile
+				}
+				tile := rs.entry.Manifest.Tiles[idx]
+				temp, err := m.fetchTile(runCtx, rs, tile)
+				if err != nil {
+					if runCtx.Err() != nil && ctx.Err() == nil {
+						return
+					}
+					if ctx.Err() == nil {
+						fail(fmt.Errorf("tile %d (%s): %w", idx, tile.Role, err))
+					}
+					return
+				}
+				err = rs.commitTile(idx, tile, temp)
+				_ = os.Remove(temp)
+				if err != nil {
+					if ctx.Err() == nil {
+						fail(fmt.Errorf("commit tile %d: %w", idx, err))
+					}
+					return
+				}
+			}
+		}()
+	}
+	for _, idx := range indices {
+		select {
+		case tileCh <- idx:
+		case <-runCtx.Done():
+			break
+		}
+		if runCtx.Err() != nil {
+			break
+		}
+	}
+	close(tileCh)
+	wg.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return firstErr
+}
+
+// markExternalTileCompleted records a tile that the sidecar already wrote and
+// verified into the output file. The daemon syncs the file before journalling.
+func (rs *runState) markExternalTileCompleted(idx int, tile manifest.Tile) error {
+	rs.completedMu.Lock()
+	if rs.completed[idx] {
+		rs.completedMu.Unlock()
+		return nil
+	}
+	rs.completedMu.Unlock()
+	if err := rs.file.Sync(); err != nil {
+		return err
+	}
+	rs.journalMu.Lock()
+	_, err := fmt.Fprintf(rs.journal, "%d\n", idx)
+	if err == nil {
+		err = rs.journal.Sync()
+	}
+	rs.journalMu.Unlock()
+	if err != nil {
+		return err
+	}
+	rs.completedMu.Lock()
+	if !rs.completed[idx] {
+		rs.completed[idx] = true
+		rs.completedByte.Add(int64(tile.Length))
+		rs.p2pCompleted.Add(int64(tile.Length))
+	}
+	rs.completedMu.Unlock()
+	return nil
+}
+
+func (rs *runState) isCompleted(idx int) bool {
+	rs.completedMu.Lock()
+	defer rs.completedMu.Unlock()
+	return rs.completed[idx]
+}
+
+// commitTile records a tile fetched over HTTPS.
 func (rs *runState) commitTile(idx int, tile manifest.Tile, tempPath string) error {
+	if rs.isCompleted(idx) {
+		return nil
+	}
+	rs.file.Sync()
 	src, err := os.Open(tempPath)
 	if err != nil {
 		return err
@@ -782,9 +927,11 @@ func (rs *runState) commitTile(idx int, tile manifest.Tile, tempPath string) err
 		return err
 	}
 	rs.completedMu.Lock()
-	rs.completed[idx] = true
+	if !rs.completed[idx] {
+		rs.completed[idx] = true
+		rs.completedByte.Add(int64(tile.Length))
+	}
 	rs.completedMu.Unlock()
-	rs.completedByte.Add(int64(tile.Length))
 	return nil
 }
 
