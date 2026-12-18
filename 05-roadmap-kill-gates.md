@@ -54,7 +54,8 @@ home connections/NAT. No compiler yet: whole-model fetch, then run.
   BitTorrent traffic still completes via HTTPS with the first gate's
   numbers.
 - Gate: 7B 4-bit model first token ≤5 s after the download completes
-  on a mid-range Windows PC.
+  on a mid-range Windows PC with an SSD (or with the file still in the
+  OS cache; S1 measured ~28 s to load 5 GB from a cold HDD).
 - Gate: non-technical user installs and runs a model unaided
   (usability test, ≥4 of 5 participants). Home-LAN sharing is a bonus,
   not a gate.
