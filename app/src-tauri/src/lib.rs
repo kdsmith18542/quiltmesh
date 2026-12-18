@@ -81,7 +81,11 @@ fn spawn_daemon_if_needed() -> Option<Child> {
     command
         .arg("-addr")
         .arg("127.0.0.1:0")
-        .arg("-watch-stdin")
+        .arg("-watch-stdin");
+    if cfg!(debug_assertions) {
+        command.arg("-allow-origin").arg("http://127.0.0.1:1420");
+    }
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

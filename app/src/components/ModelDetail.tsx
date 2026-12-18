@@ -34,7 +34,7 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
           </div>
           <div>
             <div className="title-badges">
-              <span className="pill pill-verified"><Icon name="shield" size={13} /> {model.trust}</span>
+              <span className="pill pill-quiet"><Icon name="shield" size={13} /> {model.trust}</span>
               <span className={`fit-pill tone-${fit.tone}`}>{fit.label}</span>
             </div>
             <h1>{model.name}</h1>
@@ -169,8 +169,8 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
           <div className="trust-box">
             <Icon name="shield" size={18} />
             <div>
-              <strong>Signed and verified</strong>
-              <span>Manifest signature, source allowlist and file hash are checked before running.</span>
+              <strong>{model.trust}</strong>
+              <span>Source allowlist and tile/file hashes are checked before running. Signed manifests and the transparency log are pending S7/S4.</span>
             </div>
           </div>
         </section>
