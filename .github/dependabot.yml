@@ -32,6 +32,10 @@ updates:
     directory: /app/src-tauri
     schedule:
       interval: weekly
+  - package-ecosystem: gomod
+    directory: /daemon
+    schedule:
+      interval: weekly
   - package-ecosystem: github-actions
     directory: /
     schedule:
