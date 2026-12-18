@@ -1,0 +1,401 @@
+// Package infer supervises a local llama-server process for the MVP.
+//
+// Security shape (03 / SPEC §7.1): the executor listens only on a Unix
+// socket inside a 0700 directory, receives its per-session API key through
+// the environment (never argv), and the daemon is its only client. This MVP
+// defaults to CPU-only execution (-ngl 0) so development on an 8 GB GPU does
+// not risk a VRAM/context crash; enable GPU explicitly with Config.GPU.
+package infer
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type Config struct {
+	StateDir        string
+	LlamaServerPath string
+	ContextSize     int
+	GPU             bool
+	ExtraArgs       []string
+	StartTimeout    time.Duration
+}
+
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.max == 0 {
+		t.max = 8 << 10
+	}
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = t.buf[len(t.buf)-t.max:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
+}
+
+type serverProc struct {
+	cmd     *exec.Cmd
+	key     string
+	socket  string
+	dir     string
+	modelID string
+	client  *http.Client
+	done    chan struct{}
+	waitErr error
+	log     *tailBuffer
+}
+
+type Manager struct {
+	cfg Config
+
+	mu     sync.Mutex
+	active *serverProc
+}
+
+func New(cfg Config) (*Manager, error) {
+	if cfg.StateDir == "" {
+		return nil, errors.New("infer: missing state dir")
+	}
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return nil, err
+	}
+	if cfg.ContextSize <= 0 {
+		cfg.ContextSize = 4096
+	}
+	if cfg.ContextSize > 4096 {
+		// The dev machine has an 8 GB GPU and crashes on large KV budgets;
+		// keep the MVP advertised context bounded until the GPU profiles are
+		// properly tested.
+		return nil, fmt.Errorf("infer: context %d exceeds MVP safe cap 4096", cfg.ContextSize)
+	}
+	if cfg.StartTimeout <= 0 {
+		cfg.StartTimeout = 45 * time.Second
+	}
+	return &Manager{cfg: cfg}, nil
+}
+
+func (m *Manager) llamaPath() (string, error) {
+	if m.cfg.LlamaServerPath != "" {
+		return m.cfg.LlamaServerPath, nil
+	}
+	if env := os.Getenv("QUILTMESH_LLAMA_SERVER"); env != "" {
+		return env, nil
+	}
+	path, err := exec.LookPath("llama-server")
+	if err != nil {
+		return "", errors.New("llama-server not found; set QUILTMESH_LLAMA_SERVER or pass -llama-server")
+	}
+	return path, nil
+}
+
+func randomKey() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func (m *Manager) buildArgs(socket, modelPath string) []string {
+	args := []string{
+		"--host", socket,
+		"--no-webui",
+		"-m", modelPath,
+		"-c", strconv.Itoa(m.cfg.ContextSize),
+	}
+	if !m.cfg.GPU {
+		args = append(args, "-ngl", "0")
+	}
+	args = append(args, m.cfg.ExtraArgs...)
+	return args
+}
+
+func (m *Manager) ensure(modelID, modelPath string) (*serverProc, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active != nil {
+		select {
+		case <-m.active.done:
+			m.cleanupActiveLocked()
+		default:
+			if m.active.modelID == modelID {
+				return m.active, nil
+			}
+			m.stopActiveLocked()
+		}
+	}
+	proc, err := m.startLocked(modelID, modelPath)
+	if err != nil {
+		return nil, err
+	}
+	m.active = proc
+	return proc, nil
+}
+
+func (m *Manager) cleanupActiveLocked() {
+	if m.active == nil {
+		return
+	}
+	if m.active.dir != "" {
+		_ = os.RemoveAll(m.active.dir)
+	}
+	m.active = nil
+}
+
+func (m *Manager) stopActiveLocked() {
+	p := m.active
+	if p == nil {
+		return
+	}
+	select {
+	case <-p.done:
+	default:
+		if p.cmd.Process != nil {
+			_ = p.cmd.Process.Signal(os.Interrupt)
+		}
+		select {
+		case <-p.done:
+		case <-time.After(2 * time.Second):
+			if p.cmd.Process != nil {
+				_ = p.cmd.Process.Kill()
+			}
+			<-p.done
+		}
+	}
+	m.cleanupActiveLocked()
+}
+
+// Close stops the active executor, if any.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopActiveLocked()
+}
+
+func (m *Manager) startLocked(modelID, modelPath string) (*serverProc, error) {
+	llamaPath, err := m.llamaPath()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(modelPath); err != nil {
+		return nil, fmt.Errorf("model file unavailable: %w", err)
+	}
+	key, err := randomKey()
+	if err != nil {
+		return nil, err
+	}
+	socketDir, err := os.MkdirTemp("", "quiltmesh-llama-")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(socketDir, 0o700); err != nil {
+		_ = os.RemoveAll(socketDir)
+		return nil, err
+	}
+	socket := filepath.Join(socketDir, "llama.sock")
+	logBuf := &tailBuffer{}
+	cmd := exec.Command(llamaPath, m.buildArgs(socket, modelPath)...)
+	cmd.Env = append(os.Environ(), "LLAMA_API_KEY="+key)
+	cmd.Stdout = logBuf
+	cmd.Stderr = logBuf
+	setProcAttrs(cmd)
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(socketDir)
+		return nil, fmt.Errorf("start llama-server: %w", err)
+	}
+	proc := &serverProc{
+		cmd:     cmd,
+		key:     key,
+		socket:  socket,
+		dir:     socketDir,
+		modelID: modelID,
+		done:    make(chan struct{}),
+		log:     logBuf,
+	}
+	proc.client = &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", socket)
+		},
+		DisableCompression: true,
+	}}
+	go func() {
+		proc.waitErr = cmd.Wait()
+		close(proc.done)
+	}()
+
+	deadline := time.Now().Add(m.cfg.StartTimeout)
+	for {
+		select {
+		case <-proc.done:
+			_ = os.RemoveAll(socketDir)
+			return nil, fmt.Errorf("llama-server exited during startup: %v: %s", proc.waitErr, strings.TrimSpace(logBuf.String()))
+		default:
+		}
+		req, _ := http.NewRequest(http.MethodGet, "http://llama/health", nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := proc.client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return proc, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			proc.stop()
+			_ = os.RemoveAll(socketDir)
+			return nil, fmt.Errorf("llama-server did not become healthy in %s: %s", m.cfg.StartTimeout, strings.TrimSpace(logBuf.String()))
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+}
+
+func (p *serverProc) stop() {
+	select {
+	case <-p.done:
+		return
+	default:
+	}
+	if p.cmd.Process != nil {
+		_ = p.cmd.Process.Signal(os.Interrupt)
+	}
+	select {
+	case <-p.done:
+	case <-time.After(2 * time.Second):
+		if p.cmd.Process != nil {
+			_ = p.cmd.Process.Kill()
+		}
+		<-p.done
+	}
+}
+
+// Chat streams one completion from llama-server. onDelta receives content
+// fragments as they arrive. The caller supplies the model path from the
+// verified local library entry.
+func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages []Message, onDelta func(string) error) error {
+	if len(messages) == 0 {
+		return errors.New("no messages")
+	}
+	proc, err := m.ensure(modelID, modelPath)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(map[string]any{
+		"messages":    messages,
+		"stream":      true,
+		"max_tokens":  512,
+		"temperature": 0.3,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://llama/v1/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+proc.key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := proc.client.Do(req)
+	if err != nil {
+		m.invalidate(proc)
+		return fmt.Errorf("executor request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return fmt.Errorf("executor returned %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "[DONE]" {
+			return nil
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+			Error any `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			return fmt.Errorf("decode executor stream: %w", err)
+		}
+		if chunk.Error != nil {
+			return fmt.Errorf("executor stream error: %v", chunk.Error)
+		}
+		for _, choice := range chunk.Choices {
+			if choice.Delta.Content != "" {
+				if err := onDelta(choice.Delta.Content); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		m.invalidate(proc)
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) invalidate(p *serverProc) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active == p {
+		m.cleanupActiveLocked()
+	}
+}
+
+// ActiveSocketDirForTest returns the active socket directory, if any.
+func (m *Manager) ActiveSocketDirForTest() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active == nil {
+		return ""
+	}
+	return m.active.dir
+}
