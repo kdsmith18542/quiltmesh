@@ -182,6 +182,13 @@ only behind passed gates.
     `huggingface.co` and `*.hf.co` (re-check for a week before
     Phase 0 ships).
 
+22. **"Peers help" gate measures the protocol, not the caps**
+    (Keith, 18 Dec 2026, after S1): ≥5 home seeders at default caps,
+    HTTPS off, must deliver ≥80% of their allowed supply (sum of
+    capped uploads, or the downstream if lower). The old line (≥50% of
+    the downloader's downstream) was impossible at the 10% upload cap:
+    5 cable seeders supply ~3% of 300 Mbit/s. Caps stay as they are.
+
 ## Still open
 
 - Nothing blocking. Trademark search and domain purchase for Quiltmesh

@@ -77,7 +77,8 @@ volunteer connections. Two builds: (a) iroh-blobs, (b) minimal custom
   fall back cleanly to HTTPS).
 - Single direct peer reaches ≥80% of the slower side's link capacity
   on N1/N2.
-- 5 seeders, HTTPS off: downloader reaches ≥50% of its downstream
+- 5 seeders, HTTPS off: downloader reaches ≥80% of the seeders'
+  allowed supply (06 #22)
   (this is the Phase 0 gate in advance).
 - Seeding at default caps stays within 03's CPU/RAM/bandwidth limits.
 - 100% of injected corrupt chunks caught.
