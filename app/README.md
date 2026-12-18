@@ -71,11 +71,11 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 
 ## Still pending
 
-- Hosted relay deployment, metered/idle detection and the governor sandbox
-  are pending (the sidecar accepts `-relay-url` / `QUILTMESH_RELAYS` for relay
-  setup and hole punching, never bulk; seeding uses `-p2p-port` with automatic
-  UPnP/NAT-PMP/PCP router mapping, pauses on battery, and stops at the
-  50 GiB/month cap).
+- Hosted relay deployment, metered-connection detection and the governor
+  sandbox are pending (the sidecar accepts `-relay-url` / `QUILTMESH_RELAYS`
+  for relay setup and hole punching, never bulk; seeding uses `-p2p-port` with
+  automatic UPnP/NAT-PMP/PCP router mapping, pauses on battery/idle-only, and
+  stops at the 50 GiB/month cap).
 - No governor process/sandbox yet (S5 pending).
 - No sponsor ad manifests/serving yet; the sidebar slot is a static labelled
   placeholder.

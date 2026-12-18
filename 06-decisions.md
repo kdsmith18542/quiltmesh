@@ -266,11 +266,11 @@ Blocking before Phase 0 development starts:
   the S5 sandbox; ggml type-table comparison on each llama.cpp bump.
 - **Protocol/product open items:** hosted bootstrap index publishing and
   production key custody / Rekor proofs (S7), public tracker deployment with
-  TLS, multi-file manifests, idle/metered governor detection, and legal
+  TLS, multi-file manifests, metered-connection governor detection, and legal
   review before Phase 3. Signed manifests/tiler lists/tombstones, signed
-  tracker announces, the resume journal, parallel peer+HTTPS scheduling and
-  automatic UPnP/NAT-PMP/PCP mapping for the stable peer port are implemented
-  in the MVP.
+  tracker announces, the resume journal, parallel peer+HTTPS scheduling,
+  battery/idle-only pausing and automatic UPnP/NAT-PMP/PCP mapping for the
+  stable peer port are implemented in the MVP.
 - **Brand/legal:** trademark search and domain purchase for Quiltmesh
   before any public release (06 #19).
 
