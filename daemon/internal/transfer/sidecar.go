@@ -37,6 +37,8 @@ type sidecar struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	done    chan struct{}
+	closed  bool
+	onExit  func()
 
 	writeMu sync.Mutex
 
@@ -49,9 +51,20 @@ func newSidecar(path string) *sidecar {
 	return &sidecar{path: path, subs: map[uint64]chan sidecarEvent{}}
 }
 
+// setOnExit registers a callback fired asynchronously whenever a running
+// sidecar process exits unexpectedly (not on Close).
+func (s *sidecar) setOnExit(fn func()) {
+	s.startMu.Lock()
+	s.onExit = fn
+	s.startMu.Unlock()
+}
+
 func (s *sidecar) ensureStarted() (chan struct{}, error) {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+	if s.closed {
+		return nil, errors.New("transfer sidecar is closed")
+	}
 	if s.cmd != nil {
 		select {
 		case <-s.done:
@@ -99,6 +112,13 @@ func (s *sidecar) readLoop(out io.Reader, cmd *exec.Cmd, done chan struct{}) {
 	}
 	_ = cmd.Wait()
 	close(done)
+	s.startMu.Lock()
+	onExit := s.onExit
+	closing := s.closed
+	s.startMu.Unlock()
+	if !closing && onExit != nil {
+		go onExit()
+	}
 }
 
 func (s *sidecar) nextIDLocked() uint64 {
@@ -287,6 +307,7 @@ func (s *sidecar) Fetch(
 
 func (s *sidecar) Close() {
 	s.startMu.Lock()
+	s.closed = true
 	cmd, stdin, done := s.cmd, s.stdin, s.done
 	s.cmd = nil
 	s.startMu.Unlock()

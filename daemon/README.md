@@ -59,10 +59,15 @@ Go daemon behind the Tauri UI.
   measurement of real uplink capacity are follow-ups.
 - No governor process/sandbox yet (S5 pending); rate limiting is the
   sidecar's upload token bucket and settings validation.
-- Sidecar restart currently drops active seed jobs until the next settings
-  change/restart; automatic reseed on crash is pending.
-- Preview manifests are the tile-relevant payload; full DSSE envelope
-  verification arrives with the provenance work.
+- If the sidecar crashes or exits unexpectedly, the daemon clears its stale
+  seed handles and re-seeds opted-in local models after a capped backoff
+  (1s doubling to 32s; reset on a successful seed). Pending peer fetches
+  fail over to HTTPS.
+- Preview catalogue manifests are still labelled preview data: the DSSE
+  hybrid signature and signed tiler-list verification layer is implemented
+  in `internal/provenance` with tests, but wiring signed catalog loading,
+  index trust lists and the Rekor inclusion proof (S7, needs maintainer
+  approval for public entries) is still pending.
 - Single-model llama-server process; switching models restarts the executor.
 - Relay mode is disabled in the MVP sidecar: direct IP paths only (LAN or
   port-forwarded home connections); relay/hole-punching integration is
