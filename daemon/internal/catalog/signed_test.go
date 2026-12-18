@@ -274,10 +274,21 @@ func rawEnvelope(t *testing.T, m manifest.Manifest, s *provenance.Signer) *prove
 	return env
 }
 
-func TestSignedEntryRejectsMultiFileManifest(t *testing.T) {
-	m := manifest.Manifest{Files: []manifest.File{{}, {}}}
-	if _, err := signedEntry(&m, "tiler", "man:"+strings.Repeat("ab", 32)); err == nil {
-		t.Fatal("multi-file manifest accepted")
+func TestSignedEntrySupportsMultiFileManifest(t *testing.T) {
+	m := manifest.Manifest{
+		Files: []manifest.File{
+			{Path: "part-1.gguf", Size: 1_000_000_000, Sources: []string{"https://mirror.example/a"}},
+			{Path: "part-2.gguf", Size: 2_000_000_000, Sources: []string{"https://mirror.example/b"}},
+		},
+		Model: manifest.ModelInfo{ID: "example/split"}, Variant: manifest.VariantInfo{Format: "gguf", Name: "Q4_K_M"},
+		License: manifest.LicenseInfo{SPDX: "Apache-2.0", Redistribute: true},
+	}
+	e, err := signedEntry(&m, "tiler", "man:"+strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Manifest.Files) != 2 || e.VRAMGb < 1 {
+		t.Fatalf("entry = %+v", e)
 	}
 }
 
@@ -426,4 +437,53 @@ func TestLoadSignedDirTombstones(t *testing.T) {
 			t.Fatal("tampered tombstone accepted")
 		}
 	})
+}
+
+func TestLoadSignedDirAcceptsMultiFileManifest(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	index := genSigner(t)
+	tiler := genSigner(t)
+	m := manifest.Manifest{
+		Schema:  0,
+		Tiler:   "qm-tile/0.2.0",
+		Model:   manifest.ModelInfo{ID: "example/split", Family: "example", Arch: "llama", Params: 1000, ContextMax: 4096},
+		Variant: manifest.VariantInfo{Format: "gguf", Name: "Q4_K_M", Quality: manifest.Quality{Suite: "qm-eval-0"}},
+		Files: []manifest.File{
+			{Path: "split-00001-of-00002.gguf", Size: 16, SHA256: strings.Repeat("ab", 32), Sources: []string{"https://huggingface.co/example/split/resolve/main/split-00001-of-00002.gguf"}},
+			{Path: "split-00002-of-00002.gguf", Size: 16, SHA256: strings.Repeat("cd", 32), Sources: []string{"https://huggingface.co/example/split/resolve/main/split-00002-of-00002.gguf"}},
+		},
+		Tiles: []manifest.Tile{
+			{Role: "header", File: 0, Offset: 0, Length: 8, ID: "tile:" + strings.Repeat("11", 32)},
+			{Role: "layer/0", File: 0, Offset: 8, Length: 8, ID: "tile:" + strings.Repeat("22", 32)},
+			{Role: "layer/1", File: 1, Offset: 0, Length: 8, ID: "tile:" + strings.Repeat("33", 32)},
+			{Role: "layer/2", File: 1, Offset: 8, Length: 8, ID: "tile:" + strings.Repeat("44", 32)},
+		},
+		License:       manifest.LicenseInfo{SPDX: "Apache-2.0", Redistribute: true},
+		ContentLabels: []string{"general"},
+	}
+	if err := manifest.Validate(&m); err != nil {
+		t.Fatal(err)
+	}
+	list := &provenance.TilerList{
+		Schema: 0, Tilers: []provenance.TrustedTiler{{Name: "split-tiler", Keys: tiler.Keys()}},
+		Hosts: []string{"mirror.example"}, Expires: now.Add(time.Hour),
+	}
+	listEnv, err := provenance.SignTilerList(index, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, filepath.Join(dir, "tiler-list.json"), listEnv)
+	menv, err := provenance.SignManifest(tiler, &m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, filepath.Join(dir, "manifests", "split.json"), menv)
+	entries, _, tombstoned, err := LoadSignedDir(dir, []provenance.SignerKeys{index.Keys()}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || len(tombstoned) != 0 || len(entries[0].Manifest.Files) != 2 {
+		t.Fatalf("entries=%d tombstoned=%v files=%d", len(entries), tombstoned, len(entries[0].Manifest.Files))
+	}
 }

@@ -14,13 +14,21 @@ import (
 	"time"
 )
 
+// LocalFile is one verified upstream file of a locally downloaded model.
+type LocalFile struct {
+	Path   string `json:"path"`
+	Size   uint64 `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
 type LocalModel struct {
-	ID           string    `json:"id"`
-	Path         string    `json:"path"`
-	Size         uint64    `json:"size"`
-	SHA256       string    `json:"sha256"`
-	Tiler        string    `json:"tiler"`
-	DownloadedAt time.Time `json:"downloaded_at"`
+	ID           string      `json:"id"`
+	Path         string      `json:"path"` // primary file (first file for multi-file models)
+	Size         uint64      `json:"size"` // total bytes across files
+	SHA256       string      `json:"sha256"`
+	Tiler        string      `json:"tiler"`
+	DownloadedAt time.Time   `json:"downloaded_at"`
+	Files        []LocalFile `json:"files,omitempty"`
 }
 
 type DonationSettings struct {

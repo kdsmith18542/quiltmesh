@@ -196,15 +196,52 @@ func (m *Manager) Jobs() []Job {
 	return out
 }
 
-func (m *Manager) localPath(id string, e catalog.Entry) (string, error) {
-	if len(e.Manifest.Files) != 1 {
-		return "", errors.New("preview downloader supports single-file manifests only")
+func manifestTotalSize(m *manifest.Manifest) uint64 {
+	var total uint64
+	for _, f := range m.Files {
+		total += f.Size
 	}
-	name := e.Manifest.Files[0].Path
-	if err := manifest.ValidateFileName(name); err != nil {
-		return "", err
+	return total
+}
+
+func (m *Manager) targetPaths(id string, e catalog.Entry) ([]string, error) {
+	if len(e.Manifest.Files) == 0 {
+		return nil, errors.New("manifest has no files")
 	}
-	return filepath.Join(m.modelsDir, id, name), nil
+	out := make([]string, len(e.Manifest.Files))
+	for i, f := range e.Manifest.Files {
+		if err := manifest.ValidateFileName(f.Path); err != nil {
+			return nil, err
+		}
+		out[i] = filepath.Join(m.modelsDir, id, f.Path)
+	}
+	return out, nil
+}
+
+func localModelPresent(lm store.LocalModel) bool {
+	if len(lm.Files) > 0 {
+		for _, f := range lm.Files {
+			if _, err := os.Stat(f.Path); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if lm.Path == "" {
+		return false
+	}
+	_, err := os.Stat(lm.Path)
+	return err == nil
+}
+
+func tilesForFile(all []manifest.Tile, fi int) []manifest.Tile {
+	var out []manifest.Tile
+	for _, t := range all {
+		if t.File == fi {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // Start begins or resumes a download, or returns a completed job if the model
@@ -217,21 +254,17 @@ func (m *Manager) Start(id string) (Job, error) {
 	if err := manifest.Validate(&e.Manifest); err != nil {
 		return Job{}, fmt.Errorf("invalid manifest: %w", err)
 	}
-	if local, ok := m.store.LocalModel(id); ok {
-		if local.Path != "" {
-			if _, err := os.Stat(local.Path); err == nil {
-				job := Job{ModelID: id, Status: StatusDone, Progress: 100, BytesDone: local.Size, TotalBytes: local.Size}
-				m.mu.Lock()
-				existing := m.jobs[id]
-				if existing == nil {
-					m.jobs[id] = &jobState{job: job}
-				} else {
-					existing.job = job
-				}
-				m.mu.Unlock()
-				return job, nil
-			}
+	if local, ok := m.store.LocalModel(id); ok && localModelPresent(local) {
+		job := Job{ModelID: id, Status: StatusDone, Progress: 100, BytesDone: local.Size, TotalBytes: local.Size}
+		m.mu.Lock()
+		existing := m.jobs[id]
+		if existing == nil {
+			m.jobs[id] = &jobState{job: job}
+		} else {
+			existing.job = job
 		}
+		m.mu.Unlock()
+		return job, nil
 	}
 	m.mu.Lock()
 	if js, ok := m.jobs[id]; ok {
@@ -265,7 +298,7 @@ func (m *Manager) Start(id string) (Job, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	js, ok := m.jobs[id]
 	if !ok {
-		js = &jobState{job: Job{ModelID: id, Status: StatusDownloading, TotalBytes: e.Manifest.Files[0].Size}}
+		js = &jobState{job: Job{ModelID: id, Status: StatusDownloading, TotalBytes: manifestTotalSize(&e.Manifest)}}
 		m.jobs[id] = js
 	} else {
 		js.job.Status = StatusDownloading
@@ -509,6 +542,9 @@ func openJournal(path, digest string, existing map[int]bool) (*os.File, error) {
 type runState struct {
 	file          *os.File
 	journal       *os.File
+	fileIdx       int
+	target        string
+	tiles         []manifest.Tile
 	journalMu     sync.Mutex
 	completedMu   sync.Mutex
 	completed     map[int]bool
@@ -517,6 +553,8 @@ type runState struct {
 	p2pVerified   atomic.Int64
 	p2pCompleted  atomic.Int64
 	totalBytes    uint64
+	baseBytes     uint64
+	basePeer      int64
 	cdnMu         sync.Mutex
 	cdnURL        string
 	resolveMu     sync.Mutex
@@ -549,7 +587,7 @@ func (r *runState) resolveURL(ctx context.Context, m *Manager) (string, error) {
 	if u := r.currentURL(); u != "" {
 		return u, nil
 	}
-	u, err := m.resolve(ctx, r.entry.Manifest.Files[0].Sources)
+	u, err := m.resolve(ctx, r.entry.Manifest.Files[r.fileIdx].Sources)
 	if err != nil {
 		return "", err
 	}
@@ -565,60 +603,168 @@ func (r *runState) allCompleted(n int) bool {
 
 func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 	modelID := e.ID
-	fileSpec := e.Manifest.Files[0]
 	modelDir := filepath.Join(m.modelsDir, modelID)
 	if err := os.MkdirAll(modelDir, 0o700); err != nil {
 		m.setError(modelID, err)
 		return
 	}
-	target, err := m.localPath(modelID, e)
+	totalBytes := manifestTotalSize(&e.Manifest)
+	targets, err := m.targetPaths(modelID, e)
 	if err != nil {
 		m.setError(modelID, err)
 		return
-	}
-	_, statErr := os.Stat(target)
-	existed := statErr == nil
-	if !existed {
-		_ = os.Remove(journalPath(target))
 	}
 	digest, err := manifest.Digest(&e.Manifest)
 	if err != nil {
 		m.setError(modelID, err)
 		return
 	}
-	completed := loadJournal(journalPath(target), digest, len(e.Manifest.Tiles))
-	f, err := os.OpenFile(target, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		m.setError(modelID, err)
-		return
-	}
-	defer f.Close()
-	if err := f.Truncate(int64(fileSpec.Size)); err != nil {
-		m.setError(modelID, err)
-		return
-	}
-	journal, err := openJournal(journalPath(target), digest, completed)
-	if err != nil {
-		m.setError(modelID, err)
-		return
-	}
-	defer journal.Close()
-
-	rs := &runState{
-		file:       f,
-		journal:    journal,
-		completed:  completed,
-		totalBytes: fileSpec.Size,
-		entry:      e,
-		modelID:    modelID,
-		modelDir:   modelDir,
-	}
-	for i := range completed {
-		if i >= 0 && i < len(e.Manifest.Tiles) {
-			rs.completedByte.Add(int64(e.Manifest.Tiles[i].Length))
+	var fileRuns []*runState
+	closeAll := func() {
+		for _, rs := range fileRuns {
+			_ = rs.file.Close()
+			_ = rs.journal.Close()
 		}
 	}
+	fail := func(err error) {
+		closeAll()
+		if ctx.Err() == nil {
+			m.setError(modelID, err)
+		}
+	}
+	baseBytes := uint64(0)
+	basePeer := int64(0)
+	for fi, fs := range e.Manifest.Files {
+		target := targets[fi]
+		if _, statErr := os.Stat(target); statErr == nil {
+			if verifyFileSHA256(target, fs.SHA256) == nil {
+				// A complete file from an interrupted run (or pre-seeded
+				// test file) is already verified; skip its tiles.
+				_ = os.Remove(journalPath(target))
+				baseBytes += fs.Size
+				continue
+			}
+		} else {
+			_ = os.Remove(journalPath(target))
+		}
+		localTiles := tilesForFile(e.Manifest.Tiles, fi)
+		if len(localTiles) == 0 {
+			fail(fmt.Errorf("file %d (%s) has no tiles", fi, fs.Path))
+			return
+		}
+		completed := loadJournal(journalPath(target), digest, len(localTiles))
+		f, err := os.OpenFile(target, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if err := f.Truncate(int64(fs.Size)); err != nil {
+			_ = f.Close()
+			fail(err)
+			return
+		}
+		journal, err := openJournal(journalPath(target), digest, completed)
+		if err != nil {
+			_ = f.Close()
+			fail(err)
+			return
+		}
+		rs := &runState{
+			file:       f,
+			journal:    journal,
+			fileIdx:    fi,
+			target:     target,
+			tiles:      localTiles,
+			completed:  completed,
+			totalBytes: totalBytes,
+			baseBytes:  baseBytes,
+			basePeer:   basePeer,
+			entry:      e,
+			modelID:    modelID,
+			modelDir:   modelDir,
+		}
+		for i := range completed {
+			if i >= 0 && i < len(localTiles) {
+				rs.completedByte.Add(int64(localTiles[i].Length))
+			}
+		}
+		fileRuns = append(fileRuns, rs)
+	}
 
+	var peers []json.RawMessage
+	if m.p2p != nil && len(fileRuns) > 0 && ctx.Err() == nil {
+		peers = m.p2p.DiscoverPeers(ctx, digest)
+	}
+	for _, rs := range fileRuns {
+		ok, err := m.runFile(ctx, e, rs, peers, digest)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if !ok {
+			// Paused or cancelled: keep partial files and journals for resume.
+			closeAll()
+			return
+		}
+		baseBytes += e.Manifest.Files[rs.fileIdx].Size
+		basePeer += rs.p2pCompleted.Load()
+	}
+	if ctx.Err() != nil {
+		closeAll()
+		return
+	}
+
+	var closeErr error
+	for _, rs := range fileRuns {
+		if err := rs.file.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		_ = rs.journal.Close()
+	}
+	if closeErr != nil {
+		m.setError(modelID, closeErr)
+		return
+	}
+
+	lmFiles := make([]store.LocalFile, len(e.Manifest.Files))
+	for fi, fs := range e.Manifest.Files {
+		lmFiles[fi] = store.LocalFile{Path: targets[fi], Size: fs.Size, SHA256: fs.SHA256}
+	}
+	lm := store.LocalModel{
+		ID:           modelID,
+		Path:         targets[0],
+		Size:         totalBytes,
+		SHA256:       e.Manifest.Files[0].SHA256,
+		Tiler:        e.Manifest.Tiler,
+		DownloadedAt: time.Now().UTC(),
+		Files:        lmFiles,
+	}
+	if err := m.store.MarkDownloaded(lm); err != nil {
+		m.setError(modelID, err)
+		return
+	}
+	for _, target := range targets {
+		_ = os.Remove(journalPath(target))
+	}
+	m.updateJob(modelID, func(j *Job) {
+		j.Status = StatusDone
+		j.Progress = 100
+		j.BytesDone = totalBytes
+		j.SpeedMbps = 0
+		j.Error = ""
+		if totalBytes > 0 {
+			j.PeerShare = int(basePeer * 100 / int64(totalBytes))
+		}
+	})
+	if m.p2p != nil {
+		m.p2p.ModelDownloaded(modelID)
+	}
+}
+
+// runFile downloads and verifies the tiles of one file in the manifest.
+// It returns ok=false with nil error when the job was paused or cancelled.
+func (m *Manager) runFile(ctx context.Context, e catalog.Entry, rs *runState, peers []json.RawMessage, digest string) (bool, error) {
+	modelID := rs.modelID
 	// Progress ticker: progress is verified/total while completed bytes and
 	// in-flight received bytes are tracked separately.
 	stopTicker := make(chan struct{})
@@ -639,7 +785,7 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 				if p2pActive < 0 {
 					p2pActive = 0
 				}
-				bytes := rs.completedByte.Load() + rs.inflightByte.Load() + p2pActive
+				bytes := int64(rs.baseBytes) + rs.completedByte.Load() + rs.inflightByte.Load() + p2pActive
 				if bytes < 0 {
 					bytes = 0
 				}
@@ -652,7 +798,7 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 				}
 				peerShare := 0
 				if rs.totalBytes > 0 {
-					peerShare = int(rs.p2pCompleted.Load() * 100 / int64(rs.totalBytes))
+					peerShare = int((rs.basePeer + rs.p2pCompleted.Load()) * 100 / int64(rs.totalBytes))
 					if peerShare > 100 {
 						peerShare = 100
 					}
@@ -689,49 +835,48 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 	}
 	defer stopProgress()
 
-	missing := make([]int, 0, len(e.Manifest.Tiles))
-	for i := range e.Manifest.Tiles {
-		if !completed[i] {
+	n := len(rs.tiles)
+	missing := make([]int, 0, n)
+	for i := range rs.tiles {
+		if !rs.completed[i] {
 			missing = append(missing, i)
 		}
 	}
 	httpsIndices := missing
 	var p2pDone chan error
 	var p2pCancel context.CancelFunc
-	if m.p2p != nil && len(missing) > 0 && ctx.Err() == nil {
-		peers := m.p2p.DiscoverPeers(ctx, digest)
-		if len(peers) > 0 {
-			p2pCtx, cancel := context.WithCancel(ctx)
-			p2pCancel = cancel
-			p2pDone = make(chan error, 1)
-			indexByID := make(map[string]int, len(missing))
-			allTiles := make([]manifest.Tile, 0, len(missing))
-			for _, idx := range missing {
-				tile := e.Manifest.Tiles[idx]
-				indexByID[tile.ID] = idx
-				allTiles = append(allTiles, tile)
-			}
-			go func() {
-				err := m.p2p.FetchTiles(
-					p2pCtx,
-					target,
-					digest,
-					allTiles,
-					peers,
-					func(tileID string) error {
-						idx, ok := indexByID[tileID]
-						if !ok {
-							return nil
-						}
-						return rs.markExternalTileCompleted(idx, e.Manifest.Tiles[idx])
-					},
-					func(bytes uint64) {
-						rs.p2pVerified.Store(int64(bytes))
-					},
-				)
-				p2pDone <- err
-			}()
+	if m.p2p != nil && len(missing) > 0 && len(peers) > 0 && ctx.Err() == nil {
+		p2pCtx, cancel := context.WithCancel(ctx)
+		p2pCancel = cancel
+		p2pDone = make(chan error, 1)
+		indexByID := make(map[string]int, len(missing))
+		allTiles := make([]manifest.Tile, 0, len(missing))
+		for _, idx := range missing {
+			tile := rs.tiles[idx]
+			indexByID[tile.ID] = idx
+			allTiles = append(allTiles, tile)
 		}
+		target := rs.target
+		go func() {
+			err := m.p2p.FetchTiles(
+				p2pCtx,
+				target,
+				digest,
+				allTiles,
+				peers,
+				func(tileID string) error {
+					idx, ok := indexByID[tileID]
+					if !ok {
+						return nil
+					}
+					return rs.markExternalTileCompleted(idx, rs.tiles[idx])
+				},
+				func(bytes uint64) {
+					rs.p2pVerified.Store(int64(bytes))
+				},
+			)
+			p2pDone <- err
+		}()
 	}
 	// waitP2P joins the peer fetch. With cancelFirst it asks the sidecar to
 	// stop (HTTPS already covered everything) and gives it 3s to acknowledge.
@@ -783,68 +928,33 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 			p2pErr = waitP2P(false)
 		}
 		if ctx.Err() != nil {
-			// Paused or cancelled: keep partial state for resume.
-			return
+			return false, nil
 		}
-		if !rs.allCompleted(len(e.Manifest.Tiles)) {
+		if !rs.allCompleted(n) {
 			if p2pErr != nil && !errors.Is(p2pErr, context.Canceled) {
-				m.setError(modelID, fmt.Errorf("HTTPS: %v; peers: %v", httpsErr, p2pErr))
-			} else {
-				m.setError(modelID, httpsErr)
+				return false, fmt.Errorf("HTTPS: %v; peers: %v", httpsErr, p2pErr)
 			}
-			return
+			return false, httpsErr
 		}
 	}
 	if ctx.Err() != nil {
-		// Paused or cancelled: keep partial state for resume.
-		return
+		return false, nil
 	}
-	if !rs.allCompleted(len(e.Manifest.Tiles)) {
-		m.setError(modelID, errors.New("download finished with missing tiles"))
-		return
+	if !rs.allCompleted(n) {
+		return false, errors.New("download finished with missing tiles")
 	}
 	rs.p2pVerified.Store(rs.p2pCompleted.Load())
 	stopProgress()
 	if err := rs.file.Sync(); err != nil {
-		m.setError(modelID, err)
-		return
+		return false, err
 	}
-	if err := verifyFileSHA256(target, fileSpec.SHA256); err != nil {
+	if err := verifyFileSHA256(rs.target, e.Manifest.Files[rs.fileIdx].SHA256); err != nil {
 		// A stale/corrupt journal must not make future retries loop on the
 		// same bytes.
-		_ = os.Remove(journalPath(target))
-		m.setError(modelID, err)
-		return
+		_ = os.Remove(journalPath(rs.target))
+		return false, fmt.Errorf("%s: %w", e.Manifest.Files[rs.fileIdx].Path, err)
 	}
-	if err := rs.file.Close(); err != nil {
-		m.setError(modelID, err)
-		return
-	}
-	if err := m.store.MarkDownloaded(store.LocalModel{
-		ID:           modelID,
-		Path:         target,
-		Size:         fileSpec.Size,
-		SHA256:       fileSpec.SHA256,
-		Tiler:        e.Manifest.Tiler,
-		DownloadedAt: time.Now().UTC(),
-	}); err != nil {
-		m.setError(modelID, err)
-		return
-	}
-	_ = os.Remove(journalPath(target))
-	m.updateJob(modelID, func(j *Job) {
-		j.Status = StatusDone
-		j.Progress = 100
-		j.BytesDone = rs.totalBytes
-		j.SpeedMbps = 0
-		j.Error = ""
-		if rs.totalBytes > 0 {
-			j.PeerShare = int(rs.p2pCompleted.Load() * 100 / int64(rs.totalBytes))
-		}
-	})
-	if m.p2p != nil {
-		m.p2p.ModelDownloaded(modelID)
-	}
+	return true, nil
 }
 
 func (m *Manager) downloadHTTPS(ctx context.Context, rs *runState, indices []int) error {
@@ -878,7 +988,7 @@ func (m *Manager) downloadHTTPS(ctx context.Context, rs *runState, indices []int
 				if rs.isCompleted(idx) {
 					continue // peer transfer already delivered this tile
 				}
-				tile := rs.entry.Manifest.Tiles[idx]
+				tile := rs.tiles[idx]
 				temp, err := m.fetchTile(runCtx, rs, tile)
 				if err != nil {
 					if runCtx.Err() != nil && ctx.Err() == nil {
