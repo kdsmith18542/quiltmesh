@@ -22,7 +22,7 @@ jobs:
         working-directory: spikes/S8-tiler
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: spikes/S8-tiler/go.mod
       - run: go vet ./...
