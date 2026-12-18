@@ -23,8 +23,13 @@ productized iroh transfer sidecar under `sidecar/`, and a minimal Go peer
 tracker under `daemon/cmd/qm-tracker`. A two-daemon local test downloaded
 Qwen3 0.6B with peers+HTTPS in parallel in 11.4s with **73% of bytes from
 the peer** and matching SHA-256; LAN mDNS discovery was verified between
-two sidecars. Signed manifests/transparency log, governor sandbox and
-installers are still pending. Decisions are recorded in
+two sidecars; a five-seeder loopback lab at the default 10% upload cap
+reached 98.8% of allowed supply with HTTPS off (peer pieces 256 KiB, a
+crash-restarting sidecar automatically reseeds opted-in models). DSSE
+Ed25519 + ML-DSA-65 manifest verification and signed tiler-list loading
+are implemented (`-signed-catalog` + pinned `-trust-roots`), while
+production signing-key custody, transparency-log proofs (S7), governor
+sandbox and installers are still pending. Decisions are recorded in
 [06-decisions.md](06-decisions.md).
 
 ## Docs
