@@ -1,0 +1,153 @@
+package infer
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestMain doubles as a tiny fake llama-server when the manager spawns this
+// test binary as the executor. This tests the real process/socket/key/proxy
+// lifecycle without loading a model or touching the GPU.
+func TestMain(m *testing.M) {
+	if os.Getenv("QM_FAKE_LLAMA") == "1" {
+		runFakeLlama()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func runFakeLlama() {
+	socket := ""
+	for i, arg := range os.Args {
+		if arg == "--host" && i+1 < len(os.Args) {
+			socket = os.Args[i+1]
+		}
+	}
+	if socket == "" {
+		fmt.Fprintln(os.Stderr, "fake llama: missing --host")
+		os.Exit(2)
+	}
+	key := os.Getenv("LLAMA_API_KEY")
+	if key == "" {
+		fmt.Fprintln(os.Stderr, "fake llama: missing LLAMA_API_KEY")
+		os.Exit(2)
+	}
+	_ = os.Remove(socket)
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fake llama listen:", err)
+		os.Exit(2)
+	}
+	defer ln.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Messages []Message `json:"messages"`
+			Stream   bool      `json:"stream"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream || len(req.Messages) == 0 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl, _ := w.(http.Flusher)
+		for _, piece := range []string{"Hello", " from", " fake", " llama"} {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", piece)
+			if fl != nil {
+				fl.Flush()
+			}
+			time.Sleep(3 * time.Millisecond)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if fl != nil {
+			fl.Flush()
+		}
+	})
+	srv := &http.Server{Handler: mux}
+	_ = srv.Serve(ln)
+}
+
+func TestBuildArgsSafetyDefaults(t *testing.T) {
+	m, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(m.buildArgs("/tmp/sock", "/models/m.gguf"), " ")
+	if !strings.Contains(args, "--host /tmp/sock") || !strings.Contains(args, "-c 4096") || !strings.Contains(args, "-ngl 0") {
+		t.Fatalf("unsafe or missing default args: %s", args)
+	}
+	if strings.Contains(args, "LLAMA_API_KEY") || strings.Contains(args, "Bearer") {
+		t.Fatalf("secret leaked into argv: %s", args)
+	}
+	if _, err := New(Config{StateDir: t.TempDir(), ContextSize: 8192}); err == nil {
+		t.Fatal("context > 4096 accepted in MVP")
+	}
+}
+
+func TestNewRejectsBadConfig(t *testing.T) {
+	if _, err := New(Config{}); err == nil {
+		t.Fatal("accepted missing state dir")
+	}
+}
+
+func TestChatStreamsOverPrivateSocket(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc/self/exe on this platform")
+	}
+	t.Setenv("QM_FAKE_LLAMA", "1")
+	modelPath := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Config{
+		StateDir:        t.TempDir(),
+		LlamaServerPath: os.Args[0],
+		ContextSize:     1024,
+		StartTimeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	var got strings.Builder
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, func(delta string) error {
+		got.WriteString(delta)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.String() != "Hello from fake llama" {
+		t.Fatalf("streamed reply = %q", got.String())
+	}
+	dir := m.ActiveSocketDirForTest()
+	if dir == "" {
+		t.Fatal("no active socket dir recorded")
+	}
+	st, err := os.Stat(dir)
+	if err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("socket dir mode = %v err=%v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "llama.sock")); err != nil {
+		t.Fatalf("socket missing: %v", err)
+	}
+	m.Close()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("socket dir not cleaned up: %v", err)
+	}
+}

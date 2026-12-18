@@ -9,16 +9,17 @@ opt-in hard-capped resource donation, reciprocity credits instead of a
 token, and light monetization (sponsor zone, ad-boost, premium servers)
 that never paywalls access.
 
-**Status (18 Dec 2026): Phase 0 UI prototype started.** Design
-documents, the protocol draft (v0.3) and five of the eight pre-Phase 0
-spike reports (S1, S2, S3, S6, S8; with the open follow-ups recorded in
-their reports and in 06) are in place; the remaining spikes (S4 signed
-install, S5 sandboxed daemon, S7 transparency log) are not started.
-Throwaway spike implementations live under `spikes/`, the loopback-only
-mirror under `infra/mirror/`, and the first Phase 0 desktop UI prototype
-under `app/` (Tauri v2 + React/TypeScript, mock data only for now — no
-real inference or transfers yet). Decisions are recorded in
-[06-decisions.md](06-decisions.md).
+**Status (18 Dec 2026): Phase 0 MVP in progress.** Design documents, the
+protocol draft (v0.3) and five of the eight pre-Phase 0 spike reports
+(S1, S2, S3, S6, S8; with the open follow-ups recorded in their reports
+and in 06) are in place; the remaining spikes (S4 signed install,
+S5 sandboxed daemon, S7 transparency log) are not started. Throwaway
+spike implementations live under `spikes/`, the loopback-only mirror under
+`infra/mirror/`, the first Phase 0 desktop UI prototype under `app/`
+(Tauri v2 + React/TypeScript, still mock data), and the working Go daemon
+MVP under `daemon/` (preview catalogue, verified HTTPS tile downloads,
+GGUF validation, local llama-server supervisor/streaming chat, loopback
+API). Decisions are recorded in [06-decisions.md](06-decisions.md).
 
 ## Docs
 
@@ -34,6 +35,7 @@ real inference or transfers yet). Decisions are recorded in
 - [spikes/results/](spikes/results/) — measurement reports for completed spikes (S1, S2, S3, S6, S8)
 - [infra/mirror/README.md](infra/mirror/README.md) — project HTTPS mirror deployment notes
 - [app/README.md](app/README.md) — Phase 0 desktop UI prototype (Tauri v2 + React/TypeScript, mock data)
+- [daemon/README.md](daemon/README.md) — Phase 0 Go daemon MVP (catalogue, verified downloads, local llama-server API)
 
 ## Evidence base
 
