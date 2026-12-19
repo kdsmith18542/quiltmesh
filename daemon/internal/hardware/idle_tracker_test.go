@@ -60,4 +60,10 @@ func TestIdleReportWinsThenExpires(t *testing.T) {
 	if st := tr.State(); st.Idle || st.Source != IdleSourceUnknown {
 		t.Fatalf("expired report must fall back (unknown -> not idle): %+v", st)
 	}
+	// a backwards clock jump must not revive or extend a stale report
+	tr.Report(time.Hour)
+	*now = now.Add(-2 * IdleReportTTL)
+	if st := tr.State(); st.Source != IdleSourceUnknown || st.Idle {
+		t.Fatalf("stale idle report survived clock rollback: %+v", st)
+	}
 }

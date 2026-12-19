@@ -12,7 +12,7 @@ import (
 
 // powerFor reports whether any system battery is currently discharging.
 // Systems without a battery (desktops, CI runners) are never on battery;
-// an unreadable power-supply directory is unknown.
+// an unreadable power-supply directory or battery status is unknown.
 func powerFor() (onBattery, known bool) {
 	return powerIn("/sys/class/power_supply")
 }
@@ -33,15 +33,25 @@ func powerIn(root string) (onBattery, known bool) {
 	for _, entry := range entries {
 		dir := filepath.Join(root, entry.Name())
 		typ, err := os.ReadFile(filepath.Join(dir, "type"))
-		if err != nil || strings.TrimSpace(string(typ)) != "Battery" {
+		if err != nil {
+			// Can't tell whether this entry is a battery: fail closed.
+			return false, false
+		}
+		if strings.TrimSpace(string(typ)) != "Battery" {
 			continue
 		}
 		status, err := os.ReadFile(filepath.Join(dir, "status"))
 		if err != nil {
-			continue
+			return false, false
 		}
-		if strings.EqualFold(strings.TrimSpace(string(status)), "Discharging") {
+		switch strings.ToLower(strings.TrimSpace(string(status))) {
+		case "discharging":
 			return true, true
+		case "charging", "not charging", "full":
+			continue
+		default:
+			// Unknown or unexpected battery state: fail closed.
+			return false, false
 		}
 	}
 	return false, true

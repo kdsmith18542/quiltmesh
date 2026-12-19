@@ -54,8 +54,10 @@ func (t *PowerTracker) State() PowerState {
 	t.mu.Lock()
 	reported, at := t.reported, t.reportedAt
 	t.mu.Unlock()
-	if !at.IsZero() && now.Sub(at) <= PowerReportTTL {
-		return PowerState{Known: true, OnBattery: reported, Source: PowerSourceReport}
+	if !at.IsZero() {
+		if age := now.Sub(at); age >= 0 && age <= PowerReportTTL {
+			return PowerState{Known: true, OnBattery: reported, Source: PowerSourceReport}
+		}
 	}
 	if b, ok := t.osPower(); ok {
 		return PowerState{Known: true, OnBattery: b, Source: PowerSourceOS}
