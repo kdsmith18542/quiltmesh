@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 )
 
 type Message struct {
@@ -53,6 +54,11 @@ type Config struct {
 	// by Shared-mode donation caps. Empty keeps the inherited cgroup (tests /
 	// unsandboxed runs).
 	LocalCgroupProcs string
+	// LocalExecutorEndpoint is the supervisor-provided local executor broker
+	// endpoint on Windows/macOS (unix:<path> or pipe:<path>). When set, Local
+	// inference is launched through the sandboxed helper outside the capped
+	// daemon Job/watchdog tree; Shared execution never uses it.
+	LocalExecutorEndpoint string
 	// Now is an optional test clock; defaults to time.Now.
 	Now func() time.Time
 }
@@ -102,22 +108,26 @@ func (t *tailBuffer) String() string {
 }
 
 type serverProc struct {
-	cmd     *exec.Cmd
-	key     string
-	socket  string
-	dir     string
-	modelID string
-	client  *http.Client
-	done    chan struct{}
-	waitErr error
-	log     *tailBuffer
+	cmd       *exec.Cmd
+	broker    *localexec.Client
+	remotePID int
+	key       string
+	socket    string
+	dir       string
+	modelID   string
+	client    *http.Client
+	done      chan struct{}
+	waitErr   error
+	log       *tailBuffer
 }
 
 type Manager struct {
 	cfg Config
 
-	mu     sync.Mutex
-	active *serverProc
+	mu          sync.Mutex
+	active      *serverProc // Local inference slot
+	shared      *serverProc // Shared donor slot (never uses uncapped local scope)
+	localClient *localexec.Client
 }
 
 func New(cfg Config) (*Manager, error) {
@@ -198,69 +208,87 @@ func (m *Manager) buildArgs(socket, modelPath string) []string {
 	return args
 }
 
-func (m *Manager) ensure(modelID, modelPath string) (*serverProc, error) {
+func (m *Manager) slot(local bool) **serverProc {
+	if local {
+		return &m.active
+	}
+	return &m.shared
+}
+
+func (m *Manager) ensure(modelID, modelPath string, local bool) (*serverProc, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active != nil {
+	slot := m.slot(local)
+	if *slot != nil {
 		select {
-		case <-m.active.done:
-			m.cleanupActiveLocked()
+		case <-(*slot).done:
+			m.cleanupSlotLocked(local)
 		default:
-			if m.active.modelID == modelID {
-				return m.active, nil
+			if (*slot).modelID == modelID {
+				return *slot, nil
 			}
-			m.stopActiveLocked()
+			m.stopSlotLocked(local)
 		}
 	}
-	proc, err := m.startLocked(modelID, modelPath)
+	proc, err := m.startLocked(modelID, modelPath, local)
 	if err != nil {
 		return nil, err
 	}
-	m.active = proc
+	*slot = proc
 	return proc, nil
 }
 
-func (m *Manager) cleanupActiveLocked() {
-	if m.active == nil {
-		return
-	}
-	if m.active.dir != "" {
-		_ = os.RemoveAll(m.active.dir)
-	}
-	m.active = nil
-}
-
-func (m *Manager) stopActiveLocked() {
-	p := m.active
+func (m *Manager) cleanupSlotLocked(local bool) {
+	slot := m.slot(local)
+	p := *slot
 	if p == nil {
 		return
 	}
-	select {
-	case <-p.done:
-	default:
-		if p.cmd.Process != nil {
-			_ = p.cmd.Process.Signal(os.Interrupt)
-		}
-		select {
-		case <-p.done:
-		case <-time.After(2 * time.Second):
-			if p.cmd.Process != nil {
-				_ = p.cmd.Process.Kill()
-			}
-			<-p.done
-		}
+	if p.dir != "" {
+		_ = os.RemoveAll(p.dir)
 	}
-	m.cleanupActiveLocked()
+	*slot = nil
 }
 
-// Close stops the active executor, if any.
+func (m *Manager) stopSlotLocked(local bool) {
+	p := *m.slot(local)
+	if p == nil {
+		return
+	}
+	p.stop()
+	m.cleanupSlotLocked(local)
+}
+
+// Close stops Local and Shared executors, if any, and closes the local
+// executor helper connection.
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.stopActiveLocked()
+	m.stopSlotLocked(true)
+	m.stopSlotLocked(false)
+	if m.localClient != nil {
+		m.localClient.Close()
+		m.localClient = nil
+	}
 }
 
-func (m *Manager) startLocked(modelID, modelPath string) (*serverProc, error) {
+func (m *Manager) localExecutorClientLocked() (*localexec.Client, error) {
+	if m.localClient != nil && !m.localClient.Closed() {
+		return m.localClient, nil
+	}
+	if m.localClient != nil {
+		m.localClient.Close()
+		m.localClient = nil
+	}
+	c, err := localexec.Dial(m.cfg.LocalExecutorEndpoint)
+	if err != nil {
+		return nil, fmt.Errorf("local executor helper unavailable: %w", err)
+	}
+	m.localClient = c
+	return c, nil
+}
+
+func (m *Manager) startLocked(modelID, modelPath string, local bool) (*serverProc, error) {
 	llamaPath, err := m.llamaPath()
 	if err != nil {
 		return nil, err
@@ -282,29 +310,57 @@ func (m *Manager) startLocked(modelID, modelPath string) (*serverProc, error) {
 	}
 	socket := filepath.Join(socketDir, "llama.sock")
 	logBuf := &tailBuffer{}
-	cmd := exec.Command(llamaPath, m.buildArgs(socket, modelPath)...)
-	cmd.Env = append(os.Environ(), "LLAMA_API_KEY="+key)
-	cmd.Stdout = logBuf
-	cmd.Stderr = logBuf
-	setProcAttrs(cmd)
-	if err := cmd.Start(); err != nil {
-		_ = os.RemoveAll(socketDir)
-		return nil, fmt.Errorf("start llama-server: %w", err)
-	}
-	if err := moveProcessToCgroup(cmd.Process.Pid, m.cfg.LocalCgroupProcs); err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		_ = os.RemoveAll(socketDir)
-		return nil, fmt.Errorf("local executor cgroup: %w", err)
-	}
 	proc := &serverProc{
-		cmd:     cmd,
 		key:     key,
 		socket:  socket,
 		dir:     socketDir,
 		modelID: modelID,
 		done:    make(chan struct{}),
 		log:     logBuf,
+	}
+	useBroker := local && m.cfg.LocalExecutorEndpoint != ""
+	if useBroker {
+		client, err := m.localExecutorClientLocked()
+		if err != nil {
+			_ = os.RemoveAll(socketDir)
+			return nil, err
+		}
+		pid, err := client.Spawn(llamaPath, m.buildArgs(socket, modelPath), key)
+		if err != nil {
+			_ = os.RemoveAll(socketDir)
+			return nil, fmt.Errorf("local executor helper spawn: %w", err)
+		}
+		proc.broker = client
+		proc.remotePID = pid
+		exitCh := client.Wait(pid)
+		go func() {
+			ev := <-exitCh
+			proc.waitErr = localexec.ExitError(ev)
+			close(proc.done)
+		}()
+	} else {
+		cmd := exec.Command(llamaPath, m.buildArgs(socket, modelPath)...)
+		cmd.Env = append(os.Environ(), "LLAMA_API_KEY="+key)
+		cmd.Stdout = logBuf
+		cmd.Stderr = logBuf
+		setProcAttrs(cmd)
+		if err := cmd.Start(); err != nil {
+			_ = os.RemoveAll(socketDir)
+			return nil, fmt.Errorf("start llama-server: %w", err)
+		}
+		if local {
+			if err := moveProcessToCgroup(cmd.Process.Pid, m.cfg.LocalCgroupProcs); err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				_ = os.RemoveAll(socketDir)
+				return nil, fmt.Errorf("local executor cgroup: %w", err)
+			}
+		}
+		proc.cmd = cmd
+		go func() {
+			proc.waitErr = cmd.Wait()
+			close(proc.done)
+		}()
 	}
 	proc.client = &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -313,10 +369,6 @@ func (m *Manager) startLocked(modelID, modelPath string) (*serverProc, error) {
 		},
 		DisableCompression: true,
 	}}
-	go func() {
-		proc.waitErr = cmd.Wait()
-		close(proc.done)
-	}()
 
 	deadline := time.Now().Add(m.cfg.StartTimeout)
 	for {
@@ -354,6 +406,14 @@ func (p *serverProc) stop() {
 		return
 	default:
 	}
+	if p.broker != nil && p.remotePID > 0 {
+		_ = p.broker.Stop(p.remotePID)
+		select {
+		case <-p.done:
+		case <-time.After(3 * time.Second):
+		}
+		return
+	}
 	if p.cmd.Process != nil {
 		_ = p.cmd.Process.Signal(os.Interrupt)
 	}
@@ -374,7 +434,7 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 	if len(messages) == 0 {
 		return errors.New("no messages")
 	}
-	proc, err := m.ensure(modelID, modelPath)
+	proc, err := m.ensure(modelID, modelPath, true)
 	if err != nil {
 		return err
 	}
@@ -407,7 +467,7 @@ func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spe
 		}
 		return fmt.Errorf("shared admission denied: %s", decision.Reason)
 	}
-	proc, err := m.ensure(modelID, modelPath)
+	proc, err := m.ensure(modelID, modelPath, false)
 	if err != nil {
 		return err
 	}
@@ -515,7 +575,9 @@ func (m *Manager) invalidate(p *serverProc) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.active == p {
-		m.cleanupActiveLocked()
+		m.cleanupSlotLocked(true)
+	} else if m.shared == p {
+		m.cleanupSlotLocked(false)
 	}
 }
 
@@ -523,8 +585,11 @@ func (m *Manager) invalidate(p *serverProc) {
 func (m *Manager) ActiveSocketDirForTest() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active == nil {
-		return ""
+	if m.active != nil {
+		return m.active.dir
 	}
-	return m.active.dir
+	if m.shared != nil {
+		return m.shared.dir
+	}
+	return ""
 }

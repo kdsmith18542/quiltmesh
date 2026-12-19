@@ -4,23 +4,50 @@ package supervisor
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 	"golang.org/x/sys/windows"
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "local-executor-helper" {
+		os.Exit(localexec.RunHelper(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "balloon" {
+		os.Exit(runBalloonHelper())
+	}
 	if mode := os.Getenv("QM_WIN_SUPERVISOR_HELPER"); mode != "" {
 		os.Exit(runWindowsHelper(mode))
 	}
 	os.Exit(m.Run())
+}
+
+func runBalloonHelper() int {
+	buf := make([]byte, 96<<20)
+	for i := range buf {
+		buf[i] = byte(i)
+	}
+	// Keep the allocation above the 64 MiB test cap long enough for a
+	// watchdog/job sampler to notice if it were in the capped scope.
+	time.Sleep(300 * time.Millisecond)
+	if p := os.Getenv("QM_LOCALEXEC_RESULT"); p != "" {
+		if err := os.WriteFile(p, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			return 2
+		}
+	}
+	time.Sleep(30 * time.Second)
+	runtime.KeepAlive(buf)
+	return 0
 }
 
 type winHelperResult struct {
@@ -37,6 +64,28 @@ func runWindowsHelper(mode string) int {
 		return 0
 	case "sleep":
 		time.Sleep(60 * time.Second)
+		return 0
+	case "localexec-client":
+		endpoint := os.Getenv("QUILTMESH_LOCAL_EXECUTOR_ENDPOINT")
+		resPath := os.Getenv("QM_LOCALEXEC_RESULT")
+		fail := func(err error) int {
+			if resPath != "" {
+				_ = os.WriteFile(resPath, []byte("ERR: "+err.Error()), 0o600)
+			}
+			return 2
+		}
+		if endpoint == "" {
+			return fail(fmt.Errorf("missing local executor endpoint"))
+		}
+		client, err := localexec.Dial(endpoint)
+		if err != nil {
+			return fail(err)
+		}
+		defer client.Close()
+		if _, err := client.Spawn(os.Args[0], []string{"balloon"}, "test-key"); err != nil {
+			return fail(err)
+		}
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		return 0
 	case "probe":
 		var res winHelperResult
@@ -124,11 +173,12 @@ func helperConfig(t *testing.T, mode string) Config {
 	env := envValueWith(append([]string(nil), os.Environ()...), "QM_WIN_SUPERVISOR_HELPER", mode)
 	env = envValueWith(env, "QM_WIN_STATE", stateDir)
 	return Config{
-		Command:        []string{os.Args[0]},
-		DaemonStateDir: stateDir,
-		CPUPct:         10,
-		MemoryBytes:    128 << 20,
-		Env:            env,
+		Command:           []string{os.Args[0]},
+		DaemonStateDir:    stateDir,
+		CPUPct:            10,
+		MemoryBytes:       128 << 20,
+		LocalExecutorPath: os.Args[0],
+		Env:               env,
 	}
 }
 
@@ -155,11 +205,11 @@ func TestWindowsJobSupervisorReportsAndUpdatesLimits(t *testing.T) {
 	if !ok || iso.Status != StatusEnforced || iso.Reason != "" {
 		t.Fatalf("isolation layer = %+v, want enforced (AppContainer); report=%s stderr=%s", iso, rep.Summary(), stderr.String())
 	}
-	if rep.Mode != "degraded" {
-		t.Fatalf("report mode = %q, want degraded due to local-executor: %s", rep.Mode, rep.Summary())
+	if rep.Mode != "enforced" {
+		t.Fatalf("report mode = %q, want enforced (job+isolation+local-executor): %s", rep.Mode, rep.Summary())
 	}
-	if layer, ok := rep.LayerStatusOf("local-executor"); !ok || layer.Status != StatusUnavailable || layer.Reason == "" {
-		t.Fatalf("local-executor must honestly report unavailable: %+v", rep.Layers)
+	if layer, ok := rep.LayerStatusOf("local-executor"); !ok || layer.Status != StatusEnforced || layer.Reason != "" {
+		t.Fatalf("local-executor must report enforced: %+v", rep.Layers)
 	}
 	if rep.CPULimitPct != 10 || rep.MemoryLimitBytes != 128<<20 {
 		t.Fatalf("report limits = %+v", rep)
@@ -278,6 +328,71 @@ func TestWindowsJobStopKillsChildProcesses(t *testing.T) {
 	for processAlive(childPID) {
 		if time.Now().After(deadline) {
 			t.Fatalf("child pid %d survived Job Object termination", childPID)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestWindowsLocalExecutorCapSeparation(t *testing.T) {
+	cfg := helperConfig(t, "localexec-client")
+	cfg.MemoryBytes = 64 << 20
+	resultPath := filepath.Join(cfg.DaemonStateDir, "localexec-result.txt")
+	cfg.Env = append(cfg.Env, "QM_LOCALEXEC_RESULT="+resultPath)
+	var stdout, stderr strings.Builder
+	cfg.Stdout, cfg.Stderr = &stdout, &stderr
+	h, err := Start(cfg)
+	if err != nil {
+		t.Fatalf("Start: %v stderr=%s", err, stderr.String())
+	}
+	rep := h.Report()
+	layer, ok := rep.LayerStatusOf("local-executor")
+	if !ok || layer.Status != StatusEnforced {
+		h.Stop(2 * time.Second)
+		t.Fatalf("local-executor layer = %+v, want enforced; report=%s stderr=%s", layer, rep.Summary(), stderr.String())
+	}
+	if rep.Mode != "enforced" {
+		h.Stop(2 * time.Second)
+		t.Fatalf("report mode = %q, want enforced: %s", rep.Mode, rep.Summary())
+	}
+	var raw []byte
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		if b, err := os.ReadFile(resultPath); err == nil && len(b) > 0 {
+			raw = b
+			break
+		}
+		select {
+		case <-h.Done():
+			t.Fatalf("daemon helper exited before local executor result; err=%v output=%s", h.Err(), stdout.String()+stderr.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			h.Stop(2 * time.Second)
+			t.Fatalf("local executor child did not report; report=%s stderr=%s", h.Report().Summary(), stderr.String())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	text := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(text, "ERR:") {
+		h.Stop(2 * time.Second)
+		t.Fatalf("local executor broker error: %s", text)
+	}
+	childPID, err := strconv.Atoi(text)
+	if err != nil || childPID <= 0 {
+		h.Stop(2 * time.Second)
+		t.Fatalf("local executor result %q: %v", text, err)
+	}
+	if !processAlive(childPID) {
+		h.Stop(2 * time.Second)
+		t.Fatalf("local executor child %d not alive after writing result", childPID)
+	}
+	// The 96 MiB balloon survived the daemon's 64 MiB capped Job because it
+	// ran in the separate uncapped local-executor job.
+	h.Stop(3 * time.Second)
+	deadline = time.Now().Add(5 * time.Second)
+	for processAlive(childPID) {
+		if time.Now().After(deadline) {
+			t.Fatalf("local executor child %d survived supervisor stop", childPID)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

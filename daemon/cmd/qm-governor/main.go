@@ -29,6 +29,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
 )
 
@@ -235,6 +236,9 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchSt
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "local-executor-helper" {
+		os.Exit(localexec.RunHelper(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
 		os.Exit(supervisor.ExecInner(os.Args[2:]))
 	}

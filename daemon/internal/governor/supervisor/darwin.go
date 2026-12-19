@@ -4,6 +4,8 @@ package supervisor
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +48,130 @@ type Handle struct {
 	waitErr      error
 	stopOnce     sync.Once
 	memoryKilled bool
+	local        *darwinLocalHelper
+	localRootPID int
+}
+
+type darwinLocalHelper struct {
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	done     chan struct{}
+	stopOnce sync.Once
+}
+
+func (l *darwinLocalHelper) stop(timeout time.Duration) {
+	if l == nil {
+		return
+	}
+	l.stopOnce.Do(func() {
+		if l.stdin != nil {
+			_ = l.stdin.Close()
+		}
+		killGroup := func(sig syscall.Signal) {
+			if l.cmd == nil || l.cmd.Process == nil {
+				return
+			}
+			pid := l.cmd.Process.Pid
+			_ = syscall.Kill(-pid, sig)
+			_ = syscall.Kill(pid, sig)
+		}
+		killGroup(syscall.SIGTERM)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-l.done:
+			return
+		case <-timer.C:
+		}
+		killGroup(syscall.SIGKILL)
+		killGroup(syscall.SIGCONT)
+		select {
+		case <-l.done:
+		case <-time.After(2 * time.Second):
+			if l.cmd != nil && l.cmd.Process != nil {
+				_ = l.cmd.Process.Kill()
+			}
+			select {
+			case <-l.done:
+			case <-time.After(time.Second):
+			}
+		}
+	})
+}
+
+func randomLocalName() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "quiltmesh-local-" + hex.EncodeToString(b[:]), nil
+}
+
+func startDarwinLocalHelper(cfg Config, profile string, sandboxOK bool) (*darwinLocalHelper, string, error) {
+	if strings.TrimSpace(cfg.LocalExecutorPath) == "" {
+		return nil, "", errors.New("llama-server path unavailable for local executor helper")
+	}
+	name, err := randomLocalName()
+	if err != nil {
+		return nil, "", err
+	}
+	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
+	socketPath := filepath.Join(tmpDir, name+".sock")
+	readyPath := filepath.Join(tmpDir, name+".ready")
+	_ = os.Remove(socketPath)
+	_ = os.Remove(readyPath)
+	endpoint := "unix:" + socketPath
+	helperArgs := []string{
+		cfg.InnerBinary, "local-executor-helper",
+		"-endpoint", endpoint,
+		"-exec", cfg.LocalExecutorPath,
+		"-ready", readyPath,
+	}
+	argv := make([]string, 0, len(helperArgs)+4)
+	if sandboxOK {
+		argv = append(argv, darwinSandboxExec, "-p", profile)
+	}
+	argv = append(argv, helperArgs...)
+	cmd := exec.Command(argv[0], argv[1:]...)
+	env := append([]string(nil), cfg.Env...)
+	env = envValueWith(env, "TMPDIR", tmpDir)
+	cmd.Env = env
+	cmd.Stdout = io.Discard
+	cmd.Stderr = cfg.Stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = os.Stderr
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, "", err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return nil, "", err
+	}
+	local := &darwinLocalHelper{cmd: cmd, stdin: stdin, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(local.done)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if st, statErr := os.Stat(readyPath); statErr == nil && !st.IsDir() {
+			return local, endpoint, nil
+		}
+		select {
+		case <-local.done:
+			local.stop(time.Second)
+			return nil, "", errors.New("local executor helper exited before ready")
+		default:
+		}
+		if time.Now().After(deadline) {
+			local.stop(2 * time.Second)
+			return nil, "", errors.New("local executor helper did not become ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func darwinPathVariants(paths []string) []string {
@@ -167,6 +293,21 @@ func Start(cfg Config) (*Handle, error) {
 	} else if !watchdogOK {
 		watchdogReason = "no CPU/memory limit configured"
 	}
+	var local *darwinLocalHelper
+	localEndpoint := ""
+	localReason := ""
+	if strings.TrimSpace(cfg.LocalExecutorPath) == "" {
+		localReason = "llama-server path unavailable for local executor helper"
+	} else if helper, endpoint, err := startDarwinLocalHelper(cfg, profile, sandboxOK); err != nil {
+		localReason = err.Error()
+	} else {
+		local = helper
+		localEndpoint = endpoint
+		cfg.LocalExecutorActive = true
+	}
+	if !cfg.LocalExecutorActive {
+		cfg.LocalExecutorReason = localReason
+	}
 
 	argv := make([]string, 0, len(cfg.Command)+5)
 	if taskpolicyOK {
@@ -179,6 +320,9 @@ func Start(cfg Config) (*Handle, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	env := append([]string(nil), cfg.Env...)
 	env = envValueWith(env, "TMPDIR", tmpDir)
+	if localEndpoint != "" {
+		env = envValueWith(env, "QUILTMESH_LOCAL_EXECUTOR_ENDPOINT", localEndpoint)
+	}
 	cmd.Env = env
 	cmd.Stdout = cfg.Stdout
 	if cmd.Stdout == nil {
@@ -214,7 +358,15 @@ func Start(cfg Config) (*Handle, error) {
 	} else {
 		layers = append(layers, Layer{Name: "watchdog", Status: StatusUnavailable, Reason: watchdogReason})
 	}
-	layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: "Local inference stays under the CPU/memory watchdog until a separate uncapped Local executor scope is implemented"})
+	if cfg.LocalExecutorActive {
+		layers = append(layers, Layer{Name: "local-executor", Status: StatusEnforced})
+	} else {
+		reason := cfg.LocalExecutorReason
+		if reason == "" {
+			reason = "local executor helper unavailable"
+		}
+		layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: reason})
+	}
 	rep := FinalizeReport(Report{
 		Platform:         runtime.GOOS,
 		Layers:           layers,
@@ -236,6 +388,10 @@ func Start(cfg Config) (*Handle, error) {
 		rootPID:  cmd.Process.Pid,
 		started:  time.Now(),
 		done:     make(chan struct{}),
+		local:    local,
+	}
+	if local != nil && local.cmd != nil && local.cmd.Process != nil {
+		h.localRootPID = local.cmd.Process.Pid
 	}
 	exitCh := make(chan struct{})
 	go func() {
@@ -268,6 +424,7 @@ func (h *Handle) watch(exitCh <-chan struct{}) {
 	}
 	tree := map[int]*watched{h.rootPID: {alive: true}}
 	seen := map[int]bool{}
+	localTree := map[int]bool{}
 	for p := range procParents() {
 		if p != h.rootPID {
 			seen[p] = true
@@ -299,7 +456,30 @@ func (h *Handle) watch(exitCh <-chan struct{}) {
 		}
 	}
 	scan := func() {
-		for pid, ppid := range procParents() {
+		parents := procParents()
+		children := map[int][]int{}
+		for pid, ppid := range parents {
+			children[ppid] = append(children[ppid], pid)
+		}
+		if h.localRootPID > 0 {
+			visited := map[int]bool{}
+			queue := []int{h.localRootPID}
+			for len(queue) > 0 {
+				pid := queue[0]
+				queue = queue[1:]
+				if visited[pid] {
+					continue
+				}
+				visited[pid] = true
+				localTree[pid] = true
+				queue = append(queue, children[pid]...)
+			}
+		}
+		for pid, ppid := range parents {
+			if localTree[pid] {
+				seen[pid] = true
+				continue
+			}
 			if _, ok := tree[pid]; ok {
 				continue
 			}
@@ -335,10 +515,18 @@ func (h *Handle) watch(exitCh <-chan struct{}) {
 		select {
 		case <-exitCh:
 			// Kill anything left over, including orphans tracked by binary
-			// location; send SIGCONT first so stopped processes can die.
+			// location and the local-executor helper subtree (which is exempt
+			// from donation caps while running, but must not outlive the daemon).
 			scan()
 			for pid, t := range tree {
 				if pid == os.Getpid() || !t.alive {
+					continue
+				}
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+				_ = syscall.Kill(pid, syscall.SIGCONT)
+			}
+			for pid := range localTree {
+				if pid == os.Getpid() {
 					continue
 				}
 				_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -479,6 +667,7 @@ func (h *Handle) Stop(timeout time.Duration) {
 				}
 			}
 		}
+		h.local.stop(time.Second)
 	})
 }
 

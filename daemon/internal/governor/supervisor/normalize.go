@@ -63,7 +63,10 @@ func normalizeConfig(cfg Config) (Config, error) {
 	for d := range ro {
 		cfg.ExtraReadOnly = append(cfg.ExtraReadOnly, d)
 	}
-	exec := map[string]bool{filepath.Dir(cfg.Command[0]): true}
+	exec := map[string]bool{
+		filepath.Dir(cfg.Command[0]):  true,
+		filepath.Dir(cfg.InnerBinary): true,
+	}
 	for _, d := range cfg.ExecDirs {
 		if d = strings.TrimSpace(d); d != "" {
 			if abs, err := filepath.Abs(d); err == nil {
