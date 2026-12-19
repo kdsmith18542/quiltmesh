@@ -104,6 +104,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/envelope/native", s.handleEnvelopeNative)
 	mux.HandleFunc("PUT /v1/guards", s.handleGuardsPut)
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
+	mux.HandleFunc("POST /v1/admit", s.handleAdmit)
+	mux.HandleFunc("POST /v1/quantum", s.handleQuantum)
+	mux.HandleFunc("POST /v1/preempt", s.handlePreempt)
+	mux.HandleFunc("POST /v1/debit", s.handleDebit)
 	mux.HandleFunc("POST /v1/leases", s.handleLeaseGrant)
 	mux.HandleFunc("POST /v1/leases/revoke-all", s.handleLeaseRevokeAll)
 	mux.HandleFunc("POST /v1/leases/{id}/renew", s.handleLeaseRenew)
@@ -237,14 +241,9 @@ func (s *Server) guardsAllowedLocked(now time.Time) (bool, governor.DenyReason) 
 	return governor.EvaluateGuards(env, s.guards)
 }
 
-func (s *Server) handleGuardsPut(w http.ResponseWriter, r *http.Request) {
-	var g governor.GuardState
-	if !decodeBody(w, r, 4<<10, &g) {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
+// recordGuardsLocked stores fresh guard inputs and revokes all leases
+// immediately if the envelope/guards deny donor work.
+func (s *Server) recordGuardsLocked(g governor.GuardState, now time.Time) (bool, governor.DenyReason) {
 	s.guards = g
 	s.guardsAt = now
 	s.guardsSet = true
@@ -252,6 +251,17 @@ func (s *Server) handleGuardsPut(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		s.gov.RevokeAllLeases()
 	}
+	return allowed, reason
+}
+
+func (s *Server) handleGuardsPut(w http.ResponseWriter, r *http.Request) {
+	var g governor.GuardState
+	if !decodeBody(w, r, 4<<10, &g) {
+		return
+	}
+	s.mu.Lock()
+	allowed, reason := s.recordGuardsLocked(g, s.now())
+	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"allowed": allowed,
 		"reason":  reason,
@@ -270,6 +280,81 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"guardsAllowed": allowed,
 		"guardReason":   reason,
 	})
+}
+
+type admitRPC struct {
+	Request governor.AdmissionRequest `json:"request"`
+	Limits  governor.AdmissionLimits  `json:"limits"`
+	Guards  governor.GuardState       `json:"guards"`
+}
+
+func (s *Server) handleAdmit(w http.ResponseWriter, r *http.Request) {
+	var req admitRPC
+	if !decodeBody(w, r, 32<<10, &req) {
+		return
+	}
+	s.mu.Lock()
+	now := s.now()
+	s.recordGuardsLocked(req.Guards, now)
+	decision := s.gov.Admit(req.Request, req.Limits, req.Guards, now)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, decision)
+}
+
+type quantumRPC struct {
+	LeaseID  string                `json:"leaseId"`
+	Resource governor.ResourceKind `json:"resource"`
+	Guards   governor.GuardState   `json:"guards"`
+	Quantum  time.Duration         `json:"quantum,omitempty"`
+}
+
+type allowedResponse struct {
+	Allowed bool                `json:"allowed"`
+	Reason  governor.DenyReason `json:"reason,omitempty"`
+}
+
+func (s *Server) handleQuantum(w http.ResponseWriter, r *http.Request) {
+	var req quantumRPC
+	if !decodeBody(w, r, 8<<10, &req) {
+		return
+	}
+	s.mu.Lock()
+	now := s.now()
+	s.recordGuardsLocked(req.Guards, now)
+	ok, reason := s.gov.CanStartQuantum(req.LeaseID, req.Resource, req.Guards, now, req.Quantum)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, allowedResponse{Allowed: ok, Reason: reason})
+}
+
+func (s *Server) handlePreempt(w http.ResponseWriter, r *http.Request) {
+	var req quantumRPC
+	if !decodeBody(w, r, 8<<10, &req) {
+		return
+	}
+	s.mu.Lock()
+	now := s.now()
+	s.recordGuardsLocked(req.Guards, now)
+	ok, reason := s.gov.NextQuantumAllowed(req.LeaseID, req.Resource, req.Guards, now)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, allowedResponse{Allowed: ok, Reason: reason})
+}
+
+type debitRPC struct {
+	Resource governor.ResourceKind `json:"resource"`
+	Actual   time.Duration         `json:"actual"`
+}
+
+func (s *Server) handleDebit(w http.ResponseWriter, r *http.Request) {
+	var req debitRPC
+	if !decodeBody(w, r, 8<<10, &req) {
+		return
+	}
+	result, err := s.gov.Debit(req.Resource, s.now(), req.Actual)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleLeaseGrant(w http.ResponseWriter, r *http.Request) {

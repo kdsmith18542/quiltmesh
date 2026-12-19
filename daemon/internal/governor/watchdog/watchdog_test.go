@@ -386,3 +386,109 @@ func TestConfigFilePermissionsAndContent(t *testing.T) {
 		t.Fatal("read group/world-readable governor config")
 	}
 }
+
+func TestClientAdmissionDutyAndQuantumThroughWatchdog(t *testing.T) {
+	srv, ts, _ := newTestGovernorServer(t, time.Second)
+	env := sharedEnvelope()
+	env.Resources.CPU.Enabled = true
+	env.Resources.RAM.Enabled = true
+	if _, err := srv.applyEnvelope(env, true); err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient(ClientConfig{URL: ts.URL, Token: "api-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	guards := validGuards()
+	if err := client.ReportGuards(guards); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := client.GrantLease(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := governor.AdmissionRequest{
+		Resource:             governor.ResourceCPU,
+		LeaseID:              lease.ID,
+		WeightsBytes:         1 << 20,
+		KV:                   governor.KVConfig{Layers: 1, KVHeads: 1, HeadDim: 1, Dtype: "f16"},
+		ContextTokens:        512,
+		BatchTokens:          128,
+		MaxOutputTokens:      100,
+		ActivationPeakBytes:  1 << 20,
+		RuntimeOverheadBytes: 1 << 20,
+		FirstQuantum:         50 * time.Millisecond,
+		WaitDeadline:         0,
+	}
+	limits := governor.AdmissionLimits{
+		MaxContextTokens: 4096,
+		MaxBatchTokens:   512,
+		MaxOutputTokens:  1024,
+		MaxFirstQuantum:  100 * time.Millisecond,
+	}
+	decision := client.Admit(req, limits, guards, time.Now())
+	if !decision.Admitted {
+		t.Fatalf("admit decision = %+v", decision)
+	}
+	// The watchdog is authoritative: memory oversize is denied there.
+	big := req
+	big.WeightsBytes = env.Resources.RAM.MaxBytes
+	if d := client.Admit(big, limits, guards, time.Now()); d.Admitted || d.Reason != governor.DenyMemoryExceeded {
+		t.Fatalf("oversize memory decision = %+v", d)
+	}
+	// Unknown lease is denied by the watchdog.
+	badLease := req
+	badLease.LeaseID = "lease-does-not-exist"
+	if d := client.Admit(badLease, limits, guards, time.Now()); d.Admitted || d.Reason != governor.DenyLeaseUnknown {
+		t.Fatalf("unknown lease decision = %+v", d)
+	}
+	if ok, reason := client.CanStartQuantum(lease.ID, governor.ResourceCPU, guards, time.Now(), 50*time.Millisecond); !ok {
+		t.Fatalf("CanStartQuantum = false (%s)", reason)
+	}
+	if ok, reason := client.CanStartQuantum(lease.ID, governor.ResourceCPU, guards, time.Now(), 10*time.Second); ok || reason != governor.DenyDutyBudget {
+		t.Fatalf("oversize quantum = %v (%s)", ok, reason)
+	}
+	result, err := client.Debit(governor.ResourceCPU, time.Now(), 120*time.Millisecond)
+	if err != nil || result.WindowSpent < 120*time.Millisecond {
+		t.Fatalf("debit = %+v err=%v", result, err)
+	}
+	snap := client.Snapshot(time.Now())
+	if snap.Envelope.Resources.CPU.DutyPct != 10 || snap.CPU.WindowSpent < 120*time.Millisecond {
+		t.Fatalf("snapshot after debit = %+v", snap)
+	}
+	// A per-quantum foreground check updates the watchdog's guard state,
+	// denies preemption and revokes active leases immediately.
+	fg := guards
+	fg.Foreground = true
+	if ok, reason := client.NextQuantumAllowed(lease.ID, governor.ResourceCPU, fg, time.Now()); ok || reason != governor.DenyForeground {
+		t.Fatalf("foreground preempt = %v (%s)", ok, reason)
+	}
+	if snap := client.Snapshot(time.Now()); snap.ActiveLeases != 0 {
+		t.Fatalf("foreground check left active leases: %+v", snap)
+	}
+
+	// UI disable reaches the watchdog and denies future admission there.
+	disabled := env.Clone()
+	disabled.Resources.CPU.Enabled = false
+	if _, err := client.UpdateUI(disabled); err != nil {
+		t.Fatal(err)
+	}
+	if d := client.Admit(req, limits, guards, time.Now()); d.Admitted || d.Reason != governor.DenyResourceDisabled {
+		t.Fatalf("disabled CPU decision = %+v", d)
+	}
+	// Watchdog death fails every admission/duty/quantum gate closed.
+	ts.Close()
+	if d := client.Admit(req, limits, guards, time.Now()); d.Admitted || d.Reason != governor.DenyGovernorUnavailable {
+		t.Fatalf("offline admit = %+v", d)
+	}
+	if ok, reason := client.CanStartQuantum(lease.ID, governor.ResourceCPU, guards, time.Now(), 50*time.Millisecond); ok || reason != governor.DenyGovernorUnavailable {
+		t.Fatalf("offline quantum = %v (%s)", ok, reason)
+	}
+	if ok, reason := client.NextQuantumAllowed(lease.ID, governor.ResourceCPU, guards, time.Now()); ok || reason != governor.DenyGovernorUnavailable {
+		t.Fatalf("offline preempt = %v (%s)", ok, reason)
+	}
+	if _, err := client.Debit(governor.ResourceCPU, time.Now(), time.Millisecond); !errors.Is(err, governor.ErrGovernorUnavailable) {
+		t.Fatalf("offline debit err = %v", err)
+	}
+}

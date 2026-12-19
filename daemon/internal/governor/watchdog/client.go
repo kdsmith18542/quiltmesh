@@ -330,22 +330,101 @@ func (c *Client) NetworkWorkAllowed(leaseID string, guards governor.GuardState, 
 	return c.mirror.NetworkWorkAllowed(leaseID, guards, now)
 }
 
+// Admit asks the watchdog to admit/queue/deny donor work against the
+// authoritative envelope, duty buckets, lease and guards. IPC failure fails
+// closed with DenyGovernorUnavailable.
 func (c *Client) Admit(req governor.AdmissionRequest, limits governor.AdmissionLimits, guards governor.GuardState, now time.Time) governor.AdmissionDecision {
-	return c.mirror.Admit(req, limits, guards, now)
+	body := struct {
+		Request governor.AdmissionRequest `json:"request"`
+		Limits  governor.AdmissionLimits  `json:"limits"`
+		Guards  governor.GuardState       `json:"guards"`
+	}{Request: req, Limits: limits, Guards: guards}
+	status, raw, err := c.request(http.MethodPost, "/v1/admit", body, nil)
+	if err != nil || status != http.StatusOK {
+		return governor.AdmissionDecision{Reason: governor.DenyGovernorUnavailable}
+	}
+	var decision governor.AdmissionDecision
+	if err := json.Unmarshal(raw, &decision); err != nil {
+		return governor.AdmissionDecision{Reason: governor.DenyGovernorUnavailable}
+	}
+	if !decision.Admitted && !decision.Queued && decision.Reason == "" {
+		decision.Reason = governor.DenyGovernorUnavailable
+	}
+	return decision
 }
 
+func (c *Client) quantumCheck(path, leaseID string, resource governor.ResourceKind, guards governor.GuardState, quantum time.Duration) (bool, governor.DenyReason) {
+	body := struct {
+		LeaseID  string                `json:"leaseId"`
+		Resource governor.ResourceKind `json:"resource"`
+		Guards   governor.GuardState   `json:"guards"`
+		Quantum  time.Duration         `json:"quantum,omitempty"`
+	}{LeaseID: leaseID, Resource: resource, Guards: guards, Quantum: quantum}
+	status, raw, err := c.request(http.MethodPost, path, body, nil)
+	if err != nil || status != http.StatusOK {
+		return false, governor.DenyGovernorUnavailable
+	}
+	var resp struct {
+		Allowed bool                `json:"allowed"`
+		Reason  governor.DenyReason `json:"reason"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return false, governor.DenyGovernorUnavailable
+	}
+	if !resp.Allowed && resp.Reason == "" {
+		resp.Reason = governor.DenyGovernorUnavailable
+	}
+	return resp.Allowed, resp.Reason
+}
+
+// CanStartQuantum asks the watchdog for the per-quantum preemption and duty
+// budget gate. IPC failure fails closed.
 func (c *Client) CanStartQuantum(leaseID string, resource governor.ResourceKind, guards governor.GuardState, now time.Time, quantum time.Duration) (bool, governor.DenyReason) {
-	return c.mirror.CanStartQuantum(leaseID, resource, guards, now, quantum)
+	return c.quantumCheck("/v1/quantum", leaseID, resource, guards, quantum)
 }
 
+// NextQuantumAllowed asks the watchdog for the per-quantum preemption check
+// without a duty-budget query. IPC failure fails closed.
 func (c *Client) NextQuantumAllowed(leaseID string, resource governor.ResourceKind, guards governor.GuardState, now time.Time) (bool, governor.DenyReason) {
-	return c.mirror.NextQuantumAllowed(leaseID, resource, guards, now)
+	return c.quantumCheck("/v1/preempt", leaseID, resource, guards, 0)
 }
 
+// Debit records measured resource-time in the watchdog's duty buckets. IPC
+// failure returns an error wrapping ErrGovernorUnavailable (fail closed).
 func (c *Client) Debit(resource governor.ResourceKind, now time.Time, actual time.Duration) (governor.DebitResult, error) {
-	return c.mirror.Debit(resource, now, actual)
+	body := struct {
+		Resource governor.ResourceKind `json:"resource"`
+		Actual   time.Duration         `json:"actual"`
+	}{Resource: resource, Actual: actual}
+	status, raw, err := c.request(http.MethodPost, "/v1/debit", body, nil)
+	if err != nil {
+		return governor.DebitResult{}, err
+	}
+	if status != http.StatusOK {
+		if status == http.StatusUnauthorized || status >= 500 {
+			return governor.DebitResult{}, fmt.Errorf("%w: %s", governor.ErrGovernorUnavailable, errorMessage(raw))
+		}
+		return governor.DebitResult{}, fmt.Errorf("governor debit rejected: %s", errorMessage(raw))
+	}
+	var result governor.DebitResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return governor.DebitResult{}, fmt.Errorf("%w: invalid debit response: %v", governor.ErrGovernorUnavailable, err)
+	}
+	return result, nil
 }
 
+// Snapshot fetches metadata-only governor state from the watchdog; if it is
+// unreachable it falls back to the locally mirrored envelope/lease state so
+// /api/status remains renderable while donor work is already failing closed.
 func (c *Client) Snapshot(now time.Time) governor.GovernorSnapshot {
+	status, raw, err := c.request(http.MethodGet, "/v1/status", nil, nil)
+	if err == nil && status == http.StatusOK {
+		var resp struct {
+			Governor governor.GovernorSnapshot `json:"governor"`
+		}
+		if json.Unmarshal(raw, &resp) == nil && resp.Governor.Envelope.V == governor.EnvelopeVersion {
+			return resp.Governor
+		}
+	}
 	return c.mirror.Snapshot(now)
 }

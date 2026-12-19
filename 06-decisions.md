@@ -514,8 +514,9 @@ Blocking before Phase 0 development starts:
   loopback IPC with fresh guard reports, daemon/transfer/executor paths fail
   closed when it is absent or dies, and an offline lower-only kill switch
   queues/reconciles leave-Shared updates; governor envelope/lease/guards/duty/
-  admission are wired into seeding transfer, `ChatShared` donor execution and
-  `/api/status`; the Tauri shell spawns the watchdog, shows an OS-native
+  admission are evaluated by the watchdog IPC and wired into seeding transfer,
+  `ChatShared` donor execution and `/api/status`; the Tauri shell spawns the
+  watchdog, shows an OS-native
   confirmation dialog, and the app Model requests page is wired through a
   daemon proxy to `qm-requests`. Hosted request-board deployment/maintainer
   console, manual cross-OS dialog validation, OS adapters/sandbox limits and
