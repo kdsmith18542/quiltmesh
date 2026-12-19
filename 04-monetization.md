@@ -163,7 +163,8 @@ announced with rationale. Prevents enshittification pressure.
   "power users" board framed positively.
 - **Metrics = measured useful work only:** signed receipts, spot-check
   pass rate, rare-tile availability, completed stages. Raw claimed
-  bytes/tokens never count (wash/farm resistance).
+  bytes/tokens never count (wash/farm resistance). Identity, receipts,
+  blind priority tokens and farming tests: [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md).
 - **Rewards: premium requests for contribution.** Credits convert at
   a capped, diminishing rate into premium-server requests/minutes,
   funded from premium/ad/sponsor revenue pool with a published budget.

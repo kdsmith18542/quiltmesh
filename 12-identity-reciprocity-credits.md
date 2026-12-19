@@ -1,0 +1,295 @@
+# Identity, Reciprocity and Blind Credits Design
+
+Status: design specification, 18 Dec 2026. Companion to
+[01-architecture.md](01-architecture.md), [03-security-and-governor.md](03-security-and-governor.md),
+[04-monetization.md](04-monetization.md), [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
+[09-shared-inference-routing.md](09-shared-inference-routing.md),
+[11-resource-governor-design.md](11-resource-governor-design.md) and decisions
+06 #7, #8, #29, #32–#34, #41.
+
+Key words MUST, SHOULD, MAY are used as in RFC 2119. Credits have **no
+monetary value**, are **not transferable, sellable or cashable**, and never
+gate free access. This document specifies identity, reciprocity, receipt
+accounting, optional privacy-preserving priority tokens and their acceptance
+tests. Phase 3/4 code is not implemented by this specification.
+
+## 1. Goals and honest limits
+
+- Anonymous leaf use: no account is required to download, run Local
+  inference, or use free Shared mode inference.
+- Donors get priority from **measured useful work** (verified seeding bytes,
+  completed inference stages/steps that pass spot checks), never from claimed
+  work, raw token counts or consumption ratios.
+- Reciprocity is local-first (pairwise tit-for-tat) and cannot be used to
+  deanonymize users or link voting/model requests/usage.
+- Shared mode queue priority MAY be paid with unlinkable blind tokens once
+  issued against earned credits, so spending reveals nothing about who earned
+  them.
+- Honest limits: without global identity or hardware attestation, Sybil
+  resistance is probabilistic. Because credits only affect queue priority,
+  are capped/decaying and have no liquid value, the farming payoff is low;
+  caps, diminishing returns, random spot checks, canary audits and the Phase 4
+  farming gate limit abuse. Non-transferability is a protocol/policy rule;
+  bearer tokens can be copied/shared, so tokens are short-lived, small
+  denominations, verifier/epoch-scoped and issuance-capped. No fraud
+  proofs/slashing.
+
+## 2. Identity layers
+
+| Identity | Lifetime | Scope / visibility | Requirements |
+|---|---|---|---|
+| Conversation/session key | One Shared mode conversation (or short session) | Ephemeral node/encryption key; used for session E2E, receipts' `requester`, fresh per conversation | MUST NOT be reused across conversations; never sent in public discovery/leaderboard/requests; generated locally; no account |
+| Donor/device node key | Long-lived local key (silently generated when opting into Shared mode/donating) | Donor identity for receipts, denylist/reputation and per-device caps; never tied to local user identity; `0600` in `0700` state | Rotatable; losing/replacing it loses old uncashed/unbacked credit; no private key in logs/argv/tracked files |
+| Passkey/profile | Optional, user-initiated | Optional pseudonymous profile, rewards, premium, publishing; not required for downloading, Local inference, Shared mode requesting or donating | Plain warning; unlinkable from conversations by default; user can delete profile/rewards link |
+| Index/issuer/relay operator key | Operator key set | Signs catalogues/tiler lists/relay config/receipt issuers as applicable | Threshold/transparency/TUF rules (06 #13); never used as user identity |
+
+Rules:
+
+- No global username, email, phone or stable node ID in Shared mode requests,
+  receipts presented for priority, tracker/index announcements or leaderboard
+  entries by default.
+- Device key creation is silent and local; passkey only at explicit opt-in
+  (profile/rewards/premium/publishing).
+- Key rotation: donor key rotation is local; reputation/credit backed by the
+  old key does not auto-transfer to a new key (prevents cloning/transfer).
+  Lost-key recovery only through explicit issuer policy with caps; no
+  account-recovery backdoor.
+- Voting/model usage MUST NOT be linked to device/conversation keys
+  (10 §5, 08 §8).
+- Local inference has no identity at all (no account, no node key needed).
+
+## 3. Receipts and measured work
+
+### 3.1 Receipt forms
+
+Receipts use deterministic CBOR (SPEC §3/§10.3, 09 §5.5), domain-separated
+by protocol/version and purpose, with no prompt/answer content (08 §6).
+Minimum fields:
+
+- `v` schema version; `kind` (`seed_bytes`, `cache_bytes`, `gen_steps`,
+  `stage_steps`, `spot_check`);
+- `man` manifest digest (or tile digest for seeding), optional `stage`;
+- `donor` donor key (long-lived donor node key or lease-scoped key certified
+  by it); `requester` conversation key (ephemeral) or peer node key for
+  pairwise seeding;
+- `units`: byte count/steps completed, verified work units only;
+- `lease` (Shared mode), `start`, `end`, `in_hash`, `out_hash` (no content);
+- optional `spot_check`/audit result reference (not private content);
+- signatures by both parties (or donor + requester acknowledgement);
+  `receipt_id` derived deterministically from canonical bytes.
+
+Receipts prove agreement, not correctness; spot audits/TOPLOC-style
+re-execution carry correctness (03/SPEC §10.3). A receipt with tampered
+fields/signatures/expired replay context is rejected locally.
+
+### 3.2 Work weighting (starting values; tune with gates)
+
+Verified work is weighted so rare/tail useful work counts more and
+unverified/claimed work counts zero:
+
+- seeding/caching: verified uploaded/served bytes of redistributable,
+  non-tombstoned, opted-in model tiles; rare-tile/availability weight MAY
+  boost tail models (avoid rewarding duplicate popular bytes only);
+- inference: completed output tokens/stage steps tied to a valid lease,
+  within duty caps, weighted after spot-check pass rate; failed/cancelled
+  steps do not earn; spot-check overhead is not double-counted;
+- audits: valid spot-check results earn a small fixed credit;
+- multipliers and caps are deterministic, published in protocol docs and
+  bounded per device/day so a single machine cannot dominate priority.
+
+### 3.3 v1 pairwise ledger (local, no global identity)
+
+In v1:
+
+- Each peer daemon keeps a **local pairwise ledger** keyed by peer/node key:
+  verified bytes/steps served to/by that peer, bounded/deduplicated receipt
+  IDs, timestamps and decayed priority balance. No upload to a server, no
+  global leaderboard unless the user explicitly opts in.
+- Reciprocity on requests: a peer that has been served by a requester/peer
+  gets queue/download priority (tit-for-tat) based on its local ledger;
+  peers with no history still get fair-use access, not denial. This is an
+  accelerator, never access control.
+- Decay: balances use a time-decay function (starting proposal: exponential
+  half-life 30 days, cap per peer and per day, diminishing returns after
+  daily thresholds); decay prevents hoarding/farming and limits value of
+  stolen keys. Parameters are starting values and recorded in 06 when tuned.
+- Local ledger is metadata-only (peer key/receipt hashes/units/timing); no
+  prompts, model use history, IPs or device identifiers beyond the local
+  key; delete/reset clears it (resets reciprocity, does not affect local
+  files).
+- Pairwise receipts/ledger do not prove work globally and are not redeemable
+  across peers in v1.
+
+## 4. Portable receipts and blind priority tokens (Phase 3/4)
+
+Portable credits/priority tokens are only introduced behind the Phase 3
+privacy tests and Phase 4 farming gate.
+
+### 4.1 Portable receipts
+
+- To make verified work portable across peers/routes, a donor may present a
+  receipt bundle (deterministic CBOR, both signatures + optional spot-check
+  attestations) to a **credit issuer**. The issuer verifies signatures,
+  manifest/tombstone/lease validity, work units/caps/decay, spot-check pass
+  (or queues audit), and that receipts are not already redeemed (per-issuer
+  spent-receipt set/pruning policy) before granting credit.
+- Self-dealing/Sybil defense: receipts where requester and donor keys are
+  controlled by one party are limited by per-device issuance caps,
+  distinct-requester diversity heuristics (privacy-preserving rate limits,
+  not persistent identity), random re-execution/spot checks and canary
+  audits; no claimed-work payout; no cash value. No global identity is
+  required, so Sybil resistance is explicitly best-effort and gated in
+  Phase 4.
+- Portable receipts are not public; leaderboard entries are opt-in aggregate
+  statistics or pseudonymous profiles, never raw receipts/prompts.
+
+### 4.2 Blind priority tokens (Privacy Pass-style)
+
+Priority tokens MUST satisfy:
+
+- **Issuance:** a credit issuer (project credit service and/or independent
+  issuers configured by the client) verifies earned credit/receipts and
+  issues fixed small-denomination, epoch-scoped blind tokens. The issuance
+  link authenticates the earning device/key to the issuer only (to enforce
+  per-device caps); the issuer signs a blinded token without seeing its final
+  value. Issuer public keys/epochs are published in client config/docs;
+  clients fail closed on unknown/expired issuer keys.
+- **Spending:** a requester sends/spends unblinded tokens to a donor/route
+  verifier (via the encrypted Shared mode session, 08 §5) for queue/priority
+  consideration. The verifier checks the issuer signature, epoch/expiry,
+  denomination, verifier-context/rate limit and local spent set; an accepted
+  token MUST NOT reveal account, device key, IP-linked identity or issuance
+  time beyond epoch. Tokens are accepted at most once per verifier/epoch
+  context; cross-verifier reuse is bounded by short epochs, small
+  denominations and per-verifier/route caps (a shared global spent list
+  would link spenders and is not used; honest limitation documented).
+- **No access gating:** free Shared mode inference works without tokens; no
+  tokens = default fair queue; tokens only improve position within published
+  fair-use bounds. Operators/donors MUST NOT require tokens for basic access.
+- **No transferability/cash:** tokens have no monetary value, cannot be
+  redeemed for cash/premium directly, are non-transferable by policy/terms
+  and expire; no secondary market/sale support. Copying/sharing tokens is
+  technically possible for bearer tokens; caps/expiry/verifier limits make it
+  low-value, and terms allow revocation/voiding of farming/transferred
+  tokens.
+- **Premium conversion:** separate from queue tokens; off until Phase 4
+  farming gate passes; capped, diminishing, per-identity/device, funded from
+  the published reward pool (04); conversion terms approved before enabling.
+
+### 4.3 Issuer governance
+
+- Multiple issuers SHOULD be possible (project + independent/index
+  operators); client config lists trusted issuer keys, with a plain warning
+  when adding one. The network runs without the maintainer: if an issuer is
+  down/untrusted, existing local ledger/tit-for-tat and token-free Shared
+  mode still work; only optional portable priority pauses.
+- Issuer keys follow threshold/rotation/transparency-log practices where
+  possible (06 #13/#36); issuers keep only minimal metadata needed for
+  double-redeem prevention/caps, publish a retention/privacy note, and never
+  see prompts/answers or request voting data.
+- Issuer outage MUST NOT become a central control plane or kill switch for
+  downloads, Local inference or token-free Shared mode.
+
+## 5. Privacy and anti-linkage requirements
+
+- Receipts/ledgers/token issuance/spending MUST NOT contain prompts, answers,
+  token IDs, activations, model usage tied to a person, browsing/request
+  votes, IP addresses or stable user identifiers.
+- Blind token spending is unlinkable to issuance from the verifier's view;
+  issuer logs do not include where/when tokens are spent; verifier logs do
+  not include who earned them. Canary/audit tests verify no token value/
+  identity linkage in logs (08 P4/P7/P8 extensions).
+- Conversation receipts use the ephemeral conversation key as `requester`
+  (SPEC/09); donor receipts are not published raw; per-device caps use
+  local/issuer-authenticated keys without exposing them publicly.
+- Leaderboards: default anonymous/opt-in pseudonymous profile; no public
+  consumption-ratio board; no IP/location/model-usage exposure; opt-out
+  deletes profile/reward linkage where feasible; verified work only.
+- Request/vote metadata remains unlinked to credits/model use (10 §5).
+
+## 6. Anti-farming and Sybil controls
+
+- No cash value, no transfer/premium conversion gated, low priority-only
+  payoff; per-device/day caps, diminishing returns, decay, queue fairness and
+  concurrency limits.
+- Spot checks (2% steps, 100% new-donor first 20 leases), canary audits,
+  denylist; receipts voided on failed audit.
+- Distinct-requester/peer diversity and receipt uniqueness limits at issue/
+  redeem; self-dealing/farming patterns flagged for manual/automated review;
+  no biometric/central identity required.
+- Replay/double-spend: receipt IDs unique, token epoch/spent-set checks;
+  duplicate/cancelled lease receipts rejected.
+- Farming gate (05 Phase 4) tests scripted Sybil/farm/leak load before any
+  premium conversion or significant reward pool conversion.
+
+## 7. Wire/API sketches
+
+- Receipt: per §3.1 deterministic CBOR; hash/ID = BLAKE3/SHA-256 over domain-
+  separated canonical bytes.
+- Pairwise ledger (local state): `{version, peers:{key:{verified_units,
+  balance, last_receipts[], updated_at}}, daily_counters}`; metadata only;
+  atomic persisted 0600, bounded size.
+- Blind token (Privacy Pass-style; exact blind signature scheme open in §8):
+  `{issuer_key_id, epoch, denomination, expiry, signature_blob}`; token
+  request/response messages happen over the issuer's HTTPS endpoint using a
+  device-authenticated challenge and blinded token bytes; no prompt content.
+- Shared mode `queue_join` carries optional anonymous token proof (09 §5.4);
+  donor verifies and applies bounded queue priority without logging token
+  values long-term.
+
+## 8. Open items
+
+- Choose exact blind-token cryptographic scheme/verifier context/nullifier
+  design (e.g., Privacy Pass/ART-family construction) and whether verifier-
+  specific tokens or epoch-scoped tokens best balance unlinkability and
+  cross-verifier double-spend; specify test vectors.
+- Issuer deployment/governance (project service vs multiple independent
+  issuers), threshold key custody, key rotation/trust-root publication,
+  retention/double-spend pruning windows.
+- Sybil/farming resistance parameters without central identity: device-key
+  binding options per OS, per-day caps/decay half-life/denominations,
+  distinct-requester heuristics, manual audit thresholds.
+- Portable receipt redemption/stop-loss policy and premium conversion terms
+  (gated by Phase 4 farming test/legal review; reward pool budget).
+- Local pairwise ledger implementation and whether v1 exposes a visible
+  reciprocity meter (metadata only) to users; seed/cache vs inference work
+  weights and rare-tile weights to calibrate in Phase 2/3 tests.
+
+## 9. Acceptance tests and rollout
+
+Tests (extend 08 P-tests):
+
+- **I1 Anonymous access:** fresh install / cleared keys can download, run
+  Local inference and use token-free Shared mode fair queue with no account
+  or device registration beyond silent donor key creation.
+- **I2 Pairwise reciprocity:** verified seeding/inference steps yield
+  bounded decayed local priority; claimed/duplicate/failed/invalid receipts
+  earn zero; cap/decay rollover; deleting ledger resets without deleting
+  local files.
+- **I3 Receipt integrity/privacy:** tampered signatures/fields/replays
+  rejected; logs/ledger/receipts/leaderboards contain no prompt/answer/
+  usage/identity/IP content (canary scan).
+- **I4 Blind token unlinkability:** issuance requester-authenticated session
+  and spending session cannot be correlated from verifier logs/tokens;
+  issuer sees no verifier/spend destination; token-free queue still works;
+  issuer outage does not block local/Shared access.
+- **I5 Replay/caps:** duplicate token spend rejected per verifier/epoch;
+  expired/wrong-issuer/over-denomination tokens rejected; per-device issuance
+  cap/enforcement; no cash/transfer API.
+- **I6 Leaderboard/privacy:** opt-in only; no consumption-ratio board; no raw
+  receipts or stable identifiers; delete/opt-out behavior verified.
+- **I7 Farming/Sybil (Phase 4 gate):** scripted self-dealing/Sybil receipts
+  cannot exceed caps/extract value; spot/canary checks and queue fairness
+  hold; farming test passes before credit→premium conversion.
+
+Rollout:
+
+1. **v1/Phase 2:** pairwise local receipts/ledger only (metadata only);
+   no portable credits/tokens; fair-use queues with tit-for-tat priority;
+   leaderboards remain opt-in aggregate.
+2. **Phase 3:** portable receipt collection/audit and optional blind priority
+   tokens issued by project issuer; queue uses them only for priority;
+   privacy tests I1–I6 pass; no premium conversion.
+3. **Phase 4:** farming/Sybil gate, legal/terms review, reward-pool conversion
+   policy and independent issuer onboarding before any credit→premium
+   conversion or broader rewards.

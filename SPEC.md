@@ -334,6 +334,11 @@ rejects:
 
 ## 8. Wire protocol
 
+Relay deployment, privacy/retention obligations, capacity, incident
+handling and acceptance checklist are in
+[13-relay-operator-runbook.md](13-relay-operator-runbook.md); relays carry
+connection setup and Phase 3 Shared mode traffic only, never bulk tiles.
+
 Every message is a length-prefixed deterministic CBOR (RFC 8949 §4.2)
 map `{ v: 0, t: <type>, ... }`. Max control message 64 KiB; tile data
 frames ≤1 MiB plus proof. Unknown `t` ⇒ close the stream. Rate limits
@@ -421,7 +426,9 @@ measures reduce casual exposure and linkability wherever they fit:
   conversation key.
 - **Unlinkable credits:** priority is spent as blind tokens (Privacy
   Pass style) issued against earned credits, so spending reveals
-  nothing about who earned them.
+  nothing about who earned them. Identity layers, receipts, pairwise
+  ledger, token issuance/spending and tests are specified in
+  [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md).
 - **Placeholder swap:** before sending, the client replaces names,
   e-mail addresses, phone numbers, account-like numbers and similar
   with placeholders, and restores them in the answer locally.
@@ -494,7 +501,9 @@ the Phase 3 spike plan are in
 - **Receipts:** deterministic CBOR signed by both node keys:
   `{ v, man, stage, lease, steps: [from, to], in_hash, out_hash,
   requester, donor, start, end }`, where `requester` is the
-  conversation key (§10.2). Proves agreement, not correctness.
+  conversation key (§10.2). Proves agreement, not correctness. Receipt
+  weighting, pairwise ledger and portable/blind-credit rules are in
+  [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md).
 - **Spot checks:** auditors re-run 2% of steps, and 100% of a new
   donor's first 20 leases. Pass = cosine similarity ≥0.999 for fp16
   hidden states (starting value; tune in Phase 3). A failure voids the
@@ -545,7 +554,11 @@ Open:
   [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
 - Detailed Shared inference open items (tokenizer assets, pipeline
   manifest schema vNext, KV/checkpoint representation, relay transport,
-  blind-token credits, DeepSeek partition sizes/throughput) are tracked in
-  [09-shared-inference-routing.md](09-shared-inference-routing.md) §9.
+  blind-token crypto selection, DeepSeek partition sizes/throughput) are
+  tracked in [09-shared-inference-routing.md](09-shared-inference-routing.md) §9;
+  identity/credit open items in
+  [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md) §8;
+  relay operational items in
+  [13-relay-operator-runbook.md](13-relay-operator-runbook.md).
 - Full manifest signing/verification, tracker/index/tombstone and
   combined peer+HTTPS scheduler prototypes (Phase 0 work).
