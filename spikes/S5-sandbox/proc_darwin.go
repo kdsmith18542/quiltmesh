@@ -25,13 +25,19 @@ static int qm_ppid(int pid) {
 	if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &si, sizeof si) != sizeof si) return -1;
 	return (int)si.pbsi_ppid;
 }
+static int qm_path(int pid, char *buf, int n) {
+	return proc_pidpath(pid, buf, (uint32_t)n);
+}
 static int qm_allpids(int *buf, int n) {
 	return proc_listallpids(buf, n * (int)sizeof(int));
 }
 */
 import "C"
 
-import "time"
+import (
+	"time"
+	"unsafe"
+)
 
 var tbNanos = float64(C.qm_timebase())
 
@@ -59,4 +65,14 @@ func parents() map[int]int {
 		}
 	}
 	return m
+}
+
+// exePath returns the executable path of a process ("" if unknown).
+func exePath(pid int) string {
+	buf := make([]byte, 4096)
+	n := int(C.qm_path(C.int(pid), (*C.char)(unsafe.Pointer(&buf[0])), C.int(len(buf))))
+	if n <= 0 {
+		return ""
+	}
+	return string(buf[:n])
 }
