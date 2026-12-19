@@ -80,7 +80,7 @@ jobs:
         run: |
           ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-0 (Join-Path $env:RUNNER_TEMP "r0")
           Get-Content (Join-Path $env:RUNNER_TEMP "r0/result.txt")
-          taskkill /T /F /PID $env:SEEDPID | Out-Null; Start-Sleep 2
+          taskkill /T /F /PID $env:SEEDPID 2>&1 | Out-Null; $global:LASTEXITCODE = 0; Start-Sleep 2
           "seeder log:"; Get-Content $env:SEEDLOG -ErrorAction SilentlyContinue | Select-Object -Last 15
 
       # Phase A: seeder inside the sandbox, no firewall rule.
@@ -98,7 +98,7 @@ jobs:
         run: |
           ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-a (Join-Path $env:RUNNER_TEMP "ra")
           Get-Content (Join-Path $env:RUNNER_TEMP "ra/result.txt")
-          taskkill /T /F /PID $env:SEEDPID | Out-Null; Start-Sleep 2
+          taskkill /T /F /PID $env:SEEDPID 2>&1 | Out-Null; $global:LASTEXITCODE = 0; Start-Sleep 2
           "seeder log:"; Get-Content $env:SEEDLOG -ErrorAction SilentlyContinue | Select-Object -Last 15
 
       # Phase B: seeder inside the sandbox, inbound firewall rule for the container.
@@ -117,7 +117,7 @@ jobs:
         run: |
           ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-b (Join-Path $env:RUNNER_TEMP "rb")
           Get-Content (Join-Path $env:RUNNER_TEMP "rb/result.txt")
-          taskkill /T /F /PID $env:SEEDPID | Out-Null; Start-Sleep 2
+          taskkill /T /F /PID $env:SEEDPID 2>&1 | Out-Null; $global:LASTEXITCODE = 0; Start-Sleep 2
           "seeder log:"; Get-Content $env:SEEDLOG -ErrorAction SilentlyContinue | Select-Object -Last 15
           Remove-NetFirewallRule -DisplayName "qm-s5 inbound"
 
