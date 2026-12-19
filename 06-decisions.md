@@ -511,8 +511,9 @@ Blocking before Phase 0 development starts:
   (`internal/governor`) are implemented with tests; the separate `qm-governor`
   watchdog owns the persisted Shared-mode envelope and native approval token
   outside daemon state, authorizes short-lived leases over authenticated
-  loopback IPC with fresh guard reports, and daemon/transfer/executor paths
-  fail closed when it is absent or dies; governor envelope/lease/guards/duty/
+  loopback IPC with fresh guard reports, daemon/transfer/executor paths fail
+  closed when it is absent or dies, and an offline lower-only kill switch
+  queues/reconciles leave-Shared updates; governor envelope/lease/guards/duty/
   admission are wired into seeding transfer, `ChatShared` donor execution and
   `/api/status`; the Tauri shell spawns the watchdog, shows an OS-native
   confirmation dialog, and the app Model requests page is wired through a

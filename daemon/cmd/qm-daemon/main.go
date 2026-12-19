@@ -174,15 +174,161 @@ func (b *localOnlyGovernorBackend) UpdateNative(governor.Envelope, string) (gove
 }
 
 type watchdogGovernorBackend struct {
-	client *watchdog.Client
+	client   *watchdog.Client
+	stateDir string
 }
 
 func (b watchdogGovernorBackend) Envelope() (governor.Envelope, error) {
-	return b.client.FetchEnvelope()
+	env, err := b.client.FetchEnvelope()
+	if err == nil {
+		return env, nil
+	}
+	if errors.Is(err, governor.ErrGovernorUnavailable) {
+		// Serve the last known mirror so Local inference and the lower-only
+		// kill switch remain usable while the watchdog is down. Donor work is
+		// already fail-closed (no lease can be renewed).
+		return b.client.Envelope(), nil
+	}
+	return governor.Envelope{}, err
+}
+
+const pendingGovernorFile = "pending-governor-envelope.json"
+
+func pendingGovernorPath(stateDir string) string {
+	return filepath.Join(stateDir, pendingGovernorFile)
+}
+
+func writePendingGovernorEnvelope(stateDir string, env governor.Envelope) error {
+	if err := env.Validate(); err != nil {
+		return err
+	}
+	env = env.Normalized()
+	raw, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	tmp, err := os.CreateTemp(stateDir, ".pending-governor-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, pendingGovernorPath(stateDir)); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Chmod(pendingGovernorPath(stateDir), 0o600)
+}
+
+func readPendingGovernorEnvelope(stateDir string) (governor.Envelope, bool, error) {
+	path := pendingGovernorPath(stateDir)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return governor.Envelope{}, false, nil
+	}
+	if err != nil {
+		return governor.Envelope{}, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return governor.Envelope{}, false, fmt.Errorf("pending governor envelope %s is not a regular file", path)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return governor.Envelope{}, false, fmt.Errorf("pending governor envelope %s is group/world accessible (want 0600)", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return governor.Envelope{}, false, err
+	}
+	env, err := watchdog.DecodeEnvelopeStrict(raw)
+	if err != nil {
+		return governor.Envelope{}, false, fmt.Errorf("pending governor envelope %s: %w", path, err)
+	}
+	return env, true, nil
+}
+
+func removePendingGovernorEnvelope(stateDir string) error {
+	err := os.Remove(pendingGovernorPath(stateDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// applyPendingGovernorEnvelope reconciles a lower-only UI/kill-switch update
+// made while the watchdog was unavailable. It can only lower/disable/leave
+// Shared mode (the watchdog enforces ApplyUIUpdate); if the remote envelope
+// changed such that the exact queued update is no longer lower-only, it fails
+// closed by leaving Shared mode while preserving the remote lower caps.
+func applyPendingGovernorEnvelope(stateDir string, client *watchdog.Client) error {
+	env, exists, err := readPendingGovernorEnvelope(stateDir)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	_, updateErr := client.UpdateUI(env)
+	if updateErr == nil {
+		return removePendingGovernorEnvelope(stateDir)
+	}
+	if errors.Is(updateErr, governor.ErrGovernorUnavailable) {
+		return updateErr
+	}
+	if errors.Is(updateErr, governor.ErrNativeApprovalRequired) {
+		leave := client.Envelope().Clone()
+		leave.SharedMode = false
+		leave = leave.Normalized()
+		if _, err := client.UpdateUI(leave); err != nil {
+			return err
+		}
+		return removePendingGovernorEnvelope(stateDir)
+	}
+	return updateErr
 }
 
 func (b watchdogGovernorBackend) UpdateUI(next governor.Envelope) (governor.Envelope, error) {
-	return b.client.UpdateUI(next)
+	updated, err := b.client.UpdateUI(next)
+	if err == nil {
+		return updated, nil
+	}
+	if !errors.Is(err, governor.ErrGovernorUnavailable) {
+		return governor.Envelope{}, err
+	}
+	// Offline lower-only kill switch: apply against the last known mirror,
+	// persist the pending update 0600, and sync the transfer mirror now so
+	// leaving Shared mode stops seeds/sidecar immediately.
+	out, uiErr := governor.ApplyUIUpdate(b.client.Envelope(), next)
+	if uiErr != nil {
+		return governor.Envelope{}, uiErr
+	}
+	if err := writePendingGovernorEnvelope(b.stateDir, out); err != nil {
+		return governor.Envelope{}, fmt.Errorf("persist pending governor update: %w", err)
+	}
+	if err := b.client.SyncEnvelope(out, time.Now()); err != nil {
+		return governor.Envelope{}, err
+	}
+	log.Printf("governor watchdog unavailable; applied lower-only update locally (pending reconciliation)")
+	return out, nil
 }
 
 func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHeader string) (governor.Envelope, error) {
@@ -254,10 +400,17 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 				return fmt.Errorf("governor watchdog %s: %w", govConfigPath, clientErr)
 			}
 			log.Printf("governor watchdog unavailable (%v); running Local inference only", clientErr)
+		} else if pendingErr := applyPendingGovernorEnvelope(stateDir, client); pendingErr != nil {
+			client.Close()
+			if errors.Is(pendingErr, governor.ErrGovernorUnavailable) {
+				log.Printf("governor watchdog unavailable during pending reconciliation (%v); running Local inference only", pendingErr)
+			} else {
+				return fmt.Errorf("pending governor update: %w", pendingErr)
+			}
 		} else {
 			governorClient = client
 			defer governorClient.Close()
-			govBackend = watchdogGovernorBackend{client: client}
+			govBackend = watchdogGovernorBackend{client: client, stateDir: stateDir}
 			govController = client
 			log.Printf("governor watchdog connected")
 		}
