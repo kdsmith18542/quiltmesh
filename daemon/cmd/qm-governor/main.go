@@ -96,8 +96,15 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchSt
 		return fmt.Errorf("governor address %s is not loopback", ln.Addr())
 	}
 	url := fmt.Sprintf("http://%s", ln.Addr().String())
-	configPath, err := watchdog.WriteConfigFile(stateDir, url, apiToken, version)
+	pipeLn, pipePath, pipeErr := startGovernorPipe()
+	if pipeErr != nil {
+		log.Printf("governor named-pipe IPC unavailable: %v", pipeErr)
+	}
+	configPath, err := watchdog.WriteConfigFileWithPipe(stateDir, url, pipePath, apiToken, version)
 	if err != nil {
+		if pipeLn != nil {
+			_ = pipeLn.Close()
+		}
 		ln.Close()
 		return err
 	}
@@ -107,6 +114,13 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchSt
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return context.Background() },
+	}
+	if pipeLn != nil {
+		go func() {
+			if err := httpSrv.Serve(pipeLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("governor named-pipe serve: %v", err)
+			}
+		}()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

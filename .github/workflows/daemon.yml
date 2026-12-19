@@ -54,3 +54,7 @@ jobs:
           go-version-file: daemon/go.mod
       - run: go vet ./internal/governor/supervisor
       - run: go test -p 8 -count=1 -v ./internal/governor/supervisor
+      - if: runner.os == 'Windows'
+        run: go test -p 8 -count=1 -v ./cmd/qm-daemon -run TestWindowsDaemonNamedPipeAPIWhenConfigured
+      - if: runner.os == 'Windows'
+        run: go test -p 8 -count=1 -v ./cmd/qm-governor -run TestGovernorWindowsSupervisesDaemonInAppContainerWithPipeAPI

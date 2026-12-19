@@ -844,3 +844,50 @@ func TestStatusIncludesMetadataOnlyGovernorSnapshot(t *testing.T) {
 		t.Fatalf("governor status carried content fields: %s", w.Body)
 	}
 }
+
+func TestWildcardLoopbackHostForPipeBridge(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		Catalog:        entries,
+		Store:          st,
+		Downloads:      newFakeDownloads(),
+		Executor:       &fakeExecutor{},
+		Token:          "pipe-token",
+		AllowedHosts:   []string{"127.0.0.1:*", "localhost:*"},
+		AllowedOrigins: []string{"tauri://localhost"},
+		Device:         hardware.Profile{OS: "windows", Arch: "amd64", CPUCores: 4},
+		ValidateModel:  func(string) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+	for _, host := range []string{"127.0.0.1:51823", "localhost:51823", "127.0.0.1"} {
+		r := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		r.Host = host
+		r.Header.Set("Authorization", "Bearer pipe-token")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("wildcard host %q status = %d body=%s", host, w.Code, w.Body)
+		}
+	}
+	for _, host := range []string{"evil.example:51823", "127.0.0.2:51823", "localhost.evil:1234"} {
+		r := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		r.Host = host
+		r.Header.Set("Authorization", "Bearer pipe-token")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusMisdirectedRequest {
+			t.Fatalf("bad host %q status = %d, want 421", host, w.Code)
+		}
+	}
+}

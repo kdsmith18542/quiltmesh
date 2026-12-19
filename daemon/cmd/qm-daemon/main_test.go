@@ -43,7 +43,7 @@ func TestLocalOnlyGovernorBackendFailsClosed(t *testing.T) {
 
 func TestGovernorConfigExplicitMissingFailsStartup(t *testing.T) {
 	dir := t.TempDir()
-	err := run(dir, "127.0.0.1:0", "", "", "", "", 20, 4096, false, false, nil, nil, nil, 0, true, "", filepath.Join(dir, "missing-governor.json"))
+	err := run(dir, "127.0.0.1:0", "", "", "", "", "", 20, 4096, false, false, nil, nil, nil, 0, true, "", filepath.Join(dir, "missing-governor.json"))
 	if err == nil {
 		t.Fatal("explicit missing governor config started daemon")
 	}

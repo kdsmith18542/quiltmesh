@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -210,7 +211,7 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			if r.Method == http.MethodOptions {
-				if !s.allowedHosts[strings.ToLower(r.Host)] {
+				if !s.hostAllowed(r.Host) {
 					writeError(w, http.StatusMisdirectedRequest, "bad host")
 					return
 				}
@@ -221,7 +222,7 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		if !s.allowedHosts[strings.ToLower(r.Host)] {
+		if !s.hostAllowed(r.Host) {
 			writeError(w, http.StatusMisdirectedRequest, "bad host")
 			return
 		}
@@ -234,6 +235,31 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// hostAllowed matches exact Host entries and configured loopback wildcards
+// such as "127.0.0.1:*" used by the Windows named-pipe bridge (the bridge
+// chooses its own ephemeral loopback port while the daemon is still only
+// reachable through the pipe).
+func (s *Server) hostAllowed(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if s.allowedHosts[h] {
+		return true
+	}
+	for pattern := range s.allowedHosts {
+		base, ok := strings.CutSuffix(pattern, ":*")
+		if !ok {
+			continue
+		}
+		if h == base {
+			return true
+		}
+		hostPart, _, err := net.SplitHostPort(h)
+		if err == nil && strings.EqualFold(hostPart, base) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
