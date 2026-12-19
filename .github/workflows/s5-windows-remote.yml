@@ -69,9 +69,10 @@ jobs:
       - name: Seed (not sandboxed)
         run: |
           $t = Join-Path $env:RUNNER_TEMP "t0"; New-Item -ItemType Directory -Force $t | Out-Null
-          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError seed0.txt -RedirectStandardOutput seed0-out.txt $env:S5 -ArgumentList @("p2p","seed","-sidecar",$env:TX,"-file",(Join-Path $env:IN "data.bin"),"-ticket-out",(Join-Path $t "ticket.json"),"-bind","0.0.0.0:7788","-secs","900")
+          $log = Join-Path $env:RUNNER_TEMP "seed0.txt"; "SEEDLOG=$log" >> $env:GITHUB_ENV
+          $seedPid = ./spikes/S5-sandbox/ci/start-detached.ps1 $log $env:S5 p2p seed -sidecar $env:TX -file (Join-Path $env:IN "data.bin") -ticket-out (Join-Path $t "ticket.json") -bind 0.0.0.0:7788 -secs 900
           for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $t "ticket.json")); $i++) { Start-Sleep 1 }
-          "SEEDPID=$($p.Id)" >> $env:GITHUB_ENV
+          "SEEDPID=$seedPid" >> $env:GITHUB_ENV
           Get-Content (Join-Path $t "ticket.json")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: ticket-0, path: "${{ runner.temp }}/t0/ticket.json" }
@@ -79,44 +80,45 @@ jobs:
         run: |
           ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-0 (Join-Path $env:RUNNER_TEMP "r0")
           Get-Content (Join-Path $env:RUNNER_TEMP "r0/result.txt")
-          Stop-Process -Id $env:SEEDPID -ErrorAction SilentlyContinue; Start-Sleep 2
-          "seeder log:"; Get-Content seed0.txt -ErrorAction SilentlyContinue | Select-Object -Last 15
+          taskkill /T /F /PID $env:SEEDPID | Out-Null; Start-Sleep 2
+          "seeder log:"; Get-Content $env:SEEDLOG -ErrorAction SilentlyContinue | Select-Object -Last 15
 
       # Phase A: seeder inside the sandbox, no firewall rule.
       - name: Seed (sandboxed, no firewall rule)
         run: |
           $t = Join-Path $env:RUNNER_TEMP "ta"; New-Item -ItemType Directory -Force $t | Out-Null
-          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError seeda.txt -RedirectStandardOutput seeda-out.txt $env:S5 -ArgumentList @("run","-state",$env:IN,"-bins",$env:BINS,"-caps",$env:CAPS,"-timeout","900s","--",$env:S5,"p2p","seed","-sidecar",$env:TX,"-file",(Join-Path $env:IN "data.bin"),"-ticket-out",(Join-Path $env:IN "ticket-a.json"),"-bind","0.0.0.0:7788","-secs","880")
+          $log = Join-Path $env:RUNNER_TEMP "seeda.txt"; "SEEDLOG=$log" >> $env:GITHUB_ENV
+          $seedPid = ./spikes/S5-sandbox/ci/start-detached.ps1 $log $env:S5 run -state $env:IN -bins $env:BINS -caps $env:CAPS -timeout 900s -- $env:S5 p2p seed -sidecar $env:TX -file (Join-Path $env:IN "data.bin") -ticket-out (Join-Path $env:IN "ticket-a.json") -bind 0.0.0.0:7788 -secs 880
           for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $env:IN "ticket-a.json")); $i++) { Start-Sleep 1 }
           Copy-Item (Join-Path $env:IN "ticket-a.json") (Join-Path $t "ticket.json")
-          "SEEDPID=$($p.Id)" >> $env:GITHUB_ENV
-          Get-Content seeda-out.txt
+          "SEEDPID=$seedPid" >> $env:GITHUB_ENV
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: ticket-a, path: "${{ runner.temp }}/ta/ticket.json" }
       - name: Wait for result A
         run: |
           ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-a (Join-Path $env:RUNNER_TEMP "ra")
           Get-Content (Join-Path $env:RUNNER_TEMP "ra/result.txt")
-          Stop-Process -Id $env:SEEDPID -ErrorAction SilentlyContinue; Start-Sleep 2
-          "seeder log:"; Get-Content seeda.txt -ErrorAction SilentlyContinue | Select-Object -Last 15
+          taskkill /T /F /PID $env:SEEDPID | Out-Null; Start-Sleep 2
+          "seeder log:"; Get-Content $env:SEEDLOG -ErrorAction SilentlyContinue | Select-Object -Last 15
 
       # Phase B: seeder inside the sandbox, inbound firewall rule for the container.
       - name: Seed (sandboxed, inbound firewall rule for the container)
         run: |
           New-NetFirewallRule -DisplayName "qm-s5 inbound" -Direction Inbound -Action Allow -Package (& $env:S5 sid) | Out-Null
           $t = Join-Path $env:RUNNER_TEMP "tb"; New-Item -ItemType Directory -Force $t | Out-Null
-          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError seedb.txt -RedirectStandardOutput seedb-out.txt $env:S5 -ArgumentList @("run","-state",$env:IN,"-bins",$env:BINS,"-caps",$env:CAPS,"-timeout","900s","--",$env:S5,"p2p","seed","-sidecar",$env:TX,"-file",(Join-Path $env:IN "data.bin"),"-ticket-out",(Join-Path $env:IN "ticket-b.json"),"-bind","0.0.0.0:7788","-secs","880")
+          $log = Join-Path $env:RUNNER_TEMP "seedb.txt"; "SEEDLOG=$log" >> $env:GITHUB_ENV
+          $seedPid = ./spikes/S5-sandbox/ci/start-detached.ps1 $log $env:S5 run -state $env:IN -bins $env:BINS -caps $env:CAPS -timeout 900s -- $env:S5 p2p seed -sidecar $env:TX -file (Join-Path $env:IN "data.bin") -ticket-out (Join-Path $env:IN "ticket-b.json") -bind 0.0.0.0:7788 -secs 880
           for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $env:IN "ticket-b.json")); $i++) { Start-Sleep 1 }
           Copy-Item (Join-Path $env:IN "ticket-b.json") (Join-Path $t "ticket.json")
-          "SEEDPID=$($p.Id)" >> $env:GITHUB_ENV
+          "SEEDPID=$seedPid" >> $env:GITHUB_ENV
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: ticket-b, path: "${{ runner.temp }}/tb/ticket.json" }
       - name: Wait for result B
         run: |
           ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-b (Join-Path $env:RUNNER_TEMP "rb")
           Get-Content (Join-Path $env:RUNNER_TEMP "rb/result.txt")
-          Stop-Process -Id $env:SEEDPID -ErrorAction SilentlyContinue; Start-Sleep 2
-          "seeder log:"; Get-Content seedb.txt -ErrorAction SilentlyContinue | Select-Object -Last 15
+          taskkill /T /F /PID $env:SEEDPID | Out-Null; Start-Sleep 2
+          "seeder log:"; Get-Content $env:SEEDLOG -ErrorAction SilentlyContinue | Select-Object -Last 15
           Remove-NetFirewallRule -DisplayName "qm-s5 inbound"
 
       # Phase C: Linux seeds, the sandboxed Windows side fetches.
