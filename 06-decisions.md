@@ -526,23 +526,27 @@ Blocking before Phase 0 development starts:
   outside daemon state, authorizes short-lived leases over authenticated
   loopback IPC with fresh guard reports, daemon/transfer/executor paths fail
   closed when it is absent or dies, and an offline lower-only kill switch
-  queues/reconciles leave-Shared updates; on Linux it launches the daemon
-  under cgroup v2 CPU/memory/tasks limits, Landlock and seccomp with live
-  envelope-linked daemon limits, a separate uncapped Local-inference executor
-  cgroup and honest per-layer degraded reporting; governor envelope/lease/guards/duty/
+  queues/reconciles leave-Shared updates; it launches the daemon through OS
+  supervisor adapters with live envelope-linked limits and honest per-layer
+  degraded reporting: Linux cgroup v2 CPU/memory/tasks + Landlock + seccomp
+  with a separate uncapped Local-inference executor cgroup, Windows Job
+  Object CPU/memory + memory-limit watchdog (AppContainer/named-pipe
+  isolation pending), and macOS Seatbelt + QoS + libproc/cgo watchdog; governor envelope/lease/guards/duty/
   admission are evaluated by the watchdog IPC and wired into seeding transfer,
   `ChatShared` donor execution and `/api/status`; the Tauri shell spawns the
   watchdog, shows an OS-native
   confirmation dialog, and the app Model requests page is wired through a
   daemon proxy to `qm-requests`. Hosted request-board deployment/maintainer
-  console, manual cross-OS dialog validation, OS adapters/sandbox limits and
-  remaining protocol/UI wiring remain Phase 1–3 work.
+  console, manual cross-OS dialog validation, Windows AppContainer/named-pipe
+  isolation, Windows/macOS Local-executor cap separation and remaining
+  protocol/UI wiring remain Phase 1–3 work.
   Warm-route whole-model/pipeline inference (including DeepSeek-class MoE;
   protocol in `09`), private network mode and third-party curated index policy
   are not yet in the MVP. The remaining privacy requirements and tests in
-  `08-privacy-and-data-protection.md` (Governor OS adapters/wiring and network
-  capture P1, prompt-free logging, relay-only Shared inference transport,
-  telemetry audit, donor retention hygiene) are likewise not yet implemented
+  `08-privacy-and-data-protection.md` (cross-OS network capture P1,
+  AppContainer/named-pipe isolation and Local-executor separation, prompt-free
+  logging, relay-only Shared inference transport, telemetry audit, donor
+  retention hygiene) are likewise not yet implemented
   or passing, except where noted in that document.
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE

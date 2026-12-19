@@ -3,11 +3,16 @@
 Status: design specification, 18 Dec 2026; governor primitives implemented in
 `daemon/internal/governor` and wired into the daemon/transfer/executor
 Shared-mode paths (§10); separate governor watchdog process with
-governor-owned envelope persistence/lease IPC and the Linux OS adapter
-(cgroup v2 CPU/memory/tasks limits, Landlock filesystem/TCP rules, seccomp
-MPTCP refusal, honest degraded reporting) are implemented, while Windows/
-macOS OS sandbox/limit adapters, live envelope-linked limits, and manual
-cross-OS native-dialog validation remain pending. Companion to
+governor-owned envelope persistence/lease IPC and OS supervisor adapters are
+implemented: Linux (cgroup v2 CPU/memory/tasks limits, Landlock
+filesystem/TCP rules, seccomp MPTCP refusal), Windows (Job Object CPU/memory
+limits + completion-port memory-limit watchdog; AppContainer/named-pipe
+isolation still pending) and macOS (Seatbelt profile, background QoS,
+cgo/libproc-based process-tree CPU/memory watchdog). Live envelope-linked
+limits and honest per-layer degraded reporting are implemented; Windows
+AppContainer/named-pipe isolation, Windows/macOS Local-executor cap
+separation, GPU/VRAM metering/kill and manual cross-OS native-dialog
+validation remain pending. Companion to
 [03-security-and-governor.md](03-security-and-governor.md),
 [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md) and
@@ -151,8 +156,14 @@ slices (09 §2.2) or operator boost nodes, not cap overrides.
 Platform-specific sandbox findings from S5 (Linux cgroup+Landlock/seccomp+
 MPTCP filter; Windows Job+AppContainer+memory watchdog+named pipe API;
 macOS Seatbelt+QoS+watchdog+lease) remain requirements; see 03 and S5
-results. The governor must report at startup/UI when a kernel layer is
-unavailable and degrade honestly.
+results. The product supervisor now implements Linux (all layers), Windows
+Job Object CPU/memory + memory-limit watchdog (AppContainer/named-pipe API
+still pending, so `isolation` is reported unavailable) and macOS
+Seatbelt+QoS+watchdog (`watchdog` requires cgo/libproc; without it the layer
+is reported unavailable). Windows/macOS currently report `local-executor`
+unavailable because Local inference remains inside the capped tree until a
+separate uncapped Local-executor mechanism is implemented. The governor
+reports at startup/UI when a layer is unavailable and degrades honestly.
 
 ## 5. Metering, accounting and UI
 
@@ -267,10 +278,10 @@ Test matrix:
 - Phase 2 target-device list, installer/signing interactions, and whether
   Linux cgroup delegation requirements need a degraded-mode UI path.
 
-## 10. Implementation status (18 Dec 2026)
+## 10. Implementation status (19 Dec 2026)
 
-Implemented as Go library primitives in `daemon/internal/governor` (not yet
-wired into the daemon/sidecar/executor or backed by OS adapters/watchdog):
+Implemented in `daemon/internal/governor` and wired into the daemon, sidecar,
+executor, separate watchdog and the Linux/Windows/macOS OS supervisor adapters:
 
 - **Envelope and update policy:** versioned `Envelope` matching §2 defaults
   (Local default, resources off, 10% duty, 10 s window / 250 ms burst,
@@ -316,10 +327,10 @@ KV/memory overflow, policy bounds/clamping, guard fail-closed matrix, lease
 expiry/renew/revoke/TTL, admission queue/decline decisions, memory cap
 enforcement, resource toggles and preemption checks. The separate watchdog
 process/envelope-owned store/lease/admission/duty IPC is implemented in
-§10.1. **Not yet implemented:** Windows Job Object/AppContainer, macOS
-Seatbelt/QoS/watchdog adapters, real GPU-busy/VRAM metering and kill,
-network/disk enforcement, disk cache eviction, metadata UI activity log,
-and the Phase 2 red-team/load/gate evidence (including cross-OS
+§10.1. **Not yet implemented:** Windows AppContainer/named-pipe isolation,
+Windows/macOS Local-executor cap separation, real GPU-busy/VRAM metering and
+kill, network/disk enforcement, disk cache eviction, metadata UI activity
+log, and the Phase 2 red-team/load/gate evidence (including cross-OS
 network-capture P1 in 08). No Phase 2 gate is claimed.
 
 ### 10.1 Daemon/transfer/executor wiring (18 Dec 2026)
@@ -521,8 +532,39 @@ network-capture P1 in 08). No Phase 2 gate is claimed.
   above, and a `cmd/qm-governor` real-process test proves the supervised daemon
   runs under the sandbox and reports it via `/api/status` and `/v1/status`
   before stopping cleanly on governor stdin close.
-- **Still not built:** Windows Job Object/AppContainer and macOS
-  Seatbelt/QoS/watchdog adapters, capped cgroup wiring for the Phase 3 shared
-  donor executor, GPU/VRAM metering/kill, network/disk enforcement and cache
-  eviction, manual cross-OS dialog validation, metadata UI meters/activity log
-  and relay-only inference.
+- **Windows and macOS OS supervisor adapters (19 Dec 2026):**
+  `supervisor.Start` now has native adapters on both platforms and Tauri
+  passes `-supervise-daemon` on Linux, Windows and macOS. **Windows** starts
+  the daemon suspended (`CREATE_SUSPENDED`), assigns it to a Job Object
+  before resuming, and enforces `CPU.DutyPct` as a hard CPU rate plus
+  `RAM.MaxBytes` as `JOB_OBJECT_LIMIT_JOB_MEMORY`; `KILL_ON_JOB_CLOSE`,
+  `DIE_ON_UNHANDLED_EXCEPTION`, disabled breakaway and UI restrictions are
+  set, a completion-port watchdog terminates the whole job when Windows
+  reports a memory-limit message (S5 found Go can hang at the limit), live
+  envelope updates call `SetInformationJobObject`, and stop closes stdin
+  then terminates the job after timeout. Because the daemon API is still
+  loopback TCP, AppContainer is not enabled; the report honestly marks
+  `job=enforced`, `isolation=unavailable[...named pipe...]` and
+  `local-executor=unavailable[...]`, so overall mode is degraded. If Job
+  setup fails the adapter falls back to a direct launch with `job`
+  unavailable and the reason. **macOS** launches the daemon under
+  `/usr/bin/taskpolicy -b` + `/usr/bin/sandbox-exec -p <SBPL>` using a
+  deny-by-default profile (exec limited to daemon/executor binary
+  directories; state directory read/write; system read paths; loopback
+  denied except configured ports; mDNS/DNS mach services; GPU adds IOKit +
+  Metal compiler lookup only when `-gpu` is set), with a preflight profile
+  parse. A 50 ms watchdog uses cgo/libproc (`proc_pid_rusage`,
+  `proc_listallpids`, `proc_pidpath`) to track the process tree and
+  binary-location orphans, pauses the tree (`SIGSTOP`/`SIGCONT`) to hold the
+  CPU share, kills at the memory limit, kills leftovers on exit/stop, and
+  responds to live envelope updates; a build without cgo honestly reports
+  `watchdog=unavailable[...]` while Seatbelt/QoS still apply. The generated
+  SBPL profile is unit-tested on all hosts; Windows/macOS adapter tests run
+  in the `daemon` workflow's `supervisor-platforms` job on Windows/macOS
+  runners. Manual real-device GPU/Metal, AppContainer/named-pipe, and
+  cross-OS packet-capture evidence remain pending.
+- **Still not built:** Windows AppContainer/named-pipe isolation,
+  Windows/macOS Local-executor cap separation, capped cgroup wiring for the
+  Phase 3 shared donor executor, GPU/VRAM metering/kill, network/disk
+  enforcement and cache eviction, manual cross-OS dialog validation,
+  metadata UI meters/activity log and relay-only inference.

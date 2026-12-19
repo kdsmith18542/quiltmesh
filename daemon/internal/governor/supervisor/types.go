@@ -1,7 +1,10 @@
 // Package supervisor launches the Quiltmesh daemon under OS resource limits
 // and a sandbox where the platform adapter supports them, and reports which
-// layers are actually enforced or degraded. The Linux adapter implements the
-// S5-verified cgroup v2 + Landlock + seccomp shape.
+// layers are actually enforced or degraded. Linux uses cgroup v2 + Landlock +
+// seccomp; Windows uses Job Object limits + a memory-limit watchdog (with
+// AppContainer isolation reported unavailable until the daemon API moves to a
+// named pipe); macOS uses Seatbelt + background QoS + a libproc/cgo process
+// watchdog.
 package supervisor
 
 import (

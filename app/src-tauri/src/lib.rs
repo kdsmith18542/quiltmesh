@@ -227,9 +227,10 @@ fn spawn_governor_if_needed() -> Option<Child> {
     let binary = governor_binary()?;
     let mut command = Command::new(&binary);
     command.arg("-addr").arg("127.0.0.1:0").arg("-watch-stdin");
-    // On Linux the governor supervisor launches the daemon under cgroup v2
-    // limits plus Landlock/seccomp (or reports degraded layers honestly).
-    if cfg!(target_os = "linux") {
+    // The governor supervisor launches the daemon under the platform adapter
+    // (Linux cgroup v2 + Landlock/seccomp, Windows Job Object limits, macOS
+    // Seatbelt + QoS + watchdog) or reports degraded layers honestly.
+    if cfg!(any(target_os = "linux", target_os = "windows", target_os = "macos")) {
         if let Some(daemon) = daemon_binary() {
             command.arg("-supervise-daemon").arg(&daemon).arg("--");
             command.args(daemon_args());
@@ -634,10 +635,16 @@ pub fn run() {
             if spawned_governor {
                 wait_for_governor_config(Duration::from_secs(3));
             }
-            // On Linux the freshly spawned governor supervises the daemon;
-            // only spawn the daemon directly on other platforms or when an
-            // external governor was already running without it.
-            let governor_supervises = spawned_governor && cfg!(target_os = "linux");
+            // A freshly spawned governor supervises the daemon on Linux,
+            // Windows and macOS; only spawn the daemon directly when an
+            // external governor was already running without it or on an
+            // unsupported platform.
+            let governor_supervises = spawned_governor
+                && cfg!(any(
+                    target_os = "linux",
+                    target_os = "windows",
+                    target_os = "macos"
+                ));
             if !governor_supervises {
                 if let Some(child) = spawn_daemon_if_needed() {
                     let state = app.state::<DaemonState>();
