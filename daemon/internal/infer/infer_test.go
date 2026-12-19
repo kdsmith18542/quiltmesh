@@ -81,7 +81,9 @@ func runFakeLlama() {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl, _ := w.(http.Flusher)
 		pieces := []string{"Hello", " from", " fake", " llama"}
-		if raw := os.Getenv("QM_FAKE_LLAMA_PIECES"); raw != "" {
+		if reply := os.Getenv("QM_FAKE_LLAMA_REPLY"); reply != "" {
+			pieces = []string{reply}
+		} else if raw := os.Getenv("QM_FAKE_LLAMA_PIECES"); raw != "" {
 			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 				pieces = make([]string, 0, n)
 				for i := 0; i < n; i++ {

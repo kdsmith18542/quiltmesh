@@ -338,6 +338,13 @@ Wiring in this build:
   (`ChatShared`), manual cross-OS validation of the native dialogs, GPU/VRAM/
   disk/network enforcement, disk cache eviction and UI meters.
 
+Privacy acceptance tests cover P3/P6 prompt-free canary sweeps across a real
+daemon+governor+sidecar Shared-mode process, watchdog/governor metadata
+rejection/log/state scans, Shared executor logs/state/error paths, and the Rust
+sidecar process; P7 telemetry absence is checked by a production-source/manifest
+audit, a fresh-install daemon runtime test against a fake collector env and the
+App UI test. These privacy tests are wired into the Daemon, App UI and Sidecar
+workflows.
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
 transfer lease/preemption/mode-boundary integration, executor Shared

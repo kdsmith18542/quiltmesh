@@ -25,6 +25,8 @@ jobs:
           go-version-file: daemon/go.mod
       - run: go vet ./...
       - run: go test -p 8 -count=1 ./...
+      - name: Privacy acceptance P3/P6/P7
+        run: go test -p 8 -count=1 -v ./internal/privacy ./internal/api ./internal/governor/watchdog ./internal/infer ./cmd/qm-daemon -run 'P3|P6|P7|ChatPromptAndReply'
       - run: go build -p 8 -o /tmp/qm-daemon ./cmd/qm-daemon
       - run: go build -p 8 -o /tmp/qm-governor ./cmd/qm-governor
       - run: go build -p 8 -o /tmp/qm-tracker ./cmd/qm-tracker

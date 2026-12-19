@@ -56,6 +56,18 @@ func TestChatPromptAndReplyNeverPersistedOrLogged(t *testing.T) {
 		t.Fatalf("chat stream missing expected reply: %s", w.Body)
 	}
 
+	// Error path: invalid role with prompt canary must not echo or persist it.
+	badBody, _ := json.Marshal(map[string]any{
+		"messages": []map[string]string{{"role": "invalid", "content": promptCanary}},
+	})
+	w = request(env.srv.Handler(), "POST", "/api/models/qwen3-0.6b-q8/chat", string(badBody))
+	if w.Code != 400 {
+		t.Fatalf("invalid chat status = %d body=%s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), promptCanary) {
+		t.Fatalf("error response leaked prompt canary: %s", w.Body)
+	}
+
 	if strings.Contains(logBuf.String(), "QM-CANARY") {
 		t.Fatalf("chat content appeared in logs: %q", logBuf.String())
 	}

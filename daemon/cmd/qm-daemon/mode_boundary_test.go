@@ -143,8 +143,9 @@ func buildGovernorBinary(t *testing.T, dir string) string {
 }
 
 type runningTestGovernor struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	output *bytes.Buffer
 }
 
 func (g *runningTestGovernor) stop(graceful bool) {
@@ -189,7 +190,7 @@ func startTestGovernor(t *testing.T, exe, stateDir string) (*runningTestGovernor
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	proc := &runningTestGovernor{cmd: cmd, stdin: stdin}
+	proc := &runningTestGovernor{cmd: cmd, stdin: stdin, output: &output}
 	configPath := filepath.Join(stateDir, "governor.json")
 	deadline := time.Now().Add(8 * time.Second)
 	for {
