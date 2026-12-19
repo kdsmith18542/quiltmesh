@@ -5,12 +5,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -63,6 +66,11 @@ type Config struct {
 	Idle           *hardware.IdleTracker   // optional; enables PUT /api/idle
 	Power          *hardware.PowerTracker  // optional; enables PUT /api/power
 	Governor       GovernorReporter        // optional; adds metadata-only governor snapshot to status
+	// RequestsURL is the base URL of a metadata-only qm-requests service
+	// (/v0/requests...). The daemon proxies public request/vote/report routes
+	// under /api/requests; admin routes are never proxied and the local API
+	// bearer token is never forwarded upstream.
+	RequestsURL string
 }
 
 type Server struct {
@@ -80,6 +88,8 @@ type Server struct {
 	idle          *hardware.IdleTracker
 	power         *hardware.PowerTracker
 	governor      GovernorReporter
+	requestsBase  *url.URL
+	requestsHTTP  *http.Client
 }
 
 func New(cfg Config) (*Server, error) {
@@ -104,6 +114,16 @@ func New(cfg Config) (*Server, error) {
 		idle:          cfg.Idle,
 		power:         cfg.Power,
 		governor:      cfg.Governor,
+		requestsHTTP:  &http.Client{Timeout: 10 * time.Second},
+	}
+	if strings.TrimSpace(cfg.RequestsURL) != "" {
+		u, err := url.Parse(strings.TrimSpace(cfg.RequestsURL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return nil, errors.New("api: invalid requests URL")
+		}
+		u.Path = strings.TrimRight(u.Path, "/")
+		u.RawQuery, u.Fragment = "", ""
+		s.requestsBase = u
 	}
 	if s.validateModel == nil {
 		s.validateModel = gguf.ValidateFile
@@ -142,6 +162,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
 	mux.HandleFunc("PUT /api/idle", s.handleIdlePut)
 	mux.HandleFunc("PUT /api/power", s.handlePowerPut)
+	mux.HandleFunc("GET /api/requests", s.handleRequestsList)
+	mux.HandleFunc("POST /api/requests", s.handleRequestsCreate)
+	mux.HandleFunc("GET /api/requests/{id}", s.handleRequestGet)
+	mux.HandleFunc("POST /api/requests/{id}/vote", s.handleRequestVote)
+	mux.HandleFunc("POST /api/requests/{id}/report", s.handleRequestReport)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -337,6 +362,111 @@ func (s *Server) handleIdlePut(w http.ResponseWriter, r *http.Request) {
 	}
 	s.idle.Report(time.Duration(*req.IdleSeconds) * time.Second)
 	writeJSON(w, http.StatusOK, s.idle.State())
+}
+
+const (
+	maxProxyRequestBody  = 64 << 10
+	maxProxyResponseBody = 4 << 20
+)
+
+func validRequestID(id string) bool {
+	if len(id) < 1 || len(id) > 80 {
+		return false
+	}
+	for _, c := range id {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request, method, path string, query url.Values) {
+	if s.requestsBase == nil {
+		writeError(w, http.StatusServiceUnavailable, "request board not configured")
+		return
+	}
+	target := *s.requestsBase
+	target.Path = strings.TrimRight(s.requestsBase.Path, "/") + path
+	target.RawQuery = query.Encode()
+	var body io.Reader
+	if method == http.MethodPost {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxProxyRequestBody+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "could not read request body")
+			return
+		}
+		if len(raw) > maxProxyRequestBody {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		body = bytes.NewReader(raw)
+	}
+	upReq, err := http.NewRequestWithContext(r.Context(), method, target.String(), body)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "request board unavailable")
+		return
+	}
+	upReq.Header.Set("Accept", "application/json")
+	if body != nil {
+		upReq.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.requestsHTTP.Do(upReq)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "request board unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxProxyResponseBody+1))
+	if err != nil || len(raw) > maxProxyResponseBody {
+		writeError(w, http.StatusBadGateway, "request board response invalid")
+		return
+	}
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/json; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleRequestsList(w http.ResponseWriter, r *http.Request) {
+	s.proxyRequests(w, r, http.MethodGet, "/v0/requests", r.URL.Query())
+}
+
+func (s *Server) handleRequestsCreate(w http.ResponseWriter, r *http.Request) {
+	s.proxyRequests(w, r, http.MethodPost, "/v0/requests", nil)
+}
+
+func (s *Server) handleRequestGet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validRequestID(id) {
+		writeError(w, http.StatusBadRequest, "invalid request id")
+		return
+	}
+	s.proxyRequests(w, r, http.MethodGet, "/v0/requests/"+url.PathEscape(id), nil)
+}
+
+func (s *Server) handleRequestVote(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validRequestID(id) {
+		writeError(w, http.StatusBadRequest, "invalid request id")
+		return
+	}
+	s.proxyRequests(w, r, http.MethodPost, "/v0/requests/"+url.PathEscape(id)+"/vote", nil)
+}
+
+func (s *Server) handleRequestReport(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validRequestID(id) {
+		writeError(w, http.StatusBadRequest, "invalid request id")
+		return
+	}
+	s.proxyRequests(w, r, http.MethodPost, "/v0/requests/"+url.PathEscape(id)+"/report", nil)
 }
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {

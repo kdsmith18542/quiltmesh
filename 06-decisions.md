@@ -509,9 +509,10 @@ Blocking before Phase 0 development starts:
   (`internal/reciprocity`) and Phase 2 governor primitives
   (`internal/governor`) are implemented with tests; governor envelope/lease/
   guards/duty/admission are wired into seeding transfer, `ChatShared` donor
-  execution and `/api/status`. Their app pages/hosted deployment, governor
-  native dialog/persistence, OS adapters/watchdog and remaining protocol/UI
-  wiring remain Phase 1–3 work.
+  execution and `/api/status`; the app Model requests page is wired through a
+  daemon proxy to `qm-requests`. Hosted request-board deployment/maintainer
+  console, governor native dialog/persistence, OS adapters/watchdog and
+  remaining protocol/UI wiring remain Phase 1–3 work.
   Warm-route whole-model/pipeline inference (including DeepSeek-class MoE;
   protocol in `09`), private network mode and third-party curated index policy
   are not yet in the MVP. The remaining privacy requirements and tests in

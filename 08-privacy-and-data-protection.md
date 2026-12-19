@@ -356,8 +356,12 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   duplicate merge, aggregate votes only with anonymous HMAC-keyed in-memory
   bucket dedupe/rate limits (raw buckets never stored/logged/returned), private
   reports behind an admin token, maintainer review gates and no
-  auto-publication from votes. The app Model requests page, hosted deployment,
-  third-party index flow and C8 usability test remain pending;
+  auto-publication from votes. The app Model requests page is wired through a
+  daemon `/api/requests` proxy (public routes only, no local token forwarding)
+  with an in-memory anonymous session bucket and no Web Storage persistence;
+  tests cover list/vote/report/create and unavailable-board handling. Hosted
+  project-index deployment, maintainer console, third-party index flow and C8
+  usability test remain pending;
 - **Phase 2 governor primitives and Shared-path wiring
   (`daemon/internal/governor`, `internal/transfer`, `internal/infer`,
   `internal/api`):** versioned Shared-mode envelope with lower-only webview
@@ -404,8 +408,9 @@ above (must not be claimed as shipped):
 - explicit local chat save/export and full OS crash/temp/swap memory-wipe
   tests (in-memory New chat clear and Web Storage canary are implemented);
 - telemetry implementation/audit (there is no telemetry in the MVP);
-- Model requests app page, hosted deployment and third-party index workflow
-  (the metadata-only request/vote backend and P8 API tests are implemented);
+- Model requests hosted deployment, maintainer console and third-party index
+  workflow (the metadata-only request/vote backend, app page and P8 API/UI
+  tests are implemented);
 - Wiring v1 receipts/ledger into transfer/inference/donor flows, permanent
   replay protection, portable receipts/issuers, blind-token credits and the
   full I2–I7 acceptance suite;

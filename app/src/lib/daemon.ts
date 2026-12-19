@@ -1,3 +1,5 @@
+import { anonymousBucket } from './anonymous';
+
 export type DaemonConfig = { url: string; token: string };
 
 export interface DeviceProfile {
@@ -82,6 +84,71 @@ export interface ApiDonationSettings {
 export interface ApiChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
+}
+
+export type ApiRequestStatus =
+  | 'open'
+  | 'duplicate'
+  | 'under_review'
+  | 'accepted'
+  | 'declined'
+  | 'blocked'
+  | 'tombstoned'
+  | 'withdrawn';
+
+export interface ApiRequestUpstream {
+  host: string;
+  repo?: string;
+  commit?: string;
+  file?: string;
+  url?: string;
+}
+
+export interface ApiRequestLicense {
+  spdx: string;
+  evidenceUrl?: string;
+}
+
+export interface ApiRequestManifest {
+  manifest: string;
+  variants?: string[];
+}
+
+export interface ApiModelRequest {
+  id: string;
+  modelName: string;
+  upstream: ApiRequestUpstream;
+  license: ApiRequestLicense;
+  wantedVariants: string[];
+  notes: string;
+  status: ApiRequestStatus;
+  statusNote: string;
+  duplicateOf?: string;
+  manifests?: ApiRequestManifest[];
+  createdAt: string;
+  updatedAt: string;
+  votes: number;
+}
+
+export interface ApiRequestList {
+  requests: ApiModelRequest[];
+  nextCursor?: string;
+}
+
+export interface NewModelRequestInput {
+  modelName: string;
+  upstream: ApiRequestUpstream;
+  license: ApiRequestLicense;
+  wantedVariants: string[];
+  notes: string;
+}
+
+export interface ApiRequestQuery {
+  status?: ApiRequestStatus;
+  q?: string;
+  sort?: 'votes' | 'recent';
+  limit?: number;
+  cursor?: string;
 }
 
 export class DaemonError extends Error {
@@ -206,5 +273,36 @@ export const daemonApi = {
         }
       }
     }
+  },
+  requests: async (params: ApiRequestQuery = {}, signal?: AbortSignal): Promise<ApiRequestList> => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.q) qs.set('q', params.q);
+    if (params.sort) qs.set('sort', params.sort);
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.cursor) qs.set('cursor', params.cursor);
+    const query = qs.toString();
+    const res = await apiFetch(`/api/requests${query ? `?${query}` : ''}`, { signal });
+    return (await res.json()) as ApiRequestList;
+  },
+  createRequest: async (input: NewModelRequestInput): Promise<{ request: ApiModelRequest; merged: boolean }> => {
+    const res = await apiFetch('/api/requests', {
+      method: 'POST',
+      body: JSON.stringify({ bucket: anonymousBucket(), ...input }),
+    });
+    return { request: (await res.json()) as ApiModelRequest, merged: res.status === 200 };
+  },
+  voteRequest: async (id: string): Promise<{ id: string; votes: number }> => {
+    const res = await apiFetch(`/api/requests/${encodeURIComponent(id)}/vote`, {
+      method: 'POST',
+      body: JSON.stringify({ bucket: anonymousBucket() }),
+    });
+    return (await res.json()) as { id: string; votes: number };
+  },
+  reportRequest: async (id: string, report: { reason: string; note?: string }): Promise<void> => {
+    await apiFetch(`/api/requests/${encodeURIComponent(id)}/report`, {
+      method: 'POST',
+      body: JSON.stringify({ bucket: anonymousBucket(), ...report }),
+    });
   },
 };

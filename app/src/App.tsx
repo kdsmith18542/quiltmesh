@@ -4,6 +4,7 @@ import { Discover } from './components/Discover';
 import { Downloads } from './components/Downloads';
 import { Icon } from './components/Icons';
 import { ModelDetail } from './components/ModelDetail';
+import { ModelRequests } from './components/ModelRequests';
 import { Onboarding } from './components/Onboarding';
 import { Settings } from './components/Settings';
 import { ShareDonate } from './components/ShareDonate';
@@ -448,6 +449,7 @@ export default function App() {
               </div>
             </div>
           ))}
+        {view.name === 'requests' && <ModelRequests />}
         {view.name === 'downloads' && (
           <Downloads
             models={models}

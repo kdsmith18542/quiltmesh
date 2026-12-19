@@ -72,6 +72,14 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   clears messages/draft state, and a jsdom canary test checks that prompts and
   replies never enter `localStorage`, `sessionStorage` or cookies across
   clear/restart.
+- **Model requests page:** searchable/filterable/sortable request list, advisory
+  voting, private abuse/license reports and a metadata-only request form. It
+  talks only to the daemon proxy under `/api/requests` (which forwards to a
+  configured `qm-requests` service); submissions never upload model weights,
+  render notes as plain text, and use an in-memory anonymous per-session bucket
+  for rate limiting (not persisted to `localStorage`/IndexedDB/cookies and not
+  linked to device keys, chat or model usage). Maintainer review and signed
+  catalogue publication remain separate, and voting never guarantees acceptance.
 - Honest trust labels: built-in preview manifests are unsigned preview data;
   a daemon given `-signed-catalog` and `-trust-roots` verifies hybrid-signed
   manifests against a signed tiler list and labels them
@@ -82,8 +90,9 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 - **Local inference** is the default mode (private, no donation, no P2P
   traffic). **Shared mode** is an explicit opt-in on Share & donate with a
   plain-language warning; leaving it stops sharing and clears contribution
-  toggles. The metadata-only request/vote backend exists (`daemon/cmd/qm-requests`),
-  but the app Model requests page and Shared mode warm-route UI are not
+  toggles. The Model requests page is wired to the metadata-only
+  `qm-requests` backend through the daemon proxy, but hosted project-index
+  deployment, maintainer console UI and Shared mode warm-route UI are not
   implemented in the Phase 0 MVP yet.
 
 ## Still pending

@@ -133,6 +133,7 @@ beforeEach(() => {
       });
     }
     if (url.endsWith('/api/catalog')) return jsonResponse(models);
+    if (url.includes('/api/requests')) return jsonResponse({ requests: [] });
     if (url.endsWith('/api/settings')) {
       if (init?.method === 'PUT') {
         const next = JSON.parse(String(init.body)) as ApiDonationSettings;
@@ -173,6 +174,17 @@ describe('Quiltmesh app with daemon API', () => {
     expect(await screen.findByRole('heading', { name: 'Find a model for your PC.' })).toBeTruthy();
     expect(screen.getByText('Qwen3 0.6B')).toBeTruthy();
     expect(screen.getByText(/NVIDIA GeForce GTX 1080/)).toBeTruthy();
+  });
+
+  it('opens the Model requests page from the sidebar', async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Model requests/ }));
+    expect(await screen.findByRole('heading', { name: 'Ask for a model.' })).toBeTruthy();
+    expect(await screen.findByText('No model requests match yet')).toBeTruthy();
   });
 
   it('filters real daemon catalogue results and saves lowered caps', async () => {
