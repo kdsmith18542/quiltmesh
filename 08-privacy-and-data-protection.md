@@ -398,17 +398,25 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   Local inference default (`sharedMode:false`), explicit UI opt-in warning,
   leaving Shared mode clears contribution flags and stops seeds/sidecar
   (P2P fetch, tracker query/announce, mDNS, listener, port mapping). Tests
-  cover store normalization, status mode and the sidecar/P2P boundary;
-  the full network-capture/Governor-integrated P1 regression remains to wire
-  into CI when the governor lands.
+  cover store normalization, status mode and the sidecar/P2P boundary.
+- **P1 Linux process/socket-capture regression (`cmd/qm-daemon`):** spawns the
+  real daemon binary and filters `/proc/<pid>/fd` socket inodes against
+  `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`: fresh Local mode has no UDP sockets,
+  exactly one loopback TCP listener (the local API), never starts the fake
+  sidecar and makes zero tracker requests; native-token Shared approval starts
+  the sidecar; leaving Shared via lower-only `/api/settings` stops the sidecar,
+  returns to Local with `sharedMode:false`, network resource off and zero
+  active leases, again with only the loopback API listener. Cross-OS packet
+  capture/real-network P1 evidence and OS governor/sandbox adapters remain
+  pending.
 
 Design requirements that are not yet implemented or verified by the P-tests
 above (must not be claimed as shipped):
 
-- Governor-enforced mode boundary: the library primitives (envelope/duty/
-  admission/lease/guards) are implemented and tested, but the separate watchdog
-  process, OS sandbox/limit adapters, daemon/sidecar/executor wiring and
-  network-capture P1 regression are not built yet;
+- Governor-enforced mode boundary across OSes: primitives, daemon/sidecar/
+  executor wiring and the Linux process/socket-capture P1 test are implemented
+  and pass, but the separate watchdog process, OS sandbox/limit adapters and
+  cross-OS/real-network packet-capture evidence are not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
 - remaining prompt-free logging canary coverage for sidecar/relay/Shared

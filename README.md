@@ -47,7 +47,9 @@ primitives are tested), Phase 2 governor OS/watchdog adapters and manual
 cross-OS native-dialog validation (persisted envelope, lower-only UI updates,
 Tauri OS-native approval dialog and token-gated native raise/enable path are
 wired into seeding, donor `ChatShared` execution and status metadata) and the
-remaining privacy acceptance tests (08) are still pending. Local inference is the default; Shared mode is an
+remaining privacy acceptance tests (08; Linux daemon process/socket-capture
+P1 regression now covered, cross-OS packet capture/real-network evidence still
+pending) are still pending. Local inference is the default; Shared mode is an
 explicit opt-in that gates seeding and P2P/sidecar traffic. Decisions are
 recorded in [06-decisions.md](06-decisions.md).
 
