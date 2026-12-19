@@ -105,7 +105,9 @@ tiling/signing; no arbitrary uploads, 06 #35 and
 ## Phase 2 — Governor + Local inference / Shared mode switch
 Watchdog, OS caps, lease-based fail-closed, GPU duty cycle, meters,
 Local inference / Shared mode switch (detailed spec/work packages in
-[11-resource-governor-design.md](11-resource-governor-design.md)). Local inference is private and
+[11-resource-governor-design.md](11-resource-governor-design.md); identity,
+pairwise reciprocity and receipts in
+[12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)). Local inference is private and
 never donates; Shared mode is an explicit opt-in with per-resource
 toggles and caps that are sliding-window duty ceilings with bounded
 bursts and foreground eviction (06 #33/#34). Donation in v1 = seeding
@@ -129,8 +131,9 @@ opt-ins (06 #28). No donor-served model inference in v1 (06 #29).
 ## Phase 3 — Shared mode inference (v2)
 Shared mode serves inference to users who don't download or run models
 locally, in two routes (06 #30/#33/#34; protocol/warm-route design
-[09-shared-inference-routing.md](09-shared-inference-routing.md)). Legal
-review first (06 #10).
+[09-shared-inference-routing.md](09-shared-inference-routing.md); relay
+operations [13-relay-operator-runbook.md](13-relay-operator-runbook.md)).
+Legal review first (06 #10).
 Requesters need no local model; ordinary donors run only in Shared
 mode with the donor-readable warning, while private network mode runs
 only on attested confidential hardware (boost/premium/rare donors;
@@ -210,7 +213,9 @@ maintainer-hosted; donated capacity serves Shared mode only.
   and tracking-free.
 - Gate: farming test — scripted ad-boost views and Sybil donor farms
   cannot extract premium requests worth more than their cost; ad-boost
-  and credit→premium conversion stay off until this passes.
+  and credit→premium conversion stay off until this passes (identity/
+  blind-credit/farming tests in
+  [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)).
 - Gate: Shared mode quality not degraded by premium (charter audit).
 - Network boost (06 #31) once revenue exceeds fixed costs, reserve and
   reward pool: egress/seed nodes first (useful from v1), GPU/CPU boost

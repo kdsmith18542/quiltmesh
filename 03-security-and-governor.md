@@ -126,8 +126,9 @@ targets, and a user can lower or disable a resource type at any time.
   Arbitrary user-uploaded weights are not accepted: P2P makes takedown
   delisting rather than deletion, and illegal/copyrighted/poisoned
   files would be hosted by unwitting donors. Users submit/vote on model
-  requests (advisory, deduplicated/rate-limited by device key);
-  maintainers review license, upstream and safety before tiling,
+  requests (advisory, deduplicated/rate-limited with rotating anonymous
+  tokens, no account/voter identity); maintainers review license, upstream
+  and safety before tiling,
   signing and publishing. Optional third-party curated indexes require
   the user to add their trust root explicitly. Local-only import of a
   user's own file may come later behind validation/sandbox/warning and
@@ -143,6 +144,11 @@ targets, and a user can lower or disable a resource type at any time.
   re-execution), not claimed work. Signed receipts prove signing,
   not correctness — spot checks carry correctness.
 - Donor content-category opt-ins, abuse reporting, denylists.
+- Identity layers, pairwise reciprocity, receipts/work weighting,
+  Privacy Pass-style blind priority tokens, issuer governance and
+  anti-Sybil/acceptance rules are specified in
+  [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)
+  (06 #41).
 
 ### 4. Donors reading other users' chats (Shared mode)
 Rule (06 #32/#33): Local inference is private; Shared mode is an
@@ -180,7 +186,9 @@ unlinkability, not the donor's machine:
   (06 #37); wire protocol, warm routes, duty scheduling and DeepSeek-class
   pipeline design are in
   [09-shared-inference-routing.md](09-shared-inference-routing.md)
-  (06 #38).
+  (06 #38); relay deployment/privacy/capacity/incident operations are in
+  [13-relay-operator-runbook.md](13-relay-operator-runbook.md)
+  (06 #42).
 - Rejected: banning local use (Local inference is the only fully
   private option, and open weights are public anyway); role-based donor
   vetting as protection (roles are enforced by software the donor

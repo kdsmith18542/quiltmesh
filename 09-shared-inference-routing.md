@@ -239,7 +239,9 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
 
 ### 5.5 Receipts, spot checks, denylist
 
-- **Receipt:** deterministic CBOR map signed by both parties:
+- **Receipt:** deterministic CBOR map signed by both parties (identity,
+  credit weighting, pairwise ledger and blind-token rules:
+  [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)):
   `{v, man, stage (or whole), lease, steps:[from,to], in_hash, out_hash,
   requester (conversation key), donor (donor node key), start, end}`.
   `in_hash`/`out_hash` are hashes of token/tensor frames/state (never raw
@@ -343,9 +345,11 @@ specs:
    ticket rotation/expiry.
 5. **Relay-only transport performance/cost**: relay selection, multiple
    relays, collusion assumptions, padding/batching overhead, throughput/cost
-   targets, failover behavior; whether a less-private label is ever offered.
-6. **Blind-token credit format** and queue priority issuance/spending rules
-   (Privacy Pass-style) across devices/identities.
+   targets, failover behavior; whether a less-private label is ever offered
+   (operational/privacy runbook: [13-relay-operator-runbook.md](13-relay-operator-runbook.md)).
+6. **Blind-token credit crypto/parameters** and queue priority issuance/
+   spending rules (Privacy Pass-style) across devices/identities (design and
+   open items: [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md) §8).
 7. **DeepSeek MoE partition sizes, expert routing/aggregation protocol and
    stage placement** validated against RAM/VRAM caps and measured home-link
    bandwidth/latency; start with distills/small MoE, full 671B on co-located

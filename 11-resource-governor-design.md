@@ -255,6 +255,7 @@ Test matrix:
 - Exact idle/foreground/metered detection matrix and user override UX for
   headless donors (`-assume-idle` already exists; GUI opt-in needed).
 - Queue fairness/credit integration with blind tokens (09 §9) and how
-  receipts/spot checks affect priority without leaking identity.
+  receipts/spot checks affect priority without leaking identity
+  ([12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)).
 - Phase 2 target-device list, installer/signing interactions, and whether
   Linux cgroup delegation requirements need a degraded-mode UI path.

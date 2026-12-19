@@ -111,10 +111,12 @@ only behind passed gates.
    Consequence: the iroh sidecar is in v1's core path, not Phase 3.
 7. **Credit ledger:** local pairwise receipts only in v1. Portable
    signed receipts come with Phase 3, when there is remote work worth
-   crediting.
+   crediting. Detailed identity/reciprocity/blind-credit design and tests:
+   `12-identity-reciprocity-credits.md` (06 #41).
 8. **Identity:** anonymous leaf (no account to download or run),
    device key created silently for donors, passkey only for optional
-   profile, rewards, premium and publishing.
+   profile, rewards, premium and publishing. Detailed layers/rules:
+   `12-identity-reciprocity-credits.md` (06 #41).
 9. **No dedicated-node mode** in the consumer app. If ever, a separate
    explicit product.
 10. **Content policy:** v1 has no donor-served generation (seeding
@@ -142,7 +144,9 @@ only behind passed gates.
     Transparency anchoring uses the public Sigstore
     Rekor log (verify it accepts our DSSE entries) instead of running
     our own log and witnesses. Self-hosted log only if Rekor can't do
-    what SPEC needs. More regional relays come with Phase 3.
+    what SPEC needs. More regional relays come with Phase 3. Relay
+    deployment/privacy/capacity/incident runbook and acceptance checklist:
+    `13-relay-operator-runbook.md` (06 #42).
 13. **Signing keys:** 2-of-3 threshold for updates and for the
     project's own tiler/index keys, with **no person holding two
     keys**: the maintainer holds one hardware key, two trusted people
@@ -428,6 +432,28 @@ only behind passed gates.
     per-resource/per-OS enforcement and honest overshoot reporting; private
     metadata-only meters; failure/recovery; Phase 2 work packages and
     red-team/load test plan. Local inference stays outside donation caps.
+41. **Identity, reciprocity and blind credits design** (18 Dec 2026). Adopt
+    `12-identity-reciprocity-credits.md`: identity layers (ephemeral
+    conversation key, silent local donor/device key, optional passkey
+    profile, no per-request stable ID), deterministic receipt fields and
+    verified-work weighting/decay, pairwise local ledger in v1 with no
+    global identity, portable receipts and issuer rules in Phase 3,
+    Privacy Pass-style blind priority tokens (short-lived small
+    denominations, verifier/epoch scoped, unlinkable issuance/spending,
+    never access-gating, no cash/transfer/premium conversion), issuer
+    governance without central control, privacy/anti-Sybil controls and
+    acceptance tests I1–I7. No credit/token code or premium conversion is
+    shipped; premium conversion remains gated on the Phase 4 farming test.
+42. **Relay and operator runbook** (18 Dec 2026). Adopt
+    `13-relay-operator-runbook.md`: relays carry connection setup and
+    Phase 3 Shared mode inference/control traffic only, never bulk tiles
+    or admin control; at least two independent relays, pinned compatible
+    iroh-relay build, TLS/firewall/hardened isolation; no payload logging,
+    capture or MITM, metadata-retention/minimization and 08 §5 split-trust
+    unlinkability; capacity/egress cost/SLOs; deploy/config/update/
+    certificate/incident/decommission runbooks; third-party relay
+    onboarding and acceptance checklist. Maintainer relays are fixed
+    public-good infrastructure funded under 04/06 #12/#31.
 ## Still open
 
 Blocking before Phase 0 development starts:

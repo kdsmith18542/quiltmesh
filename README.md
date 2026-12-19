@@ -59,6 +59,8 @@ recorded in [06-decisions.md](06-decisions.md).
 - [09-shared-inference-routing.md](09-shared-inference-routing.md) — Shared mode whole-model/pipeline protocol, warm routes, DeepSeek-class MoE slicing, duty-window execution, receipts and acceptance plan
 - [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md) — curated signed catalogue, advisory model requests/votes workflow, review/moderation, no-upload policy and third-party indexes
 - [11-resource-governor-design.md](11-resource-governor-design.md) — Shared mode envelope, duty-window/burst scheduler, admission control, per-OS enforcement, metering and Phase 2 work packages
+- [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md) — identity layers, pairwise reciprocity ledger, receipts/work weighting, portable receipts, blind priority tokens, anti-farming and acceptance tests
+- [13-relay-operator-runbook.md](13-relay-operator-runbook.md) — iroh relay operational/privacy runbook: topology, TLS/deploy, retention, capacity/SLOs, incidents, third-party onboarding and acceptance checklist
 - [SPEC.md](SPEC.md) — protocol spec v0 draft: tiles, manifest, peer discovery, transfer (own QUIC protocol + HTTPS fallback), wire messages, receipts
 - [spikes/results/](spikes/results/) — measurement reports for completed spikes (S1, S2, S3, S5, S6, S8)
 - [infra/mirror/README.md](infra/mirror/README.md) — project HTTPS mirror deployment notes
