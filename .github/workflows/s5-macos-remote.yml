@@ -78,6 +78,30 @@ jobs:
           spikes/S5-sandbox/ci/wait-artifact.sh result-a "$RUNNER_TEMP/ra" && cat "$RUNNER_TEMP/ra/result.txt"
           pkill -f "$OUT/qm-s5 run" || true; sleep 2
           echo "seeder log:"; tail -8 seeda.txt
+      - name: Seed (sandboxed, no background QoS)
+        run: |
+          nohup "$OUT/qm-s5" run -no-bg -state "$IN" -bins "$BINS" -timeout 900s -- "$BINS/qm-s5" p2p seed -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket-out "$IN/ticket-b.json" -bind 0.0.0.0:7788 -secs 880 > seedb.txt 2>&1 &
+          for i in $(seq 1 30); do [ -s "$IN/ticket-b.json" ] && break; sleep 1; done
+          mkdir -p "$RUNNER_TEMP/tb" && cp "$IN/ticket-b.json" "$RUNNER_TEMP/tb/ticket.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-b, path: "${{ runner.temp }}/tb/ticket.json" }
+      - name: Wait for result B
+        run: |
+          spikes/S5-sandbox/ci/wait-artifact.sh result-b "$RUNNER_TEMP/rb" && cat "$RUNNER_TEMP/rb/result.txt"
+          pkill -f "$OUT/qm-s5 run" || true; sleep 2
+          echo "seeder log:"; tail -8 seedb.txt
+      - name: Seed (sandboxed, background QoS, CPU cap 100%)
+        run: |
+          nohup "$OUT/qm-s5" run -cpu-pct 100 -state "$IN" -bins "$BINS" -timeout 900s -- "$BINS/qm-s5" p2p seed -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket-out "$IN/ticket-d.json" -bind 0.0.0.0:7788 -secs 880 > seedd.txt 2>&1 &
+          for i in $(seq 1 30); do [ -s "$IN/ticket-d.json" ] && break; sleep 1; done
+          mkdir -p "$RUNNER_TEMP/td" && cp "$IN/ticket-d.json" "$RUNNER_TEMP/td/ticket.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-d, path: "${{ runner.temp }}/td/ticket.json" }
+      - name: Wait for result D
+        run: |
+          spikes/S5-sandbox/ci/wait-artifact.sh result-d "$RUNNER_TEMP/rd" && cat "$RUNNER_TEMP/rd/result.txt"
+          pkill -f "$OUT/qm-s5 run" || true; sleep 2
+          echo "seeder log:"; tail -8 seedd.txt
       - name: Fetch inside the sandbox from the Linux seeder
         run: |
           spikes/S5-sandbox/ci/wait-artifact.sh ticket-c "$RUNNER_TEMP/tc"
@@ -137,6 +161,16 @@ jobs:
         env: { PHASE: "a" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: result-a, path: "${{ runner.temp }}/ra/result.txt" }
+      - name: Fetch B (macOS seeder sandboxed, no background QoS)
+        run: *fetch
+        env: { PHASE: "b" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-b, path: "${{ runner.temp }}/rb/result.txt" }
+      - name: Fetch D (macOS seeder sandboxed, CPU cap 100%)
+        run: *fetch
+        env: { PHASE: "d" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-d, path: "${{ runner.temp }}/rd/result.txt" }
       - name: Seed for the sandboxed macOS fetcher
         run: |
           nohup "$RUNNER_TEMP/qm-s5" p2p seed -sidecar "$TX" -file "$RUNNER_TEMP/data.bin" -ticket-out "$RUNNER_TEMP/ticket-c.json" -secs 900 > "$RUNNER_TEMP/seedc.txt" 2>&1 &
