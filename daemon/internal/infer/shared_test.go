@@ -2,6 +2,8 @@ package infer
 
 import (
 	"context"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -332,4 +334,91 @@ func TestChatSharedNeverUsesLocalExecutorBroker(t *testing.T) {
 		t.Fatalf("local Chat with unavailable broker err = %v", err)
 	}
 	time.Sleep(10 * time.Millisecond)
+}
+
+func TestP3P6SharedCanarySweepLogsStateAndErrors(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc/self/exe on this platform")
+	}
+	const promptCanary = "QM-P3-SHARED-PROMPT-7a1e93"
+	const replyCanary = "QM-P6-SHARED-REPLY-c41b08"
+	f := newSharedFixture(t, "0", nil)
+	t.Setenv("QM_FAKE_LLAMA_REPLY", replyCanary)
+	var logBuf strings.Builder
+	oldLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(oldLog)
+
+	msgs := []Message{{Role: "user", Content: promptCanary}}
+	var got strings.Builder
+	if err := f.manager.ChatShared(context.Background(), "m-shared-privacy", f.modelPath, f.spec, msgs, func(d string) error {
+		got.WriteString(d)
+		return nil
+	}); err != nil {
+		t.Fatalf("ChatShared failed: %v", err)
+	}
+	if got.String() != replyCanary {
+		t.Fatalf("shared reply = %q, want reply canary", got.String())
+	}
+
+	// Error/refusal path must stay content-free too.
+	f.guards.set(func(g *governor.GuardState) { g.Foreground = true })
+	err := f.manager.ChatShared(context.Background(), "m-shared-privacy-denied", f.modelPath, f.spec, msgs, func(string) error { return nil })
+	if err == nil {
+		t.Fatal("expected foreground refusal")
+	}
+	for _, canary := range []string{promptCanary, replyCanary} {
+		if strings.Contains(err.Error(), canary) {
+			t.Fatalf("error leaked canary %q: %v", canary, err)
+		}
+	}
+	f.manager.mu.Lock()
+	sharedLog := ""
+	if f.manager.shared != nil && f.manager.shared.log != nil {
+		sharedLog = f.manager.shared.log.String()
+	}
+	socketDir := ""
+	if f.manager.shared != nil {
+		socketDir = f.manager.shared.dir
+	}
+	f.manager.mu.Unlock()
+	for label, text := range map[string]string{
+		"log output":       logBuf.String(),
+		"shared executor":  sharedLog,
+		"foreground error": err.Error(),
+	} {
+		if strings.Contains(text, "QM-P3-SHARED") || strings.Contains(text, "QM-P6-SHARED") {
+			t.Fatalf("%s leaked shared prompt/reply canary: %q", label, text)
+		}
+	}
+	if socketDir != "" {
+		_ = filepath.WalkDir(socketDir, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return walkErr
+			}
+			raw, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			if strings.Contains(string(raw), promptCanary) || strings.Contains(string(raw), replyCanary) {
+				t.Fatalf("socket dir %s persisted prompt/reply canary", path)
+			}
+			return nil
+		})
+	}
+	if err := filepath.WalkDir(f.stateDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if strings.Contains(string(raw), promptCanary) || strings.Contains(string(raw), replyCanary) {
+			t.Fatalf("state file %s persisted prompt/reply canary", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

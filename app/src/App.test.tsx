@@ -228,6 +228,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  delete (navigator as unknown as { sendBeacon?: unknown }).sendBeacon;
   resetDaemonConfigCache();
   vi.unstubAllGlobals();
 });
@@ -499,4 +500,33 @@ describe('Quiltmesh app with daemon API', () => {
     await waitFor(() => expect(screen.queryByText(/Could not complete/)).toBeNull());
     expect(storageDump()).not.toContain('QM-STREAM-CANARY');
   });
+  it('P7 telemetry absence: fresh install makes only local daemon API requests', async () => {
+    const sendBeacon = vi.fn();
+    Object.defineProperty(navigator, 'sendBeacon', {
+      value: sendBeacon,
+      configurable: true,
+    });
+    const webSocket = vi.fn();
+    vi.stubGlobal('WebSocket', webSocket);
+
+    render(<App />);
+    expect(await screen.findByText('Your models. Your computer. Your call.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    expect(await screen.findByText('Qwen3 0.6B')).toBeTruthy();
+
+    const urls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) {
+      expect(url.startsWith('/api/')).toBe(true);
+      const lower = url.toLowerCase();
+      expect(lower).not.toContain('telemetry');
+      expect(lower).not.toContain('analytics');
+    }
+    expect(sendBeacon).not.toHaveBeenCalled();
+    expect(webSocket).not.toHaveBeenCalled();
+    // Only the onboarding flag may exist; no telemetry/analytics counters or IDs.
+    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+  });
+
 });

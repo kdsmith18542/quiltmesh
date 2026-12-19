@@ -25,7 +25,8 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - run: npm ci
       - run: npm run build
-      - run: npm test
+      - name: Frontend tests (including P3/P7 canaries)
+        run: npm test
 
   tauri-windows:
     runs-on: windows-latest

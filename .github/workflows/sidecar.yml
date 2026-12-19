@@ -20,5 +20,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      - name: P3/P6 sidecar privacy canary
+        run: cargo test -j 2 --locked --release --test privacy
       - run: cargo test -j 2 --locked --release
       - run: cargo build -j 2 --locked --release

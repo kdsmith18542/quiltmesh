@@ -444,6 +444,31 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   adapter tests, including Windows AppContainer escape probes, AppContainer
   daemon named-pipe API/watchdog IPC, platform local-executor 64 MiB-cap vs
   96 MiB-balloon runtime tests and Tauri pipe client/bridge tests;
+- **P3/P6/P7 acceptance coverage (19 Dec 2026):** P7 telemetry absence is
+  gated three ways: a production-source/manifest audit rejects telemetry/
+  analytics SDKs, collector hosts and telemetry payload identifiers
+  (`daemon/internal/privacy/p7_audit_test.go`); a real fresh-install daemon
+  test sets opt-in-looking telemetry environment variables pointed at a fake
+  collector, exercises status/catalog/settings/governor APIs, asserts zero
+  collector hits, no telemetry state files and no stable-ID marker
+  (`cmd/qm-daemon/privacy_p7_test.go`); and the React Vitest suite asserts a
+  fresh install only fetches relative `/api/...` daemon paths, never invokes
+  WebSocket/sendBeacon and stores only the onboarding flag, with no telemetry
+  counters/IDs. P3/P6 prompt-free sweeps were extended with a real
+  daemon+governor+fake-sidecar Shared-mode/Local-chat process test scanning
+  all stdout/stderr, sidecar command/log files, daemon/governor state dirs and
+  the executor temp dir for unique prompt/reply canaries
+  (`cmd/qm-daemon/privacy_canary_test.go`); watchdog metadata/URL canary
+  rejection and log/state scans (`internal/governor/watchdog/privacy_test.go`);
+  Shared `ChatShared` success/refusal log/state/socket-dir sweeps
+  (`internal/infer/shared_test.go`); API chat error-path canary checks; and a
+  real Rust `qm-transfer` process test rejecting unknown canary fields without
+  echoing them to stdout/stderr and leaving the cwd empty
+  (`sidecar/tests/privacy.rs`), with sidecar parser errors now content-free.
+  These tests are wired into the Daemon (`Privacy acceptance P3/P6/P7` step),
+  App UI (`Frontend tests (including P3/P7 canaries)`) and Sidecar
+  (`P3/P6 sidecar privacy canary`) workflows; relay/Shared inference transport
+  canaries and swap/runtime-wipe tests remain pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -490,12 +515,15 @@ above (must not be claimed as shipped):
   packet-capture evidence is not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
-- remaining prompt-free logging canary coverage for sidecar/relay/Shared
-  mode and swap/runtime-wipe tests beyond the implemented daemon/API/infer
-  canaries and Unix core-dump limit;
+- remaining prompt-free logging canary coverage for relay/Phase 3 Shared
+  inference transport and swap/runtime-wipe tests beyond the implemented
+  daemon/API/infer/watchdog/governor/sidecar canaries and Unix core-dump
+  limit;
 - explicit local chat save/export and full OS crash/temp/swap memory-wipe
   tests (in-memory New chat clear and Web Storage canary are implemented);
-- telemetry implementation/audit (there is no telemetry in the MVP);
+- telemetry implementation (there is no telemetry in the MVP; the P7
+  telemetry-absence source audit, fresh-install runtime test and app test are
+  implemented and wired into CI);
 - Model requests hosted deployment, maintainer console and third-party index
   workflow (the metadata-only request/vote backend, app page and P8 API/UI
   tests are implemented);
@@ -503,4 +531,5 @@ above (must not be claimed as shipped):
   replay protection, portable receipts/issuers, blind-token credits and the
   full I2–I7 acceptance suite;
 - private network mode attestation/image/transparency implementation;
-- CI regression wiring for P1–P10 as the corresponding features land.
+- remaining CI regression wiring for P2/P4/P5/P8–P10 as the corresponding
+  features land (P1, P3, P6 and P7 privacy tests are wired into CI).
