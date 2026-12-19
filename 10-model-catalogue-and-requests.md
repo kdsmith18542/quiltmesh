@@ -1,6 +1,7 @@
 # Model Catalogue and Requests Workflow
 
-Status: design specification, 18 Dec 2026. Companion to
+Status: design specification, 18 Dec 2026; metadata-only request/vote API
+and `qm-requests` CLI implemented (§11), app/hosted UX pending. Companion to
 [00-vision.md](00-vision.md) pillar 1,
 [03-security-and-governor.md](03-security-and-governor.md) §2,
 [05-roadmap-kill-gates.md](05-roadmap-kill-gates.md),
@@ -286,3 +287,37 @@ Rollout:
 3. **Phase 3:** accepted requests feed signed catalogue/mirror/tiling/Shared
    mode; third-party index support after project catalogue works; legal review
    and abuse/takedown runbook before opening Shared mode inference.
+
+## 11. Implementation status (18 Dec 2026)
+
+Implemented in `daemon/internal/requests` (served by `daemon/cmd/qm-requests`):
+
+- **Metadata only (C1):** strict JSON body decoding rejects multipart/raw
+  content types, unknown upload-like fields and oversize bodies; only bounded
+  metadata fields are accepted and stored, with no upload paths or weights.
+- **Privacy (C2/P8):** no accounts, device keys, IPs or voter identities are
+  accepted or stored. Write routes require a client-generated anonymous
+  `bucket` token; only an HMAC of it is kept in memory for short-lived
+  dedupe/rate limits (never persisted, logged or returned). Votes are aggregate
+  counts only; tests scan the 0600 data file and logs for raw bucket/canary
+  values. Reports and contacts are private to the admin-token report endpoint.
+- **Dedupe/merge (C3):** normalized host/repo (or URL)/file/license keys merge
+  into the canonical active request, unioning wanted variants and preserving
+  votes/status/timestamps accordingly. Declined/blocked/tombstoned requests do
+  not absorb new submissions.
+- **Review gate (C4/C5):** public endpoints cannot change status. Maintainer
+  `PATCH` requires a 0600 admin token file (routes are 404 when disabled),
+  validates status/duplicate targets and `man:<64 hex>` manifest digests, and
+  requires a linked manifest before `accepted`. The service never creates,
+  publishes or serves manifests/model files; votes never change status, and
+  maintainers can decline/block/tombstone regardless of vote count.
+- **Storage/ops:** atomic 0600 JSON file in a 0700 directory, report queue,
+  list filters/search/sort/cursor pagination, `GET /healthz` and `GET /v0/stats`.
+  CLI is built and cross-built in the daemon CI workflow.
+
+Not yet implemented, so **not** claimed shipped: hosted HTTPS project-index
+deployment and app **Model requests** page/maintainer console UI (§4), signed
+catalogue publication automation from accepted requests, third-party curated
+index workflow (C6), tombstone-to-request automation (C7), and the C8
+usability test. Edge deployments should add short-lived anonymous rate
+limiting without retaining IPs with requests/votes.

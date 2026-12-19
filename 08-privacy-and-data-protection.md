@@ -347,6 +347,14 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   inherit no-core-dump limits;
 - strict GGUF validation, signed catalogue/updates design, S5/S6 spike
   protections;
+- **Metadata-only request/vote backend (daemon `internal/requests` +
+  `qm-requests` CLI):** C1–C5/P8 privacy coverage — JSON metadata only with
+  no upload/unknown fields, bounded validated/sanitized fields, normalized
+  duplicate merge, aggregate votes only with anonymous HMAC-keyed in-memory
+  bucket dedupe/rate limits (raw buckets never stored/logged/returned), private
+  reports behind an admin token, maintainer review gates and no
+  auto-publication from votes. The app Model requests page, hosted deployment,
+  third-party index flow and C8 usability test remain pending;
 - **Local inference / Shared mode master switch (daemon/store/API + UI):**
   Local inference default (`sharedMode:false`), explicit UI opt-in warning,
   leaving Shared mode clears contribution flags and stops seeds/sidecar
@@ -368,6 +376,7 @@ above (must not be claimed as shipped):
   canaries and Unix core-dump limit;
 - explicit local chat save/export/delete and full memory-wipe tests;
 - telemetry implementation/audit (there is no telemetry in the MVP);
-- model request/vote privacy implementation;
+- Model requests app page, hosted deployment and third-party index workflow
+  (the metadata-only request/vote backend and P8 API tests are implemented);
 - private network mode attestation/image/transparency implementation;
 - CI regression wiring for P1–P10 as the corresponding features land.

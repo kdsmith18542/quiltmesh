@@ -40,8 +40,9 @@ Single- and multi-file manifests download, resume, verify and seed per file.
 Production signing-key custody, transparency-log proofs (S7), governor/sandbox
 product integration (S5 passed on Linux, Windows and macOS), signed
 installers, Shared mode warm-route inference, private network mode, the
-curated model request/vote flow and the remaining privacy acceptance tests
-(08) are still pending. Local inference is the default; Shared mode is an
+curated model request/vote app page/hosted deployment (the metadata-only
+request/vote API and `qm-requests` CLI are implemented) and the remaining
+privacy acceptance tests (08) are still pending. Local inference is the default; Shared mode is an
 explicit opt-in that gates seeding and P2P/sidecar traffic. Decisions are
 recorded in [06-decisions.md](06-decisions.md).
 

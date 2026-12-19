@@ -80,6 +80,20 @@ Go daemon behind the Tauri UI.
   the configured index keys. Trusted mirror hosts in that list join the
   HTTPS source allowlist. Seeding only runs for manifests whose license has
   `redistribute: true` (both preview and signed entries).
+- **Metadata-only Model requests/votes service (`qm-requests`):** implements
+  `GET/POST /v0/requests`, `GET /v0/requests/{id}`,
+  `POST /v0/requests/{id}/vote`, `POST /v0/requests/{id}/report`, plus
+  admin-token-protected maintainer `PATCH /v0/requests/{id}` and
+  `GET /v0/admin/reports` from `10-model-catalogue-and-requests.md`. It accepts
+  JSON metadata only (no multipart/raw weight uploads or unknown fields),
+  validates and normalizes upstream/license fields, merges normalized
+  duplicates into a canonical request (unioning wanted variants and keeping
+  votes/status), stores aggregate vote counts only, and keeps anonymous
+  per-bucket dedupe/rate-limit state in memory under an HMAC key (raw bucket
+  tokens are never stored, logged or returned). Accepted requests can only
+  link validated `man:<64 hex>` manifest digests; the service never creates,
+  publishes or serves model files. Report notes/contacts are private admin
+  data. Maintainer endpoints are disabled when no admin token is configured.
 - **Tracker:** `qm-tracker` implements `POST /v0/announce` per SPEC §6 plus
   `GET /v0/peers?man=...` for lookups; run it with
   `go run ./cmd/qm-tracker -addr 127.0.0.1:8787` and pass
@@ -120,9 +134,10 @@ Go daemon behind the Tauri UI.
 - The Local inference / Shared mode master switch is implemented for the
   daemon's current P2P/seeding boundary (default Local inference disables
   sidecar/P2P fetch, seeding, tracker and mDNS; Shared mode is explicit).
-  Shared mode warm-route inference, model requests/votes, private network
-  mode and the full Phase 2 governor/privacy acceptance tests (08) are not
-  implemented yet (Phase 2–3 design, 06 #33–#37).
+  Shared mode warm-route inference, the app Model requests page / hosted
+  request-board deployment (the metadata-only API/CLI below is implemented),
+  private network mode and the full Phase 2 governor/privacy acceptance tests
+  (08) are not implemented yet (Phase 2–3 design, 06 #33–#37).
 - If the sidecar crashes or exits unexpectedly, the daemon clears its stale
   seed handles and re-seeds opted-in local models after a capped backoff
   (1s doubling to 32s; reset on a successful seed). Pending peer fetches
@@ -192,6 +207,36 @@ go build -p 8 -o qm-tile ./cmd/qm-tile
   -source https://huggingface.co/org/repo/resolve/<commit>/<file>.gguf \
   model.gguf
 ```
+
+### Model requests service (`qm-requests`)
+
+`qm-requests` serves the metadata-only request/vote API and private report
+queue. It will run behind HTTPS/Caddy in deployment; the default listener is
+loopback. The optional admin token file must be mode 0600; without it the
+maintainer PATCH/reports routes return 404.
+
+```bash
+go build -p 8 -o qm-requests ./cmd/qm-requests
+./qm-requests -addr 127.0.0.1:8788 -data requests-data/requests.json \
+  -admin-token-file admin.token
+```
+
+Public routes use JSON only (`Content-Type: application/json`); write bodies
+carry an anonymous client-generated `bucket` token (base64url, 16–64 random
+bytes) for short-lived in-memory dedupe/rate limits, never an account or
+device key. Requests are capped at 20 open submissions/bucket/UTC day, 200
+votes/bucket/day and 20 reports/bucket/day. Votes are aggregate-only; reports
+and contact fields are visible only to the admin-token holder.
+
+| Route | Purpose |
+|---|---|
+| `GET /v0/requests?status=&q=&sort=votes\|recent&limit=&cursor=` | public list/detail metadata |
+| `POST /v0/requests` | submit metadata request (merges normalized duplicates) |
+| `GET /v0/requests/{id}` | public request/status/manifests |
+| `POST /v0/requests/{id}/vote` | `{bucket}` → `{id, votes}` aggregate counter |
+| `POST /v0/requests/{id}/report` | `{bucket, reason, note?, contact?}` private report |
+| `PATCH /v0/requests/{id}` | maintainer `status`, `statusNote`, `duplicateOf`, `manifests` (admin bearer token) |
+| `GET /v0/admin/reports` | maintainer report queue (admin bearer token) |
 
 ### Operator signing CLI (`qm-sign`)
 
