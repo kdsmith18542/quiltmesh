@@ -34,3 +34,20 @@ func TestOnBatteryIn(t *testing.T) {
 		t.Fatal("full battery reported discharging")
 	}
 }
+
+func TestPowerInKnown(t *testing.T) {
+	if b, known := powerIn(filepath.Join(t.TempDir(), "missing")); b || !known {
+		t.Fatalf("no power_supply directory (desktop): got (%v,%v)", b, known)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads unreadable directories")
+	}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(root, 0o755)
+	if _, known := powerIn(root); known {
+		t.Fatal("unreadable power_supply directory must be unknown")
+	}
+}

@@ -2,5 +2,6 @@
 
 package hardware
 
-// OnBattery is conservative only where the OS exposes power state.
-func OnBattery() bool { return false }
+// powerFor: power state is not read on other systems; they are assumed to
+// be on mains power.
+func powerFor() (onBattery, known bool) { return false, true }

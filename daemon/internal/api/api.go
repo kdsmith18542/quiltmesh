@@ -55,6 +55,7 @@ type Config struct {
 	Device         hardware.Profile
 	ValidateModel  func(path string) error // defaults to gguf.ValidateFile
 	Idle           *hardware.IdleTracker   // optional; enables PUT /api/idle
+	Power          *hardware.PowerTracker  // optional; enables PUT /api/power
 }
 
 type Server struct {
@@ -70,6 +71,7 @@ type Server struct {
 	device        hardware.Profile
 	validateModel func(path string) error
 	idle          *hardware.IdleTracker
+	power         *hardware.PowerTracker
 }
 
 func New(cfg Config) (*Server, error) {
@@ -92,6 +94,7 @@ func New(cfg Config) (*Server, error) {
 		device:        cfg.Device,
 		validateModel: cfg.ValidateModel,
 		idle:          cfg.Idle,
+		power:         cfg.Power,
 	}
 	if s.validateModel == nil {
 		s.validateModel = gguf.ValidateFile
@@ -129,6 +132,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
 	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
 	mux.HandleFunc("PUT /api/idle", s.handleIdlePut)
+	mux.HandleFunc("PUT /api/power", s.handlePowerPut)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -252,7 +256,38 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"uploadBytes":     uploadBytes,
 		"uploadCapBytes":  store.MonthlyUploadLimitBytes,
 		"idle":            s.idleState(),
+		"power":           s.powerState(),
 	})
+}
+
+func (s *Server) powerState() *hardware.PowerState {
+	if s.power == nil {
+		return nil
+	}
+	st := s.power.State()
+	return &st
+}
+
+// handlePowerPut takes the supervisor's reading of the power source
+// ({"onBattery": true|false}). The supervisor runs outside the daemon's
+// sandbox, where the OS can always be asked, and re-reports at least every
+// PowerReportTTL. Unknown power state counts as on battery.
+func (s *Server) handlePowerPut(w http.ResponseWriter, r *http.Request) {
+	if s.power == nil {
+		writeError(w, http.StatusNotFound, "power reports not enabled")
+		return
+	}
+	var req struct {
+		OnBattery *bool `json:"onBattery"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || req.OnBattery == nil {
+		writeError(w, http.StatusBadRequest, `body must be {"onBattery": true|false}`)
+		return
+	}
+	s.power.Report(*req.OnBattery)
+	writeJSON(w, http.StatusOK, s.power.State())
 }
 
 func (s *Server) idleState() *hardware.IdleState {

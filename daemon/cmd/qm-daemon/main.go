@@ -139,6 +139,7 @@ func main() {
 
 func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool) error {
 	idle := hardware.NewIdleTracker(assumeIdle)
+	power := hardware.NewPowerTracker()
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
@@ -194,6 +195,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		UplinkMbps:  uplinkMbit,
 		P2PPort:     p2pPort,
 		OnIdle:      idle.IsIdle,
+		OnBattery:   power.OnBattery,
 	})
 	defer xfer.Close()
 	if xfer.Enabled() {
@@ -256,6 +258,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		AllowedOrigins: allowedOrigins,
 		Device:         device,
 		Idle:           idle,
+		Power:          power,
 	})
 	if err != nil {
 		ln.Close()

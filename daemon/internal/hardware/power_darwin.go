@@ -5,17 +5,17 @@ package hardware
 import (
 	"context"
 	"os/exec"
-	"strings"
 	"time"
 )
 
-// OnBattery reports whether macOS is running from battery power.
-func OnBattery() bool {
+// powerFor asks pmset. Inside the daemon's sandbox pmset cannot run, so
+// the answer is unknown there and the supervisor must report it.
+func powerFor() (onBattery, known bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "pmset", "-g", "batt").Output()
 	if err != nil {
-		return false
+		return false, false
 	}
-	return strings.Contains(string(out), "Battery Power")
+	return parsePmset(string(out))
 }
