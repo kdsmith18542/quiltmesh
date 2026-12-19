@@ -57,7 +57,6 @@ type darwinLocalHelper struct {
 	stdin    io.WriteCloser
 	done     chan struct{}
 	stopOnce sync.Once
-	linkDir  string
 }
 
 func (l *darwinLocalHelper) stop(timeout time.Duration) {
@@ -65,11 +64,6 @@ func (l *darwinLocalHelper) stop(timeout time.Duration) {
 		return
 	}
 	l.stopOnce.Do(func() {
-		defer func() {
-			if l.linkDir != "" {
-				_ = os.Remove(l.linkDir)
-			}
-		}()
 		if l.stdin != nil {
 			_ = l.stdin.Close()
 		}
@@ -113,34 +107,44 @@ func randomLocalName() (string, error) {
 	return "quiltmesh-local-" + hex.EncodeToString(b[:]), nil
 }
 
-func startDarwinLocalHelper(cfg Config, profile string, sandboxOK bool) (*darwinLocalHelper, string, error) {
+// startDarwinLocalHelper starts the helper with one end of a Unix
+// socketpair on fd 3 and returns the other end for the daemon's ExtraFiles.
+// Passing fds avoids macOS sockaddr_un's ~104-byte path limit and Seatbelt
+// socket-bind path rules for long per-user temp directories.
+func startDarwinLocalHelper(cfg Config, profile string, sandboxOK bool) (*darwinLocalHelper, *os.File, error) {
 	if strings.TrimSpace(cfg.LocalExecutorPath) == "" {
-		return nil, "", errors.New("llama-server path unavailable for local executor helper")
+		return nil, nil, errors.New("llama-server path unavailable for local executor helper")
 	}
 	name, err := randomLocalName()
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
 	readyPath := filepath.Join(tmpDir, name+".ready")
 	_ = os.Remove(readyPath)
-	// macOS sockaddr_un is limited to ~104 bytes; the per-user state path can
-	// exceed that, so expose state/tmp through a short /tmp symlink. Seatbelt
-	// resolves it to the already-allowed state directory.
-	linkDir := filepath.Join("/tmp", name)
-	_ = os.Remove(linkDir)
-	if err := os.Symlink(tmpDir, linkDir); err != nil {
-		return nil, "", fmt.Errorf("local executor socket link: %w", err)
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("local executor socketpair: %w", err)
 	}
-	socketPath := filepath.Join(linkDir, "s")
-	endpoint := "unix:" + socketPath
+	helperFile := os.NewFile(uintptr(fds[0]), "localexec-helper")
+	daemonFile := os.NewFile(uintptr(fds[1]), "localexec-daemon")
+	if helperFile == nil || daemonFile == nil {
+		if helperFile != nil {
+			_ = helperFile.Close()
+		}
+		if daemonFile != nil {
+			_ = daemonFile.Close()
+		}
+		return nil, nil, errors.New("local executor socketpair files")
+	}
 	readyOK := false
 	defer func() {
 		if !readyOK {
-			_ = os.Remove(linkDir)
+			_ = daemonFile.Close()
 			_ = os.Remove(readyPath)
 		}
 	}()
+	endpoint := "fd:3"
 	helperArgs := []string{
 		cfg.InnerBinary, "local-executor-helper",
 		"-endpoint", endpoint,
@@ -161,16 +165,20 @@ func startDarwinLocalHelper(cfg Config, profile string, sandboxOK bool) (*darwin
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
 	}
+	cmd.ExtraFiles = []*os.File{helperFile}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, "", err
+		_ = helperFile.Close()
+		return nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
-		return nil, "", err
+		_ = helperFile.Close()
+		return nil, nil, err
 	}
-	local := &darwinLocalHelper{cmd: cmd, stdin: stdin, done: make(chan struct{}), linkDir: linkDir}
+	_ = helperFile.Close()
+	local := &darwinLocalHelper{cmd: cmd, stdin: stdin, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		close(local.done)
@@ -179,17 +187,19 @@ func startDarwinLocalHelper(cfg Config, profile string, sandboxOK bool) (*darwin
 	for {
 		if st, statErr := os.Stat(readyPath); statErr == nil && !st.IsDir() {
 			readyOK = true
-			return local, endpoint, nil
+			return local, daemonFile, nil
 		}
 		select {
 		case <-local.done:
 			local.stop(time.Second)
-			return nil, "", errors.New("local executor helper exited before ready")
+			_ = daemonFile.Close()
+			return nil, nil, errors.New("local executor helper exited before ready")
 		default:
 		}
 		if time.Now().After(deadline) {
 			local.stop(2 * time.Second)
-			return nil, "", errors.New("local executor helper did not become ready")
+			_ = daemonFile.Close()
+			return nil, nil, errors.New("local executor helper did not become ready")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -315,15 +325,17 @@ func Start(cfg Config) (*Handle, error) {
 		watchdogReason = "no CPU/memory limit configured"
 	}
 	var local *darwinLocalHelper
+	var localDaemonFile *os.File
 	localEndpoint := ""
 	localReason := ""
 	if strings.TrimSpace(cfg.LocalExecutorPath) == "" {
 		localReason = "llama-server path unavailable for local executor helper"
-	} else if helper, endpoint, err := startDarwinLocalHelper(cfg, profile, sandboxOK); err != nil {
+	} else if helper, daemonFile, err := startDarwinLocalHelper(cfg, profile, sandboxOK); err != nil {
 		localReason = err.Error()
 	} else {
 		local = helper
-		localEndpoint = endpoint
+		localDaemonFile = daemonFile
+		localEndpoint = "fd:3"
 		cfg.LocalExecutorActive = true
 	}
 	if !cfg.LocalExecutorActive {
@@ -354,13 +366,27 @@ func Start(cfg Config) (*Handle, error) {
 		cmd.Stderr = os.Stderr
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if localDaemonFile != nil {
+		cmd.ExtraFiles = []*os.File{localDaemonFile}
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		if localDaemonFile != nil {
+			_ = localDaemonFile.Close()
+		}
+		local.stop(time.Second)
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		if localDaemonFile != nil {
+			_ = localDaemonFile.Close()
+		}
+		local.stop(time.Second)
 		return nil, err
+	}
+	if localDaemonFile != nil {
+		_ = localDaemonFile.Close()
 	}
 
 	layers := []Layer{}
