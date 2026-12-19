@@ -59,6 +59,41 @@ function jsonResponse(data: unknown, status = 200): Response {
   } as Response;
 }
 
+function sseResponse(deltas: string[]): Response {
+  const events = deltas.map((delta) => `data: ${JSON.stringify({ delta })}\n\n`);
+  events.push('data: [DONE]\n\n');
+  let index = 0;
+  const encoder = new TextEncoder();
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      getReader() {
+        return {
+          read: async () => {
+            if (index >= events.length) return { done: true, value: undefined };
+            return { done: false, value: encoder.encode(events[index++]) };
+          },
+        };
+      },
+    },
+  } as unknown as Response;
+}
+
+function storageDump(): string {
+  const entries: string[] = [];
+  for (let i = 0; i < window.localStorage.length; i += 1) {
+    const key = window.localStorage.key(i);
+    if (key !== null) entries.push(`local:${key}=${window.localStorage.getItem(key)}`);
+  }
+  for (let i = 0; i < window.sessionStorage.length; i += 1) {
+    const key = window.sessionStorage.key(i);
+    if (key !== null) entries.push(`session:${key}=${window.sessionStorage.getItem(key)}`);
+  }
+  entries.push(`cookie:${document.cookie}`);
+  return entries.join('\n');
+}
+
 let settings: ApiDonationSettings;
 let models: ApiModel[];
 let idleState: ApiIdleState;
@@ -217,5 +252,102 @@ describe('Quiltmesh app with daemon API', () => {
     const offSeedSwitch = await screen.findByRole('switch', { name: 'Share models I downloaded' });
     expect(offSeedSwitch.getAttribute('aria-checked')).toBe('false');
     expect((offSeedSwitch as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps local chat in memory only and clears it from memory', async () => {
+    models[0].downloaded = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    const chatBodies: string[] = [];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) {
+        chatBodies.push(String(init?.body ?? ''));
+        return sseResponse(['QM-APP-CANARY-REPLY-', '4d7a22']);
+      }
+      return original(input, init);
+    });
+
+    const { unmount } = render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+
+    const promptCanary = 'QM-APP-CANARY-PROMPT-2c8e91';
+    const replyCanary = 'QM-APP-CANARY-REPLY-4d7a22';
+    const textarea = screen.getByLabelText('Message Qwen3 0.6B');
+    fireEvent.change(textarea, { target: { value: promptCanary } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    await screen.findByText(replyCanary);
+    expect(screen.getByText(promptCanary)).toBeTruthy();
+    expect(chatBodies.some((body) => body.includes(promptCanary))).toBe(true);
+    // Only the onboarding flag may live in Web Storage; chat content never does.
+    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+    expect(storageDump()).not.toContain('QM-APP-CANARY');
+
+    fireEvent.click(screen.getByRole('button', { name: /New chat/ }));
+    expect(screen.queryByText(promptCanary)).toBeNull();
+    expect(screen.queryByText(replyCanary)).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Qwen3 0.6B is ready.' })).toBeTruthy();
+    expect(storageDump()).not.toContain('QM-APP-CANARY');
+
+    // Simulated app restart: the conversation is gone and no canary persisted.
+    unmount();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Find a model for your PC.' });
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    expect(screen.queryByText(promptCanary)).toBeNull();
+    expect(screen.queryByText(replyCanary)).toBeNull();
+    expect(storageDump()).not.toContain('QM-APP-CANARY');
+  });
+
+  it('aborts an in-flight stream and clears it without resurrecting messages', async () => {
+    models[0].downloaded = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let signal: AbortSignal | undefined;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) {
+        signal = init?.signal ?? undefined;
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader() {
+              return {
+                read: async () => {
+                  await gate;
+                  return { done: true, value: undefined };
+                },
+              };
+            },
+          },
+        } as unknown as Response;
+      }
+      return original(input, init);
+    });
+
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: 'QM-STREAM-CANARY' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    await waitFor(() => expect(signal).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /New chat/ }));
+    expect(signal?.aborted).toBe(true);
+    expect(screen.queryByText('QM-STREAM-CANARY')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Qwen3 0.6B is ready.' })).toBeTruthy();
+    release();
+    await waitFor(() => expect(screen.queryByText(/Could not complete/)).toBeNull());
+    expect(storageDump()).not.toContain('QM-STREAM-CANARY');
   });
 });

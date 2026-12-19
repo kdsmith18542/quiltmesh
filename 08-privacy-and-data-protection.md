@@ -337,8 +337,11 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
 - daemon loopback API token/Host/Origin checks and no-store header;
 - `llama-server` Unix-socket + per-session key env and daemon-only proxy;
 - daemon does not log prompts/answers; no prompt persistence in the React
-  chat view (session state is in memory); local state 0700/0600 with keys
-  0600 and API token file 0600;
+  chat view (session state is in memory); **New chat** aborts any in-flight
+  stream and clears messages/draft memory; jsdom canary test scans
+  `localStorage`/`sessionStorage`/cookies across send, clear and remount;
+  daemon canary test scans state files/logs after chat; local state 0700/0600
+  with keys 0600 and API token file 0600;
 - **prompt-free executor hygiene:** `llama-server` runs with
   `--log-disable`, sensitive logging/prompt-dump `ExtraArgs` are rejected,
   runtime stdout/stderr is discarded after startup, executor error bodies
@@ -374,7 +377,8 @@ above (must not be claimed as shipped):
 - remaining prompt-free logging canary coverage for sidecar/relay/Shared
   mode and swap/runtime-wipe tests beyond the implemented daemon/API/infer
   canaries and Unix core-dump limit;
-- explicit local chat save/export/delete and full memory-wipe tests;
+- explicit local chat save/export and full OS crash/temp/swap memory-wipe
+  tests (in-memory New chat clear and Web Storage canary are implemented);
 - telemetry implementation/audit (there is no telemetry in the MVP);
 - Model requests app page, hosted deployment and third-party index workflow
   (the metadata-only request/vote backend and P8 API tests are implemented);

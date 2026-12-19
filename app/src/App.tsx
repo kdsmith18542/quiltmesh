@@ -55,6 +55,7 @@ export default function App() {
   const [sessions, setSessions] = useState<Record<string, ChatMessage[]>>({});
   const [streamingModel, setStreamingModel] = useState<string | null>(null);
   const [pendingChatModel, setPendingChatModel] = useState<string | null>(null);
+  const [chatEpoch, setChatEpoch] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const abortRef = useRef<Map<string, AbortController>>(new Map());
 
@@ -284,40 +285,49 @@ export default function App() {
         controller.signal,
       )
       .then(() => {
-        setSessions((prev) => ({
-          ...prev,
-          [modelId]: (prev[modelId] ?? []).map((message) =>
-            message.id === assistantId
-              ? { ...message, streaming: false, content: message.content || 'The model returned an empty reply.' }
-              : message,
-          ),
-        }));
+        setSessions((prev) => {
+          if (!prev[modelId]) return prev;
+          return {
+            ...prev,
+            [modelId]: prev[modelId].map((message) =>
+              message.id === assistantId
+                ? { ...message, streaming: false, content: message.content || 'The model returned an empty reply.' }
+                : message,
+            ),
+          };
+        });
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) {
-          setSessions((prev) => ({
-            ...prev,
-            [modelId]: (prev[modelId] ?? []).map((message) =>
-              message.id === assistantId ? { ...message, streaming: false } : message,
-            ),
-          }));
+          setSessions((prev) => {
+            if (!prev[modelId]) return prev;
+            return {
+              ...prev,
+              [modelId]: prev[modelId].map((message) =>
+                message.id === assistantId ? { ...message, streaming: false } : message,
+              ),
+            };
+          });
           return;
         }
         const msg = errorMessage(err);
-        setSessions((prev) => ({
-          ...prev,
-          [modelId]: (prev[modelId] ?? []).map((message) =>
-            message.id === assistantId
-              ? {
-                  ...message,
-                  streaming: false,
-                  content: message.content
-                    ? `${message.content}\n\n[Stopped: ${msg}]`
-                    : `Could not complete the reply: ${msg}`,
-                }
-              : message,
-          ),
-        }));
+        setSessions((prev) => {
+          if (!prev[modelId]) return prev;
+          return {
+            ...prev,
+            [modelId]: prev[modelId].map((message) =>
+              message.id === assistantId
+                ? {
+                    ...message,
+                    streaming: false,
+                    content: message.content
+                      ? `${message.content}\n\n[Stopped: ${msg}]`
+                      : `Could not complete the reply: ${msg}`,
+                  }
+                : message,
+            ),
+          };
+        });
         setNotice(msg);
       })
       .finally(() => {
@@ -328,6 +338,24 @@ export default function App() {
 
   const stopStreaming = (modelId: string) => {
     abortRef.current.get(modelId)?.abort();
+  };
+
+  const clearChat = (modelId: string) => {
+    const controller = abortRef.current.get(modelId);
+    if (controller) {
+      abortRef.current.delete(modelId);
+      controller.abort();
+    }
+    setSessions((prev) => {
+      if (!prev[modelId]) return prev;
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
+    setStreamingModel((current) => (current === modelId ? null : current));
+    setPendingChatModel((current) => (current === modelId ? null : current));
+    // Remount the chat view so the local draft/copy state is wiped too.
+    setChatEpoch((n) => n + 1);
   };
 
   if (loading) {
@@ -436,6 +464,7 @@ export default function App() {
         )}
         {view.name === 'chat' && (
           <ChatView
+            key={`${featuredModel?.id ?? 'none'}:${chatEpoch}`}
             model={featuredModel}
             downloaded={featuredModel?.downloaded ?? false}
             messages={featuredModel ? sessions[featuredModel.id] ?? [] : []}
@@ -445,6 +474,9 @@ export default function App() {
             }}
             onStop={() => {
               if (featuredModel) stopStreaming(featuredModel.id);
+            }}
+            onClear={() => {
+              if (featuredModel) clearChat(featuredModel.id);
             }}
             onOpenModel={(id) => setView({ name: 'model', id })}
             onBrowse={() => setView({ name: 'discover' })}

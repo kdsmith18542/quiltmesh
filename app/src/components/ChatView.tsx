@@ -9,6 +9,7 @@ interface ChatViewProps {
   streaming: boolean;
   onSend: (text: string) => void;
   onStop: () => void;
+  onClear: () => void;
   onOpenModel: (modelId: string) => void;
   onBrowse: () => void;
 }
@@ -19,13 +20,13 @@ const suggestions = [
   'Help me plan a simple weeknight dinner',
 ];
 
-export function ChatView({ model, downloaded, messages, streaming, onSend, onStop, onOpenModel, onBrowse }: ChatViewProps) {
+export function ChatView({ model, downloaded, messages, streaming, onSend, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
   }, [messages]);
 
   if (!model) {
@@ -87,6 +88,15 @@ export function ChatView({ model, downloaded, messages, streaming, onSend, onSto
         </div>
         <div className="chat-badges">
           <span className="pill pill-verified"><Icon name="shield" size={13} /> Local · private on this device</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={onClear}
+            disabled={messages.length === 0 && !streaming}
+            aria-label="New chat (clear this conversation from memory)"
+          >
+            <Icon name="trash" size={14} /> New chat
+          </button>
         </div>
       </header>
 
@@ -169,7 +179,7 @@ export function ChatView({ model, downloaded, messages, streaming, onSend, onSto
           )}
         </form>
         <p className="chat-fineprint">
-          Replies stream from the local daemon. Prompts stay on this PC and are never logged. Press Enter to send, Shift+Enter for a new line.
+          Replies stream from the local daemon. Prompts stay on this PC, are never logged, and this chat clears from memory when you close the app or start a new chat. Press Enter to send, Shift+Enter for a new line.
         </p>
       </div>
     </div>

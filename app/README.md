@@ -68,6 +68,10 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   the peers/HTTPS split via `peerShare`.
 - Streaming chat through `POST /api/models/{id}/chat` SSE from the local
   `llama-server` (`internal/infer`), with stop/copy and plain-language errors.
+  Chat sessions live in memory only: **New chat** aborts any in-flight stream,
+  clears messages/draft state, and a jsdom canary test checks that prompts and
+  replies never enter `localStorage`, `sessionStorage` or cookies across
+  clear/restart.
 - Honest trust labels: built-in preview manifests are unsigned preview data;
   a daemon given `-signed-catalog` and `-trust-roots` verifies hybrid-signed
   manifests against a signed tiler list and labels them
@@ -78,7 +82,8 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 - **Local inference** is the default mode (private, no donation, no P2P
   traffic). **Shared mode** is an explicit opt-in on Share & donate with a
   plain-language warning; leaving it stops sharing and clears contribution
-  toggles. The model request/vote page and Shared mode warm-route UI are not
+  toggles. The metadata-only request/vote backend exists (`daemon/cmd/qm-requests`),
+  but the app Model requests page and Shared mode warm-route UI are not
   implemented in the Phase 0 MVP yet.
 
 ## Still pending
