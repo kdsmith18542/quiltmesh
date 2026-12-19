@@ -55,7 +55,9 @@ or run them, or explicitly opts in to cache/share them (06 #28).
    plane or admin keys, no liquid reward worth farming.
 9. **Monetize speed, never access.** Free local unlimited; free swarm
    fair-use; ad-boost and premium servers for faster/private inference.
-   Revenue funds public-good infrastructure and the maintainer.
+   Revenue funds public-good infrastructure and the maintainer; as it
+   grows, surplus buys boost capacity (egress, GPU and CPU nodes) for
+   the free network — never a dependency, never sold.
 
 ## Non-goals
 

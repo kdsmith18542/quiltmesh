@@ -82,8 +82,43 @@ token from a small billing service outside the protocol. Network runs
 without the maintainer; premium is a service on top, not a leash.
 Donation stays opt-in for the public swarm even if premium/sponsor
 revenue later covers hosting; surplus expands free capacity instead of
-removing donation. Revenue allocation published openly (seed servers,
-indexes, log, development).
+removing donation (network boost, below). Revenue allocation published
+openly (seed servers, indexes, log, boost nodes, development).
+
+## Network boost: revenue-funded free capacity (06 #31)
+
+As ad, sponsor and premium revenue grows, surplus buys capacity for the
+**free** network — not for premium. Boost nodes are maintainer-run
+peers speaking the same protocol, joining the same public queue under
+the same fair-use rules as donors:
+
+- **Egress / seed nodes:** well-connected seeders and the HTTPS mirror.
+  They prioritise rare tiles, newly published models and launch-day
+  rushes, so downloads stay fast when few people hold a model and less
+  load falls on the upstream host. Can start in v1 (the mirror already
+  exists).
+- **GPU nodes:** serve free whole-model requests (Phase 3a) and fill
+  pipeline stages nobody donates (3b), cutting queue time for everyone.
+- **CPU nodes:** spot-check audits, small models, relays for
+  connection setup, and pipeline stages that run acceptably on CPU.
+
+Rules:
+- **Funding order:** fixed costs first (relays, indexes, log, mirror,
+  signing, update server, development), then a reserve, then the
+  reward pool (10% of revenue), then boost from what remains. The
+  boost budget and its use (bytes served, requests, queue-time effect)
+  are published with the revenue allocation, reviewed quarterly.
+- **Additive, never a dependency:** the free network must keep working
+  with every boost node off; boost raises speed and availability, it
+  does not replace donors or the protocol. No boost node gets special
+  powers (no control plane, no admin keys, no ranking).
+- **Not premium in disguise:** boost serves the free queue only; premium
+  stays separate, paid capacity. Free users can't buy boost priority.
+- **Trust label:** a boost node is a project server (no logging), shown
+  as its own tier — more private than a stranger's machine, less than
+  local.
+- **Scales down cleanly:** if revenue falls, boost shrinks first; fixed
+  costs and the reserve are protected.
 
 ## Honest economics
 

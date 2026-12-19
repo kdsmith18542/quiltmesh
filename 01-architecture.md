@@ -89,7 +89,8 @@ a separate process above the daemon/executors (see 03).
 
 Leaf consumer (the default), plus opt-in seeder, home-LAN cache and
 compute-donor roles; operator roles are index operator, transparency-log
-witness and premium server. A seeder/cache stores only files the user
+witness, premium server and boost node (revenue-funded peer serving
+the free network, 06 #31). A seeder/cache stores only files the user
 downloaded or explicitly chose to cache; there is no unsolicited
 background model download or caching (06 #28). ("Ultrapeer" is a
 candidate internal name for well-connected seeder/relay nodes.)
