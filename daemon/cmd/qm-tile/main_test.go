@@ -1,0 +1,104 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+)
+
+func tinyGGUF() []byte {
+	var b bytes.Buffer
+	u32 := func(v uint32) { _ = binary.Write(&b, binary.LittleEndian, v) }
+	u64 := func(v uint64) { _ = binary.Write(&b, binary.LittleEndian, v) }
+	str := func(s string) { u64(uint64(len(s))); b.WriteString(s) }
+	u32(0x46554747) // GGUF
+	u32(3)
+	u64(1) // tensors
+	u64(1) // kv
+	str("general.architecture")
+	u32(8) // string
+	str("llama")
+	str("token_embd.weight")
+	u32(1)
+	u64(32)
+	u32(0) // F32
+	u64(0)
+	for b.Len()%32 != 0 {
+		b.WriteByte(0)
+	}
+	for i := 0; i < 32*4; i++ {
+		b.WriteByte(byte(i))
+	}
+	return b.Bytes()
+}
+
+func TestRunWritesManifest(t *testing.T) {
+	dir := t.TempDir()
+	ggufPath := filepath.Join(dir, "tiny.gguf")
+	if err := os.WriteFile(ggufPath, tinyGGUF(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "manifests", "tiny.json")
+	var stdout, stderr bytes.Buffer
+	err := run([]string{
+		"-out", out,
+		"-model-id", "test/tiny",
+		"-family", "Tiny",
+		"-variant-name", "F32",
+		"-params", "32",
+		"-context-max", "128",
+		"-license-spdx", "MIT",
+		"-redistribute",
+		"-source", "https://huggingface.co/test/tiny/resolve/abc/tiny.gguf",
+		"-tracker", "https://tracker.example/v0/",
+		ggufPath,
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("run: %v stderr=%s", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "ACCEPT") || !strings.Contains(stdout.String(), "manifest_digest=man:") {
+		t.Fatalf("stdout = %s", stdout.String())
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m manifest.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.Validate(&m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Model.ID != "test/tiny" || m.Model.Arch != "llama" || m.Model.Params != 32 || m.Model.ContextMax != 128 ||
+		m.Variant.Name != "F32" || !m.License.Redistribute || m.License.SPDX != "MIT" ||
+		len(m.Files) != 1 || len(m.Tiles) != 2 || m.Tiles[0].Role != "header" || m.Tiles[1].Role != "embed" || len(m.Trackers) != 1 ||
+		len(m.Files[0].Sources) != 1 || m.Files[0].Path != "tiny.gguf" {
+		t.Fatalf("manifest = %+v", m)
+	}
+	if _, err := manifest.Digest(&m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunRequiresMetadataAndSources(t *testing.T) {
+	dir := t.TempDir()
+	ggufPath := filepath.Join(dir, "tiny.gguf")
+	if err := os.WriteFile(ggufPath, tinyGGUF(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	err := run([]string{"-model-id", "test/tiny", "-family", "Tiny", "-variant-name", "F32", "-license-spdx", "MIT", ggufPath}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "source") {
+		t.Fatalf("missing source error = %v", err)
+	}
+	if err := run([]string{"-version"}, &stdout, &stderr); err != nil || !strings.Contains(stdout.String(), "qm-tile") {
+		t.Fatalf("version: err=%v out=%q", err, stdout.String())
+	}
+}
