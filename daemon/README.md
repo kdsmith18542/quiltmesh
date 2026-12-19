@@ -124,9 +124,16 @@ Go daemon behind the Tauri UI.
   of the seeders' 10 Mbit/s allowed supply, with matching SHA-256. Pieces
   were reduced to 256 KiB so all five seeders stayed busy instead of one
   sitting out on a low-piece-count file. This is a loopback lab gate, not
-  the five-volunteer-connection Phase 0 gate. Run with
-  `go test -tags gate -v ./internal/transfer -run TestFiveSeedersGate`
-  (needs a built `qm-transfer`).
+  the five-volunteer-connection Phase 0 gate. The seeders run in Shared
+  mode with seeding on; the downloader runs in Shared mode with seeding
+  off, since peer fetching is Shared mode only. Run with
+  `QUILTMESH_SIDECAR=/path/to/qm-transfer go test -tags gate -v ./internal/transfer -run TestFiveSeedersGate`
+  (the test skips if no built `qm-transfer` is found). The **P2P Gate**
+  workflow (`.github/workflows/p2p-gate.yml`) builds the release sidecar
+  and runs this test on every push touching `daemon/` or `sidecar/`.
+  Run on a machine behind a home router, the seeders ask it for
+  UPnP/NAT-PMP/PCP port mappings while the test runs and release them
+  when they stop.
 
 ## Known MVP limits
 
