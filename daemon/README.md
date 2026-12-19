@@ -47,9 +47,10 @@ Go daemon behind the Tauri UI.
   calendar month, and seeding stops at the 50 GiB/month hard ceiling (it
   resumes automatically in the next month). Pausing/removing a model stops
   its seeder; no other files are served. Multi-file models seed each file's
-  tiles through the same shared sidecar endpoint/port. The stable seeding port is
-  `-p2p-port` (default 41641; 0 = random), asks the router for a matching
-  UDP forwarding rule (UPnP-IGD/NAT-PMP/PCP) while seeding is active, pauses
+  tiles through the same shared sidecar endpoint/port. The stable port is
+  `-p2p-port` (default 41641; 0 = random), shared by seeding and fetching so
+  NAT'd seeders can hole-punch; asks the router for a matching UDP forwarding
+  rule (UPnP-IGD/NAT-PMP/PCP) while seeding is active, pauses
   while the machine runs on battery power (a supervisor report through
   `PUT /api/power` takes precedence for 90 s; when the power source can't
   be determined, the machine counts as on battery), and pauses during idle-only mode
@@ -101,8 +102,11 @@ Go daemon behind the Tauri UI.
 - Sidecar fetches missing tiles in parallel with HTTPS (some duplicate
   fetching can occur at the tile level); piece-level scheduling and
   measurement of real uplink capacity are follow-ups.
-- No governor process/sandbox yet (S5 pending); rate limiting is the
-  sidecar's upload token bucket and settings validation.
+- No governor process/sandbox in the product yet (S5 passed on Linux,
+  Windows and macOS; supervisor idle/power reporting and installers are
+  pending); rate limiting is the sidecar's upload token bucket and settings
+  validation, and a restarted sidecar gets its last upload rate re-sent
+  before it can seed again.
 - If the sidecar crashes or exits unexpectedly, the daemon clears its stale
   seed handles and re-seeds opted-in local models after a capped backoff
   (1s doubling to 32s; reset on a successful seed). Pending peer fetches

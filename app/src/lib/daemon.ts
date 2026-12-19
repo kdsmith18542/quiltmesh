@@ -40,6 +40,19 @@ export interface ApiModel {
   job?: ApiJob;
 }
 
+export interface ApiIdleState {
+  known: boolean;
+  seconds: number;
+  source: 'report' | 'os' | 'assumed' | 'unknown';
+  idle: boolean;
+}
+
+export interface ApiPowerState {
+  known: boolean;
+  onBattery: boolean;
+  source: 'report' | 'os' | 'unknown';
+}
+
 export interface ApiStatus {
   version: string;
   device: DeviceProfile;
@@ -49,6 +62,8 @@ export interface ApiStatus {
   uploadMonth: string;
   uploadBytes: number;
   uploadCapBytes: number;
+  idle?: ApiIdleState | null;
+  power?: ApiPowerState | null;
 }
 
 export interface ApiDonationSettings {

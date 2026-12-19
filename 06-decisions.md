@@ -244,28 +244,30 @@ only behind passed gates.
 30. **Network inference: whole-model routing first, then pipelines**
     (18 Dec 2026). Goal: the network acts as one model library and
     inference server, so a user who can't or won't run a model locally
-    still chats with the model they pick, and nobody needs the whole
-    model. Phase 3a routes each request to one opted-in donor that
+    still chats with the model they pick, and no user needs to hold the
+    whole model. Phase 3a routes each request to one opted-in donor that
     holds the whole model (sandboxed `llama-server`, daemon messages
     only); Phase 3b splits models too big for any donor into ~1 GiB
     stages run as a requester-coordinated pipeline. Users who run
-    nothing locally can use the network for every layer; when the
-    requester runs no layers, the first and last donors see the prompt
-    and answer, and the label says so. Which hardware may serve which
-    chats is set by #32 (private by default). Donors hold models or stage
-    slices for others only under the cache opt-in (#28).
+    nothing locally can use the network for every layer; in community
+    mode, when the requester runs no layers, the first and last donors
+    see the prompt and answer, and the label says so. Which hardware may
+    serve which chats is set by #32 (private by default). Donors hold
+    models or stage slices for others only under the cache opt-in (#28).
     *Why:* most models people use fit on one gaming GPU, and routing
     them to a single donor is far simpler and faster than a pipeline
     (no ONNX conversion, one hop, full GPU speed). The pipeline stays
-    for the models it is needed for. Trade-off: a whole-model donor sees
-    the prompt in plain text, worse than a stage operator; mitigated
-    only by honest labelling and local-by-default.
+    for the models it is needed for. Trade-off: in community mode a
+    whole-model donor sees the prompt in plain text (a pipeline operator
+    sees activations or, at the ends, prompt and answer); #32 makes
+    private mode the default and community mode an explicit opt-in.
 31. **Network boost from revenue** (18 Dec 2026): as revenue grows,
     surplus funds maintainer-run boost nodes for the free network —
-    egress/seed nodes (rare tiles, new models, the mirror), GPU nodes
-    (free whole-model requests, missing pipeline stages) and CPU nodes
-    (audits, small models, relays, CPU stages). Funding order: fixed
-    costs, reserve, reward pool, then boost. Boost nodes are ordinary
+    extra egress/seed nodes (rare tiles, new models; the mirror is
+    already fixed infrastructure), GPU nodes (free whole-model requests,
+    missing pipeline stages) and CPU nodes (audits, small models, relays,
+    CPU stages). Funding order: fixed costs, reserve, reward pool, then
+    boost. Boost nodes are ordinary
     peers in the same queue and rules, labelled as project servers;
     the network must work with all of them off; boost never serves
     premium and is never sold. Details in 04.
@@ -274,8 +276,9 @@ only behind passed gates.
     making it depend on the maintainer or turning free speed into a
     paid product.
 32. **Network chat privacy: private by default, community mode opt-in**
-    (18 Dec 2026). Rule: a network user's chat is readable only by that
-    user; donors keep full privacy for their own local use. Private
+    (18 Dec 2026). Rule: by default a network user's chat is readable
+    only by that user; community mode is an explicit per-conversation
+    opt-in; donors keep full privacy for their own local use. Private
     mode, the default for network chat, runs only on attested
     confidential hardware (confidential VM + confidential-computing GPU,
     published image measured and logged, session key bound to the
@@ -292,7 +295,8 @@ only behind passed gates.
     rejected (local is the most private option; open weights are public
     anyway); role-based donor vetting was rejected as protection (roles
     are enforced by software the donor controls). Trade-off: free
-    private capacity grows with revenue, not with the number of donors.
+    private capacity grows mostly with revenue, not with the number of
+    ordinary donors.
 
 ## Still open
 

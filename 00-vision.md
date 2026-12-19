@@ -29,20 +29,21 @@ or run them, or explicitly opts in to cache/share them (06 #28).
    swarm, or batch volunteer-style — optimizing across memory, network,
    quality (≤10% loss budget), privacy/trust tier, and speed.
 4. **The network is one shared model library and inference server.**
-   Nobody needs the whole model — not to store it, not to run it. A
-   user with a weak laptop, an ARM device or no spare disk picks a
-   model and chats; the network answers. Storage is already split:
-   tiles spread across seeders and opt-in caches. Inference is split
-   the same way: a donor who can hold the whole model serves the
-   request (whole-model routing); a model too big for any donor runs
-   as a pipeline of stages, each on a different donor holding only its
+   A user never needs to hold the whole model — not to store it, not to
+   run it. A user with a weak laptop, an ARM device or no spare disk
+   picks a model and chats; the network answers. Storage is already
+   split: tiles spread across seeders and opt-in caches. Inference is
+   split too: a donor that holds the whole model serves the request
+   (whole-model routing); a model too big for any donor runs as a
+   pipeline of stages, each on a different donor holding only its
    ~1 GiB slice. Speeds: local instant; LAN/private relay; public
    swarm (whole-model routing, then pipeline, queued); BOINC-style
    batch with quorum. Slower is acceptable; that is what makes
-   heterogeneous/CPU donors and churn survivable. A network user's chat
-   is readable only by that user: private mode (attested confidential
-   hardware) by default, community mode on ordinary donors only by
-   opt-in, and every answer labelled.
+   heterogeneous/CPU donors and churn survivable. By default a network
+   chat is readable only by its user: private mode runs on attested
+   confidential hardware. Community mode on ordinary donors is an
+   explicit per-conversation opt-in (the donor can read the prompt),
+   and every answer is labelled with who can read it.
 5. **Progressive acquisition.** Relay today while the tiles you actually
    use download in the background, until the model becomes local.
    Use becomes ownership.
