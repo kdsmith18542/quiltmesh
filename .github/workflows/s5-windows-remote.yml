@@ -1,0 +1,194 @@
+name: S5 Windows remote peer
+
+# Two machines: a Windows runner seeds from inside the sandbox
+# (Job Object + AppContainer) and a separate Linux runner fetches over
+# the internet, then the other way round. The jobs hand each other
+# tickets and "done" markers as artifacts of this run.
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/s5-windows-remote.yml", "spikes/S5-sandbox/ci/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  MIB: "128"
+  CAPS: internetClient,internetClientServer,privateNetworkClientServer
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        working-directory: sidecar
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            sidecar/target
+          key: cargo-s5win-${{ runner.os }}-${{ hashFiles('sidecar/Cargo.lock', 'sidecar/rust-toolchain.toml') }}
+          restore-keys: cargo-s5win-${{ runner.os }}-
+      - name: Build
+        run: |
+          $bins = Join-Path $env:RUNNER_TEMP "bins"; New-Item -ItemType Directory -Force $bins | Out-Null
+          Push-Location sidecar; cargo build -j 4 --locked --release; if ($LASTEXITCODE) { throw "cargo" }; Pop-Location
+          Copy-Item sidecar/target/release/qm-transfer.exe $bins
+          Push-Location spikes/S5-sandbox; go build -trimpath -o (Join-Path $bins "qm-s5.exe") .; Pop-Location
+          $in = Join-Path $env:RUNNER_TEMP "inside"; New-Item -ItemType Directory -Force $in | Out-Null
+          & (Join-Path $bins "qm-s5.exe") mkdata -out (Join-Path $in "data.bin") -mib $env:MIB
+          "BINS=$bins" >> $env:GITHUB_ENV
+          "IN=$in" >> $env:GITHUB_ENV
+          "S5=$(Join-Path $bins 'qm-s5.exe')" >> $env:GITHUB_ENV
+          "TX=$(Join-Path $bins 'qm-transfer.exe')" >> $env:GITHUB_ENV
+          "firewall profiles:"; Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultInboundAction | Out-String
+          "container SID: $(& (Join-Path $bins 'qm-s5.exe') sid)"
+      - name: Wait for the Linux fetcher
+        run: ./spikes/S5-sandbox/ci/wait-artifact.ps1 linux-ready (Join-Path $env:RUNNER_TEMP "linux-ready")
+
+      # Phase 0 (control): seeder not sandboxed.
+      - name: Seed (not sandboxed)
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP "t0"; New-Item -ItemType Directory -Force $t | Out-Null
+          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError seed0.txt -RedirectStandardOutput seed0-out.txt $env:S5 -ArgumentList @("p2p","seed","-sidecar",$env:TX,"-file",(Join-Path $env:IN "data.bin"),"-ticket-out",(Join-Path $t "ticket.json"),"-bind","0.0.0.0:7788","-secs","900")
+          for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $t "ticket.json")); $i++) { Start-Sleep 1 }
+          "SEEDPID=$($p.Id)" >> $env:GITHUB_ENV
+          Get-Content (Join-Path $t "ticket.json")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-0, path: "${{ runner.temp }}/t0/ticket.json" }
+      - name: Wait for result 0
+        run: |
+          ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-0 (Join-Path $env:RUNNER_TEMP "r0")
+          Get-Content (Join-Path $env:RUNNER_TEMP "r0/result.txt")
+          Stop-Process -Id $env:SEEDPID -ErrorAction SilentlyContinue; Start-Sleep 2
+          "seeder log:"; Get-Content seed0.txt -ErrorAction SilentlyContinue | Select-Object -Last 15
+
+      # Phase A: seeder inside the sandbox, no firewall rule.
+      - name: Seed (sandboxed, no firewall rule)
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP "ta"; New-Item -ItemType Directory -Force $t | Out-Null
+          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError seeda.txt -RedirectStandardOutput seeda-out.txt $env:S5 -ArgumentList @("run","-state",$env:IN,"-bins",$env:BINS,"-caps",$env:CAPS,"-timeout","900s","--",$env:S5,"p2p","seed","-sidecar",$env:TX,"-file",(Join-Path $env:IN "data.bin"),"-ticket-out",(Join-Path $env:IN "ticket-a.json"),"-bind","0.0.0.0:7788","-secs","880")
+          for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $env:IN "ticket-a.json")); $i++) { Start-Sleep 1 }
+          Copy-Item (Join-Path $env:IN "ticket-a.json") (Join-Path $t "ticket.json")
+          "SEEDPID=$($p.Id)" >> $env:GITHUB_ENV
+          Get-Content seeda-out.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-a, path: "${{ runner.temp }}/ta/ticket.json" }
+      - name: Wait for result A
+        run: |
+          ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-a (Join-Path $env:RUNNER_TEMP "ra")
+          Get-Content (Join-Path $env:RUNNER_TEMP "ra/result.txt")
+          Stop-Process -Id $env:SEEDPID -ErrorAction SilentlyContinue; Start-Sleep 2
+          "seeder log:"; Get-Content seeda.txt -ErrorAction SilentlyContinue | Select-Object -Last 15
+
+      # Phase B: seeder inside the sandbox, inbound firewall rule for the container.
+      - name: Seed (sandboxed, inbound firewall rule for the container)
+        run: |
+          New-NetFirewallRule -DisplayName "qm-s5 inbound" -Direction Inbound -Action Allow -Package (& $env:S5 sid) | Out-Null
+          $t = Join-Path $env:RUNNER_TEMP "tb"; New-Item -ItemType Directory -Force $t | Out-Null
+          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError seedb.txt -RedirectStandardOutput seedb-out.txt $env:S5 -ArgumentList @("run","-state",$env:IN,"-bins",$env:BINS,"-caps",$env:CAPS,"-timeout","900s","--",$env:S5,"p2p","seed","-sidecar",$env:TX,"-file",(Join-Path $env:IN "data.bin"),"-ticket-out",(Join-Path $env:IN "ticket-b.json"),"-bind","0.0.0.0:7788","-secs","880")
+          for ($i = 0; $i -lt 30 -and -not (Test-Path (Join-Path $env:IN "ticket-b.json")); $i++) { Start-Sleep 1 }
+          Copy-Item (Join-Path $env:IN "ticket-b.json") (Join-Path $t "ticket.json")
+          "SEEDPID=$($p.Id)" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-b, path: "${{ runner.temp }}/tb/ticket.json" }
+      - name: Wait for result B
+        run: |
+          ./spikes/S5-sandbox/ci/wait-artifact.ps1 result-b (Join-Path $env:RUNNER_TEMP "rb")
+          Get-Content (Join-Path $env:RUNNER_TEMP "rb/result.txt")
+          Stop-Process -Id $env:SEEDPID -ErrorAction SilentlyContinue; Start-Sleep 2
+          "seeder log:"; Get-Content seedb.txt -ErrorAction SilentlyContinue | Select-Object -Last 15
+          Remove-NetFirewallRule -DisplayName "qm-s5 inbound"
+
+      # Phase C: Linux seeds, the sandboxed Windows side fetches.
+      - name: Fetch inside the sandbox from the Linux seeder
+        run: |
+          ./spikes/S5-sandbox/ci/wait-artifact.ps1 ticket-c (Join-Path $env:RUNNER_TEMP "tc")
+          Copy-Item (Join-Path $env:RUNNER_TEMP "tc/ticket.json") (Join-Path $env:IN "peer-c.json")
+          $r = & $env:S5 run -state $env:IN -bins $env:BINS -caps $env:CAPS -timeout 300s -- $env:S5 p2p fetch -sidecar $env:TX -file (Join-Path $env:IN "data.bin") -ticket (Join-Path $env:IN "peer-c.json") -out (Join-Path $env:IN "got.bin") 2>&1 | Out-String
+          $r
+          $d = Join-Path $env:RUNNER_TEMP "rc"; New-Item -ItemType Directory -Force $d | Out-Null
+          ($r -split "`n" | Where-Object { $_ -match 'fetch ok|direct path|timed out' }) -join "`n" | Set-Content (Join-Path $d "result.txt")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-c, path: "${{ runner.temp }}/rc/result.txt" }
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        working-directory: sidecar
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            sidecar/target
+          key: cargo-s5remote-${{ runner.os }}-${{ hashFiles('sidecar/Cargo.lock', 'sidecar/rust-toolchain.toml') }}
+          restore-keys: cargo-s5remote-${{ runner.os }}-
+      - name: Build
+        run: |
+          (cd sidecar && cargo build -j 4 --locked --release)
+          (cd spikes/S5-sandbox && go build -trimpath -o "$RUNNER_TEMP/qm-s5" .)
+          "$RUNNER_TEMP/qm-s5" mkdata -out "$RUNNER_TEMP/data.bin" -mib "$MIB"
+          mkdir -p "$RUNNER_TEMP/ready" && date -u > "$RUNNER_TEMP/ready/ready.txt"
+          echo "TX=$PWD/sidecar/target/release/qm-transfer" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: linux-ready, path: "${{ runner.temp }}/ready/ready.txt" }
+      - name: Fetch 0 (Windows seeder not sandboxed)
+        run: &fetch |
+          set +e
+          ph=${PHASE}
+          spikes/S5-sandbox/ci/wait-artifact.sh "ticket-$ph" "$RUNNER_TEMP/t$ph"
+          out=$("$RUNNER_TEMP/qm-s5" p2p fetch -sidecar "$TX" -file "$RUNNER_TEMP/data.bin" -ticket "$RUNNER_TEMP/t$ph/ticket.json" -out "$RUNNER_TEMP/got-$ph.bin" 2>&1)
+          echo "$out" | tail -20
+          mkdir -p "$RUNNER_TEMP/r$ph"
+          echo "$out" | grep -E "fetch ok|direct path|timed out" > "$RUNNER_TEMP/r$ph/result.txt" || echo "no result line" > "$RUNNER_TEMP/r$ph/result.txt"
+          cat "$RUNNER_TEMP/r$ph/result.txt"
+        env: { PHASE: "0" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-0, path: "${{ runner.temp }}/r0/result.txt" }
+      - name: Fetch A (Windows seeder sandboxed, no firewall rule)
+        run: *fetch
+        env: { PHASE: "a" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-a, path: "${{ runner.temp }}/ra/result.txt" }
+      - name: Fetch B (Windows seeder sandboxed, inbound firewall rule)
+        run: *fetch
+        env: { PHASE: "b" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-b, path: "${{ runner.temp }}/rb/result.txt" }
+      - name: Seed for the sandboxed Windows fetcher
+        run: |
+          nohup "$RUNNER_TEMP/qm-s5" p2p seed -sidecar "$TX" -file "$RUNNER_TEMP/data.bin" -ticket-out "$RUNNER_TEMP/ticket-c.json" -secs 900 > "$RUNNER_TEMP/seedc.txt" 2>&1 &
+          for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/ticket-c.json" ] && break; sleep 1; done
+          mkdir -p "$RUNNER_TEMP/tc" && cp "$RUNNER_TEMP/ticket-c.json" "$RUNNER_TEMP/tc/ticket.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-c, path: "${{ runner.temp }}/tc/ticket.json" }
+      - name: Wait for result C
+        run: |
+          spikes/S5-sandbox/ci/wait-artifact.sh result-c "$RUNNER_TEMP/rc"
+          cat "$RUNNER_TEMP/rc/result.txt"
+          echo "seeder log:"; tail -15 "$RUNNER_TEMP/seedc.txt"
