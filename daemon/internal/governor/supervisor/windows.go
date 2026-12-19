@@ -5,6 +5,7 @@ package supervisor
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -520,6 +521,40 @@ func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan s
 		closeAll()
 		return nil, err
 	}
+	layers := []Layer{}
+	if job != 0 {
+		layers = append(layers, Layer{Name: "job", Status: StatusEnforced})
+	} else {
+		reason := isolationReason
+		if reason == "" {
+			reason = "Job Object unavailable"
+		}
+		layers = append(layers, Layer{Name: "job", Status: StatusUnavailable, Reason: reason})
+	}
+	if containerSID != nil {
+		layers = append(layers, Layer{Name: "isolation", Status: StatusEnforced})
+	} else {
+		reason := isolationReason
+		if reason == "" {
+			reason = windowsIsolationUnavailable
+		}
+		layers = append(layers, Layer{Name: "isolation", Status: StatusUnavailable, Reason: reason})
+	}
+	layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: windowsLocalExecutorReason})
+	rep := FinalizeReport(Report{
+		Platform:         runtime.GOOS,
+		Layers:           layers,
+		CPULimitPct:      cfg.CPUPct,
+		MemoryLimitMiB:   cfg.MemoryBytes >> 20,
+		MemoryLimitBytes: cfg.MemoryBytes,
+		Supervised:       true,
+	})
+	rawRep, err := json.Marshal(rep)
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	env = envValueWith(env, "QUILTMESH_SANDBOX_REPORT", string(rawRep))
 	envBlock := windowsEnvBlock(env)
 	si := windows.StartupInfoEx{
 		StartupInfo: windows.StartupInfo{
@@ -558,34 +593,6 @@ func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan s
 	}
 	_ = windows.CloseHandle(pi.Thread)
 
-	layers := []Layer{}
-	if job != 0 {
-		layers = append(layers, Layer{Name: "job", Status: StatusEnforced})
-	} else {
-		reason := isolationReason
-		if reason == "" {
-			reason = "Job Object unavailable"
-		}
-		layers = append(layers, Layer{Name: "job", Status: StatusUnavailable, Reason: reason})
-	}
-	if containerSID != nil {
-		layers = append(layers, Layer{Name: "isolation", Status: StatusEnforced})
-	} else {
-		reason := isolationReason
-		if reason == "" {
-			reason = windowsIsolationUnavailable
-		}
-		layers = append(layers, Layer{Name: "isolation", Status: StatusUnavailable, Reason: reason})
-	}
-	layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: windowsLocalExecutorReason})
-	rep := FinalizeReport(Report{
-		Platform:         runtime.GOOS,
-		Layers:           layers,
-		CPULimitPct:      cfg.CPUPct,
-		MemoryLimitMiB:   cfg.MemoryBytes >> 20,
-		MemoryLimitBytes: cfg.MemoryBytes,
-		Supervised:       true,
-	})
 	h := &Handle{
 		process:   pi.Process,
 		pid:       int(pi.ProcessId),
