@@ -5,20 +5,23 @@ host can't serve a file (e.g. upstream deleted it). It runs on the
 project's project server, next to other services, so it is boxed
 in hard.
 
-## What's deployed (18 Dec 2026)
+## What's deployed (19 Dec 2026)
 
 | Piece | Where |
 |---|---|
 | Files | `/srv/qm/models/<sha256>` (read-only to the server) |
 | Server | container `quiltmesh-mirror` (image `quiltmesh-mirror:0.1`, built `FROM scratch`) on `127.0.0.1:8790` |
-| Sync tool | `/srv/qm/bin/qm-mirror-sync` |
+| Sync tool | `/srv/qm/bin/qm-mirror-sync` (rebuilt 19 Dec 2026 from current source) |
 | Caddy site | `/srv/qm/caddy/quiltmesh.caddy.pending` — **not active** until a hostname exists |
 | Port | 8790 claimed in `/etc/proxy/SITES-README.txt` |
 | Account | system user `quiltmesh` (uid 990, gid 979, no login) |
 
-The container is loopback-only until a mirror hostname and Caddy TLS
-configuration are activated. The Go server has unit tests (see
-`main_test.go`) and a CI workflow (`.github/workflows/go-spikes.yml`).
+The container was rebuilt and replaced on 19 Dec 2026 so the running image and
+sync tool include the current hardening (validated `X-Forwarded-For` parsing,
+graceful SIGTERM shutdown, checked file writes). The container remains
+loopback-only until a mirror hostname and Caddy TLS configuration are
+activated. The Go server has unit tests (see `main_test.go`) and a CI workflow
+(`.github/workflows/go-spikes.yml`).
 
 Container limits:
 - read-only root filesystem, all capabilities dropped, no-new-privileges;
