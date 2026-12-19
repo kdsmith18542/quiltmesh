@@ -19,22 +19,27 @@ import (
 // ephemeral -addr port replaced with a fixed loopback port the sandbox can
 // allow with Landlock BindTCP).
 type Config struct {
-	Command        []string
-	DaemonStateDir string
-	BindPort       uint16
-	ConnectPorts   []uint16
-	ExtraReadOnly  []string
-	ExtraROFiles   []string
-	GPU            bool
-	CPUPct         float64
-	MemoryMiB      uint64
-	TasksMax       int
-	InnerBinary    string
-	Stdout         io.Writer
-	Stderr         io.Writer
-	Env            []string
-	LookPath       func(string) (string, error)
-	SystemdProbe   func(string) error
+	Command             []string
+	DaemonStateDir      string
+	BindPort            uint16
+	ConnectPorts        []uint16
+	ExtraReadOnly       []string
+	ExtraROFiles        []string
+	ExtraRWFiles        []string
+	GPU                 bool
+	CPUPct              float64
+	MemoryMiB           uint64
+	MemoryBytes         uint64
+	TasksMax            int
+	LocalExecutorProcs  string
+	LocalExecutorActive bool
+	LocalExecutorReason string
+	InnerBinary         string
+	Stdout              io.Writer
+	Stderr              io.Writer
+	Env                 []string
+	LookPath            func(string) (string, error)
+	SystemdProbe        func(string) error
 }
 
 type parsedDaemonArgs struct {
@@ -394,6 +399,14 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 	}
 	sort.Strings(roList)
 
+	memoryBytes := opts.MemoryBytes
+	memoryMiB := opts.MemoryMiB
+	if memoryBytes == 0 && memoryMiB > 0 {
+		memoryBytes = memoryMiB << 20
+	}
+	if memoryMiB == 0 && memoryBytes > 0 {
+		memoryMiB = memoryBytes >> 20
+	}
 	return Config{
 		Command:        append([]string{bin}, args...),
 		DaemonStateDir: stateDir,
@@ -403,7 +416,8 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		ExtraROFiles:   roFiles,
 		GPU:            parsed.gpu,
 		CPUPct:         opts.CPUPct,
-		MemoryMiB:      opts.MemoryMiB,
+		MemoryMiB:      memoryMiB,
+		MemoryBytes:    memoryBytes,
 		TasksMax:       opts.TasksMax,
 		Env:            append([]string(nil), env...),
 	}, nil

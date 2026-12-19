@@ -37,10 +37,11 @@ type Server struct {
 	now        func() time.Time
 	instanceID string
 
-	guards    governor.GuardState
-	guardsAt  time.Time
-	guardsSet bool
-	sandbox   any
+	guards     governor.GuardState
+	guardsAt   time.Time
+	guardsSet  bool
+	sandbox    any
+	onEnvelope func(governor.Envelope)
 }
 
 // NewServer opens the persisted envelope and creates the watchdog server.
@@ -96,6 +97,14 @@ func (s *Server) RevokeAllLeases() { s.gov.RevokeAllLeases() }
 func (s *Server) SetSandboxReport(report any) {
 	s.mu.Lock()
 	s.sandbox = report
+	s.mu.Unlock()
+}
+
+// SetEnvelopeObserver registers a callback invoked after a successful
+// persisted envelope update (lower-only UI or native approval).
+func (s *Server) SetEnvelopeObserver(fn func(governor.Envelope)) {
+	s.mu.Lock()
+	s.onEnvelope = fn
 	s.mu.Unlock()
 }
 
@@ -182,7 +191,6 @@ func (s *Server) handleEnvelopeGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) applyEnvelope(next governor.Envelope, native bool) (governor.Envelope, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	cur := s.gov.Envelope()
 	var out governor.Envelope
 	var err error
@@ -192,13 +200,21 @@ func (s *Server) applyEnvelope(next governor.Envelope, native bool) (governor.En
 		out, err = governor.ApplyUIUpdate(cur, next)
 	}
 	if err != nil {
+		s.mu.Unlock()
 		return governor.Envelope{}, err
 	}
 	if err := s.store.Save(out); err != nil {
+		s.mu.Unlock()
 		return governor.Envelope{}, err
 	}
 	if err := s.gov.SyncEnvelope(out, s.now()); err != nil {
+		s.mu.Unlock()
 		return governor.Envelope{}, err
+	}
+	obs := s.onEnvelope
+	s.mu.Unlock()
+	if obs != nil {
+		obs(out.Clone())
 	}
 	return out, nil
 }

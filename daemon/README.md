@@ -138,11 +138,13 @@ Go daemon behind the Tauri UI.
 - Linux has a governor OS supervisor adapter (`qm-governor
   -supervise-daemon`): cgroup v2 CPU/memory/tasks limits via a transient
   `systemd-run --user` service plus Landlock filesystem/TCP rules and seccomp
-  MPTCP refusal; degraded layers are reported honestly in logs, `/v1/status`,
-  `/api/status` and the app. Windows/macOS sandbox adapters, dynamic limits
-  tied to live envelope updates / a separate Local-inference executor cgroup,
-  manual cross-OS dialog validation and Shared inference protocol/API remain
-  pending. The separate `qm-governor` watchdog owns the persisted envelope/
+  MPTCP refusal; daemon/background limits track live envelope updates, while
+  Local-inference `llama-server` processes move into a separate uncapped
+  scope cgroup; degraded layers are reported honestly in logs, `/v1/status`,
+  `/api/status` and the app. Windows/macOS sandbox adapters, capped cgroup
+  wiring for the future shared donor executor, manual cross-OS dialog
+  validation and Shared inference protocol/API remain pending. The separate
+  `qm-governor` watchdog owns the persisted envelope/
   lease authority and native token; `internal/governor` is wired into seeding
   leases/guards, the `ChatShared` donor executor path, daemon mirror/status
   API and Tauri native approval dialog.
@@ -236,17 +238,25 @@ Wiring in this build:
   rewritten to a pre-allocated loopback port so Landlock can allow exactly the
   API bind port; daemon flags/env are parsed to allow tracker/requests ports,
   read-only llama/sidecar/catalog/governor-config files and optional GPU nodes.
-  Defaults are S5-shaped (`10` CPU percent across all CPUs, `2048` MiB memory,
-  `256` tasks; override with `-sandbox-cpu-pct`, `-sandbox-memory-mib`,
-  `-sandbox-tasks`, `-sandbox-tcp-connect`, `-sandbox-ro`). Each layer reports
+  Daemon/background limits follow the live envelope
+  `CPU.DutyPct`/`RAM.MaxBytes` (initial S5-shaped fallbacks `10%` CPU, `2048`
+  MiB memory, `256` tasks; floors `0.5%`/`64` MiB for control liveness;
+  `-sandbox-cpu-pct`/`-sandbox-memory-mib` are fallbacks when the envelope
+  lacks a value; `-sandbox-tasks`, `-sandbox-tcp-connect`, `-sandbox-ro`
+  configure other limits/paths). Accepted UI/native envelope updates call the
+  supervisor observer (`systemctl --user set-property <unit> CPUQuota=...
+  MemoryMax=... TasksMax=...`). The supervisor also starts a separate
+  `quiltmesh-local-*.scope` with no donation caps and passes its
+  `cgroup.procs` via `QUILTMESH_LOCAL_CGROUP_PROCS`; `infer.Manager` moves
+  Local `llama-server` processes there right after spawn so Local inference
+  is uncapped, and the local `local-holder` reaps leftover processes on stdin
+  EOF. Each layer (`cgroup`, `landlock`, `seccomp`, `local-executor`) reports
   `enforced|degraded|unavailable` with reasons: startup logs say
-  `sandbox DEGRADED: ...`, `GET /v1/status` and `GET /api/status` include the
-  metadata-only `sandbox` report, and the app shows a degraded-sandbox notice.
-  Missing/failed systemd-user cgroup delegation falls back to direct
-  Landlock/seccomp launch and reports `cgroup=unavailable` with the reason.
-  Startup cgroup limits are process-wide and fixed at launch; splitting the
-  Local-inference executor into an uncapped cgroup and linking limits live to
-  envelope updates remain pending.
+  `sandbox DEGRADED: ...`, `GET /v1/status` (live) and `GET /api/status`
+  include the metadata-only `sandbox` report, and the app shows a
+  degraded-sandbox notice. Missing/failed systemd-user cgroup delegation falls
+  back to direct Landlock/seccomp launch and reports `cgroup` and
+  `local-executor` unavailable with reasons.
 - `store.Store` keeps a mirror/projection of the watchdog envelope (`state.json`
   `"governor"`) for legacy settings/status compatibility and tests; the
   authoritative store is now governor-owned outside daemon writable state.
@@ -280,9 +290,9 @@ Wiring in this build:
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
 - Still pending: Windows Job Object/AppContainer and macOS Seatbelt/QoS
-  adapters, dynamic envelope-linked limits / separate Local-inference executor
-  cgroup, manual cross-OS validation of the native dialogs, GPU/VRAM/disk/
-  network enforcement, disk cache eviction and UI meters.
+  adapters, capped cgroup wiring for the future shared donor executor
+  (`ChatShared`), manual cross-OS validation of the native dialogs, GPU/VRAM/
+  disk/network enforcement, disk cache eviction and UI meters.
 
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
@@ -292,7 +302,9 @@ API governor-backend routing/forwarding/503 fail-closed behavior, watchdog
 store/token/IPC/lease/guard/admission/duty/quantum/fail-closed client tests,
 offline lower-only queue/reconcile/fail-closed tests, Linux supervisor policy/
 integration/degraded tests (real cgroup files, secret/TCP Landlock checks,
-MPTCP seccomp refusal), a supervised real-daemon test, a real `qm-governor` process
+MPTCP seccomp refusal, separate local-executor cgroup move, live
+`UpdateLimits` cgroup file changes), a supervised real-daemon test with live
+envelope limit update, a real `qm-governor` process
 persistence/restart/kill test, and a Linux daemon-process socket/network
 capture test (`cmd/qm-daemon`) with the real watchdog proving Local inference
 opens only the loopback API TCP listener (no UDP/P2P socket, no tracker

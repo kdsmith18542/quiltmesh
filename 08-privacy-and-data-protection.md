@@ -406,11 +406,17 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   degraded reasons are reported honestly in startup logs, `/v1/status`,
   `/api/status` and the app's Share & donate warning; missing systemd-user
   cgroup delegation falls back to direct Landlock/seccomp with explicit
-  degraded status. Tests cover enforced and degraded modes, secret-file/TCP
-  denial, MPTCP refusal, cgroup values and a supervised real-daemon process.
-  Windows/macOS OS adapters, dynamic limits/Local-inference executor cgroup
-  split, manual cross-OS dialog validation and cross-OS/real network
-  packet-capture evidence remain pending;
+  degraded status. The daemon/background cgroup limits track live envelope
+  CPU duty/RAM limit updates; Local-inference `llama-server` processes are
+  moved into a separate uncapped transient scope cgroup
+  (`QUILTMESH_LOCAL_CGROUP_PROCS`) so Local inference is not throttled by
+  donation caps, while the local-executor layer is reported honestly. Tests
+  cover enforced and degraded modes, secret-file/TCP denial, MPTCP refusal,
+  cgroup values, local-executor isolation/move, live limit updates and a
+  supervised real-daemon process. Windows/macOS OS adapters, capped cgroup
+  wiring for the future shared donor executor, manual cross-OS dialog
+  validation and cross-OS/real network packet-capture evidence remain
+  pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -447,9 +453,10 @@ above (must not be claimed as shipped):
 - Governor-enforced mode boundary across OSes: primitives, daemon/sidecar/
   executor wiring, separate watchdog envelope/lease process and the Linux
   process/socket-capture P1 test are implemented and pass; the Linux cgroup v2
-  + Landlock + seccomp supervisor adapter is implemented with enforced/
-  degraded reporting, while Windows/macOS adapters and cross-OS/real-network
-  packet-capture evidence are not built yet;
+  + Landlock + seccomp supervisor adapter is implemented with live
+  envelope-linked daemon limits, a separate uncapped Local-inference executor
+  cgroup and enforced/degraded reporting, while Windows/macOS adapters and
+  cross-OS/real-network packet-capture evidence are not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
 - remaining prompt-free logging canary coverage for sidecar/relay/Shared

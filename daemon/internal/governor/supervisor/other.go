@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,23 +26,38 @@ func Start(cfg Config) (*Handle, error) {
 			bin = p
 		}
 	}
+	memBytes := cfg.MemoryBytes
+	if memBytes == 0 && cfg.MemoryMiB > 0 {
+		memBytes = cfg.MemoryMiB << 20
+	}
+	memMiB := cfg.MemoryMiB
+	if memMiB == 0 && memBytes > 0 {
+		memMiB = memBytes >> 20
+	}
 	rep := FinalizeReport(Report{
-		Platform:       runtime.GOOS,
-		Layers:         []Layer{{Name: "platform", Status: StatusUnavailable, Reason: "OS supervisor adapter is only implemented on Linux"}},
-		CPULimitPct:    cfg.CPUPct,
-		MemoryLimitMiB: cfg.MemoryMiB,
-		TasksMax:       cfg.TasksMax,
-		BindPort:       cfg.BindPort,
-		ConnectPorts:   append([]uint16(nil), cfg.ConnectPorts...),
-		GPU:            cfg.GPU,
-		Supervised:     true,
+		Platform:         runtime.GOOS,
+		Layers:           []Layer{{Name: "platform", Status: StatusUnavailable, Reason: "OS supervisor adapter is only implemented on Linux"}},
+		CPULimitPct:      cfg.CPUPct,
+		MemoryLimitMiB:   memMiB,
+		MemoryLimitBytes: memBytes,
+		TasksMax:         cfg.TasksMax,
+		BindPort:         cfg.BindPort,
+		ConnectPorts:     append([]uint16(nil), cfg.ConnectPorts...),
+		GPU:              cfg.GPU,
+		Supervised:       true,
 	})
 	rawReport, _ := json.Marshal(rep)
 	env := cfg.Env
 	if env == nil {
 		env = os.Environ()
 	}
-	env = append(append([]string(nil), env...), "QUILTMESH_SANDBOX_REPORT="+string(rawReport))
+	filtered := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "QUILTMESH_SANDBOX_REPORT=") {
+			filtered = append(filtered, kv)
+		}
+	}
+	env = append(filtered, "QUILTMESH_SANDBOX_REPORT="+string(rawReport))
 	cmd := exec.Command(bin, cfg.Command[1:]...)
 	cmd.Env = env
 	cmd.Stdout = cfg.Stdout
@@ -116,8 +132,29 @@ func (h *Handle) Stop(timeout time.Duration) {
 	})
 }
 
+// UpdateLimits has no OS cgroup adapter on this platform; it updates the
+// metadata-only report so status reflects the requested envelope limits.
+func (h *Handle) UpdateLimits(limits Limits) error {
+	if h == nil {
+		return errors.New("supervisor: nil handle")
+	}
+	h.mu.Lock()
+	h.report.CPULimitPct = limits.CPUPct
+	h.report.MemoryLimitBytes = limits.MemoryBytes
+	h.report.MemoryLimitMiB = limits.MemoryBytes >> 20
+	if limits.TasksMax > 0 {
+		h.report.TasksMax = limits.TasksMax
+	}
+	h.report = FinalizeReport(h.report)
+	h.mu.Unlock()
+	return nil
+}
+
 // ExecInner is Linux-only.
 func ExecInner(args []string) int {
 	_, _ = os.Stderr.WriteString("sandbox-exec is only supported on Linux\n")
 	return 2
 }
+
+// KillLocalScopePeers is a no-op outside Linux.
+func KillLocalScopePeers() {}

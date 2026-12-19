@@ -47,6 +47,12 @@ type Config struct {
 	// (11 §1). Without both, ChatShared fails closed.
 	Governor     governor.Controller
 	SharedGuards func() governor.GuardState
+	// LocalCgroupProcs is the cgroup.procs path of the supervisor-provided
+	// uncapped Local-inference executor cgroup. When set, llama-server is
+	// moved into it immediately after spawn so Local inference is not bounded
+	// by Shared-mode donation caps. Empty keeps the inherited cgroup (tests /
+	// unsandboxed runs).
+	LocalCgroupProcs string
 	// Now is an optional test clock; defaults to time.Now.
 	Now func() time.Time
 }
@@ -284,6 +290,12 @@ func (m *Manager) startLocked(modelID, modelPath string) (*serverProc, error) {
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(socketDir)
 		return nil, fmt.Errorf("start llama-server: %w", err)
+	}
+	if err := moveProcessToCgroup(cmd.Process.Pid, m.cfg.LocalCgroupProcs); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = os.RemoveAll(socketDir)
+		return nil, fmt.Errorf("local executor cgroup: %w", err)
 	}
 	proc := &serverProc{
 		cmd:     cmd,

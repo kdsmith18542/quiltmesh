@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -21,6 +23,10 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
 		os.Exit(ExecInner(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "local-holder" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	}
 	if os.Getenv("QM_SANDBOX_HELPER") == "1" {
 		os.Exit(runSandboxHelper())
@@ -43,6 +49,17 @@ type helperResult struct {
 	BindErr           string `json:"bindErr"`
 	ReportEnvOK       bool   `json:"reportEnvOk"`
 	TmpDir            string `json:"tmpDir"`
+	LocalProcsEnv     string `json:"localProcsEnv"`
+	LocalChildCgroup  string `json:"localChildCgroup"`
+	LocalChildMoveErr string `json:"localChildMoveErr"`
+	LocalChildCPUMax  string `json:"localChildCpuMax"`
+	LocalChildMemMax  string `json:"localChildMemoryMax"`
+}
+
+type liveUpdateResult struct {
+	CPUMax    string `json:"cpuMax"`
+	MemoryMax string `json:"memoryMax"`
+	PidsMax   string `json:"pidsMax"`
 }
 
 func runSandboxHelper() int {
@@ -111,8 +128,70 @@ func runSandboxHelper() int {
 	var tmp any
 	res.ReportEnvOK = json.Valid([]byte(rawEnv)) && json.Unmarshal([]byte(rawEnv), &tmp) == nil
 	res.TmpDir = os.Getenv("TMPDIR")
+	if procs := os.Getenv("QUILTMESH_LOCAL_CGROUP_PROCS"); procs != "" {
+		res.LocalProcsEnv = procs
+		cmd := exec.Command("sleep", "5")
+		if err := cmd.Start(); err != nil {
+			res.LocalChildMoveErr = "start: " + err.Error()
+		} else {
+			pid := cmd.Process.Pid
+			if f, err := os.OpenFile(procs, os.O_WRONLY, 0); err != nil {
+				res.LocalChildMoveErr = err.Error()
+			} else {
+				if _, err := fmt.Fprintf(f, "%d\n", pid); err != nil {
+					res.LocalChildMoveErr = err.Error()
+				}
+				_ = f.Close()
+			}
+			if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid)); err == nil {
+				for _, line := range strings.Split(string(raw), "\n") {
+					if strings.HasPrefix(line, "0::") {
+						res.LocalChildCgroup = strings.TrimSpace(strings.TrimPrefix(line, "0::"))
+					}
+				}
+			}
+			if res.LocalChildCgroup != "" && res.LocalChildCgroup != "/" {
+				dir := filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(res.LocalChildCgroup, "/"))
+				if b, err := os.ReadFile(filepath.Join(dir, "cpu.max")); err == nil {
+					res.LocalChildCPUMax = strings.TrimSpace(string(b))
+				}
+				if b, err := os.ReadFile(filepath.Join(dir, "memory.max")); err == nil {
+					res.LocalChildMemMax = strings.TrimSpace(string(b))
+				}
+			}
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	}
 	out, _ := json.Marshal(res)
 	fmt.Println(string(out))
+	if signal := os.Getenv("QM_HELPER_UPDATE_SIGNAL"); signal != "" {
+		deadline := time.Now().Add(8 * time.Second)
+		for {
+			if _, err := os.Stat(signal); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				return 3
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		var live liveUpdateResult
+		if res.CgroupPath != "" && res.CgroupPath != "/" {
+			dir := filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(res.CgroupPath, "/"))
+			if b, err := os.ReadFile(filepath.Join(dir, "cpu.max")); err == nil {
+				live.CPUMax = strings.TrimSpace(string(b))
+			}
+			if b, err := os.ReadFile(filepath.Join(dir, "memory.max")); err == nil {
+				live.MemoryMax = strings.TrimSpace(string(b))
+			}
+			if b, err := os.ReadFile(filepath.Join(dir, "pids.max")); err == nil {
+				live.PidsMax = strings.TrimSpace(string(b))
+			}
+		}
+		rawLive, _ := json.Marshal(live)
+		fmt.Println(string(rawLive))
+	}
 	return 0
 }
 
@@ -249,6 +328,25 @@ func TestLinuxSandboxIntegration(t *testing.T) {
 	} else if !ok || layer.Reason == "" {
 		t.Errorf("seccomp layer not reported with reason: %+v", rep.Layers)
 	}
+	if layer, ok := rep.LayerStatusOf("local-executor"); !ok {
+		t.Errorf("local-executor layer not reported: %+v", rep.Layers)
+	} else if layer.Status == StatusEnforced {
+		if res.LocalProcsEnv == "" || res.LocalChildMoveErr != "" {
+			t.Errorf("local executor env/move failed: env=%q err=%q", res.LocalProcsEnv, res.LocalChildMoveErr)
+		}
+		if res.LocalChildCgroup == "" || res.LocalChildCgroup == res.CgroupPath ||
+			!strings.Contains(res.LocalChildCgroup, "quiltmesh-local-") {
+			t.Errorf("local child cgroup = %q, daemon cgroup=%q", res.LocalChildCgroup, res.CgroupPath)
+		}
+		if res.LocalChildCPUMax == res.CPUMax {
+			t.Errorf("local executor shares daemon CPU quota %q", res.LocalChildCPUMax)
+		}
+		if res.LocalChildMemMax == res.MemoryMax {
+			t.Errorf("local executor shares daemon memory limit %q", res.LocalChildMemMax)
+		}
+	} else if layer.Reason == "" {
+		t.Errorf("unavailable local-executor layer missing reason: %+v", layer)
+	}
 	if layer, ok := rep.LayerStatusOf("cgroup"); !ok {
 		t.Errorf("cgroup layer not reported: %+v", rep.Layers)
 	} else if layer.Status == StatusEnforced {
@@ -273,6 +371,66 @@ func TestLinuxSandboxIntegration(t *testing.T) {
 		if layer, _ := rep.LayerStatusOf("cgroup"); layer.Status != StatusEnforced {
 			t.Errorf("enforced report with degraded cgroup: %+v", rep.Layers)
 		}
+	}
+}
+
+func TestLinuxSupervisorUpdateLimits(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	signalPath := filepath.Join(stateDir, "update.signal")
+	bindPort, err := allocateLoopbackPort("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := helperConfigForTest(t, stateDir, bindPort, 1, "", "1", "")
+	cfg.Env = setTestEnv(cfg.Env, "QM_HELPER_UPDATE_SIGNAL", signalPath)
+	var stdout, stderr strings.Builder
+	cfg.Stdout = &stdout
+	cfg.Stderr = &stderr
+	h, err := Start(cfg)
+	if err != nil {
+		t.Fatalf("Start: %v stderr=%s", err, stderr.String())
+	}
+	defer h.Stop(2 * time.Second)
+	if layer, ok := h.Report().LayerStatusOf("cgroup"); !ok || layer.Status != StatusEnforced {
+		h.Stop(2 * time.Second)
+		t.Skipf("systemd user cgroup unavailable: %+v", h.Report().Layers)
+	}
+	if err := h.UpdateLimits(Limits{CPUPct: 20, MemoryBytes: 96 << 20, TasksMax: 160}); err != nil {
+		t.Fatalf("UpdateLimits: %v", err)
+	}
+	if err := os.WriteFile(signalPath, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(15 * time.Second):
+		t.Fatal("helper did not finish after live limit update")
+	}
+	if err := h.Err(); err != nil {
+		t.Fatalf("helper err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected initial + live helper lines, got %q", stdout.String())
+	}
+	var live liveUpdateResult
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &live); err != nil {
+		t.Fatalf("parse live result %q: %v", lines[len(lines)-1], err)
+	}
+	wantQuota := 20 * runtime.NumCPU() * 1000
+	if !strings.HasPrefix(live.CPUMax, strconv.Itoa(wantQuota)+" ") {
+		t.Errorf("updated cpu.max = %q, want quota %d", live.CPUMax, wantQuota)
+	}
+	wantMem := strconv.FormatUint(96<<20, 10)
+	if live.MemoryMax != wantMem {
+		t.Errorf("updated memory.max = %q, want %s", live.MemoryMax, wantMem)
+	}
+	if live.PidsMax != "160" {
+		t.Errorf("updated pids.max = %q, want 160", live.PidsMax)
+	}
+	rep := h.Report()
+	if rep.CPULimitPct != 20 || rep.MemoryLimitBytes != 96<<20 || rep.TasksMax != 160 {
+		t.Errorf("report limits after update = %+v", rep)
 	}
 }
 

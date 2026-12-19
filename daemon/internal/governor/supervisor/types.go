@@ -28,17 +28,18 @@ type Layer struct {
 // Report is metadata-only supervisor state exported in logs, watchdog status
 // and the daemon API status. It contains no prompts, keys or user data.
 type Report struct {
-	Platform       string   `json:"platform"`
-	Mode           string   `json:"mode"` // enforced | degraded | unavailable
-	Layers         []Layer  `json:"layers"`
-	LandlockABI    int      `json:"landlockAbi,omitempty"`
-	CPULimitPct    float64  `json:"cpuLimitPct,omitempty"`
-	MemoryLimitMiB uint64   `json:"memoryLimitMiB,omitempty"`
-	TasksMax       int      `json:"tasksMax,omitempty"`
-	BindPort       uint16   `json:"bindPort,omitempty"`
-	ConnectPorts   []uint16 `json:"connectPorts,omitempty"`
-	GPU            bool     `json:"gpu,omitempty"`
-	Supervised     bool     `json:"supervised"`
+	Platform         string   `json:"platform"`
+	Mode             string   `json:"mode"` // enforced | degraded | unavailable
+	Layers           []Layer  `json:"layers"`
+	LandlockABI      int      `json:"landlockAbi,omitempty"`
+	CPULimitPct      float64  `json:"cpuLimitPct,omitempty"`
+	MemoryLimitMiB   uint64   `json:"memoryLimitMiB,omitempty"`
+	MemoryLimitBytes uint64   `json:"memoryLimitBytes,omitempty"`
+	TasksMax         int      `json:"tasksMax,omitempty"`
+	BindPort         uint16   `json:"bindPort,omitempty"`
+	ConnectPorts     []uint16 `json:"connectPorts,omitempty"`
+	GPU              bool     `json:"gpu,omitempty"`
+	Supervised       bool     `json:"supervised"`
 }
 
 // LayerStatusOf returns the status of a named layer, or unavailable if absent.
@@ -94,9 +95,19 @@ type LaunchOptions struct {
 	CPUPct float64
 	// MemoryMiB is the cgroup hard memory limit in MiB (zero disables).
 	MemoryMiB uint64
+	// MemoryBytes optionally specifies the memory limit in bytes (preferred
+	// when derived from the governor envelope; overrides MemoryMiB).
+	MemoryBytes uint64
 	// TasksMax caps processes+threads (zero disables).
 	TasksMax int
 	// ExtraConnectPorts/ExtraReadOnly augment values derived from daemon args.
 	ExtraConnectPorts []uint16
 	ExtraReadOnly     []string
+}
+
+// Limits are live cgroup limits for the daemon/background process cgroup.
+type Limits struct {
+	CPUPct      float64 // percent of total CPU time across all CPUs
+	MemoryBytes uint64
+	TasksMax    int
 }
