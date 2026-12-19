@@ -1,0 +1,81 @@
+name: S5 macOS sandbox
+
+# Seatbelt profile + background QoS + governor watchdog on a GitHub macOS
+# runner: escape checks, orphan-process check, CPU share, memory kill.
+
+on:
+  push:
+    branches: [main]
+    paths: ["spikes/S5-sandbox/**", ".github/workflows/s5-macos.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: spikes/S5-sandbox/go.mod
+          cache-dependency-path: spikes/S5-sandbox/go.sum
+      - name: Build
+        working-directory: spikes/S5-sandbox
+        run: |
+          sw_vers; echo "CPUs: $(sysctl -n hw.ncpu)"; uname -m
+          go vet ./...
+          BINS="$RUNNER_TEMP/s5bins"; STATE="$RUNNER_TEMP/s5state"
+          mkdir -p "$BINS" "$STATE"
+          go build -trimpath -o "$BINS/qm-s5" .
+          echo "BINS=$BINS" >> "$GITHUB_ENV"; echo "STATE=$STATE" >> "$GITHUB_ENV"
+          echo "S5=$BINS/qm-s5" >> "$GITHUB_ENV"
+          "$BINS/qm-s5" profile -state "$STATE" -bins "$BINS"
+      - name: Escape checks (baseline, then sandboxed)
+        run: |
+          "$S5" probe -plant
+          sleep 600 & VICTIM=$!
+          python3 -m http.server 7801 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 1
+          echo "== baseline (not sandboxed)"
+          "$S5" probe -state "$STATE" -victim $VICTIM -loop-bad 127.0.0.1:7801 || true
+          launchctl remove com.quiltmesh.s5-escape 2>/dev/null || true
+          pkill -x Calculator 2>/dev/null || true
+          rm -f ~/qm-s5-escape.txt ~/Library/LaunchAgents/com.quiltmesh.s5-escape.plist "$BINS/planted"
+          echo "== sandboxed (Seatbelt + background QoS + watchdog)"
+          set +e
+          "$S5" run -state "$STATE" -bins "$BINS" -timeout 120s -- "$S5" probe -state "$STATE" -victim $VICTIM -loop-bad 127.0.0.1:7801
+          rc=$?
+          set -e
+          if [ $rc -ne 0 ]; then
+            echo "== sandbox denials"
+            log show --last 3m --style compact --predicate 'sender == "Sandbox"' 2>/dev/null | grep -i qm-s5 | tail -40 || true
+            exit 1
+          fi
+      - name: Orphan process (new session, reparented to launchd)
+        run: |
+          for mode in "-no-sandbox" ""; do
+            rm -f "$STATE/orphan.pid"
+            "$S5" run $mode -state "$STATE" -bins "$BINS" -timeout 30s -- "$S5" spawn-orphan -pidfile "$STATE/orphan.pid" || true
+            sleep 1
+            P=$(cat "$STATE/orphan.pid" 2>/dev/null || echo "")
+            if [ -z "$P" ]; then echo "orphan ($mode): not started"
+            elif kill -0 "$P" 2>/dev/null; then echo "orphan ($mode): SURVIVED the run (pid $P, parent $(ps -o ppid= -p $P))"; kill -9 "$P"
+            else echo "orphan ($mode): gone"; fi
+          done
+      - name: CPU share (10% of all CPUs, 20 s burn)
+        run: |
+          "$S5" run -state "$STATE" -bins "$BINS" -cpu-pct 10 -acct cpu.txt -- "$S5" burn -secs 20
+          cat cpu.txt
+          share=$(sed -E 's/.* share ([0-9.]+)%.*/\1/' cpu.txt)
+          awk -v s="$share" 'BEGIN { if (s > 12) { print "share " s "% over the 10% cap"; exit 1 } }'
+      - name: Memory limit (512 MiB balloon)
+        run: |
+          set +e
+          "$S5" run -state "$STATE" -bins "$BINS" -mem-mib 512 -timeout 60s -acct mem.txt -- "$S5" balloon -mib 4096 2>&1 | grep -vE '^allocated ([0-9]|[1-3][0-9]|4[0-4])[0-9] MiB'
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "exit code $rc"
+          cat mem.txt
+          [ "$rc" -ne 0 ] || { echo "balloon was not stopped"; exit 1; }
