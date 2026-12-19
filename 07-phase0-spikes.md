@@ -320,7 +320,7 @@ are the original specs; where a result changed a choice, 06 records it.
 | S2 HTTPS fallback | pass on one connection; week-long host check, N1–N3 and volunteer connections, Hugging Face egress question, public mirror hostname/TLS open |
 | S3 daemon ↔ sidecar | pass on Linux, macOS, Windows; IPC = stdin/stdout, not a socket; resume-durability rule added (SPEC §7), product implementation pending |
 | S4 signed install | not started (order code-signing certificates first) |
-| S5 sandboxed daemon | pass on Linux: escapes blocked, caps hold, iroh/LAN/GPU work; MPTCP bypass of Landlock found and fixed with seccomp; UDP/listen-address gaps recorded. Windows: escapes blocked, caps hold (memory-limit watchdog needed), API must use a named pipe, inbound seeding and GPU untested; macOS open |
+| S5 sandboxed daemon | pass on Linux: escapes blocked, caps hold, iroh/LAN/GPU work; MPTCP bypass of Landlock found and fixed with seccomp; UDP/listen-address gaps recorded. Windows: escapes blocked, caps hold (memory-limit watchdog needed), sandboxed seeding to another machine works, API must use a named pipe, GPU untested; macOS open |
 | S6 llama-server lock-down | pass on Linux; same-user boundary closed on Linux by S5; Windows path, other browsers, lifecycle handling open |
 | S7 Rekor | not started (requires project-owner approval: entries are public and permanent) |
 | S8 tiler + validator | pass with carry-overs: 24h fuzz, wider real-file sample (MoE/split), expert grouping, hostile files in S5 sandbox |

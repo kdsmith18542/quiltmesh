@@ -38,8 +38,8 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
   AppContainer (Windows) / cgroup + Landlock (Linux) / App Sandbox
   (macOS) and iroh, the tile store and GPU access still work.
   **S5: pass on Linux** (UDP/listen-address gaps recorded); **Windows:
-  isolation and caps pass**, API moves to a named pipe, inbound seeding
-  needs a two-machine test; macOS not started
+  pass**: isolation and caps hold, sandboxed seeding to another machine
+  works, the API moves to a named pipe; macOS not started
   ([results](spikes/results/S5.md)).
 - Spike: `llama-server` over a Unix socket / named pipe; otherwise
   loopback random port + API key behind the daemon.
