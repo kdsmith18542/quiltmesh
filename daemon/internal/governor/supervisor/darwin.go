@@ -57,6 +57,7 @@ type darwinLocalHelper struct {
 	stdin    io.WriteCloser
 	done     chan struct{}
 	stopOnce sync.Once
+	linkDir  string
 }
 
 func (l *darwinLocalHelper) stop(timeout time.Duration) {
@@ -64,6 +65,11 @@ func (l *darwinLocalHelper) stop(timeout time.Duration) {
 		return
 	}
 	l.stopOnce.Do(func() {
+		defer func() {
+			if l.linkDir != "" {
+				_ = os.Remove(l.linkDir)
+			}
+		}()
 		if l.stdin != nil {
 			_ = l.stdin.Close()
 		}
@@ -116,11 +122,25 @@ func startDarwinLocalHelper(cfg Config, profile string, sandboxOK bool) (*darwin
 		return nil, "", err
 	}
 	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
-	socketPath := filepath.Join(tmpDir, name+".sock")
 	readyPath := filepath.Join(tmpDir, name+".ready")
-	_ = os.Remove(socketPath)
 	_ = os.Remove(readyPath)
+	// macOS sockaddr_un is limited to ~104 bytes; the per-user state path can
+	// exceed that, so expose state/tmp through a short /tmp symlink. Seatbelt
+	// resolves it to the already-allowed state directory.
+	linkDir := filepath.Join("/tmp", name)
+	_ = os.Remove(linkDir)
+	if err := os.Symlink(tmpDir, linkDir); err != nil {
+		return nil, "", fmt.Errorf("local executor socket link: %w", err)
+	}
+	socketPath := filepath.Join(linkDir, "s")
 	endpoint := "unix:" + socketPath
+	readyOK := false
+	defer func() {
+		if !readyOK {
+			_ = os.Remove(linkDir)
+			_ = os.Remove(readyPath)
+		}
+	}()
 	helperArgs := []string{
 		cfg.InnerBinary, "local-executor-helper",
 		"-endpoint", endpoint,
@@ -150,7 +170,7 @@ func startDarwinLocalHelper(cfg Config, profile string, sandboxOK bool) (*darwin
 		_ = stdin.Close()
 		return nil, "", err
 	}
-	local := &darwinLocalHelper{cmd: cmd, stdin: stdin, done: make(chan struct{})}
+	local := &darwinLocalHelper{cmd: cmd, stdin: stdin, done: make(chan struct{}), linkDir: linkDir}
 	go func() {
 		_ = cmd.Wait()
 		close(local.done)
@@ -158,6 +178,7 @@ func startDarwinLocalHelper(cfg Config, profile string, sandboxOK bool) (*darwin
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if st, statErr := os.Stat(readyPath); statErr == nil && !st.IsDir() {
+			readyOK = true
 			return local, endpoint, nil
 		}
 		select {
