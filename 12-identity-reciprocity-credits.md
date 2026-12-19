@@ -44,6 +44,7 @@ conversion (Phase 3/4) are not implemented by this specification.
 | Donor/device node key | Long-lived local key (silently generated when opting into Shared mode/donating) | Donor identity for receipts, denylist/reputation and per-device caps; never tied to local user identity; `0600` in `0700` state | Rotatable; losing/replacing it loses old uncashed/unbacked credit; no private key in logs/argv/tracked files |
 | Passkey/profile | Optional, user-initiated | Optional pseudonymous profile, rewards, premium, publishing; not required for downloading, Local inference, Shared mode requesting or donating | Plain warning; unlinkable from conversations by default; user can delete profile/rewards link |
 | Index/issuer/relay operator key | Operator key set | Signs catalogues/tiler lists/relay config/receipt issuers as applicable | Threshold/transparency/TUF rules (06 #13); never used as user identity |
+| Operator node role key | Per node/role (boost, premium, relay) | Runtime key for one maintainer/operator node; proves its role and privacy class to clients and signs its own receipts/announcements | Unique per node and role, short-lived role certificate, rotatable/revocable, never shared with signing/admin/user keys (see §2.1) |
 
 Rules:
 
@@ -59,6 +60,70 @@ Rules:
 - Voting/model usage MUST NOT be linked to device/conversation keys
   (10 §5, 08 §8).
 - Local inference has no identity at all (no account, no node key needed).
+
+### 2.1 Operator node role certificates and trust labels (proposed)
+
+Project/maintainer and third-party operator infrastructure separates three
+identity layers; none is a user identity or a per-request stable ID:
+
+1. **Root/operator signing keys (offline, threshold):** sign catalogue/tiler
+   lists, release/update metadata, operator role-certificate roots and
+   revocation lists. They follow the threshold/transparency/TUF rules in 03
+   and 06 #13 and are never used as online runtime or per-request keys.
+2. **Per-node role identity (online):** every boost, premium or relay node
+   has its own rotatable node key (one key per node and role), certified by a
+   trusted project/operator root with a short-lived role certificate binding:
+   - `v`: schema version;
+   - `role`: `boost | premium | relay`;
+   - `node_key`: the node's runtime public key (Ed25519);
+   - `privacy_class`: `shared-donor-readable | operator-readable |
+     relay-only | attested-private` as an issuer claim about the deployment's
+     intended mode (runtime attestation is still REQUIRED before showing an
+     attested-private tier; the certificate alone never proves it);
+   - `capabilities`: coarse model/stage classes or `setup`/`inference` — no
+     hardware fingerprint, user/account data, request IDs or prompt content in
+     public discovery;
+   - `issued_at`, `expires_at`, `serial`, `revocation_ref`.
+
+   The node proves possession of `node_key` in the session handshake; its
+   receipts and tracker/availability records are signed with that node key.
+   Clients verify the certificate chain to pinned project/operator roots and
+   fail closed on unknown, expired or revoked role certificates. Separate keys
+   per node and role limit blast radius; relay nodes and compute nodes MUST
+   have distinct identities (see 13). Root/operator revocation lists/tombstones
+   are signed and rotated; transparency logging is used where practical.
+3. **Entitlements and admin identities (never node identities):**
+   - catalogue/model-review and request-board moderation/admin keys are
+     separate roles (`catalogue-sign`, `request-admin`) and MUST NOT grant any
+     runtime node privilege, and node role certificates MUST NOT grant admin
+     or control-plane powers;
+   - premium entitlement is a signed capability token from a small billing
+     service outside the protocol (04), not a node role certificate; it never
+     elevates trust or attests privacy. Do not put account/billing IDs in
+     conversation keys, receipts or public discovery. If the same operator
+     handles billing, relay and compute, that potential linkage MUST be
+     disclosed in the label/runbook and unlinkability claims fail closed
+     unless the trust parties are actually split.
+
+**Daemon-derived labels.** The daemon computes three independent label
+dimensions from the actual route, verified operator certificate and hardware
+attestation — never from remote index data or UI text:
+
+- **Operator provenance:** project boost / project premium / third-party
+  relay / ordinary donor / none.
+- **Who can read content:** local-private / shared-donor-readable /
+  operator-readable / attested-private. "Maintainer-run" or "project server"
+  does **not** imply private; an unattested boost/premium node is
+  operator-readable and labelled donor-readable/operator-readable.
+- **Verification:** unsigned/preview vs signed catalogue manifest, operator
+  role verified, and spot-check/audit status.
+
+Operator labels grant no queue ranking, moderation or control powers
+(06 #31): boost nodes are ordinary peers in the Shared mode queue, free
+Shared mode works with all operator nodes off, and premium capacity is paid
+service capacity, not elevated trust. An unknown/expired/revoked role
+certificate falls back to unlabelled ordinary-donor status or refuses a
+private/operator route (fail closed); it never silently raises trust.
 
 ## 3. Receipts and measured work
 
@@ -335,5 +400,6 @@ limits, permissions, reset isolation, deterministic vector, tamper/unknown/
 non-canonical rejection and privacy canaries. **Not yet implemented:** wiring
 these primitives into seeding/Shared inference protocol flows, permanent
 global replay prevention, portable receipt collection/issuers, blind priority
-tokens (I4/I5), leaderboards (I6), Phase 4 farming gate (I7), and any UI
-reciprocity meter. Credits still have no monetary value or transfer API.
+tokens (I4/I5), leaderboards (I6), Phase 4 farming gate (I7), operator
+role-certificate issuance/verification, and any UI reciprocity meter.
+Credits still have no monetary value or transfer API.

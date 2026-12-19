@@ -81,8 +81,11 @@ Yes — ad and boost prices move, so design for it explicitly:
 Premium servers = well-provisioned maintainer-hosted nodes, same
 protocol/manifests/receipts, funded from premium/sponsor revenue and
 never from donated user resources. Entitlement = signed capability
-token from a small billing service outside the protocol. Network runs
-without the maintainer; premium is a service on top, not a leash.
+token from a small billing service outside the protocol, never a node
+role certificate or a trust/privacy claim; operator nodes carry unique
+per-node role certificates/labels (12 §2.1) kept separate from billing
+and admin keys. Network runs without the maintainer; premium is a
+service on top, not a leash.
 Donation exists only in Shared mode (06 #33) and stays opt-in even if
 premium/sponsor revenue later covers hosting; surplus expands free
 capacity instead of removing donation (network boost, below). Revenue
@@ -129,6 +132,11 @@ Rules:
   so "no logging" is checkable, not a promise. Ordinary-donor Shared
   mode is the opt-in free path and is labelled donor-readable; free
   private capacity grows with revenue.
+- **Operator identity and labels:** each boost/premium/relay node has a
+  unique role certificate (12 §2.1); labels show operator provenance,
+  content readability and verification separately. "Project server"
+  never implies private and grants no ranking, moderation or control
+  powers; free Shared mode works with every operator node off.
 - **Scales down cleanly:** if revenue falls, boost shrinks first; fixed
   costs and the reserve are protected.
 

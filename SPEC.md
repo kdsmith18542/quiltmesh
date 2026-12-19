@@ -375,6 +375,18 @@ confidential hardware and never silently falls back to Shared mode.
 | Shared mode, pipeline (3b) | stage operators can partly reconstruct inputs from activations, without a stable account, key or IP tied to the sender; first/last layers local where the requester can run them (otherwise those donors see prompt and answer). A malicious host can inspect what it computes. | explicit Shared mode + warning |
 | Private network mode | nobody but the user: runs only on attested confidential hardware (boost nodes, premium servers, rare donors), §10.1 | opt-in when available; never a silent fallback |
 
+**Operator labels are a separate dimension, not a higher privacy tier.**
+Project/maintainer and third-party boost, premium and relay nodes use unique
+per-node role certificates signed by pinned project/operator roots (12 §2.1);
+the daemon shows operator provenance, who can read content and verification
+separately, derived from the actual route, verified certificate and hardware
+attestation — never from remote index data or UI text. A maintainer-run
+unattested boost/premium node is still Shared-mode donor/operator-readable;
+"maintainer-run" never implies private. Operator labels grant no special
+ranking, moderation or control powers; free Shared mode works with all
+operator nodes off, and unknown/expired/revoked role certificates fall back to
+ordinary donor status or fail closed.
+
 No silent downgrade: when private-network capacity is busy, the user
 waits in the queue or explicitly chooses Local inference or Shared
 mode; the app never switches modes by itself. A Shared mode request

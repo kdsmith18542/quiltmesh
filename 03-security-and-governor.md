@@ -180,6 +180,16 @@ unlinkability, not the donor's machine:
   protect a chat from a malicious donor or modified client. The warning
   and trust label say so plainly.
 - **No silent downgrade** from private network mode to Shared mode.
+- **Operator node identity and labels:** maintainer/third-party boost,
+  premium and relay nodes each use a unique per-node role certificate signed
+  by a threshold project/operator root (identity layers and certificate fields
+  in 12 §2.1), separate from offline signing keys, billing entitlements and
+  catalogue/request admin keys. The daemon shows operator provenance, who can
+  read content and verification as separate labels derived from the actual
+  route/certificate/attestation; "maintainer-run" never implies private.
+  Operator labels grant no ranking, moderation or control powers, and unknown/
+  expired/revoked certificates fall back to unlabelled donor status or fail
+  closed.
 - Normative privacy, retention, relay-transport and mode-boundary
   requirements and acceptance tests are in
   [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md)
