@@ -1,0 +1,355 @@
+# Privacy and Data Protection
+
+Status: normative design and acceptance-test specification, 18 Dec 2026.
+Companion to [03-security-and-governor.md](03-security-and-governor.md) and
+[SPEC.md](SPEC.md) §9–10. Decisions: 06 #32–#37.
+
+Key words MUST, SHOULD, MAY are used as in RFC 2119. A requirement is not
+claimed shipped until its acceptance test in §11 passes. The current MVP
+status is listed in §12.
+
+## 1. Privacy goals and honest limits
+
+1. **Local inference is private by default.** A user who never enables
+   Shared mode has no donation, no listener, no peer transfer, no tracker
+   announce/query, no mDNS advertisement and no router port mapping. Their
+   prompts and answers do not leave their machine.
+2. **Shared mode is explicit and plainly disclosed.** Users know that
+   ordinary donor machines compute their requests and can read them; no
+   label or copy may imply that encryption or a relay protects content from
+   the computing host.
+3. **Data minimisation by default.** Services and peers receive only what
+   the selected mode needs: no prompt/answer content in logs, telemetry,
+   crash reports or model metadata; no stable account identity.
+4. **Withdrawal is immediate and local.** Leaving Shared mode stops serving,
+   cancels leases and listeners, and removes port mappings. Chosen local
+   files remain until the user deletes them.
+
+Honest non-goals:
+
+- Local inference does not protect against a compromised OS, administrator,
+  debugger or hardware on the user's own machine.
+- Shared mode cannot hide prompt/answer/activations from the host that
+  computes them. A malicious donor can modify its client, inspect process
+  or GPU memory, or log inputs. Canary audits and denylisting can detect and
+  deter some scripted leakers after the fact; they do not prevent disclosure.
+- Relay routing hides the requester's IP from the donor, not from the relay;
+  relays and donors must be independently operated/trusted for unlinkability.
+  Traffic analysis still sees timing, volume and duration.
+- Private network mode depends on confidential-computing hardware, vendor
+  attestation and side-channel/availability limits. It is never a silent
+  fallback from Local inference, and Shared mode never silently downgrades
+  to it.
+
+## 2. Data categories and default handling
+
+| Data | Default handling | Where it may exist |
+|---|---|---|
+| Prompt, answer, token IDs, hidden states, KV cache, activations | Memory only; never logged or persisted | Local inference process; Shared mode donor/requester memory; relay forwards encrypted bytes only |
+| Local chat history | Memory only; cleared on app exit or conversation delete. Optional explicit user save/export later is opt-in per conversation | User's chosen local file only after explicit save |
+| Model files/stages | Stored locally only when user downloads/runs or explicitly opts into caching/seeding | Local model/cache directory, user-visible and deletable |
+| Device/node/session keys | Secret, 0600 in 0700 state directory; per-session API keys in env, never argv | Local state dir / process env |
+| Settings and donation usage | Local state, 0600/0700; upload counters per UTC month | Local state dir |
+| Network metadata (IP, timing, sizes, relay ticket) | Minimised; relay/tracker/inference metadata only, no content | Relay/tracker/operator transient logs under published retention |
+| Model requests/votes | Public model/upstream/license request; no public voter identity or device key | Request list / aggregate counts |
+| Telemetry | Off by default; explicit opt-in; aggregate only, published schema | Collector aggregate; never prompt/answer/stable user id |
+| Logs/diagnostics/crash reports | Metadata only, prompt-free; crash reporting opt-in and content-free | Local log/crash files under §6; no support bundle content |
+
+## 3. Local inference mode boundary
+
+Local inference is the startup and persisted default.
+
+MUST:
+
+- Start in Local inference on fresh install (or restore the user's chosen
+  mode only after explicit consent was recorded). No Shared mode feature is
+  active until the user explicitly switches and accepts the warning.
+- In Local inference, run no donation or Shared mode work: no seeding, no
+  peer serve/cache, no shared inference lease, no warm route, no peer fetch,
+  no tracker announce or query, no mDNS advertisement/browse, no listening
+  P2P socket, no router port mapping, and no sidecar swarm process. The
+  model downloader uses verified HTTPS/mirror sources only.
+- Enforce the boundary in the daemon/governor, not only the GUI. Remote
+  peers, indexes, updates or injected GUI scripts cannot switch modes.
+- On switching from Shared mode to Local inference, cancel all in-flight
+  shared requests/leases, stop seeding and fetching, close listeners,
+  remove mappings/advertisements and clear warm-route state before the UI
+  reports Local inference. Chosen local files and normal Local downloads
+  remain.
+- Permit user-initiated Local inference at whatever rate/settings the user
+  chooses; donation caps never throttle Local inference. The existing
+  presence guard (recent GUI input) still applies to uncapped local
+  execution to prevent a compromised daemon running it 24/7.
+- Outbound traffic in Local inference is limited to:
+  - verified HTTPS/mirror model downloads and signed update checks;
+  - user-opted-in telemetry (off by default);
+  - no prompt/answer content in either.
+- Switching back to Local inference must be available from the tray/UI even
+  when the window is closed.
+
+Acceptance: §11 P1.
+
+## 4. Shared mode consent and labels
+
+MUST:
+
+- A plain-language warning before the first switch to Shared mode explains:
+  shared inference runs on other people's machines; ordinary donors can read
+  prompts/answers/activations and a malicious host can inspect its machine;
+  encryption protects transit and relay IP linkage, not the donor host;
+  Local inference is the private alternative; contribution is separate and
+  off unless enabled; leaving stops serving immediately.
+- Every Shared mode conversation/answer shows its trust label (Shared mode
+  whole-model / Shared mode pipeline / private network) and who can read it.
+  Labels are decided by the daemon from the actual route, never by a
+  remote index or UI text string.
+- No silent mode switch or downgrade: Local → Shared requires the opt-in;
+  private network mode never falls back to Shared mode without an explicit
+  user choice; if private capacity is busy the request waits or is declined.
+- The user can switch off each contribution resource (storage/cache,
+  seeding, CPU, GPU) and lower caps; request-only use requires no
+  contribution, while contribution may earn priority.
+- The GUI shows live metadata-only activity (model digest/ID if the user
+  chose it, token counts, timing, caps, peer cap status), never prompt or
+  answer content.
+
+## 5. Shared mode unlinkability and relay transport
+
+When Shared mode claims unlinkability (not merely "relay used"), the request
+path MUST satisfy all of the following:
+
+- **Fresh session identity:** a fresh per-conversation key/node key; no
+  account id, device key, stable node id or stable payment/credit credential
+  in the request or receipts. Receipts are signed with the conversation key.
+- **Relay-only inference transport:** request messages, prompt/activations,
+  token outputs and control traffic travel through relay(s) that forward
+  end-to-end encrypted traffic using per-conversation rendezvous/tickets.
+  The requester MUST NOT expose its IP to the donor over a direct path in
+  Shared mode while unlinkability is claimed. If no relay path is available
+  the request queues or fails closed with a clear message; it MUST NOT
+  silently use a direct path. This supersedes the tile-transfer direct-path
+  preference for inference traffic only (bulk tile transfer remains
+  direct/never-relayed).
+- **Split trust:** relay operator and donor are separate parties; the relay
+  sees the requester's IP/timing/volume and encrypted bytes, not content;
+  the donor sees content, not the requester's IP. If they collude or are
+  the same operator, unlinkability is not provided and the label/spec must
+  say so.
+- **Relay data handling:** relays forward end-to-end encrypted payloads and
+  do not log, inspect or retain prompt/answer content. Metadata logs are
+  minimal, access-controlled, short-lived and published in a retention
+  policy; no request payloads are cached beyond what forwarding needs.
+- **Metadata padding:** prompt and output sizes are padded to buckets and
+  tokens/activations are sent in small batches on a fixed cadence as
+  specified in SPEC §10.2. Padding does not hide all timing/volume; the
+  residual metadata is documented in the privacy notes and usability copy.
+- **Unlinkable credits:** if credits affect priority, they are spent as
+  blind tokens (Privacy Pass style) so spending reveals nothing about the
+  earning identity; no fallback to a stable credential in the request.
+  Until implemented, priority must not attach a stable identity to a
+  conversation.
+- **Sensitive-content warning:** local check flags health, money and
+  secret-looking content and suggests Local inference or private network
+  mode. It is best-effort, does not block sending, and must not transmit
+  matched text anywhere.
+- **Canary audits:** audit prompts contain unique fake secrets; disclosure
+  outside the network identifies the donor, voids that lease's receipts
+  and publishes the donor on the denylist channel. This is detection/deterrence
+  after disclosure, not prevention. Audit requests match real requests in
+  keys, relays, sizes and timing as SPEC §10.2 requires.
+- **Traces/errors:** errors and diagnostics use codes, model digest, lease
+  and timing — never prompt/answer content, token IDs, activations or raw
+  relay payloads.
+
+## 6. Prompt-free logging, persistence and memory hygiene
+
+MUST:
+
+- No prompt, answer, token ID sequence, embedding, hidden state, KV tensor
+  or activation content may appear in:
+  - daemon, governor, sidecar, executor or UI logs (stdout/stderr/files);
+  - error messages, HTTP/API responses, tracker/relay metadata or analytics;
+  - telemetry, crash reports, core dumps, swap-backed files or support
+    bundles;
+  - manifest/model metadata, receipts, queue state or activity logs.
+- Logging is allowlisted structured metadata only: model manifest digest
+  (or user-chosen display name where needed for local UI), byte/token
+  counts, timings, caps, queue/receipt IDs, error codes, peer capability
+  classes. Prompt text is never included in a formatted error or panic.
+- `llama-server` request/access logging MUST be disabled or reduced to
+  content-free metadata. The daemon/executor MUST pass no prompt content on
+  argv or environment; prompts travel only in memory/streams to the local
+  socket.
+- Local chat sessions live in memory only and are cleared on app exit or
+  conversation delete. They MUST NOT be persisted in `localStorage`,
+  IndexedDB, state files, logs or crash recovery. Any future history/export
+  feature is explicit per-conversation opt-in, writes only to a user-chosen
+  location with a plain warning, and deletes cleanly.
+- Shared mode donor processes:
+  - never write prompts/answers/activations/KV cache to disk or logs;
+  - never show prompt/answer content in the donor UI;
+  - keep session state out of swap and crash dumps where the OS allows;
+  - disable core dumps for daemon, sidecar and executor processes where the
+    OS allows (Linux `RLIMIT_CORE=0`/prctl; macOS `setrlimit`; Windows
+    process mitigation/Windows Error Reporting suppression);
+  - wipe session buffers/KV state at conversation end on a best-effort
+    basis (zeroing allocator limitations are documented, not hidden).
+- Relay processes never persist encrypted payloads beyond forwarding and
+  never decrypt them; operator private-network images keep no prompts/
+  answers beyond the session.
+- Keys: device/node keys in 0600 files inside 0700 state dirs; per-session
+  API keys passed via environment, never argv/logs; no private key in
+  tracked files or error output; memory wiping best effort.
+- Local state directory is 0700; state/config files 0600; no prompt content
+  in `state.json`, journals or SQLite metadata.
+
+Acceptance: §11 P2/P3/P6.
+
+## 7. Telemetry, diagnostics and support
+
+MUST:
+
+- Telemetry is opt-in, off by default (including Local inference), explained
+  in plain words once; no pre-ticked box; easy to disable.
+- Published schema and open collector/aggregator; aggregate counters only
+  (versions, error classes, model manifest digests only if not tied to a
+  user, aggregate fetch timings, aggregate donation bytes).
+- Never collect prompts, answers, token sequences, activations, model names
+  tied to a user, IP addresses retained with events, device keys, node IDs
+  or stable installation identifiers. If abuse protection needs a rate
+  limit, use short-lived rotating buckets documented in the schema.
+- Crash reporting is opt-in and content-free; default is local metadata
+  logs only. Support bundles explicitly exclude chat state, model caches,
+  keys and prompt/answer content, and a preview shows what is included.
+- The user can delete local logs/telemetry state at any time.
+
+## 8. Model requests, votes and catalogue privacy
+
+- Model request/vote submissions contain only the proposed model name/path,
+  upstream URL, license and a comment (user-entered text is public when
+  submitted; the UI warns not to include personal data).
+- No account or public voter identity is required. Device keys used for
+  dedupe/rate limiting are never published; public views show aggregate
+  counts and the request text, not who voted. Usage of a model and voting
+  are not linked.
+- Catalogue/tracker/index metadata contains public manifests, digests,
+  model names and hashes only; no prompt history, user lists or inference
+  requests. Trackers see shared model advertisements, not chats.
+
+## 9. Private network mode requirements
+
+MUST (in addition to SPEC §10.1):
+
+- Verify fresh client-nonce attestation and that the measured image digest
+  matches an entry in the transparency log and is signed under the update
+  keys; bind the session key to the attestation; fail closed on mismatch,
+  stale/rollback measurement, missing proof or expired/revoked image.
+- Publish reproducible image build instructions/SBOM and the verifier;
+  publish image updates through the transparency log before use.
+- Image keeps no prompts/answers beyond the session: no disk writes or
+  content logs; content-free crash/swap configuration inside the guest.
+- Never silently fall back to Shared mode (or Surface/relay metadata outside
+  the attested session) when attestation or capacity fails.
+- Trust boundary honesty in UI/notes: confidential VM + GPU vendor and
+  attestation chain, side-channel/availability limits, guest image code
+  and operator policy; metadata (IP at relay/operator, timing) remains.
+
+## 10. Local API, UI, sandbox and updates
+
+These existing requirements are privacy-critical and MUST stay covered by
+tests:
+
+- Daemon API: exact loopback `Host`, exact `Origin` allowlist/refusal of
+  foreign CORS preflight, 0600 bearer token, `Cache-Control: no-store`;
+  `llama-server` only on private Unix socket (or Windows named pipe/Unix
+  socket/loopback-with-key fallback) with per-session key in env; daemon is
+  the only client and exposes only needed routes.
+- GUI: strict CSP, no remote scripts, no remote fonts/analytics, render
+  index/model text as plain text/sanitised markdown, no prompt content in
+  URL/history/console/error overlays outside the local chat view.
+- Update path: threshold-signed updates, transparency-log delay, rollback
+  protection, reproducible builds; no update may enable Shared mode or read
+  prompts.
+- Sandboxing (S5): daemon and executor sandbox profile, least privilege,
+  same-user boundary where supported; model/cache paths only as needed.
+- Model files: strict GGUF validation before executor; no pickle/scripts/
+  custom kernels; cached stages/models only via explicit Shared mode opt-in.
+
+## 11. Acceptance tests (all required before claiming the mode/spec)
+
+- **P1 Mode boundary.** Fresh Local install has no listening P2P socket, no
+  tracker query/announce, no mDNS traffic/advertisement, no UPnP/NAT-PMP/PCP
+  mapping and no seeding/shared job; model download traffic goes only to
+  verified HTTPS/mirror/update allowlist. Switching Shared → Local cancels
+  in-flight shared jobs/leases, closes listeners, removes mappings and stops
+  sidecars before Local is shown. Tested via process/port/network capture
+  and daemon/sidecar state.
+- **P2 No local persistence.** Send a unique canary prompt in Local
+  inference; after conversation delete, app exit/restart (and with crash
+  recovery paths), scan state dir, `localStorage`, IndexedDB, logs, temp and
+  crash dirs for the canary or answer tokens; none present. Explicit
+  export/save (when implemented) writes only to the chosen location and
+  deletes cleanly.
+- **P3 Prompt-free logging.** Push unique canary prompt/answer content
+  through Local inference, Shared mode requester/donor, error paths
+  (cancelled/refused/timeout/validator), relay/tracker/API and telemetry
+  opt-out; scan all logs, stdout/stderr, state files, crash/core files,
+  support bundles and telemetry payloads; no canary/token/activation content
+  appears. Grep/code-review check of log statements is part of CI.
+- **P4 Shared unlinkability transport.** Packet capture at a test donor
+  sees relay address(es), not the requester's IP; forcing direct path or
+  relay failure does not send the request (fail closed/queue), with clear
+  user message; no stable account/node id in request/receipts; fresh keys
+  per conversation; relay logs contain no canary/content and follow the
+  published retention policy.
+- **P5 Padding/metadata.** Test asserts prompt/output size buckets and
+  fixed-cadence batching as implemented; documentation records residual
+  timing/volume leakage and relay/donor trust split.
+- **P6 Donor hygiene.** Donor UI/activity log, disk, logs, core/crash dirs
+  and swap files (where testable) contain no prompt/answer content; core
+  dumps disabled; `llama-server` request logs disabled/content-free; KV/
+  session buffers cleared (best-effort test) and cache files are only
+  user-opted-in stages/models. Never show content in donor notifications.
+- **P7 Telemetry.** Fresh install produces no telemetry network requests;
+  opt-in schema contains only allowlisted aggregate fields; no prompt/
+  answer/token/device key/stable ID; opt-out stops collection; local
+  deletion removes local counters.
+- **P8 Requests/votes.** Public request/vote responses contain no voter
+  identity/device key; submissions require no account; usage and voting are
+  not linked.
+- **P9 Private network mode.** Attestation mismatch, stale nonce, rollback/
+  revoked image, missing log/update proof and capacity/relay failure all
+  fail closed with no silent Shared fallback; session key is bound to
+  attestation; guest/operator logs/crash/swap contain no content.
+- **P10 Existing defenses regression.** API token/Host/Origin/preflight,
+  CSP/no-remote-scripts, llama-server socket/key isolation, browser
+  DNS-rebinding/loopback attack tests, S5 sandbox escape/cap tests,
+  threshold-signed update/tamper tests remain in CI.
+
+## 12. Implementation status (18 Dec 2026)
+
+Already present in the Phase 0 MVP and covered by tests/spikes:
+
+- daemon loopback API token/Host/Origin checks and no-store header;
+- `llama-server` Unix-socket + per-session key env and daemon-only proxy;
+- daemon does not log prompts/answers; no prompt persistence in the React
+  chat view (session state is in memory); local state 0700/0600 with keys
+  0600 and API token file 0600;
+- strict GGUF validation, signed catalogue/updates design, S5/S6 spike
+  protections.
+
+Design requirements that are not yet implemented or verified by the P-tests
+above (must not be claimed as shipped):
+
+- Local inference / Shared mode master switch and Governor-enforced mode
+  boundary, including turning off sidecar/P2P/tracker/mDNS/listeners/port
+  mapping in Local mode;
+- Shared mode relay-only inference transport, fresh-key receipts,
+  padding/batching, blind-token credits, canary pipeline;
+- prompt-free logging canary CI test and crash/core-dump/swap hygiene in
+  daemon/sidecar/executor;
+- explicit local chat save/export/delete and full memory-wipe tests;
+- telemetry implementation/audit (there is no telemetry in the MVP);
+- model request/vote privacy implementation;
+- private network mode attestation/image/transparency implementation;
+- CI regression wiring for P1–P10 as the corresponding features land.

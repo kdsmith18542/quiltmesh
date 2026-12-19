@@ -172,6 +172,10 @@ unlinkability, not the donor's machine:
   protect a chat from a malicious donor or modified client. The warning
   and trust label say so plainly.
 - **No silent downgrade** from private network mode to Shared mode.
+- Normative privacy, retention, relay-transport and mode-boundary
+  requirements and acceptance tests are in
+  [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md)
+  (06 #37).
 - Rejected: banning local use (Local inference is the only fully
   private option, and open weights are public anyway); role-based donor
   vetting as protection (roles are enforced by software the donor

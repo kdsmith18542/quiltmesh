@@ -61,7 +61,7 @@ export function Settings({ device, onReviewConsent, onReload }: SettingsProps) {
             </div>
             <div>
               <strong>Quiltmesh</strong>
-              <p className="muted-text small-text">Phase 0 UI · v0.1.0 · Apache-2.0</p>
+              <p className="muted-text small-text">Phase 0 UI · v0.1.0 · AGPL-3.0-or-later</p>
             </div>
           </div>
           <p className="fine-print">

@@ -12,8 +12,8 @@ revision is recorded here with its evidence.
   feature, not the wedge.
 - **Relay:** iroh sidecar (S1 and S3 passed, 18 Dec 2026; go-libp2p
   stays the fallback only if symmetric-NAT results turn out poor).
-- **Repo/license:** public, Apache-2.0 protocol + client, trademark
-  held separately.
+- **Repo/license:** public, AGPL-3.0-or-later protocol + client (switched
+  from Apache-2.0 before any release; 06 #36), trademark held separately.
 - **Platforms:** Windows first, macOS second, Linux daemon/donor
   support alongside.
 - **Foundations:** token-free; inference included, slow acceptable;
@@ -168,7 +168,7 @@ only behind passed gates.
 16. **Governance:** monetization charter (04) lives in the repo;
     protocol changes go through public numbered proposals in the repo
     with a comment period; maintainer decides until there are other
-    regular contributors; forks are explicitly welcome (Apache-2.0).
+    regular contributors; forks are explicitly welcome (AGPL-3.0-or-later).
 17. **Project priority:** spike-sized commitment until the Phase 0
     gates pass, then decide what pauses (the project owner may override).
 
@@ -371,6 +371,34 @@ only behind passed gates.
     model may come later behind validation/sandbox/warning and is never
     offered to Shared mode. *Why:* retains the signed/curated trust
     model and avoids becoming an unmoderated file host.
+36. **License: AGPL-3.0-or-later** (18 Dec 2026). Before any release, the
+    project is relicensed from Apache-2.0 to GNU Affero General Public
+    License v3.0 or later for the code, client and protocol docs.
+    AGPL's network-use clause requires anyone running a modified version
+    as a network service to offer users the corresponding source,
+    closing the closed-SaaS-fork loophole that plain GPLv3 leaves open.
+    Third-party code vendored under `spikes/` keeps its own notices; the
+    Quiltmesh name/branding, curated catalogue and signing keys are
+    separate. *Why:* the project must not be enclosed by a large
+    platform/cloud operator before network effects exist; direct
+    download and notarised builds are compatible, while App Store DRM
+    distribution is not. The protocol spec stays public for independent
+    verification; copyleft code does not prevent clean-room protocol
+    implementations, so trademark/catalogue/keys/service remain the
+    practical moats.
+37. **Privacy and data-handling requirements** (18 Dec 2026). Adopt
+    `08-privacy-and-data-protection.md` as the normative privacy spec
+    and acceptance-test plan for the gaps in 03/SPEC: the Local
+    inference mode boundary (no listener/tracker/mDNS/port mapping/P2P/
+    donation), prompt-free logs/errors/telemetry/crash reports, no local
+    chat persistence without explicit user save, relay-only Shared
+    inference transport when IP unlinkability is claimed, padding and
+    metadata limits, donor no-content disk/log/swap/crash/UI defaults and
+    best-effort session wipe, opt-in aggregate telemetry with a published
+    schema, local API/CSP/sandbox requirements, and attestation
+    fail-closed/no-silent-downgrade for private network mode. Each has
+    an acceptance test in that document; none is claimed shipped until
+    the test passes.
 
 ## Still open
 
@@ -424,7 +452,10 @@ Blocking before Phase 0 development starts:
   master switch, warm-route whole-model/pipeline inference (including
   DeepSeek-class MoE), private network mode, the model request/vote flow and
   third-party curated index policy are design/Phase 2–3 work, not yet in the
-  MVP.
+  MVP. The privacy requirements and tests in `08-privacy-and-data-protection.md`
+  (mode boundary, prompt-free logging, relay-only Shared inference transport,
+  telemetry audit, donor retention hygiene) are likewise not yet implemented
+  or passing, except where noted in that document.
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);
