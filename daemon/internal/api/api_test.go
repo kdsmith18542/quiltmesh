@@ -14,6 +14,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
@@ -413,5 +414,45 @@ func TestPowerReport(t *testing.T) {
 		if st.Power.OnBattery != v || st.Power.Source != hardware.PowerSourceReport {
 			t.Fatalf("status power = %+v, want onBattery %v from report", st.Power, v)
 		}
+	}
+}
+
+type fakeGovernorReporter struct {
+	snap governor.GovernorSnapshot
+}
+
+func (f fakeGovernorReporter) GovernorSnapshot(time.Time) governor.GovernorSnapshot { return f.snap }
+
+func TestStatusIncludesMetadataOnlyGovernorSnapshot(t *testing.T) {
+	env := setup(t)
+	cfg := governor.DefaultEnvelope()
+	cfg.SharedMode = true
+	cfg.Resources.Network.Enabled = true
+	cfg.Resources.Network.UpPct = 5
+	env.srv.governor = fakeGovernorReporter{snap: governor.GovernorSnapshot{
+		Envelope:     cfg,
+		CPU:          governor.DutySnapshot{DutyPct: 10, Tokens: 250 * time.Millisecond, WindowSpent: 50 * time.Millisecond},
+		GPU:          governor.DutySnapshot{DutyPct: 10, Tokens: 200 * time.Millisecond},
+		ActiveLeases: 1,
+	}}
+	w := request(env.srv.Handler(), http.MethodGet, "/api/status", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body)
+	}
+	var body struct {
+		Mode     string                     `json:"mode"`
+		Governor *governor.GovernorSnapshot `json:"governor"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Governor == nil || body.Governor.ActiveLeases != 1 || !body.Governor.Envelope.SharedMode ||
+		body.Governor.Envelope.Resources.Network.UpPct != 5 || body.Governor.CPU.WindowSpent != 50*time.Millisecond ||
+		body.Governor.GPU.Tokens != 200*time.Millisecond {
+		t.Fatalf("status governor = %+v body=%s", body.Governor, w.Body)
+	}
+	// The status snapshot is metadata only: no prompt/channel fields exist.
+	if strings.Contains(w.Body.String(), "prompt") || strings.Contains(w.Body.String(), "answer") {
+		t.Fatalf("governor status carried content fields: %s", w.Body)
 	}
 }

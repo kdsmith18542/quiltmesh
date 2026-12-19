@@ -358,15 +358,22 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   reports behind an admin token, maintainer review gates and no
   auto-publication from votes. The app Model requests page, hosted deployment,
   third-party index flow and C8 usability test remain pending;
-- **Phase 2 governor primitives (`daemon/internal/governor`):** versioned
-  Shared-mode envelope with lower-only webview updates (raising caps/enabling
-  Shared work requires the native approval path), duty buckets with sliding-
-  window/burst bounds and honest overshoot/debt metadata, admission memory math
-  for CPU RAM/GPU VRAM and policy bounds, strict short-lived leases, and
-  fail-closed idle/power/battery/metered/foreground guards; leaving Shared mode
-  revokes leases immediately. Tests cover cap/admission/lease/guard fail-closed
-  cases. OS watchdog/sandbox adapters, daemon/sidecar wiring and the full P1
-  network-capture regression remain pending;
+- **Phase 2 governor primitives and Shared-path wiring
+  (`daemon/internal/governor`, `internal/transfer`, `internal/infer`,
+  `internal/api`):** versioned Shared-mode envelope with lower-only webview
+  updates, duty buckets with sliding-window/burst bounds and honest overshoot/
+  debt metadata, admission memory math for CPU RAM/GPU VRAM and policy bounds,
+  strict short-lived leases, and fail-closed idle/power/battery/metered/
+  foreground guards; leaving Shared mode revokes leases immediately. The
+  transfer/sidecar seeding path now requires a governor lease, renews it on a
+  500 ms tick and preempts on foreground/battery/unknown power/metered/Shared
+  off/lease/quota; the executor `ChatShared` path enforces admission, per-delta
+  quantum duty and preemption (Local `Chat` stays outside donation caps);
+  `/api/status` exposes a metadata-only governor snapshot. Tests cover
+  cap/admission/lease/guard fail-closed, preemption and prompt-free Shared
+  execution state. OS watchdog/sandbox adapters, governor-owned envelope
+  persistence/native dialog and the full P1 network-capture regression remain
+  pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects

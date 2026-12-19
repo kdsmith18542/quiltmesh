@@ -126,13 +126,14 @@ Go daemon behind the Tauri UI.
 - Sidecar fetches missing tiles in parallel with HTTPS (some duplicate
   fetching can occur at the tile level); piece-level scheduling and
   measurement of real uplink capacity are follow-ups.
-- No governor process/sandbox in the product yet (S5 passed on Linux,
-  Windows and macOS; supervisor idle/power reporting and installers are
-  pending); `internal/governor` provides tested envelope/duty/admission/lease/
-  guard primitives but is not wired into daemon/sidecar/executor. Rate limiting
-  is the sidecar's upload token bucket and settings validation, and a
-  restarted sidecar gets its last upload rate re-sent before it can seed
-  again.
+- No governor OS sandbox/watchdog process in the product yet (S5 passed on
+  Linux, Windows and macOS; supervisor idle/power reporting and installers are
+  pending); `internal/governor` is wired into seeding leases/guards, the
+  `ChatShared` donor executor path and status API, but OS limit adapters,
+  governor-owned envelope persistence/native dialog and Shared inference
+  protocol/API remain pending. Rate limiting is the sidecar upload token
+  bucket plus governor lease/preemption, and a restarted sidecar gets its last
+  upload rate re-sent before it can seed again.
 - The Local inference / Shared mode master switch is implemented for the
   daemon's current P2P/seeding boundary (default Local inference disables
   sidecar/P2P fetch, seeding, tracker and mDNS; Shared mode is explicit).
@@ -166,11 +167,12 @@ Go daemon behind the Tauri UI.
   (battery/idle/metered pausing, the 50 GiB/month cap and router port mapping
   are implemented).
 
-## Governor primitives (`internal/governor`)
+## Governor integration (`internal/governor` + daemon paths)
 
-`internal/governor` implements the Phase 2 library primitives from
-`11-resource-governor-design.md` (not yet wired into daemon/sidecar/executor,
-and with no OS cgroup/Job Object/Seatbelt adapters):
+`internal/governor` implements the Phase 2 primitives from
+`11-resource-governor-design.md` and they are now wired into the current
+Shared-mode paths (no OS cgroup/Job Object/Seatbelt adapters or separate
+watchdog process yet):
 
 - `Envelope`: versioned Shared-mode policy (defaults Local/off, 10% duty,
   50 GiB monthly cap, 2 s leases, idle/battery/metered/foreground guards on),
@@ -188,8 +190,30 @@ and with no OS cgroup/Job Object/Seatbelt adapters):
   `NextQuantumAllowed` preemption check, per-resource `Debit` and metadata-only
   `DutySnapshot`. Leaving Shared mode revokes leases immediately.
 
+Wiring in this build:
+- `transfer.Service` owns a `Governor` derived from persisted donation
+  settings. Seeding requires a governor lease (`NetworkWorkAllowed`); a 500 ms
+  guard/lease tick renews the 2 s lease and revokes it/stops seeds on
+  foreground, battery/unknown power, metered, idle-required, Shared-mode-off,
+  monthly-cap or lease conditions. Leaving Shared mode stops the sidecar and
+  clears mode state; upload pct maps to the envelope network cap and the
+  sidecar limiter still enforces the speed rate.
+- `infer.Manager.ChatShared` is the Shared donor execution path: admission
+  (memory/KV/policy/lease/guards/duty) plus per-delta `CanStartQuantum`/`Debit`
+  preemption with content-free errors; missing governor/guards fails closed.
+  Local `Chat` intentionally ignores donation caps/leases.
+- `qm-daemon` maps hardware idle/power/metered state into fail-closed
+  `GuardState` and passes the transfer service as the governor reporter;
+  `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
+  CPU/GPU duty buckets, active lease count).
+- Still pending: governor-owned envelope persistence and native OS dialog,
+  separate watchdog/OS adapters, GPU/VRAM/disk/network enforcement, disk cache
+  eviction and UI meters.
+
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
-caps, lease expiry, guard fail-closed behavior and queue/preemption decisions.
+caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
+transfer lease/preemption/mode-boundary integration, executor Shared
+admission/quantum/foreground/lease/mode preemption and API snapshot output.
 
 ## Reciprocity primitives (`internal/reciprocity`)
 

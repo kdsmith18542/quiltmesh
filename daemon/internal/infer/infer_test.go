@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,14 +72,29 @@ func runFakeLlama() {
 			}
 		}
 		fmt.Fprintln(os.Stderr, "fake llama runtime output: request seen")
+		delay := 3 * time.Millisecond
+		if raw := os.Getenv("QM_FAKE_LLAMA_DELAY_MS"); raw != "" {
+			if ms, err := strconv.Atoi(raw); err == nil && ms >= 0 {
+				delay = time.Duration(ms) * time.Millisecond
+			}
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl, _ := w.(http.Flusher)
-		for _, piece := range []string{"Hello", " from", " fake", " llama"} {
+		pieces := []string{"Hello", " from", " fake", " llama"}
+		if raw := os.Getenv("QM_FAKE_LLAMA_PIECES"); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				pieces = make([]string, 0, n)
+				for i := 0; i < n; i++ {
+					pieces = append(pieces, fmt.Sprintf(" tok%d", i))
+				}
+			}
+		}
+		for _, piece := range pieces {
 			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", piece)
 			if fl != nil {
 				fl.Flush()
 			}
-			time.Sleep(3 * time.Millisecond)
+			time.Sleep(delay)
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
 		if fl != nil {

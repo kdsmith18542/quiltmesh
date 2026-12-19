@@ -19,6 +19,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
@@ -43,6 +44,11 @@ type SettingsHook interface {
 	ApplySettings(settings store.DonationSettings)
 }
 
+// GovernorReporter exposes metadata-only governor status for /api/status.
+type GovernorReporter interface {
+	GovernorSnapshot(now time.Time) governor.GovernorSnapshot
+}
+
 type Config struct {
 	Catalog        []catalog.Entry
 	Store          *store.Store
@@ -56,6 +62,7 @@ type Config struct {
 	ValidateModel  func(path string) error // defaults to gguf.ValidateFile
 	Idle           *hardware.IdleTracker   // optional; enables PUT /api/idle
 	Power          *hardware.PowerTracker  // optional; enables PUT /api/power
+	Governor       GovernorReporter        // optional; adds metadata-only governor snapshot to status
 }
 
 type Server struct {
@@ -72,6 +79,7 @@ type Server struct {
 	validateModel func(path string) error
 	idle          *hardware.IdleTracker
 	power         *hardware.PowerTracker
+	governor      GovernorReporter
 }
 
 func New(cfg Config) (*Server, error) {
@@ -95,6 +103,7 @@ func New(cfg Config) (*Server, error) {
 		validateModel: cfg.ValidateModel,
 		idle:          cfg.Idle,
 		power:         cfg.Power,
+		governor:      cfg.Governor,
 	}
 	if s.validateModel == nil {
 		s.validateModel = gguf.ValidateFile
@@ -251,7 +260,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if settings.SharedMode {
 		mode = "shared"
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"version":         Version,
 		"mode":            mode,
 		"device":          s.device,
@@ -263,7 +272,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"uploadCapBytes":  store.MonthlyUploadLimitBytes,
 		"idle":            s.idleState(),
 		"power":           s.powerState(),
-	})
+	}
+	if s.governor != nil {
+		resp["governor"] = s.governor.GovernorSnapshot(time.Now())
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) powerState() *hardware.PowerState {

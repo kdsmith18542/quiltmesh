@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
 type Message struct {
@@ -40,6 +42,21 @@ type Config struct {
 	GPU             bool
 	ExtraArgs       []string
 	StartTimeout    time.Duration
+	// Governor/SharedGuards are required only for Shared-mode donor execution
+	// (ChatShared). Local inference Chat intentionally bypasses donation caps
+	// (11 §1). Without both, ChatShared fails closed.
+	Governor     *governor.Governor
+	SharedGuards func() governor.GuardState
+	// Now is an optional test clock; defaults to time.Now.
+	Now func() time.Time
+}
+
+// SharedSpec is the governor admission/lease context for one Shared-mode donor
+// completion. Request.Resource/LeaseID are taken from Resource/LeaseID here.
+type SharedSpec struct {
+	LeaseID string
+	Request governor.AdmissionRequest
+	Limits  governor.AdmissionLimits
 }
 
 type tailBuffer struct {
@@ -338,9 +355,9 @@ func (p *serverProc) stop() {
 	}
 }
 
-// Chat streams one completion from llama-server. onDelta receives content
-// fragments as they arrive. The caller supplies the model path from the
-// verified local library entry.
+// Chat streams one Local inference completion from llama-server. onDelta
+// receives content fragments as they arrive. Local inference is never gated
+// by donation caps/leases (11 §1); Shared donor execution uses ChatShared.
 func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages []Message, onDelta func(string) error) error {
 	if len(messages) == 0 {
 		return errors.New("no messages")
@@ -349,10 +366,66 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 	if err != nil {
 		return err
 	}
+	return m.streamChat(ctx, proc, messages, 512, onDelta, nil)
+}
+
+// ChatShared streams one Shared-mode donor completion under a governor lease,
+// admission check and per-delta duty/preemption gate. It fails closed on
+// missing governor/guard input, denial, foreground/battery/metered pause,
+// Shared-mode off, lease expiry or duty exhaustion. Error messages carry only
+// metadata reason codes, never prompts or outputs.
+func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spec SharedSpec, messages []Message, onDelta func(string) error) error {
+	if len(messages) == 0 {
+		return errors.New("no messages")
+	}
+	if m.cfg.Governor == nil || m.cfg.SharedGuards == nil {
+		return errors.New("shared executor: governor or guard state unavailable")
+	}
+	nowFn := m.cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	req := spec.Request
+	req.LeaseID = spec.LeaseID
+	guards := m.cfg.SharedGuards()
+	decision := m.cfg.Governor.Admit(req, spec.Limits, guards, nowFn())
+	if !decision.Admitted {
+		if decision.Queued {
+			return fmt.Errorf("shared execution queued: %s", decision.Reason)
+		}
+		return fmt.Errorf("shared admission denied: %s", decision.Reason)
+	}
+	proc, err := m.ensure(modelID, modelPath)
+	if err != nil {
+		return err
+	}
+	last := nowFn()
+	beforeDelta := func() error {
+		now := nowFn()
+		if elapsed := now.Sub(last); elapsed > 0 {
+			if _, err := m.cfg.Governor.Debit(req.Resource, now, elapsed); err != nil {
+				return err
+			}
+		}
+		last = now
+		ok, reason := m.cfg.Governor.CanStartQuantum(spec.LeaseID, req.Resource, m.cfg.SharedGuards(), now, req.FirstQuantum)
+		if !ok {
+			return fmt.Errorf("shared execution paused: %s", reason)
+		}
+		return nil
+	}
+	maxTokens := req.MaxOutputTokens
+	if maxTokens == 0 {
+		maxTokens = 512
+	}
+	return m.streamChat(ctx, proc, messages, maxTokens, onDelta, beforeDelta)
+}
+
+func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, onDelta func(string) error, beforeDelta func() error) error {
 	body, err := json.Marshal(map[string]any{
 		"messages":    messages,
 		"stream":      true,
-		"max_tokens":  512,
+		"max_tokens":  maxTokens,
 		"temperature": 0.3,
 	})
 	if err != nil {
@@ -408,6 +481,11 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Delta.Content != "" {
+				if beforeDelta != nil {
+					if err := beforeDelta(); err != nil {
+						return err
+					}
+				}
 				if err := onDelta(choice.Delta.Content); err != nil {
 					return err
 				}

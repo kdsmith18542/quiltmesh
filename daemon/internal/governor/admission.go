@@ -11,8 +11,9 @@ import (
 type ResourceKind string
 
 const (
-	ResourceCPU ResourceKind = "cpu"
-	ResourceGPU ResourceKind = "gpu"
+	ResourceCPU     ResourceKind = "cpu"
+	ResourceGPU     ResourceKind = "gpu"
+	ResourceNetwork ResourceKind = "network"
 )
 
 // DenyReason is a metadata-only, content-free admission/preemption reason.

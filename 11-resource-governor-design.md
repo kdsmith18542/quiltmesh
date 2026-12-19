@@ -1,8 +1,9 @@
 # Resource Governor and Duty Scheduler Design
 
-Status: design specification, 18 Dec 2026; v1 envelope/duty/admission/lease
-primitives implemented in `daemon/internal/governor` (§10), OS/watchdog
-integration and daemon/sidecar wiring pending. Companion to
+Status: design specification, 18 Dec 2026; governor primitives implemented in
+`daemon/internal/governor` and wired into the daemon/transfer/executor
+Shared-mode paths (§10); OS watchdog/sandbox adapters, governor-owned envelope
+persistence/native dialog and network-capture P1 regression pending. Companion to
 [03-security-and-governor.md](03-security-and-governor.md),
 [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md) and
@@ -313,6 +314,50 @@ enforcement, resource toggles and preemption checks. **Not yet implemented:**
 separate governor watchdog process and launch/supervision, Linux cgroup/
 Landlock/seccomp, Windows Job Object/AppContainer, macOS Seatbelt/QoS/watchdog
 adapters, real GPU-busy/VRAM metering and kill, network/disk enforcement, disk
-cache eviction, daemon/sidecar/executor integration, metadata UI meters/activity
-log, and the Phase 2 red-team/load/gate evidence (including network-capture P1
-in 08). No Phase 2 gate is claimed by these primitives.
+cache eviction, metadata UI meters/activity log, and the Phase 2
+red-team/load/gate evidence (including network-capture P1 in 08). No Phase 2
+gate is claimed.
+
+### 10.1 Daemon/transfer/executor wiring (18 Dec 2026)
+
+- **Daemon/API (`qm-daemon`, `internal/api`):** `main` maps live hardware
+  idle/power state plus metered detection into `governor.GuardState` (unknown
+  idle/power fails closed; `-assume-idle` maps to an idle-known primary state;
+  active desktop input maps to foreground). `GET /api/status` includes a
+  metadata-only `governor` snapshot (envelope, CPU/GPU duty buckets, active
+  lease count). Existing `/api/settings` remains the persisted MVP settings
+  source and applies a derived envelope; lower-only validation stays in the
+  store, while the governor's native-dialog-only raise path and separate
+  governor-owned envelope persistence remain future work.
+- **Transfer/sidecar (`internal/transfer`):** the service owns a governor and
+  derives the envelope from `DonationSettings` (`sharedMode`, seeding/network
+  resource, upload percentage, guards, caps). A 500 ms guard/lease tick renews
+  the short 2 s donor lease while seeding is eligible; foreground, battery/
+  unknown power, metered, idle-required, Shared-mode-off, monthly-quota,
+  lease-expiry and resource-disable conditions revoke the lease and preempt
+  active seeders through `stop_seed`/sidecar stop. Leases are granted only via
+  the governor; leaving Shared mode stops the sidecar and clears mode state.
+  Network upload rate still comes from the sidecar limiter (`set_rate`) using
+  the envelope's upload percentage; existing monthly byte accounting remains
+  authoritative.
+- **Executor (`internal/infer`):** `ChatShared` is the Shared-mode donor
+  execution path: it requires configured governor + guard state, runs
+  `Governor.Admit` (memory/KV/policy/lease/guards/duty), then checks
+  `CanStartQuantum` and records measured time via `Debit` at each token delta
+  boundary. Foreground, battery/metered, Shared→Local/lease revocation or duty
+  exhaustion stops the stream before the next delta with a content-free reason;
+  missing governor/guards fails closed. Local inference `Chat` intentionally
+  bypasses donation caps/leases (11 §1) and a test verifies it still works when
+  Shared guards would deny.
+- **Tests:** transfer integration tests cover envelope mapping, lease grant,
+  foreground preemption/resume, unknown-power fail-closed and Shared→Local
+  sidecar stop with zero active leases; executor integration tests cover
+  admission denials, duty-bucket exhaustion/preemption, foreground, lease and
+  Shared→Local preemption mid-stream, metadata-only failures and prompt-free
+  state; daemon API tests cover the governor status snapshot; governor tests
+  cover the new network gate, quantum budget check and snapshot.
+- **Still not built:** separate watchdog process, cgroup/Job Object/
+  Seatbelt/QoS/lease-kill OS adapters, GPU/VRAM metering/kill, network/disk
+  enforcement and cache eviction, governor-owned envelope persistence/native
+  OS dialog, metadata UI meters/activity log, relay-only inference and
+  network-capture P1 regression.
