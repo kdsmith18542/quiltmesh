@@ -31,6 +31,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
 )
@@ -138,6 +139,9 @@ func main() {
 }
 
 func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool) error {
+	if err := privacy.DisableCoreDumps(); err != nil {
+		log.Printf("privacy: core dumps could not be disabled: %v", err)
+	}
 	idle := hardware.NewIdleTracker(assumeIdle)
 	power := hardware.NewPowerTracker()
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {

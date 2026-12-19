@@ -339,6 +339,12 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
 - daemon does not log prompts/answers; no prompt persistence in the React
   chat view (session state is in memory); local state 0700/0600 with keys
   0600 and API token file 0600;
+- **prompt-free executor hygiene:** `llama-server` runs with
+  `--log-disable`, sensitive logging/prompt-dump `ExtraArgs` are rejected,
+  runtime stdout/stderr is discarded after startup, executor error bodies
+  are not echoed, and canary tests cover the chat API/infer paths; daemon
+  disables core dumps (`RLIMIT_CORE=0`) on Linux/macOS so it and children
+  inherit no-core-dump limits;
 - strict GGUF validation, signed catalogue/updates design, S5/S6 spike
   protections;
 - **Local inference / Shared mode master switch (daemon/store/API + UI):**
@@ -357,8 +363,9 @@ above (must not be claimed as shipped):
   yet);
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
-- prompt-free logging canary CI test and crash/core-dump/swap hygiene in
-  daemon/sidecar/executor;
+- remaining prompt-free logging canary coverage for sidecar/relay/Shared
+  mode and swap/runtime-wipe tests beyond the implemented daemon/API/infer
+  canaries and Unix core-dump limit;
 - explicit local chat save/export/delete and full memory-wipe tests;
 - telemetry implementation/audit (there is no telemetry in the MVP);
 - model request/vote privacy implementation;

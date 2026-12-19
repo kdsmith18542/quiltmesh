@@ -64,6 +64,13 @@ func runFakeLlama() {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		for _, m := range req.Messages {
+			if strings.Contains(m.Content, "QM_TRIGGER_ERROR") {
+				http.Error(w, "server echoed: "+m.Content, http.StatusInternalServerError)
+				return
+			}
+		}
+		fmt.Fprintln(os.Stderr, "fake llama runtime output: request seen")
 		w.Header().Set("Content-Type", "text/event-stream")
 		fl, _ := w.(http.Flusher)
 		for _, piece := range []string{"Hello", " from", " fake", " llama"} {
@@ -88,7 +95,7 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := strings.Join(m.buildArgs("/tmp/sock", "/models/m.gguf"), " ")
-	if !strings.Contains(args, "--host /tmp/sock") || !strings.Contains(args, "-c 4096") || !strings.Contains(args, "-ngl 0") {
+	if !strings.Contains(args, "--host /tmp/sock") || !strings.Contains(args, "-c 4096") || !strings.Contains(args, "-ngl 0") || !strings.Contains(args, "--log-disable") {
 		t.Fatalf("unsafe or missing default args: %s", args)
 	}
 	if strings.Contains(args, "LLAMA_API_KEY") || strings.Contains(args, "Bearer") {
@@ -96,6 +103,21 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 	}
 	if _, err := New(Config{StateDir: t.TempDir(), ContextSize: 8192}); err == nil {
 		t.Fatal("context > 4096 accepted in MVP")
+	}
+	for _, bad := range [][]string{
+		{"--log-prompts-dir", "/tmp/prompts"},
+		{"--log-file", "/tmp/llama.log"},
+		{"--verbose"},
+		{"-v"},
+		{"--log-verbosity", "5"},
+		{"--verbose-prompt"},
+	} {
+		if _, err := New(Config{StateDir: t.TempDir(), ExtraArgs: bad}); err == nil {
+			t.Fatalf("accepted sensitive executor args: %v", bad)
+		}
+	}
+	if _, err := New(Config{StateDir: t.TempDir(), ExtraArgs: []string{"--threads", "4"}}); err != nil {
+		t.Fatalf("rejected benign executor args: %v", err)
 	}
 }
 
@@ -125,7 +147,7 @@ func TestChatStreamsOverPrivateSocket(t *testing.T) {
 	}
 	defer m.Close()
 	var got strings.Builder
-	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, func(delta string) error {
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "QM-CANARY-PROMPT-never-logged"}}, func(delta string) error {
 		got.WriteString(delta)
 		return nil
 	})
@@ -134,6 +156,9 @@ func TestChatStreamsOverPrivateSocket(t *testing.T) {
 	}
 	if got.String() != "Hello from fake llama" {
 		t.Fatalf("streamed reply = %q", got.String())
+	}
+	if retained := m.active.log.String(); retained != "" {
+		t.Fatalf("runtime executor output was retained in memory: %q", retained)
 	}
 	dir := m.ActiveSocketDirForTest()
 	if dir == "" {
@@ -149,5 +174,35 @@ func TestChatStreamsOverPrivateSocket(t *testing.T) {
 	m.Close()
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("socket dir not cleaned up: %v", err)
+	}
+}
+
+func TestChatErrorDoesNotEchoPromptContent(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc/self/exe on this platform")
+	}
+	t.Setenv("QM_FAKE_LLAMA", "1")
+	modelPath := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Config{
+		StateDir:        t.TempDir(),
+		LlamaServerPath: os.Args[0],
+		ContextSize:     1024,
+		StartTimeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	canary := "QM-CANARY-PROMPT-TRIGGER-4f8a2c"
+	err = m.Chat(context.Background(), "m-error", modelPath,
+		[]Message{{Role: "user", Content: canary + " QM_TRIGGER_ERROR"}}, func(string) error { return nil })
+	if err == nil {
+		t.Fatal("expected executor error")
+	}
+	if strings.Contains(err.Error(), "QM-CANARY-PROMPT") || strings.Contains(err.Error(), "server echoed") {
+		t.Fatalf("executor error echoed prompt content: %v", err)
 	}
 }
