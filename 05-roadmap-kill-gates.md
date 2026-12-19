@@ -10,7 +10,8 @@ starting targets (06); a changed number is recorded in 06 with the
 evidence that changed it.
 
 **v1 = Phases 0–2** (download, run, share — useful on its own).
-**v2 = Phase 3** (slow public relay inference). Phase 4 monetization
+**v2 = Phase 3** (public network inference: whole-model routing, then
+pipelines for models too big for one donor). Phase 4 monetization
 can start once v1 has users.
 
 ## Pre-Phase 0 — Specs and stack spikes
@@ -111,9 +112,29 @@ donor-served model inference in v1 (06 #29).
   correctly explain what sharing does, how to pause it, and what the
   public swarm can see of their prompts.
 
-## Phase 3 — Slow public relay inference (v2)
-ONNX stage executor, requester-coordinated pipeline over iroh, queue,
-portable receipts, spot audits, trust labels. Legal review first (06 #10).
+## Phase 3 — Public network inference (v2)
+The network serves inference to users who don't run models locally,
+in two steps (06 #30). Legal review first (06 #10).
+
+### 3a — Whole-model routing
+A request goes to one opted-in donor that holds the whole model and
+runs it in its sandboxed `llama-server`; tokens stream back over iroh.
+Queue, portable receipts, spot audits, trust labels (the donor sees
+the prompt and answer). Covers every model that fits one donor's GPU or
+RAM — most chat models people use.
+- Gate: a user with no local model gets a first token within 10 s and
+  ≥10 tokens/s for a 7–8B model at the 75th percentile, with ≥20 donors
+  in one region (starting values; tune in the spike).
+- Gate: spot audits catch 100% of injected wrong-model or garbage
+  donors within 20 requests each.
+- Gate: queue fairness and per-identity rate limits hold under a
+  scripted freeloading load; donors' caps never exceeded.
+- Gate: the trust label test — ≥4 of 5 non-technical users correctly
+  say who can read a public-network answer.
+
+### 3b — Pipeline across donors (models too big for one donor)
+ONNX stage executor, requester-coordinated pipeline over iroh; each
+donor holds only its stage's tiles.
 Only opted-in CPU/GPU donors execute stages, within the caps (ceilings;
 user can lower or disable per resource). Stage work is eligible
 public-swarm inference for models requested by the network (general
