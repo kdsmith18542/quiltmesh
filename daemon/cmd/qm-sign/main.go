@@ -12,10 +12,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
 const version = "0.1.0"
@@ -187,7 +187,7 @@ func loadSigner(path string) (*provenance.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+	if !securefile.Private(path, st) {
 		return nil, fmt.Errorf("private key file %s is group/world accessible (mode %o); chmod 600 it", path, st.Mode().Perm())
 	}
 	raw, err := os.ReadFile(path)

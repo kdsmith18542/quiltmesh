@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
 // DefaultStateDir returns the governor-owned state directory, deliberately
@@ -107,7 +109,7 @@ func ReadConfigFile(path string) (ConfigFile, error) {
 	if !info.Mode().IsRegular() {
 		return ConfigFile{}, fmt.Errorf("governor config %s is not a regular file", path)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if !securefile.Private(path, info) {
 		return ConfigFile{}, fmt.Errorf("governor config %s is group/world accessible (want 0600)", path)
 	}
 	raw, err := os.ReadFile(path)

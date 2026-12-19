@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
 const envelopeFileName = "envelope.json"
@@ -77,7 +78,7 @@ func (s *EnvelopeStore) Load() (governor.Envelope, error) {
 	if !info.Mode().IsRegular() {
 		return governor.Envelope{}, fmt.Errorf("governor envelope %s is not a regular file", s.path)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if !securefile.Private(s.path, info) {
 		return governor.Envelope{}, fmt.Errorf("governor envelope %s is group/world accessible (want 0600)", s.path)
 	}
 	raw, err := os.ReadFile(s.path)

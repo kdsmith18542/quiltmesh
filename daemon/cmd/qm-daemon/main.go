@@ -34,6 +34,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
 )
@@ -255,7 +256,7 @@ func readPendingGovernorEnvelope(stateDir string) (governor.Envelope, bool, erro
 	if !info.Mode().IsRegular() {
 		return governor.Envelope{}, false, fmt.Errorf("pending governor envelope %s is not a regular file", path)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if !securefile.Private(path, info) {
 		return governor.Envelope{}, false, fmt.Errorf("pending governor envelope %s is group/world accessible (want 0600)", path)
 	}
 	raw, err := os.ReadFile(path)
