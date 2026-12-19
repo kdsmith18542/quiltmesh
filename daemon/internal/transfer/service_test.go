@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
@@ -399,14 +401,14 @@ done
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	battery := false
+	var battery atomic.Bool
 	svc := New(Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
-		OnBattery:   func() bool { return battery },
+		OnBattery:   func() bool { return battery.Load() },
 		Logf:        func(string, ...any) {},
 	})
 	defer svc.Close()
@@ -437,7 +439,7 @@ done
 	}
 	waitFor("initial seed", func() bool { return count("seed") >= 1 })
 
-	battery = true
+	battery.Store(true)
 	svc.guardTick()
 	waitFor("stop_seed on battery", func() bool { return count("stop_seed") >= 1 })
 	svc.mu.Lock()
@@ -447,7 +449,7 @@ done
 		t.Fatalf("seeds map has %d entries on battery", activeOnBattery)
 	}
 
-	battery = false
+	battery.Store(false)
 	svc.guardTick()
 	waitFor("reseed on AC power", func() bool { return count("seed") >= 2 })
 }
@@ -574,13 +576,14 @@ done
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	idle := true
+	var idle atomic.Bool
+	idle.Store(true)
 	svc := New(Config{
 		OnMetered:   func() bool { return false },
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
-		OnIdle:      func() bool { return idle },
+		OnIdle:      func() bool { return idle.Load() },
 		OnBattery:   func() bool { return false },
 		Logf:        func(string, ...any) {},
 	})
@@ -615,7 +618,7 @@ done
 	}
 	waitFor("initial seed", func() bool { return count("seed") >= 1 })
 
-	idle = false
+	idle.Store(false)
 	svc.guardTick()
 	waitFor("stop_seed while active", func() bool { return count("stop_seed") >= 1 })
 	svc.mu.Lock()
@@ -625,7 +628,7 @@ done
 		t.Fatalf("seeds map has %d entries while user active", activeWhileBusy)
 	}
 
-	idle = true
+	idle.Store(true)
 	svc.guardTick()
 	waitFor("reseed when idle", func() bool { return count("seed") >= 2 })
 }
@@ -810,12 +813,13 @@ done
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	battery := true
+	var battery atomic.Bool
+	battery.Store(true)
 	svc := New(Config{
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
-		OnBattery:   func() bool { return battery },
+		OnBattery:   func() bool { return battery.Load() },
 		OnIdle:      func() bool { return true },
 		OnMetered:   func() bool { return false },
 		Logf:        func(string, ...any) {},
@@ -835,7 +839,7 @@ done
 	if !strings.Contains(s, `"cmd":"set_rate"`) || !strings.Contains(s, `"up_mbit":1`) {
 		t.Fatalf("upload rate for the lowered 5%% cap was not sent while paused: %s", s)
 	}
-	battery = false
+	battery.Store(false)
 	svc.guardTick()
 	deadline := time.Now().Add(4 * time.Second)
 	for {
@@ -888,14 +892,14 @@ done
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	metered := false
+	var metered atomic.Bool
 	svc := New(Config{
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
 		OnIdle:      func() bool { return true },
 		OnBattery:   func() bool { return false },
-		OnMetered:   func() bool { return metered },
+		OnMetered:   func() bool { return metered.Load() },
 		Logf:        func(string, ...any) {},
 	})
 	defer svc.Close()
@@ -925,7 +929,7 @@ done
 	}
 	waitFor("initial seed", func() bool { return count("seed") >= 1 })
 
-	metered = true
+	metered.Store(true)
 	svc.guardTick()
 	waitFor("stop_seed on metered link", func() bool { return count("stop_seed") >= 1 })
 	svc.mu.Lock()
@@ -935,7 +939,7 @@ done
 		t.Fatalf("seeds map has %d entries on metered link", active)
 	}
 
-	metered = false
+	metered.Store(false)
 	svc.guardTick()
 	waitFor("reseed after leaving metered", func() bool { return count("seed") >= 2 })
 }
@@ -1052,4 +1056,210 @@ printf 'exit\n' >> "` + logPath + `"
 	if err := svc.FetchTiles(context.Background(), modelPath, "man:test", entry.Manifest.Tiles, []json.RawMessage{json.RawMessage(`{"id":"peer"}`)}, nil, nil); err == nil || !strings.Contains(err.Error(), "Shared mode") {
 		t.Fatalf("peer fetch after leaving Shared mode error = %v", err)
 	}
+}
+
+func TestEnvelopeFromDonationMapsGovernorPolicy(t *testing.T) {
+	settings := store.DonationSettings{
+		SharedMode:   true,
+		Seeding:      true,
+		StorageCache: true,
+		CPU:          true,
+		GPU:          true,
+		UploadCapPct: 7,
+		DiskCapGb:    12,
+		IdleOnly:     true,
+		Paused:       false,
+	}
+	env := envelopeFromDonation(settings, 1000)
+	if !env.SharedMode || !env.Resources.Network.Enabled || env.Resources.Network.UpPct != 7 ||
+		!env.Resources.CPU.Enabled || !env.Resources.GPU.Enabled || !env.Resources.RAM.Enabled ||
+		!env.Resources.Disk.Enabled || env.Resources.Disk.MaxBytes != 12<<30 ||
+		env.Resources.UploadBytesMonth != 1000 || !env.Guards.IdleOnly || env.Guards.IdleThresholdSec != 300 ||
+		env.LeaseMs != 2000 {
+		t.Fatalf("mapped envelope = %+v", env)
+	}
+	if err := env.Validate(); err != nil {
+		t.Fatalf("mapped envelope invalid: %v", err)
+	}
+	paused := settings
+	paused.Paused = true
+	if env := envelopeFromDonation(paused, 0); env.Resources.Network.Enabled {
+		t.Fatal("paused settings left Network resource enabled")
+	}
+	local := settings
+	local.SharedMode = false
+	env = envelopeFromDonation(local, 0)
+	if env.SharedMode || env.Resources.Network.Enabled || env.Resources.CPU.Enabled || env.Resources.GPU.Enabled ||
+		env.Resources.Disk.Enabled || env.Resources.RAM.Enabled {
+		t.Fatalf("Local inference envelope kept Shared resources: %+v", env)
+	}
+	if env.Resources.UploadBytesMonth != governor.MaxMonthlyUploadBytes {
+		t.Fatalf("zero cap should keep default monthly limit: %d", env.Resources.UploadBytesMonth)
+	}
+}
+
+func TestGovernorLeaseForegroundPreemptionAndModeBoundary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-governor-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$cmd" in
+    seed)
+      printf 'seed\n' >> "` + logPath + `"
+      printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+      ;;
+    stop_seed)
+      printf 'stop_seed\n' >> "` + logPath + `"
+      printf '{"ev":"ack","id":%s}\n' "$id"
+      ;;
+    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+  esac
+done
+printf 'exit\n' >> "` + logPath + `"
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var guardMu sync.Mutex
+	guard := governor.GuardState{IdleKnown: true, IdleFor: 10 * time.Minute, PowerKnown: true}
+	setGuard := func(fn func(*governor.GuardState)) {
+		guardMu.Lock()
+		defer guardMu.Unlock()
+		fn(&guard)
+	}
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		GuardState: func() governor.GuardState {
+			guardMu.Lock()
+			defer guardMu.Unlock()
+			return guard
+		},
+		Logf: func(string, ...any) {},
+	})
+	defer svc.Close()
+	count := func(word string) int {
+		raw, _ := os.ReadFile(logPath)
+		n := 0
+		for _, line := range strings.Split(string(raw), "\n") {
+			if line == word {
+				n++
+			}
+		}
+		return n
+	}
+	waitFor := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %s (log=%q)", desc, string(mustRead(logPath)))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	settings := st.Donation()
+	settings.SharedMode = true
+	settings.Seeding = true
+	settings.UploadCapPct = 7
+	svc.ApplySettings(settings)
+	waitFor("initial governor-leased seed", func() bool { return count("seed") >= 1 })
+	snap := svc.GovernorSnapshot(time.Now())
+	if !snap.Envelope.SharedMode || !snap.Envelope.Resources.Network.Enabled || snap.Envelope.Resources.Network.UpPct != 7 || snap.ActiveLeases < 1 {
+		t.Fatalf("governor snapshot after start = %+v", snap)
+	}
+	svc.mu.Lock()
+	should := svc.shouldSeedLocked()
+	svc.mu.Unlock()
+	if !should {
+		t.Fatal("governor-gated shouldSeedLocked false while seeding")
+	}
+
+	// Foreground guard preempts active seeding and revokes the lease.
+	setGuard(func(g *governor.GuardState) { g.Foreground = true })
+	svc.guardTick()
+	waitFor("foreground stop_seed", func() bool { return count("stop_seed") >= 1 })
+	snap = svc.GovernorSnapshot(time.Now())
+	if snap.ActiveLeases != 0 {
+		t.Fatalf("foreground preemption kept %d active lease(s)", snap.ActiveLeases)
+	}
+	svc.mu.Lock()
+	active := len(svc.seeds)
+	svc.mu.Unlock()
+	if active != 0 {
+		t.Fatalf("foreground preemption kept %d seed(s)", active)
+	}
+
+	// Leaving foreground resumes with a fresh lease.
+	setGuard(func(g *governor.GuardState) { g.Foreground = false })
+	svc.guardTick()
+	waitFor("reseed after foreground", func() bool { return count("seed") >= 2 })
+	if snap := svc.GovernorSnapshot(time.Now()); snap.ActiveLeases < 1 {
+		t.Fatalf("resumed seeding has no lease: %+v", snap)
+	}
+
+	// Unknown power state fails closed (pauses/stops).
+	setGuard(func(g *governor.GuardState) { g.PowerKnown = false })
+	svc.guardTick()
+	waitFor("unknown-power stop_seed", func() bool { return count("stop_seed") >= 2 })
+	if snap := svc.GovernorSnapshot(time.Now()); snap.ActiveLeases != 0 {
+		t.Fatalf("unknown power kept lease: %+v", snap)
+	}
+
+	// Shared -> Local mode boundary stops the sidecar and revokes leases.
+	left := settings
+	left.SharedMode = false
+	left.Seeding = true // stray toggle must be normalized away
+	svc.ApplySettings(left)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		raw, _ := os.ReadFile(logPath)
+		if strings.Contains(string(raw), "exit\n") || strings.Contains(string(raw), "stop_seed\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leaving Shared mode did not stop sidecar: %q", raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	snap = svc.GovernorSnapshot(time.Now())
+	if snap.Envelope.SharedMode || snap.Envelope.Resources.Network.Enabled || snap.Envelope.Resources.CPU.Enabled ||
+		snap.Envelope.Resources.GPU.Enabled || snap.Envelope.Resources.Network.UpPct != 7 {
+		// caps can remain stored, but Shared/resources must be off/normalized
+		if snap.Envelope.SharedMode || snap.Envelope.Resources.Network.Enabled || snap.Envelope.Resources.CPU.Enabled ||
+			snap.Envelope.Resources.GPU.Enabled {
+			t.Fatalf("leaving Shared mode kept governor resources: %+v", snap.Envelope)
+		}
+	}
+	if snap.ActiveLeases != 0 {
+		t.Fatalf("leaving Shared mode kept leases: %+v", snap)
+	}
+}
+
+func mustRead(path string) []byte {
+	raw, _ := os.ReadFile(path)
+	return raw
 }

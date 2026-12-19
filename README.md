@@ -43,8 +43,9 @@ installers, Shared mode warm-route inference, private network mode, the
 curated model request/vote app page/hosted deployment (the metadata-only
 request/vote API and `qm-requests` CLI are implemented), v1 receipt/ledger
 protocol and UI wiring (deterministic-signed receipt and local ledger
-primitives are tested), Phase 2 governor OS/watchdog wiring (envelope, duty,
-admission, lease and guard primitives are tested) and the remaining privacy
+primitives are tested), Phase 2 governor OS/watchdog adapters (envelope,
+duty, admission, lease and guard primitives are wired into seeding, donor
+`ChatShared` execution and status metadata) and the remaining privacy
 acceptance tests (08) are still pending. Local inference is the default; Shared mode is an
 explicit opt-in that gates seeding and P2P/sidecar traffic. Decisions are
 recorded in [06-decisions.md](06-decisions.md).

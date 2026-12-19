@@ -449,3 +449,51 @@ func reqWithLease(r AdmissionRequest, id string) AdmissionRequest {
 	r.LeaseID = id
 	return r
 }
+
+func TestNetworkGateQuantumBudgetAndSnapshot(t *testing.T) {
+	gov, _, now, lease, guards, _, _ := admissionSetup(t)
+	// Network work requires Shared mode, Network.Enabled, guards and lease.
+	if ok, reason := gov.NetworkWorkAllowed(lease.ID, guards, now); !ok || reason != DenyNone {
+		t.Fatalf("network allowed = %v %s", ok, reason)
+	}
+	if ok, reason := gov.NetworkWorkAllowed("", guards, now); ok || reason != DenyLeaseRequired {
+		t.Fatalf("network missing lease = %v %s", ok, reason)
+	}
+	fg := guards
+	fg.Foreground = true
+	if ok, reason := gov.NetworkWorkAllowed(lease.ID, fg, now); ok || reason != DenyForeground {
+		t.Fatalf("network foreground = %v %s", ok, reason)
+	}
+	off := gov.Envelope()
+	off.Resources.Network.Enabled = false
+	if _, err := gov.ApplyUIUpdate(off, now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := gov.NetworkWorkAllowed(lease.ID, guards, now); ok || reason != DenyResourceDisabled {
+		t.Fatalf("network disabled = %v %s", ok, reason)
+	}
+
+	// CanStartQuantum checks gates + strict duty budget without debiting; Debit
+	// afterwards records measured spend and blocks the next quantum.
+	if ok, reason := gov.CanStartQuantum(lease.ID, ResourceCPU, guards, now, 50*time.Millisecond); !ok || reason != DenyNone {
+		t.Fatalf("quantum start = %v %s", ok, reason)
+	}
+	if ok, reason := gov.CanStartQuantum(lease.ID, ResourceCPU, guards, now, 0); ok || reason != DenyInvalidRequest {
+		t.Fatalf("zero quantum = %v %s", ok, reason)
+	}
+	if _, err := gov.Debit(ResourceCPU, now, 250*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := gov.CanStartQuantum(lease.ID, ResourceCPU, guards, now, 50*time.Millisecond); ok || reason != DenyDutyBudget {
+		t.Fatalf("exhausted quantum = %v %s", ok, reason)
+	}
+	if ok, reason := gov.CanStartQuantum(lease.ID, ResourceNetwork, guards, now, 1*time.Millisecond); ok || reason != DenyResourceDisabled {
+		t.Fatalf("network quantum = %v %s", ok, reason)
+	}
+
+	snap := gov.Snapshot(now)
+	if !snap.Envelope.SharedMode || snap.ActiveLeases != 1 || snap.CPU.WindowSpent != 250*time.Millisecond ||
+		snap.Envelope.Resources.Network.Enabled {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+}

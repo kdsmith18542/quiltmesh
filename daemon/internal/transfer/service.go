@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
@@ -35,11 +36,17 @@ type Config struct {
 	// NodeKey signs tracker announcements; if empty a process-ephemeral key
 	// is generated (main passes the persistent identity key).
 	NodeKey ed25519.PrivateKey
-	// OnBattery, OnIdle and OnMetered are optional test hooks; defaults use the OS.
-	OnBattery func() bool
-	OnIdle    func() bool
-	OnMetered func() bool
-	Logf      func(format string, args ...any)
+	// OnBattery, OnIdle, OnMetered and OnForeground are optional test hooks;
+	// defaults use the OS (foreground defaults to false unless GuardState is set).
+	OnBattery    func() bool
+	OnIdle       func() bool
+	OnMetered    func() bool
+	OnForeground func() bool
+	// GuardState, when set, supplies rich fail-closed guard inputs (idle
+	// known/seconds, power known, battery, metered, foreground) from the
+	// supervisor/hardware trackers. It takes precedence over the bool hooks.
+	GuardState func() governor.GuardState
+	Logf       func(format string, args ...any)
 	// Now and UploadCapBytes are optional test hooks; production uses
 	// time.Now and store.MonthlyUploadLimitBytes (50 GiB per UTC month).
 	Now            func() time.Time
@@ -53,22 +60,26 @@ type seedState struct {
 }
 
 type Service struct {
-	entries     map[string]catalog.Entry
-	store       *store.Store
-	sidecar     *sidecar
-	path        string
-	trackers    []*tracker.Client
-	uplink      float64
-	p2pPort     int
-	onBattery   func() bool
-	userIdle    func() bool
-	userMetered func() bool
-	nodeKey     ed25519.PrivateKey
-	logf        func(format string, args ...any)
-	now         func() time.Time
+	entries      map[string]catalog.Entry
+	store        *store.Store
+	sidecar      *sidecar
+	path         string
+	trackers     []*tracker.Client
+	uplink       float64
+	p2pPort      int
+	onBattery    func() bool
+	userIdle     func() bool
+	userMetered  func() bool
+	onForeground func() bool
+	guardState   func() governor.GuardState
+	nodeKey      ed25519.PrivateKey
+	logf         func(format string, args ...any)
+	now          func() time.Time
+	gov          *governor.Governor
 
 	mu             sync.Mutex
 	settings       store.DonationSettings
+	leaseID        string
 	seeds          map[string]*seedState
 	closed         bool
 	reseedAttempt  int
@@ -121,6 +132,9 @@ func New(cfg Config) *Service {
 	if capBytes == 0 {
 		capBytes = store.MonthlyUploadLimitBytes
 	}
+	if capBytes > governor.MaxMonthlyUploadBytes {
+		capBytes = governor.MaxMonthlyUploadBytes
+	}
 	onBattery := cfg.OnBattery
 	if onBattery == nil {
 		onBattery = hardware.OnBattery
@@ -141,6 +155,10 @@ func New(cfg Config) *Service {
 		}
 		nodeKey = generated
 	}
+	settings := store.DefaultDonation()
+	if cfg.Store != nil {
+		settings = cfg.Store.Donation()
+	}
 	s := &Service{
 		entries:        map[string]catalog.Entry{},
 		store:          cfg.Store,
@@ -150,12 +168,22 @@ func New(cfg Config) *Service {
 		onBattery:      onBattery,
 		userIdle:       userIdle,
 		userMetered:    userMetered,
+		onForeground:   cfg.OnForeground,
+		guardState:     cfg.GuardState,
 		nodeKey:        nodeKey,
 		logf:           logf,
 		now:            now,
+		settings:       settings,
 		seeds:          map[string]*seedState{},
 		uploadCapBytes: capBytes,
 	}
+	env := envelopeFromDonation(settings, capBytes)
+	gov, govErr := governor.New(env, now())
+	if govErr != nil {
+		logf("transfer: governor init failed, using Local default: %v", govErr)
+		gov, _ = governor.New(governor.DefaultEnvelope(), now())
+	}
+	s.gov = gov
 	for _, e := range cfg.Entries {
 		s.entries[e.ID] = e
 	}
@@ -171,7 +199,6 @@ func New(cfg Config) *Service {
 		s.sidecar.setOnUpload(s.handleUploadBytes)
 	}
 	if cfg.Store != nil {
-		s.settings = cfg.Store.Donation()
 		s.uploadMonth, s.uploadBytes = cfg.Store.UploadUsage(now())
 	}
 	if s.sidecar != nil {
@@ -212,34 +239,143 @@ func (s *Service) refreshUploadLocked(now time.Time) {
 	}
 }
 
-func (s *Service) onBatteryNow() bool {
-	return s.onBattery != nil && s.onBattery()
-}
-
-func (s *Service) idleNowLocked() bool {
-	if !s.settings.IdleOnly || s.userIdle == nil {
-		return true
+// envelopeFromDonation maps the persisted MVP donation settings onto the
+// Phase 2 governor envelope. The daemon store remains the persisted source
+// for these existing fields; additional per-resource envelope fields use the
+// safe defaults until a governor-owned envelope store/UI lands.
+func envelopeFromDonation(settings store.DonationSettings, uploadCapBytes uint64) governor.Envelope {
+	env := governor.DefaultEnvelope()
+	env.SharedMode = settings.SharedMode
+	pct := settings.UploadCapPct
+	if pct < 0 {
+		pct = 0
 	}
-	return s.userIdle()
+	if pct > 10 {
+		pct = 10
+	}
+	env.Resources.Network.UpPct = float64(pct)
+	env.Resources.Network.Enabled = settings.SharedMode && settings.Seeding && !settings.Paused
+	env.Guards.IdleOnly = settings.IdleOnly
+	env.Guards.IdleThresholdSec = int64(hardware.IdleThreshold / time.Second)
+	env.Resources.CPU.Enabled = settings.SharedMode && settings.CPU
+	env.Resources.GPU.Enabled = settings.SharedMode && settings.GPU
+	env.Resources.RAM.Enabled = settings.SharedMode && (settings.CPU || settings.GPU)
+	env.Resources.Disk.Enabled = settings.SharedMode && settings.StorageCache
+	if settings.DiskCapGb > 0 {
+		gb := uint64(settings.DiskCapGb)
+		if gb > governor.MaxDiskBytes>>30 {
+			gb = governor.MaxDiskBytes >> 30
+		}
+		env.Resources.Disk.MaxBytes = gb << 30
+	}
+	if uploadCapBytes > 0 && uploadCapBytes <= governor.MaxMonthlyUploadBytes {
+		env.Resources.UploadBytesMonth = uploadCapBytes
+	}
+	return env
 }
 
-func (s *Service) meteredNow() bool {
-	return s.userMetered != nil && s.userMetered()
+func (s *Service) guardNow() governor.GuardState {
+	if s.guardState != nil {
+		return s.guardState()
+	}
+	guard := governor.GuardState{IdleKnown: true, PowerKnown: true}
+	if s.onBattery != nil {
+		guard.OnBattery = s.onBattery()
+	}
+	idle := true
+	if s.userIdle != nil {
+		idle = s.userIdle()
+	}
+	if idle {
+		guard.IdleFor = hardware.IdleThreshold
+	}
+	if s.userMetered != nil {
+		guard.Metered = s.userMetered()
+	}
+	if s.onForeground != nil {
+		guard.Foreground = s.onForeground()
+	}
+	return guard
+}
+
+func (s *Service) shouldSeedLockedWithGuardLocked(guard governor.GuardState, now time.Time) bool {
+	if s.gov == nil {
+		return false
+	}
+	if !s.settings.SharedMode || !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 {
+		return false
+	}
+	s.refreshUploadLocked(now)
+	if s.uploadBytes >= s.uploadCapBytes {
+		return false
+	}
+	if s.leaseID == "" {
+		return false
+	}
+	ok, _ := s.gov.NetworkWorkAllowed(s.leaseID, guard, now)
+	return ok
 }
 
 func (s *Service) shouldSeedLocked() bool {
-	return s.shouldSeedLockedWith(s.onBatteryNow(), s.idleNowLocked(), s.meteredNow())
+	if s == nil || s.gov == nil {
+		return false
+	}
+	return s.shouldSeedLockedWithGuardLocked(s.guardNow(), s.now())
 }
 
-func (s *Service) shouldSeedLockedWith(onBattery, idle, metered bool) bool {
-	if !s.settings.SharedMode || !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 || onBattery || metered {
+func (s *Service) renewOrGrantLeaseLocked(now time.Time, active bool) bool {
+	if s.gov == nil {
 		return false
 	}
-	if s.settings.IdleOnly && !idle {
+	if s.leaseID != "" {
+		if _, err := s.gov.RenewLease(s.leaseID, now); err == nil {
+			return true
+		}
+		s.gov.RevokeLease(s.leaseID)
+		s.leaseID = ""
+		if active {
+			// A lapsed lease stops the active donation immediately; the next
+			// tick may grant a fresh lease after re-checking all gates.
+			return false
+		}
+	}
+	lease, err := s.gov.GrantLease(now)
+	if err != nil {
 		return false
 	}
-	s.refreshUploadLocked(s.now())
-	return s.uploadBytes < s.uploadCapBytes
+	s.leaseID = lease.ID
+	return true
+}
+
+func (s *Service) revokeLeaseLocked() {
+	if s.leaseID != "" && s.gov != nil {
+		s.gov.RevokeLease(s.leaseID)
+	}
+	s.leaseID = ""
+}
+
+func (s *Service) pushSidecarRate(settings store.DonationSettings) {
+	if s.sidecar == nil {
+		return
+	}
+	ratePct := settings.UploadCapPct
+	if !settings.Seeding || settings.Paused {
+		ratePct = 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := s.sidecar.SetRate(ctx, uploadRateMbit(ratePct, s.uplink))
+	cancel()
+	if err != nil {
+		s.logf("transfer: set_rate failed: %v", err)
+	}
+}
+
+// GovernorSnapshot returns metadata-only governor state for daemon status/UI.
+func (s *Service) GovernorSnapshot(now time.Time) governor.GovernorSnapshot {
+	if s == nil || s.gov == nil {
+		return governor.GovernorSnapshot{}
+	}
+	return s.gov.Snapshot(now)
 }
 
 func (s *Service) sharedModeEnabled() bool {
@@ -290,7 +426,9 @@ func (s *Service) handleUploadBytes(n uint64) {
 }
 
 func (s *Service) watchUploadMonth() {
-	ticker := time.NewTicker(15 * time.Second)
+	// Poll at 500 ms so the 2 s governor lease is renewed well before expiry
+	// and foreground/battery/metered preemption stops seeding promptly.
+	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
@@ -305,46 +443,78 @@ func (s *Service) watchUploadMonth() {
 // checkUploadMonthRollover is kept as a direct entry point for tests.
 func (s *Service) checkUploadMonthRollover() { s.guardTick() }
 
-// guardTick enforces battery and idle-only pauses and handles month-rollover
-// resume.
+// guardTick enforces governor guards/leases, pauses and resumes seeding, and
+// handles month-rollover resume.
 func (s *Service) guardTick() {
-	now := s.now()
-	onBattery := s.onBatteryNow()
-	metered := s.meteredNow()
-	s.mu.Lock()
-	shared := s.settings.SharedMode
-	idleOnly := s.settings.IdleOnly
-	s.mu.Unlock()
-	idle := true
-	if idleOnly && s.userIdle != nil {
-		idle = s.userIdle()
+	if s == nil || s.gov == nil {
+		return
 	}
+	now := s.now()
+	guard := s.guardNow()
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	shared := s.settings.SharedMode
 	before := s.uploadMonth
 	s.refreshUploadLocked(now)
 	monthChanged := s.uploadMonth != before
 	wasGuardPaused := s.guardPaused
-	paused := !shared || onBattery || metered || (s.settings.IdleOnly && !idle)
+	guardOK := false
+	if shared {
+		guardOK, _ = s.gov.GuardsAllowed(guard)
+	}
+	paused := !shared || !guardOK
 	s.guardPaused = shared && paused
 	active := len(s.seeds) > 0
-	should := s.shouldSeedLockedWith(onBattery, idle, metered)
-	s.mu.Unlock()
 	if paused {
+		s.revokeLeaseLocked()
+		s.mu.Unlock()
 		if active {
 			switch {
 			case !shared:
 				s.logf("transfer: Shared mode disabled; stopping seeding")
-			case metered:
+			case guard.Foreground:
+				s.logf("transfer: user foreground; pausing seeding")
+			case guard.Metered:
 				s.logf("transfer: metered connection; pausing seeding")
-			case onBattery:
-				s.logf("transfer: on battery power; pausing seeding")
-			default:
+			case !guard.PowerKnown || guard.OnBattery:
+				s.logf("transfer: on battery/unknown power; pausing seeding")
+			case guard.IdleKnown && guard.IdleFor < time.Duration(s.gov.Envelope().Guards.IdleThresholdSec)*time.Second:
 				s.logf("transfer: user active (idle-only); pausing seeding")
+			default:
+				s.logf("transfer: guard paused; stopping seeding")
 			}
 			s.stopAllSeeds()
 		}
 		return
 	}
+	baseAllowed := s.settings.Seeding && !s.settings.Paused && s.settings.UploadCapPct > 0 &&
+		s.uploadBytes < s.uploadCapBytes
+	if !baseAllowed {
+		s.revokeLeaseLocked()
+		s.mu.Unlock()
+		if active {
+			s.stopAllSeeds()
+		}
+		return
+	}
+	leaseOK := s.renewOrGrantLeaseLocked(now, active)
+	should := leaseOK && s.shouldSeedLockedWithGuardLocked(guard, now)
+	if !leaseOK || !should {
+		s.revokeLeaseLocked()
+		if active {
+			s.guardPaused = true
+		}
+		s.mu.Unlock()
+		if active {
+			s.logf("transfer: governor lease/duty gate denied; stopping seeding")
+			s.stopAllSeeds()
+		}
+		return
+	}
+	s.mu.Unlock()
 	if should && (wasGuardPaused || monthChanged) {
 		switch {
 		case wasGuardPaused:
@@ -368,45 +538,67 @@ func (s *Service) ApplySettings(settings store.DonationSettings) {
 	if s == nil {
 		return
 	}
+	guard := s.guardNow()
+	now := s.now()
 	s.mu.Lock()
 	s.settings = settings
-	shared := settings.SharedMode
-	onBattery := s.onBatteryNow()
-	idle := s.idleNowLocked()
-	metered := s.meteredNow()
-	paused := shared && (onBattery || metered || (settings.IdleOnly && !idle))
-	s.guardPaused = paused
-	should := s.shouldSeedLockedWith(onBattery, idle, metered)
-	s.mu.Unlock()
-	if s.sidecar == nil {
-		return
+	env := envelopeFromDonation(settings, s.uploadCapBytes)
+	if _, err := s.gov.ApplyNativeUpdate(env, now); err != nil {
+		s.logf("transfer: governor envelope update failed: %v", err)
 	}
+	shared := settings.SharedMode
+	guardOK := false
+	if shared {
+		guardOK, _ = s.gov.GuardsAllowed(guard)
+	}
+	s.guardPaused = shared && !guardOK
+	s.refreshUploadLocked(now)
 	if !shared {
+		s.revokeLeaseLocked()
+		s.mu.Unlock()
 		// Local inference: stop all Shared mode work and the sidecar
 		// (seeding, P2P fetch, listeners and port mappings) immediately.
 		// Do not start or talk to the sidecar in this mode.
 		s.stopAllSeeds()
-		s.sidecar.Stop()
+		if s.sidecar != nil {
+			s.sidecar.Stop()
+		}
 		return
 	}
+	baseAllowed := guardOK && settings.Seeding && !settings.Paused && settings.UploadCapPct > 0 &&
+		s.uploadBytes < s.uploadCapBytes
+	if !baseAllowed {
+		s.revokeLeaseLocked()
+		s.mu.Unlock()
+		s.pushSidecarRate(settings)
+		if s.sidecar != nil {
+			s.stopAllSeeds()
+		}
+		return
+	}
+	if !s.renewOrGrantLeaseLocked(now, false) {
+		s.mu.Unlock()
+		s.pushSidecarRate(settings)
+		if s.sidecar != nil {
+			s.stopAllSeeds()
+		}
+		return
+	}
+	should := s.shouldSeedLockedWithGuardLocked(guard, now)
+	s.mu.Unlock()
 	// Always push the current rate, even while a guard condition holds seeds
 	// stopped: the rate persists in the sidecar and is restored when seeding
-	// resumes (or if the sidecar restarts). 0 when sharing is off/paused.
-	ratePct := settings.UploadCapPct
-	if !settings.Seeding || settings.Paused {
-		ratePct = 0
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := s.sidecar.SetRate(ctx, uploadRateMbit(ratePct, s.uplink))
-	cancel()
-	if err != nil {
-		s.logf("transfer: set_rate failed: %v", err)
-	}
+	// resumes (or if the sidecar restarts).
+	s.pushSidecarRate(settings)
 	if !should {
-		s.stopAllSeeds()
+		if s.sidecar != nil {
+			s.stopAllSeeds()
+		}
 		return
 	}
-	s.startMissingSeeds()
+	if s.sidecar != nil {
+		s.startMissingSeeds()
+	}
 }
 
 func (s *Service) startMissingSeeds() {
@@ -780,7 +972,11 @@ func (s *Service) Close() {
 	}
 	s.mu.Lock()
 	s.closed = true
+	s.revokeLeaseLocked()
 	s.mu.Unlock()
+	if s.gov != nil {
+		s.gov.RevokeAllLeases()
+	}
 	if s.stopWatch != nil {
 		s.stopWatchOnce.Do(func() { close(s.stopWatch) })
 	}

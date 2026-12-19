@@ -155,6 +155,10 @@ func (g *Governor) resourceGateLocked(resource ResourceKind, leaseID string, gua
 		if !g.env.Resources.GPU.Enabled {
 			return DenyResourceDisabled, false
 		}
+	case ResourceNetwork:
+		if !g.env.Resources.Network.Enabled {
+			return DenyResourceDisabled, false
+		}
 	default:
 		return DenyInvalidRequest, false
 	}
@@ -180,6 +184,9 @@ func (g *Governor) resourceGateLocked(resource ResourceKind, leaseID string, gua
 // but can fund the first quantum within WaitDeadline, the result is Queued
 // with DutyAt. If any cap/toggle/guard/lease fails, work is denied.
 func (g *Governor) Admit(req AdmissionRequest, limits AdmissionLimits, guards GuardState, now time.Time) AdmissionDecision {
+	if req.Resource != ResourceCPU && req.Resource != ResourceGPU {
+		return denyDecision(DenyInvalidRequest, MemoryEstimate{})
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if reason, ok := g.resourceGateLocked(req.Resource, req.LeaseID, guards, now); !ok {
@@ -246,6 +253,78 @@ func (g *Governor) Admit(req AdmissionRequest, limits AdmissionLimits, guards Gu
 		}
 	}
 	return AdmissionDecision{Admitted: true, Reason: DenyNone, Memory: est, DutyAt: now}
+}
+
+// GuardsAllowed checks Shared mode and the fail-closed guard conditions
+// without requiring a resource toggle or lease (used to decide whether donor
+// work must pause/stop).
+func (g *Governor) GuardsAllowed(guards GuardState) (bool, DenyReason) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.env.SharedMode {
+		return false, DenySharedModeOff
+	}
+	return EvaluateGuards(g.env, guards)
+}
+
+// NetworkWorkAllowed checks Shared mode, the Network resource toggle, guards
+// and the lease before seeding/upload donor work continues.
+func (g *Governor) NetworkWorkAllowed(leaseID string, guards GuardState, now time.Time) (bool, DenyReason) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	reason, ok := g.resourceGateLocked(ResourceNetwork, leaseID, guards, now)
+	return ok, reason
+}
+
+// CanStartQuantum performs the per-quantum boundary check before the next CPU
+// or GPU quantum starts: Shared mode, resource/memory toggles, guards, lease
+// and strict duty budget for the estimated quantum. Measured actual time is
+// then recorded via Debit after the quantum completes.
+func (g *Governor) CanStartQuantum(leaseID string, resource ResourceKind, guards GuardState, now time.Time, quantum time.Duration) (bool, DenyReason) {
+	if quantum <= 0 {
+		return false, DenyInvalidRequest
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	reason, ok := g.resourceGateLocked(resource, leaseID, guards, now)
+	if !ok {
+		return false, reason
+	}
+	var bucket *DutyBucket
+	switch resource {
+	case ResourceCPU:
+		bucket = g.cpu
+	case ResourceGPU:
+		bucket = g.gpu
+	default:
+		return false, DenyInvalidRequest
+	}
+	if !bucket.CanConsume(now, quantum) {
+		return false, DenyDutyBudget
+	}
+	return true, DenyNone
+}
+
+// GovernorSnapshot is metadata-only state for daemon status/UI (no prompts,
+// answers, paths or content).
+type GovernorSnapshot struct {
+	Envelope     Envelope     `json:"envelope"`
+	CPU          DutySnapshot `json:"cpu"`
+	GPU          DutySnapshot `json:"gpu"`
+	ActiveLeases int          `json:"activeLeases"`
+}
+
+// Snapshot returns a consistent metadata-only view of the envelope, duty
+// buckets and active lease count.
+func (g *Governor) Snapshot(now time.Time) GovernorSnapshot {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return GovernorSnapshot{
+		Envelope:     g.env,
+		CPU:          g.cpu.Snapshot(now),
+		GPU:          g.gpu.Snapshot(now),
+		ActiveLeases: len(g.leases.Active(now)),
+	}
 }
 
 // NextQuantumAllowed is the per-quantum preemption/fail-closed check: if

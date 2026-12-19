@@ -1,0 +1,313 @@
+package infer
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+)
+
+type guardBox struct {
+	mu    sync.Mutex
+	state governor.GuardState
+}
+
+func (b *guardBox) get() governor.GuardState {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.state
+}
+
+func (b *guardBox) set(fn func(*governor.GuardState)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	fn(&b.state)
+}
+
+type sharedFixture struct {
+	manager   *Manager
+	gov       *governor.Governor
+	lease     governor.Lease
+	spec      SharedSpec
+	guards    *guardBox
+	modelPath string
+	stateDir  string
+}
+
+func newSharedFixture(t *testing.T, delayMS string, mutate func(*governor.Envelope)) *sharedFixture {
+	t.Helper()
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc/self/exe on this platform")
+	}
+	t.Setenv("QM_FAKE_LLAMA", "1")
+	if delayMS != "" {
+		t.Setenv("QM_FAKE_LLAMA_DELAY_MS", delayMS)
+	}
+	now := time.Now()
+	env := governor.DefaultEnvelope()
+	env.SharedMode = true
+	env.Resources.GPU.Enabled = true
+	env.LeaseMs = 10000
+	env.Resources.GPU.BurstMs = 250
+	if mutate != nil {
+		mutate(&env)
+	}
+	gov, err := governor.New(env, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := gov.GrantLease(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gb := &guardBox{state: governor.GuardState{
+		IdleKnown:  true,
+		IdleFor:    10 * time.Minute,
+		PowerKnown: true,
+	}}
+	stateDir := t.TempDir()
+	modelPath := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Config{
+		StateDir:        stateDir,
+		LlamaServerPath: os.Args[0],
+		ContextSize:     1024,
+		StartTimeout:    5 * time.Second,
+		Governor:        gov,
+		SharedGuards:    gb.get,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	spec := SharedSpec{
+		LeaseID: lease.ID,
+		Request: governor.AdmissionRequest{
+			Resource:             governor.ResourceGPU,
+			WeightsBytes:         100 << 20,
+			KV:                   governor.KVConfig{Layers: 2, KVHeads: 2, HeadDim: 32, Dtype: "f16"},
+			ContextTokens:        512,
+			BatchTokens:          64,
+			MaxOutputTokens:      32,
+			ActivationPeakBytes:  10 << 20,
+			RuntimeOverheadBytes: 10 << 20,
+			FirstQuantum:         2 * time.Millisecond,
+			WaitDeadline:         0,
+		},
+		Limits: governor.AdmissionLimits{
+			MaxContextTokens: 1024,
+			MaxBatchTokens:   128,
+			MaxOutputTokens:  64,
+			MaxFirstQuantum:  50 * time.Millisecond,
+		},
+	}
+	return &sharedFixture{manager: m, gov: gov, lease: lease, spec: spec, guards: gb, modelPath: modelPath, stateDir: stateDir}
+}
+
+func TestChatSharedFailsClosedWithoutGovernorOrGuards(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc/self/exe on this platform")
+	}
+	t.Setenv("QM_FAKE_LLAMA", "1")
+	modelPath := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msgs := []Message{{Role: "user", Content: "QM-CANARY-PROMPT-shared"}}
+	// No governor/guards configured: Shared execution fails closed.
+	m, err := New(Config{StateDir: t.TempDir(), LlamaServerPath: os.Args[0], ContextSize: 1024, StartTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	err = m.ChatShared(context.Background(), "m", modelPath, SharedSpec{}, msgs, func(string) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "governor or guard state unavailable") {
+		t.Fatalf("ChatShared without governor error = %v", err)
+	}
+	if strings.Contains(err.Error(), "QM-CANARY") {
+		t.Fatal("error leaked prompt canary")
+	}
+
+	// Local inference Chat is excluded from donation caps and does not need
+	// the governor (even if Shared guards would fail closed).
+	localGov, err := governor.New(governor.DefaultEnvelope(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := New(Config{
+		StateDir:        t.TempDir(),
+		LlamaServerPath: os.Args[0],
+		ContextSize:     1024,
+		StartTimeout:    5 * time.Second,
+		Governor:        localGov,
+		SharedGuards: func() governor.GuardState {
+			return governor.GuardState{PowerKnown: true, OnBattery: true, Foreground: true}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Close()
+	var got strings.Builder
+	if err := m2.Chat(context.Background(), "m-local", modelPath, msgs, func(d string) error {
+		got.WriteString(d)
+		return nil
+	}); err != nil {
+		t.Fatalf("local Chat failed while Shared guards would deny: %v", err)
+	}
+	if got.String() != "Hello from fake llama" {
+		t.Fatalf("local reply = %q", got.String())
+	}
+}
+
+func TestChatSharedAdmissionDenials(t *testing.T) {
+	f := newSharedFixture(t, "0", nil)
+	msgs := []Message{{Role: "user", Content: "QM-CANARY-PROMPT-denied"}}
+	call := func(spec SharedSpec) error {
+		return f.manager.ChatShared(context.Background(), "m", f.modelPath, spec, msgs, func(string) error { return nil })
+	}
+	// Missing lease.
+	bad := f.spec
+	bad.LeaseID = ""
+	if err := call(bad); err == nil || !strings.Contains(err.Error(), "lease_required") {
+		t.Fatalf("missing lease error = %v", err)
+	}
+	// Policy bounds.
+	bad = f.spec
+	bad.Limits.MaxContextTokens = 128
+	if err := call(bad); err == nil || !strings.Contains(err.Error(), "context_exceeded") {
+		t.Fatalf("context error = %v", err)
+	}
+	// Memory cap (GPU VRAM default 1 GiB).
+	bad = f.spec
+	bad.Request.WeightsBytes = 4 << 30
+	if err := call(bad); err == nil || !strings.Contains(err.Error(), "memory_exceeded") {
+		t.Fatalf("memory error = %v", err)
+	}
+	// Guard denial: foreground.
+	f.guards.set(func(g *governor.GuardState) { g.Foreground = true })
+	if err := call(f.spec); err == nil || !strings.Contains(err.Error(), "foreground") {
+		t.Fatalf("foreground error = %v", err)
+	}
+	f.guards.set(func(g *governor.GuardState) { g.Foreground = false })
+	// Duty budget exhausted before admission: consume the whole GPU burst.
+	if _, err := f.gov.Debit(governor.ResourceGPU, time.Now(), 250*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(f.spec); err == nil || !strings.Contains(err.Error(), "duty_budget") {
+		t.Fatalf("exhausted duty error = %v", err)
+	}
+}
+
+func TestChatSharedStreamsAndPreemptsAtQuantumBoundaries(t *testing.T) {
+	f := newSharedFixture(t, "3", nil)
+	const promptCanary = "QM-SHARED-EXEC-CANARY-PROMPT-4a9c"
+	msgs := []Message{{Role: "user", Content: promptCanary}}
+
+	// Successful stream consumes duty budget and never persists prompt text.
+	var got strings.Builder
+	if err := f.manager.ChatShared(context.Background(), "m", f.modelPath, f.spec, msgs, func(d string) error {
+		got.WriteString(d)
+		return nil
+	}); err != nil {
+		t.Fatalf("ChatShared success failed: %v", err)
+	}
+	if got.String() != "Hello from fake llama" {
+		t.Fatalf("shared reply = %q", got.String())
+	}
+	snap := f.gov.Snapshot(time.Now())
+	if snap.GPU.WindowSpent <= 0 {
+		t.Fatalf("shared execution did not debit GPU duty bucket: %+v", snap.GPU)
+	}
+	if err := filepath.Walk(f.stateDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if strings.Contains(string(raw), promptCanary) {
+			t.Fatalf("shared prompt canary persisted in %s", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Foreground preemption mid-stream stops before the next delta.
+	f2 := newSharedFixture(t, "20", nil)
+	deltas := 0
+	err := f2.manager.ChatShared(context.Background(), "m", f2.modelPath, f2.spec, msgs, func(string) error {
+		deltas++
+		f2.guards.set(func(g *governor.GuardState) { g.Foreground = true })
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "foreground") {
+		t.Fatalf("foreground preemption error = %v", err)
+	}
+	if deltas != 1 {
+		t.Fatalf("foreground delivered %d deltas, want 1", deltas)
+	}
+
+	// Shared -> Local mid-stream revokes leases and stops the next quantum.
+	f3 := newSharedFixture(t, "20", nil)
+	deltas = 0
+	err = f3.manager.ChatShared(context.Background(), "m", f3.modelPath, f3.spec, msgs, func(string) error {
+		deltas++
+		next := f3.gov.Envelope()
+		next.SharedMode = false
+		if _, applyErr := f3.gov.ApplyUIUpdate(next, time.Now()); applyErr != nil {
+			t.Fatalf("leave Shared mid-stream: %v", applyErr)
+		}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "shared_mode_off") {
+		t.Fatalf("mode-boundary preemption error = %v", err)
+	}
+	if deltas != 1 {
+		t.Fatalf("mode-boundary delivered %d deltas, want 1", deltas)
+	}
+	if snap := f3.gov.Snapshot(time.Now()); snap.ActiveLeases != 0 || snap.Envelope.SharedMode {
+		t.Fatalf("Shared off did not revoke/mark envelope: %+v", snap)
+	}
+
+	// Lease revocation/expiry mid-stream stops the next quantum.
+	f4 := newSharedFixture(t, "20", nil)
+	deltas = 0
+	err = f4.manager.ChatShared(context.Background(), "m", f4.modelPath, f4.spec, msgs, func(string) error {
+		deltas++
+		f4.gov.RevokeLease(f4.lease.ID)
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "lease_") {
+		t.Fatalf("lease preemption error = %v", err)
+	}
+	if deltas != 1 {
+		t.Fatalf("lease preemption delivered %d deltas, want 1", deltas)
+	}
+
+	// Duty budget exhaustion mid-stream stops the next quantum: burst 200ms,
+	// 300ms between deltas -> first quantum passes, second is refused.
+	f5 := newSharedFixture(t, "300", func(env *governor.Envelope) {
+		env.Resources.GPU.BurstMs = 200
+	})
+	deltas = 0
+	err = f5.manager.ChatShared(context.Background(), "m", f5.modelPath, f5.spec, msgs, func(string) error {
+		deltas++
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "duty_budget") {
+		t.Fatalf("duty preemption error = %v", err)
+	}
+	if deltas != 1 {
+		t.Fatalf("duty preemption delivered %d deltas, want 1", deltas)
+	}
+}

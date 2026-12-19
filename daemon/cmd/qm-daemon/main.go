@@ -28,6 +28,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/api"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
@@ -189,6 +190,23 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 	if err != nil {
 		return fmt.Errorf("node identity: %w", err)
 	}
+	guardState := func() governor.GuardState {
+		ist := idle.State()
+		pst := power.State()
+		g := governor.GuardState{
+			IdleKnown:  ist.Known,
+			IdleFor:    time.Duration(ist.Seconds) * time.Second,
+			PowerKnown: pst.Known,
+			OnBattery:  pst.OnBattery,
+			Metered:    hardware.IsMetered(),
+			Foreground: ist.Known && ist.Seconds < 1,
+		}
+		if !ist.Known && ist.Idle { // -assume-idle headless opt-in
+			g.IdleKnown = true
+			g.IdleFor = hardware.IdleThreshold
+		}
+		return g
+	}
 	xfer := transfer.New(transfer.Config{
 		Entries:     entries,
 		Store:       st,
@@ -200,6 +218,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		P2PPort:     p2pPort,
 		OnIdle:      idle.IsIdle,
 		OnBattery:   power.OnBattery,
+		GuardState:  guardState,
 	})
 	defer xfer.Close()
 	if xfer.Enabled() {
@@ -263,6 +282,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		Device:         device,
 		Idle:           idle,
 		Power:          power,
+		Governor:       xfer,
 	})
 	if err != nil {
 		ln.Close()
