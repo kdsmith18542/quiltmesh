@@ -33,8 +33,10 @@ import (
 //
 // If AppContainer setup or launch fails, the adapter falls back to the Job
 // Object alone and reports isolation=unavailable with the reason, rather than
-// claiming isolation it did not get. The local-executor layer is reported
-// unavailable until Local inference gets a separate uncapped job/scope.
+// claiming isolation it did not get. Local inference is launched through a
+// supervisor-owned sandboxed helper in a separate uncapped Job Object (the
+// daemon cannot add arbitrary processes to it), reported as the
+// local-executor layer; Shared execution never uses that helper.
 
 const (
 	windowsJobCpuRateEnable  = 0x1
@@ -84,7 +86,7 @@ var windowsContainerCapabilities = []string{
 
 const windowsIsolationUnavailable = "AppContainer unavailable"
 const windowsIsolationFallback = "AppContainer disabled after setup/launch failure"
-const windowsLocalExecutorReason = "Local inference runs inside the capped Job Object until a separate uncapped Local executor job is implemented"
+const windowsLocalExecutorReason = "local executor helper unavailable"
 
 // windowsJobLimitFlags returns the Job Object limit flags that are always
 // set: child processes cannot break away, closing the last job handle kills

@@ -109,12 +109,13 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   on Linux (cgroup v2 CPU/memory/tasks limits + Landlock + seccomp, live
   envelope-linked limits and a separate uncapped Local-inference executor
   cgroup), Windows (Job Object CPU/memory + memory-limit watchdog +
-  AppContainer with a named-pipe daemon API; the Rust shell bridges loopback
-  TCP to the pipe for the webview and uses the pipe for native approval) and
-  macOS (Seatbelt + QoS + watchdog); Share & donate shows a warning whenever
-  `/api/status` reports a degraded or unavailable sandbox layer.
-  Windows/macOS Local-executor cap separation, capped cgroup wiring for the
-  future shared donor executor,
+  AppContainer with a named-pipe daemon API and a separate uncapped
+  local-executor helper Job; the Rust shell bridges loopback TCP to the pipe
+  for the webview and uses the pipe for native approval) and macOS (Seatbelt
+  + QoS + watchdog with a watchdog-excluded local-executor helper over an
+  inherited socketpair fd); Share & donate shows a warning whenever
+  `/api/status` reports a degraded or unavailable sandbox layer. Capped cgroup
+  wiring for the future shared donor executor,
   manual cross-OS dialog validation, reporting idle/power via `PUT /api/idle`
   / `PUT /api/power` from a sandboxed supervisor and packaged sidecar bundling
   remain future work. The sidecar already accepts

@@ -44,6 +44,7 @@ func TestGovernorWindowsSupervisesDaemonInAppContainerWithPipeAPI(t *testing.T) 
 		"--",
 		"-state-dir", daemonState,
 		"-watch-stdin",
+		"-llama-server", governorBin,
 	)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -146,11 +147,11 @@ func TestGovernorWindowsSupervisesDaemonInAppContainerWithPipeAPI(t *testing.T) 
 	if layers["job"] != "enforced" || layers["isolation"] != "enforced" {
 		t.Fatalf("sandbox layers = %+v, want job+isolation enforced", status.Sandbox.Layers)
 	}
-	if layers["local-executor"] != "unavailable" {
-		t.Fatalf("local-executor layer = %+v", status.Sandbox.Layers)
+	if layers["local-executor"] != "enforced" {
+		t.Fatalf("local-executor layer = %+v, want enforced", status.Sandbox.Layers)
 	}
-	if status.Sandbox.Mode != "degraded" {
-		t.Fatalf("sandbox mode = %q, want degraded (local-executor pending)", status.Sandbox.Mode)
+	if status.Sandbox.Mode != "enforced" {
+		t.Fatalf("sandbox mode = %q, want enforced (job+isolation+local-executor)", status.Sandbox.Mode)
 	}
 	if !strings.Contains(output.String(), "governor watchdog connected") {
 		t.Fatalf("daemon did not connect to watchdog IPC over named pipe; output:\n%s", output.String())

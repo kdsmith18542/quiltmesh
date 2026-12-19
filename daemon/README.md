@@ -146,11 +146,15 @@ Go daemon behind the Tauri UI.
   with narrow filesystem ACLs and a named-pipe daemon API/watchdog IPC; macOS
   uses a deny-by-default Seatbelt profile + background QoS + cgo/libproc
   process-tree watchdog
-  (CPU pause/resume, memory kill, tracked-orphan sweep, live updates).
-  Degraded layers are reported honestly in logs, `/v1/status`, `/api/status`
-  and the app. Windows/macOS Local-executor cap separation, capped cgroup
-  wiring for the future shared donor executor, manual cross-OS dialog
-  validation and Shared inference protocol/API remain pending. The separate
+  (CPU pause/resume, memory kill, tracked-orphan sweep, live updates). On
+  both platforms Local inference is brokered through a sandboxed uncapped
+  `local-executor-helper` (separate uncapped Job on Windows; watchdog-excluded
+  subtree over an inherited socketpair fd on macOS), while Shared execution
+  stays on the capped direct path and never uses the helper. Degraded layers
+  are reported honestly in logs, `/v1/status`, `/api/status` and the app.
+  Capped cgroup wiring for the future shared donor executor, manual cross-OS
+  dialog validation and Shared inference protocol/API remain pending. The
+  separate
   `qm-governor` watchdog owns the persisted envelope/
   lease authority and native token; `internal/governor` is wired into seeding
   leases/guards, the `ChatShared` donor executor path, daemon mirror/status
@@ -278,19 +282,26 @@ Wiring in this build:
   additional named pipe for envelope/lease IPC so the sandboxed daemon stays
   connected; Tauri's Rust side bridges loopback TCP to that daemon pipe (so
   the webview keeps working while Host/Origin/token checks remain enforced
-  and native approval also uses the pipe). Reports show `job=enforced`,
-  `isolation=enforced`, `local-executor=unavailable` (overall degraded), or
-  `isolation=unavailable[reason]` on Job-only/direct fallback. macOS launches
-  under `taskpolicy -b` +
+  and native approval also uses the pipe). Local inference is launched via a
+  supervisor-owned sandboxed helper in a separate uncapped Job Object (named
+  pipe control protocol; only the configured llama-server path); the daemon's
+  Local `infer.Manager` uses it and `ChatShared` stays direct/capped. Reports
+  show `job=enforced`, `isolation=enforced`, `local-executor=enforced`, or
+  report the failed layer with a reason on fallback. macOS launches under
+  `taskpolicy -b` +
   `sandbox-exec -p` with a deny-by-default profile (exec only from
   daemon/executor dirs, state read/write, loopback only for configured
   ports) and a 50 ms libproc/cgo process-tree watchdog enforcing CPU share
   and memory kill with live updates; builds without cgo report `watchdog`
-  unavailable. Generated Seatbelt profiles are unit-tested on every host and
+  unavailable. Local inference is brokered through a sandboxed helper over an
+  inherited Unix socketpair fd (`fd:3`) whose subtree the watchdog excludes
+  from caps while still cleaning it up on exit; Shared execution stays direct/
+  capped. Generated Seatbelt profiles are unit-tested on every host and
   Windows/macOS adapter tests run in CI's `supervisor-platforms` matrix,
   including Windows AppContainer escape probes, the AppContainer daemon
-  named-pipe API/watchdog IPC, and Windows `app` CI tests for the Tauri pipe
-  client/bridge.
+  named-pipe API/watchdog IPC, local-executor 64 MiB-cap vs 96 MiB-balloon
+  runtime tests on both platforms, and Windows `app` CI tests for the Tauri
+  pipe client/bridge.
 - `store.Store` keeps a mirror/projection of the watchdog envelope (`state.json`
   `"governor"`) for legacy settings/status compatibility and tests; the
   authoritative store is now governor-owned outside daemon writable state.
@@ -323,10 +334,9 @@ Wiring in this build:
   `GuardState` and passes the transfer service as the governor reporter;
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
-- Still pending: Windows/macOS Local-executor cap separation, capped cgroup
-  wiring for the future shared donor executor (`ChatShared`), manual cross-OS
-  validation of the native dialogs, GPU/VRAM/disk/network enforcement, disk
-  cache eviction and UI meters.
+- Still pending: capped cgroup wiring for the future shared donor executor
+  (`ChatShared`), manual cross-OS validation of the native dialogs, GPU/VRAM/
+  disk/network enforcement, disk cache eviction and UI meters.
 
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
