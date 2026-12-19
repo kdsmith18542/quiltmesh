@@ -6,7 +6,7 @@ name: S5 macOS sandbox
 on:
   push:
     branches: [main]
-    paths: ["spikes/S5-sandbox/**", ".github/workflows/s5-macos.yml"]
+    paths: ["spikes/S5-sandbox/**", "daemon/internal/hardware/**", ".github/workflows/s5-macos.yml"]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,150 @@
+name: S5 macOS remote peer
+
+# Two machines: a macOS runner seeds from inside the sandbox (Seatbelt +
+# background QoS + watchdog) and a separate Linux runner fetches over the
+# internet, then the other way round. Tickets and "done" markers travel
+# as artifacts of this run.
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/s5-macos-remote.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  MIB: "128"
+  # Runners have only private addresses: peers need a relay to find each
+  # other and hole-punch. iroh's public relay; the sidecar refuses to send
+  # bulk data through it.
+  QUILTMESH_RELAYS: https://use1-1.relay.n0.iroh.link
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        working-directory: sidecar
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            sidecar/target
+          key: cargo-s5mac-${{ runner.os }}-${{ hashFiles('sidecar/Cargo.lock', 'sidecar/rust-toolchain.toml') }}
+          restore-keys: cargo-s5mac-${{ runner.os }}-
+      - name: Build
+        run: |
+          BINS="$RUNNER_TEMP/bins"; OUT="$RUNNER_TEMP/outbins"; IN="$RUNNER_TEMP/inside"; mkdir -p "$BINS" "$OUT" "$IN"
+          (cd sidecar && cargo build -j 3 --locked --release)
+          cp sidecar/target/release/qm-transfer "$BINS/"
+          (cd spikes/S5-sandbox && go build -trimpath -o "$BINS/qm-s5" .)
+          cp "$BINS"/* "$OUT/"
+          "$OUT/qm-s5" mkdata -out "$IN/data.bin" -mib "$MIB"
+          { echo "BINS=$BINS"; echo "OUT=$OUT"; echo "IN=$IN"; } >> "$GITHUB_ENV"
+      - name: Wait for the Linux fetcher
+        run: spikes/S5-sandbox/ci/wait-artifact.sh linux-ready "$RUNNER_TEMP/linux-ready"
+      - name: Seed (not sandboxed)
+        run: |
+          nohup "$OUT/qm-s5" p2p seed -sidecar "$OUT/qm-transfer" -file "$IN/data.bin" -ticket-out "$IN/ticket-0.json" -bind 0.0.0.0:7788 -secs 900 > seed0.txt 2>&1 &
+          for i in $(seq 1 30); do [ -s "$IN/ticket-0.json" ] && break; sleep 1; done
+          mkdir -p "$RUNNER_TEMP/t0" && cp "$IN/ticket-0.json" "$RUNNER_TEMP/t0/ticket.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-0, path: "${{ runner.temp }}/t0/ticket.json" }
+      - name: Wait for result 0
+        run: |
+          spikes/S5-sandbox/ci/wait-artifact.sh result-0 "$RUNNER_TEMP/r0" && cat "$RUNNER_TEMP/r0/result.txt"
+          pkill -f "$OUT/qm-s5 p2p seed" || true; sleep 2
+      - name: Seed (sandboxed)
+        run: |
+          nohup "$OUT/qm-s5" run -state "$IN" -bins "$BINS" -timeout 900s -- "$BINS/qm-s5" p2p seed -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket-out "$IN/ticket-a.json" -bind 0.0.0.0:7788 -secs 880 > seeda.txt 2>&1 &
+          for i in $(seq 1 30); do [ -s "$IN/ticket-a.json" ] && break; sleep 1; done
+          mkdir -p "$RUNNER_TEMP/ta" && cp "$IN/ticket-a.json" "$RUNNER_TEMP/ta/ticket.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-a, path: "${{ runner.temp }}/ta/ticket.json" }
+      - name: Wait for result A
+        run: |
+          spikes/S5-sandbox/ci/wait-artifact.sh result-a "$RUNNER_TEMP/ra" && cat "$RUNNER_TEMP/ra/result.txt"
+          pkill -f "$OUT/qm-s5 run" || true; sleep 2
+          echo "seeder log:"; tail -8 seeda.txt
+      - name: Fetch inside the sandbox from the Linux seeder
+        run: |
+          spikes/S5-sandbox/ci/wait-artifact.sh ticket-c "$RUNNER_TEMP/tc"
+          cp "$RUNNER_TEMP/tc/ticket.json" "$IN/peer-c.json"
+          set +e
+          r=$("$OUT/qm-s5" run -state "$IN" -bins "$BINS" -timeout 300s -- "$BINS/qm-s5" p2p fetch -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket "$IN/peer-c.json" -out "$IN/got.bin" 2>&1)
+          echo "$r" | sed -E 's/missing=\[[^]]*\]/missing=[...]/'
+          mkdir -p "$RUNNER_TEMP/rc"; echo "$r" | grep -E "fetch ok|direct path|timed out" > "$RUNNER_TEMP/rc/result.txt" || echo "no result" > "$RUNNER_TEMP/rc/result.txt"
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-c, path: "${{ runner.temp }}/rc/result.txt" }
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        working-directory: sidecar
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            sidecar/target
+          key: cargo-s5remote-${{ runner.os }}-${{ hashFiles('sidecar/Cargo.lock', 'sidecar/rust-toolchain.toml') }}
+          restore-keys: cargo-s5remote-${{ runner.os }}-
+      - name: Build
+        run: |
+          (cd sidecar && cargo build -j 4 --locked --release)
+          (cd spikes/S5-sandbox && go build -trimpath -o "$RUNNER_TEMP/qm-s5" .)
+          "$RUNNER_TEMP/qm-s5" mkdata -out "$RUNNER_TEMP/data.bin" -mib "$MIB"
+          mkdir -p "$RUNNER_TEMP/ready" && date -u > "$RUNNER_TEMP/ready/ready.txt"
+          echo "TX=$PWD/sidecar/target/release/qm-transfer" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: linux-ready, path: "${{ runner.temp }}/ready/ready.txt" }
+      - name: Fetch 0 (macOS seeder not sandboxed)
+        run: &fetch |
+          set +e
+          ph=${PHASE}
+          spikes/S5-sandbox/ci/wait-artifact.sh "ticket-$ph" "$RUNNER_TEMP/t$ph"
+          out=$("$RUNNER_TEMP/qm-s5" p2p fetch -sidecar "$TX" -file "$RUNNER_TEMP/data.bin" -ticket "$RUNNER_TEMP/t$ph/ticket.json" -out "$RUNNER_TEMP/got-$ph.bin" 2>&1)
+          echo "$out" | sed -E 's/missing=\[[^]]*\]/missing=[...]/' | tail -20
+          mkdir -p "$RUNNER_TEMP/r$ph"
+          echo "$out" | grep -E "fetch ok|direct path|timed out" | sed -E 's/missing=\[[^]]*\]/missing=[...]/' > "$RUNNER_TEMP/r$ph/result.txt" || echo "no result line" > "$RUNNER_TEMP/r$ph/result.txt"
+        env: { PHASE: "0" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-0, path: "${{ runner.temp }}/r0/result.txt" }
+      - name: Fetch A (macOS seeder sandboxed)
+        run: *fetch
+        env: { PHASE: "a" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: result-a, path: "${{ runner.temp }}/ra/result.txt" }
+      - name: Seed for the sandboxed macOS fetcher
+        run: |
+          nohup "$RUNNER_TEMP/qm-s5" p2p seed -sidecar "$TX" -file "$RUNNER_TEMP/data.bin" -ticket-out "$RUNNER_TEMP/ticket-c.json" -secs 900 > "$RUNNER_TEMP/seedc.txt" 2>&1 &
+          for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/ticket-c.json" ] && break; sleep 1; done
+          mkdir -p "$RUNNER_TEMP/tc" && cp "$RUNNER_TEMP/ticket-c.json" "$RUNNER_TEMP/tc/ticket.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: ticket-c, path: "${{ runner.temp }}/tc/ticket.json" }
+      - name: Wait for result C
+        run: |
+          spikes/S5-sandbox/ci/wait-artifact.sh result-c "$RUNNER_TEMP/rc"
+          cat "$RUNNER_TEMP/rc/result.txt"

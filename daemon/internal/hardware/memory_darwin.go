@@ -8,24 +8,37 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
+// readMeminfo uses sysctl(3) directly: the sandboxed daemon may not start
+// other programs. vm_stat (which also counts inactive pages) is used when
+// it can run; otherwise available memory is free + speculative + purgeable
+// pages, which errs low.
 func readMeminfo(p *Profile) {
+	if v, err := unix.SysctlUint64("hw.memsize"); err == nil {
+		p.RAMTotalBytes = v
+	}
+	var avail uint64
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "sysctl", "-n", "hw.memsize").Output(); err == nil {
-		if v, err := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64); err == nil {
-			p.RAMTotalBytes = v
+	if out, err := exec.CommandContext(ctx, "vm_stat").Output(); err == nil {
+		pageSize, free, inactive, speculative := parseVMStat(string(out))
+		avail = (free + inactive + speculative) * pageSize
+	} else {
+		pageSize, err := unix.SysctlUint32("vm.pagesize")
+		if err != nil {
+			return
 		}
+		var pages uint64
+		for _, name := range []string{"vm.page_free_count", "vm.page_speculative_count", "vm.page_purgeable_count"} {
+			if v, err := unix.SysctlUint32(name); err == nil {
+				pages += uint64(v)
+			}
+		}
+		avail = pages * uint64(pageSize)
 	}
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel2()
-	out, err := exec.CommandContext(ctx2, "vm_stat").Output()
-	if err != nil {
-		return
-	}
-	pageSize, free, inactive, speculative := parseVMStat(string(out))
-	avail := (free + inactive + speculative) * pageSize
 	if avail > p.RAMTotalBytes {
 		avail = p.RAMTotalBytes
 	}
