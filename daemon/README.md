@@ -107,6 +107,11 @@ Go daemon behind the Tauri UI.
   pending); rate limiting is the sidecar's upload token bucket and settings
   validation, and a restarted sidecar gets its last upload rate re-sent
   before it can seed again.
+- The Local inference / Shared mode master switch is not implemented yet:
+  seeding is an explicit opt-in setting today, but the daemon does not yet
+  enforce a Local mode that disables P2P/tracker/port-mapping traffic, nor
+  Shared mode warm-route inference, model requests/votes or private network
+  mode (Phase 2–3 design, 06 #33–#35).
 - If the sidecar crashes or exits unexpectedly, the daemon clears its stale
   seed handles and re-seeds opted-in local models after a capped backoff
   (1s doubling to 32s; reset on a successful seed). Pending peer fetches

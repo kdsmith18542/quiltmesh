@@ -9,10 +9,11 @@ starts on vibes — previous gate evidence required. Numbers are
 starting targets (06); a changed number is recorded in 06 with the
 evidence that changed it.
 
-**v1 = Phases 0–2** (download, run, share — useful on its own).
-**v2 = Phase 3** (public network inference: whole-model routing, then
-pipelines for models too big for one donor). Phase 4 monetization
-can start once v1 has users.
+**v1 = Phases 0–2** (download, Local inference, opt-in Shared mode
+seeding — useful on its own).
+**v2 = Phase 3** (Shared mode inference: warm whole-model routes where
+they fit, then pipelines for DeepSeek-class MoE models too big for one
+donor). Phase 4 monetization can start once v1 has users.
 
 ## Pre-Phase 0 — Specs and stack spikes
 Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.md).
@@ -58,18 +59,20 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
 - Gate: each spike passes or the named fallback is adopted.
 
 ## Phase 0 — Consumer manifest + tile fetch prototype
-Signed manifest for one popular Apache/MIT GGUF model family, swarm
-fetch with HTTPS fallback, one-click run for non-technical users on
-home connections/NAT. No compiler yet: whole-model fetch, then run.
-- Gate: never slower than plain download — with peers + HTTPS
-  fallback, completion time ≤1.1× a direct HTTPS download from the
-  upstream host, on every network in the test mix.
-- Gate: peers help — with ≥5 home seeders at default caps and HTTPS
-  disabled, the download reaches ≥80% of what those seeders are
-  allowed to send (sum of their capped upload, or the user's
-  downstream if lower). This tests the protocol, not the caps: at the
-  10% cap, 5 cable seeders can only supply ~3% of a 300 Mbit/s line
-  (S1, 06 #22), so raw speed comes from many seeders plus HTTPS.
+Signed manifest for one popular Apache/MIT GGUF model family, one-click
+Local inference for non-technical users on home connections/NAT, with
+verified HTTPS/mirror download. Shared mode adds peer-assisted tile
+fetch and opt-in seeding on top. No compiler yet: whole-model fetch,
+then run.
+- Gate: never slower than plain download — in Shared mode with peers +
+  HTTPS fallback, completion time ≤1.1× a direct HTTPS download from
+  the upstream host, on every network in the test mix.
+- Gate: peers help — in Shared mode with ≥5 home seeders at default
+  caps and HTTPS disabled, the download reaches ≥80% of what those
+  seeders are allowed to send (sum of their capped upload, or the
+  user's downstream if lower). This tests the protocol, not the caps:
+  at the 10% cap, 5 cable seeders can only supply ~3% of a 300 Mbit/s
+  line (S1, 06 #22), so raw speed comes from many seeders plus HTTPS.
 - Gate: works on hostile networks — a network blocking UDP and all
   BitTorrent traffic still completes via HTTPS with the first gate's
   numbers.
@@ -77,11 +80,15 @@ home connections/NAT. No compiler yet: whole-model fetch, then run.
   on a mid-range Windows PC with an SSD (or with the file still in the
   OS cache; S1 measured ~28 s to load 5 GB from a cold HDD).
 - Gate: non-technical user installs and runs a model unaided
-  (usability test, ≥4 of 5 participants). Home-LAN sharing is a bonus,
-  not a gate.
+  (usability test, ≥4 of 5 participants). Fresh install is Local
+  inference: no peer transfer, tracker traffic, donor listener or port
+  mapping and no donation until Shared mode is explicitly enabled.
+  Home-LAN sharing is a Shared mode bonus, not a gate.
 
 ## Phase 1 — Compiler + local/progressive run
-Hardware profiler, cost model, quant choice, draft-first start.
+Hardware profiler, cost model, quant choice, draft-first start. Add the
+Model requests page (submit/vote; advisory; maintainer review before
+tiling/signing; no arbitrary uploads, 06 #35).
 - Gate: compiler predicts TPOT within 20% on 3 heterogeneous home
   machines (incl. a budget laptop).
 - Gate: picks a quant whose quality is ≤3pp below the full-precision
@@ -94,74 +101,87 @@ Hardware profiler, cost model, quant choice, draft-first start.
   base present, for adapter-style fine-tunes (full fine-tunes change
   every layer and are honestly a full download).
 
-## Phase 2 — Governor + donation
+## Phase 2 — Governor + Local inference / Shared mode switch
 Watchdog, OS caps, lease-based fail-closed, GPU duty cycle, meters,
-opt-in flow. Donation in v1 = seeding tiles (+ spot-check CPU later);
-storage/cache and seeding are separate opt-ins (06 #28). No
-donor-served model inference in v1 (06 #29).
+Local inference / Shared mode switch. Local inference is private and
+never donates; Shared mode is an explicit opt-in with per-resource
+toggles and caps that are sliding-window duty ceilings with bounded
+bursts and foreground eviction (06 #33/#34). Donation in v1 = seeding
+tiles (+ spot-check CPU later); storage/cache and seeding are separate
+opt-ins (06 #28). No donor-served model inference in v1 (06 #29).
 - Gate: foreground degradation <5%, zero VRAM-pressure events on a
   mid-range Windows gaming PC, a budget Windows laptop and a MacBook.
 - Gate: red-team, per layer (full criteria in 03 Kill gate) —
   compromised executor: cap holds (Windows/Linux), overshoot ≤2.5 s
   per incident (macOS); compromised daemon: can't raise the cap,
   escape its sandbox/OS limits, or run uncapped inference without the
-  user present; injected GUI script: can't raise caps; web page:
-  can't reach `llama-server` or the daemon API; malicious signed
-  model: fuzzed headers rejected, planted exploit stays sandboxed.
+  user present; injected GUI script: can't raise caps or enable Shared
+  work; web page: can't reach `llama-server` or the daemon API; malicious
+  signed model: fuzzed headers rejected, planted exploit stays sandboxed;
+  mode boundary: Local inference opens no listener/mapping/tracker
+  announce and switching to Local stops Shared work/leases/listeners.
 - Gate: plain-language usability test — ≥4 of 5 non-technical users
-  correctly explain what sharing does, how to pause it, and what the
-  network modes (private, community) can see of their prompts.
+  correctly explain Local inference vs Shared mode, how to leave Shared
+  mode, and that Shared mode donors can read what they compute.
 
-## Phase 3 — Public network inference (v2)
-The network serves inference to users who don't run models locally,
-in two steps (06 #30). Legal review first (06 #10).
+## Phase 3 — Shared mode inference (v2)
+Shared mode serves inference to users who don't download or run models
+locally, in two routes (06 #30/#33/#34). Legal review first (06 #10).
+Requesters need no local model; ordinary donors run only in Shared
+mode with the donor-readable warning, while private network mode runs
+only on attested confidential hardware (boost/premium/rare donors;
+06 #32).
 
-### 3a — Whole-model routing
-A request goes to one opted-in donor that holds the whole model and
-runs it in its sandboxed `llama-server`; tokens stream back over iroh.
-Queue, portable receipts, spot audits, trust labels. Private mode by
-default on attested confidential hardware (boost nodes, premium);
-community mode on ordinary donors as an opt-in per conversation, with
-the SPEC §10.2 privacy measures (06 #32). Covers every model that fits
-one donor's GPU or RAM — most chat models people use.
+### 3a — Warm whole-model routes (where the model fits)
+A Shared mode request goes to one opted-in donor that holds the whole
+model and whose donation envelope fits model + KV/activation headroom
+(capped by its RAM/VRAM/duty window), or to an operator boost/premium
+node. It runs in sandboxed `llama-server`; tokens stream back over
+iroh. Queue, portable receipts, spot audits, trust labels. Ordinary
+donors run with the SPEC §10.2 Shared mode measures; no silent
+downgrade from private network mode. Models too large for one donor
+use 3b.
 - Spike first: client verifies a confidential-VM + GPU attestation
   against a logged image digest and binds the session key to it;
   measure the speed cost against the same GPU without it.
-- Gate: in community mode, a user with no local model gets a first
-  token within 10 s and ≥10 tokens/s for a 7–8B model at the 75th
-  percentile, with ≥20 opted-in donors in one region (starting values;
-  tune in the spike). Private mode is revenue-funded (boost nodes,
-  premium); its capacity gate is at least one attested boost node in a
-  region meeting the same first-token and throughput targets.
+- Gate: in Shared mode, with ≥20 opted-in donors in one region, measure
+  first-token and sustained token rate at the 75th percentile under
+  the default 10% caps; set the pass line from the spike's measured
+  achievable rate (no full-GPU-speed assumption). Operator/boost and
+  private-network nodes must meet a conversational target: first token
+  ≤10 s and ≥10 tokens/s for a 7–8B model at the 75th percentile, with
+  at least one attested node in a region.
 - Gate: spot audits catch 100% of injected wrong-model or garbage
   donors within 20 requests each.
 - Gate: queue fairness and per-identity rate limits hold under a
-  scripted freeloading load; donors' caps never exceeded.
+  scripted freeloading load; donors' duty windows/bursts stay within
+  declared bounds and foreground eviction works.
 - Gate: the trust label test — ≥4 of 5 non-technical users correctly
-  say who can read a private-mode and a community-mode answer.
-- Gate: a donor in community mode learns no IP address, stable key or
+  say who can read a Local inference chat, a Shared mode answer and a
+  private-network answer.
+- Gate: a donor in Shared mode learns no IP address, stable key or
   account for any requester (packet capture on a test donor); audit
   requests are indistinguishable from real ones; canary audits catch a
-  scripted leaking donor.
-- Gate: private mode never falls back to community mode without the
-  user choosing it.
+  scripted leaking donor (after-the-fact deterrence, not prevention).
+- Gate: private network mode never falls back to Shared mode without
+  the user choosing it.
 
-### 3b — Pipeline across donors (models too big for one donor)
-ONNX stage executor, requester-coordinated pipeline over iroh; each
-donor holds only its stage's tiles.
-Privacy rules from 3a / 06 #32 apply: private-mode stages run only on
-attested confidential hardware; community-mode stages are the explicit
-per-conversation opt-in with the SPEC §10.2 measures. Only opted-in
-CPU/GPU donors execute community-mode stages, within the caps (ceilings;
-user can lower or disable per resource). Stage work is eligible
-public-swarm inference for models requested by the network (general
-label by default), not arbitrary workloads; per-model donor allowlists
-are an open policy question (06 #29).
+### 3b — Pipeline across donors (DeepSeek-class and oversized models)
+ONNX stage executor, requester-coordinated warm-route pipeline over
+iroh; each donor holds only stage/expert slices sized to its RAM/VRAM
+cap (and disk/cache opt-in). The requester downloads and runs nothing
+locally. Stage work is eligible Shared mode inference for models
+requested by the network (general label by default), not arbitrary
+workloads; per-model donor allowlists are an open policy question
+(06 #29). Shared mode stages use the SPEC §10.2 warning/measures;
+private-network stages run only on attested confidential hardware.
 - Spike first: ONNX Runtime stage executor runs one signed subgraph
   with explicit hidden-state + KV tensors, matching full-model output
   within tolerance.
-- Gate: ≥2 tokens/s for a model too big for any single test machine,
-  across ≥4 home donors in one region.
+- Gate: measure pipeline throughput under default 10% caps across ≥4
+  home donors in one region and set the pass line from that spike
+  (starting targets are not full-GPU speed). A model too big for any
+  single test machine must complete with correct output.
 - Gate: node killed mid-generation resumes <10s (recompute path).
 - Gate: spot-check overhead ≤5%; spot audits catch 100% of injected
   garbage-stage donors within 20 leases.
@@ -170,12 +190,16 @@ are an open policy question (06 #29).
   without HTTPS fallback (NostrFace ~21% is the failure baseline —
   cite source).
 - Gate: Sybil cost > value extractable in priority; queue fairness holds.
+- Stretch milestone: a DeepSeek-class MoE model runs through a warm
+  pipeline. Start with DeepSeek distills/smaller MoE; prove full
+  671B-class MoE first on co-located boost/high-bandwidth nodes, then
+  extend to volunteer slices as measurements allow.
 
 ## Phase 4 — Monetization
 Order (06 #14): static sponsor zone at launch, premium servers 1–3
 months after launch (small, funded by sponsor/premium revenue), then
 ad-boost last after the farming gate. Premium nodes are
-maintainer-hosted; donated capacity serves the public swarm only.
+maintainer-hosted; donated capacity serves Shared mode only.
 - Gate: premium subscribers × net price ≥ monthly relay + index +
   mirror + signing + update-server costs (compute the subscriber
   number from real costs at Phase 4 start); ads remain supplementary
@@ -183,18 +207,22 @@ maintainer-hosted; donated capacity serves the public swarm only.
 - Gate: farming test — scripted ad-boost views and Sybil donor farms
   cannot extract premium requests worth more than their cost; ad-boost
   and credit→premium conversion stay off until this passes.
-- Gate: free swarm quality not degraded by premium (charter audit).
+- Gate: Shared mode quality not degraded by premium (charter audit).
 - Network boost (06 #31) once revenue exceeds fixed costs, reserve and
   reward pool: egress/seed nodes first (useful from v1), GPU/CPU boost
-  nodes once Phase 3 serves inference. Gate: the free network passes
-  its own gates with every boost node switched off; published boost
-  report shows queue-time and availability gains per dollar.
+  nodes once Phase 3 serves inference and for private network mode.
+  Gate: the free Shared mode passes its own gates with every boost node
+  switched off; published boost report shows queue-time and
+  availability gains per dollar.
 
 ## Standing risks
 HF/Ollama/LM Studio absorb P2P/LAN features; upstream host changes
 terms or rate limits for HTTPS fallback (mirror mitigates); seed
-health vs listing count; community-mode privacy limits and private-mode capacity cost; abuse/liability
-for donor-served generation; relay costs; float nondeterminism limits
+health vs listing count; Shared mode privacy limits (donors can read
+what they compute) and private-network capacity cost; abuse/liability
+for donor-served generation and catalogue moderation; relay costs;
+home-swarm bandwidth/latency for full DeepSeek-class MoE; 10% cap vs
+bounded-burst inference semantics; float nondeterminism limits
 verification to spot-checks, not fraud proofs; consumer-only revenue
 (premium must carry the project); Windows code-signing/SmartScreen
 friction for a new publisher.

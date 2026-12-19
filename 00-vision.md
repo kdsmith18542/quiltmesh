@@ -2,14 +2,16 @@
 
 One app for ordinary people — home PCs and laptops, home connections,
 non-technical users. Institutions are out of scope, not a later tier.
-Search for a model, click run, and the network
-figures out the rest — download it, relay it, split it, cache it — based
-on your hardware, connection, quality/trust/speed preferences, and how
-much you opt in to contribute back. A machine is a consumer by default;
-each user can opt in to seeding, a bounded tile cache for others, and/or
-compute donation, within a hard cap the user sets and the app cannot
-exceed. Models are stored locally only when the user chooses to download
-or run them, or explicitly opts in to cache/share them (06 #28).
+Search for a model, click run, and the app either
+downloads it for private **Local inference** or — only if the user opts
+into **Shared mode** — runs it on the shared swarm or contributes
+capacity back. A machine starts in Local inference: nothing is shared
+or donated. Shared mode is a separate, explicit opt-in; within it each
+user chooses which resources to contribute (seeding, a bounded tile
+cache for others, CPU/GPU inference stages) within hard caps the user
+sets and can only lower. Models are stored locally only when the user
+chooses to download or run them, or explicitly opts in to cache/share
+them (06 #28, #33).
 
 ## Pillars
 
@@ -17,50 +19,61 @@ or run them, or explicitly opts in to cache/share them (06 #28).
    identity, license, tile hashes) anchored in a transparency log;
    competing curated indexes as views; indexes' HTTPS trackers, LAN
    discovery and peer exchange only for peer lookup.
-   LimeWire ease without its spam/malware/legal failure mode.
+   LimeWire ease without its spam/malware/legal failure mode. Users
+   submit/vote on model requests; maintainers review license, upstream
+   and safety before tiling/signing/publishing. Arbitrary user uploads
+   are not accepted into the shared catalogue (06 #35).
 2. **Distribution as tiles.** BitTorrent-style swarming of model-aware
    tiles (verified byte ranges of the upstream files, cut at layers/
    experts) over our own encrypted QUIC protocol — not the BitTorrent
    protocol, which some ISPs block or throttle. Home LAN first, internet
-   peers second, plain HTTPS from the upstream host always available as
-   the fallback. Verify every chunk on arrival; seed within caps.
-3. **A budget compiler as the brain.** Per request it decides: run local,
-   fetch tiles, relay layers, draft+verify, queue slow on the public
-   swarm, or batch volunteer-style — optimizing across memory, network,
-   quality (≤10% loss budget), privacy/trust tier, and speed.
+   peers second, plain HTTPS from the upstream host or mirror always
+   available as the fallback. Verify every chunk on arrival. Local
+   inference uses the verified HTTPS/mirror path and shares nothing;
+   Shared mode adds peer transfer, seeding and warm stage caches within
+   caps.
+3. **A budget compiler as the brain.** Per request it decides: run Local
+   inference, request a warm Shared mode route (whole model or stage/
+   expert pipeline), fetch tiles, draft+verify, queue, or batch
+   volunteer-style — optimizing across memory, network, quality (≤10%
+   loss budget), privacy/trust tier, and speed.
 4. **The network is one shared model library and inference server.**
-   A user never needs to hold the whole model — not to store it, not to
-   run it. A user with a weak laptop, an ARM device or no spare disk
-   picks a model and chats; the network answers. Storage is already
-   split: tiles spread across seeders and opt-in caches. Inference is
-   split too: a donor that holds the whole model serves the request
-   (whole-model routing); a model too big for any donor runs as a
-   pipeline of stages, each on a different donor holding only its
-   ~1 GiB slice. Speeds: local instant; LAN/private relay; public
-   swarm (whole-model routing, then pipeline, queued); BOINC-style
-   batch with quorum. Slower is acceptable; that is what makes
-   heterogeneous/CPU donors and churn survivable. By default a network
-   chat is readable only by its user: private mode runs on attested
-   confidential hardware. Community mode on ordinary donors is an
-   explicit per-conversation opt-in (the donor can read the prompt),
-   and every answer is labelled with who can read it.
-5. **Progressive acquisition.** Relay today while the tiles you actually
-   use download in the background, until the model becomes local.
-   Use becomes ownership.
-6. **Reciprocity without money.** Donate seeding/storage/CPU/bursty GPU
-   inside your envelope; earn non-transferable, decaying priority.
-   No token, no emissions, no speculation, no mercenary supply.
-7. **Resource governor as social contract.** Opt-in donation, hard
-   ceiling (~10% background), user can only lower it, enforced outside
-   the daemon, visible meters, pause/kill anytime.
+   In Local inference a user runs their own model at whatever rate and
+   settings they choose; nothing is shared. In Shared mode a user can
+   pick a model and chat without downloading or running it locally:
+   storage is spread across opted-in caches, and inference runs on a
+   warm route — a donor holding the whole model when it fits its
+   donation envelope, or a requester-coordinated pipeline of stage/
+   expert slices across donors for models too large for one machine
+   (DeepSeek-class MoE is the long-term target). Speeds: local instant;
+   LAN/private relay; Shared mode warm routes queued and slower under
+   caps; BOINC-style batch with quorum. Slower is acceptable; that is
+   what makes heterogeneous/CPU donors and churn survivable. Local
+   inference is the private option. Shared mode is explicitly labelled:
+   ordinary donors can read what they compute (encrypted relays protect
+   transit and IP linkage, not the donor's machine). Private network
+   mode later runs only on attested confidential hardware (boost/premium
+   servers, rare donors).
+5. **Progressive acquisition.** In Shared mode a warm route can serve
+   the model while the tiles you actually use download in the
+   background, until the model becomes local. Use becomes ownership.
+6. **Reciprocity without money.** In Shared mode, donate seeding/storage/
+   CPU/bursty GPU inside your envelope; earn non-transferable, decaying
+   priority. No token, no emissions, no speculation, no mercenary supply.
+7. **Resource governor as social contract.** Donation exists only in
+   Shared mode and is opt-in per resource; sliding-window duty caps
+   (~10% with bounded bursts and preemption), user can only lower them,
+   enforced outside the daemon, visible meters, pause/kill anytime.
+   Local inference is never donation.
 8. **Anti-hijack by construction.** No arbitrary code or workloads,
    sandboxed executors, signed threshold updates, no central control
    plane or admin keys, no liquid reward worth farming.
-9. **Monetize speed, never access.** Free local unlimited; free swarm
-   fair-use; ad-boost and premium servers for faster/private inference.
-   Revenue funds public-good infrastructure and the maintainer; as it
-   grows, surplus buys boost capacity (egress, GPU and CPU nodes) for
-   the free network — never a dependency, never sold.
+9. **Monetize speed, never access.** Free Local inference unlimited;
+   Shared mode free fair-use; ad-boost and premium servers for faster/
+   private network inference. Revenue funds public-good infrastructure
+   and the maintainer; as it grows, surplus buys boost capacity (egress,
+   GPU and CPU nodes) for the free network — never a dependency, never
+   sold.
 
 ## Non-goals
 
@@ -69,7 +82,8 @@ or run them, or explicitly opts in to cache/share them (06 #28).
 - No BitTorrent wire protocol, public trackers or DHT (ISP blocking);
   no disguising traffic as something else.
 - No DHT keyword search; no pickle; no gated/non-redistributable
-  model redistribution; no transferable reputation/credits.
+  model redistribution; no arbitrary user-uploaded models in the shared
+  catalogue; no transferable reputation/credits.
 - No new inference engine; build on llama.cpp/MLX/ONNX-class runtimes.
 - No institutional product: no enterprise tier, managed LAN caches,
   support contracts or institutional revenue.

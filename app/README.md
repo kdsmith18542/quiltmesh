@@ -73,6 +73,10 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 - Share & Donate explains when opt-in seeding is temporarily held (on battery,
   unknown power source, or idle-only waiting for user inactivity), using the
   daemon's `idle` and `power` fields in `/api/status`.
+- The design modes are **Local inference** (default, private, no donation)
+  and **Shared mode** (explicit opt-in for shared inference/contribution);
+  the master mode switch, model request/vote page and Shared mode warm-route
+  UI are not implemented in the Phase 0 MVP yet.
 
 ## Still pending
 

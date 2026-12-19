@@ -21,13 +21,22 @@ Key words MUST, SHOULD, MAY are used as in RFC 2119.
 4. A peer can ask for exactly two kinds of work: "send me these tile
    bytes" and (Phase 3) "run stage S of manifest M on this input".
    Nothing else is expressible.
-5. No BitTorrent wire protocol, trackers or DHT anywhere.
+5. **Local inference** is the private default and never donates; it
+   downloads via verified HTTPS/mirror and opens no listener or swarm
+   traffic. **Shared mode** is explicit opt-in; shared mode requests
+   need no local model or local run. Private network mode requires
+   attested confidential hardware (06 #32/#33).
+6. The shared catalogue is curated and signed; arbitrary user uploads
+   are not accepted (requests/votes only, 06 #35).
+7. No BitTorrent wire protocol, trackers or DHT anywhere.
 
 ## 2. Tiles = verified byte ranges of upstream files
 
 Clients store models/tiles only when the user chooses to download or
 run them, or explicitly opts in to cache or seed them; there is no
 unsolicited background download or caching for other users (06 #28).
+Local inference is private and serves nothing; caching/seeding/peer
+transfer happen only in Shared mode (06 #33).
 
 A model variant is one or more upstream files (v1: GGUF, e.g. a
 Hugging Face repo's `*.Q4_K_M.gguf`, possibly split into
@@ -191,11 +200,13 @@ Clients MUST also apply a trust policy before running anything:
 - A manifest is **runnable** if its signer, or any co-signer, is a
   trusted tiler. Indexes SHOULD re-tile independently and co-sign
   before listing, so the default case has ≥2 signatures.
-- A manifest from an untrusted signer can be fetched and shared but
-  not run, unless the user opts in for that model after a plain-words
-  warning.
+- A manifest from an untrusted signer can be fetched but not run, unless
+  the user opts in for that model after a plain-words warning; it is
+  never served in Shared mode unless from a trusted/curated index
+  (06 #35). Arbitrary user uploads are not admitted to Shared mode.
 - Index lists expire (default 30 days) so a dead or captured index
-  stops vouching on its own.
+  stops vouching on its own. Optional third-party curated indexes are
+  added only by explicit user trust-root opt-in.
 
 ## 5. Client acceptance algorithm
 
@@ -241,7 +252,8 @@ rejects:
   relay_url }` → `{ peers: [ { node_id, relay_url, addrs } ], interval }`.
   Announces are signed by the node key so trackers can rate-limit per
   node. Privacy note: a tracker sees which models an address shares —
-  same as any download site; sharing is opt-in (03).
+  same as any download site; sharing is opt-in and happens only in
+  Shared mode (03).
 - **LAN:** local network discovery on the home network (iroh's local
   discovery or mDNS), so a second machine in the house fetches from
   the first.
@@ -255,10 +267,13 @@ rejects:
 - Connections: iroh (QUIC, encrypted, dial by node id; hole-punched
   direct path where possible). ALPN `quiltmesh/0`. No pretending to be other
   traffic. Congestion control BBRv3 (06 #24).
-- **Port:** each install keeps one stable UDP port. While sharing is
-  on, the daemon asks the router to open it (UPnP-IGD, NAT-PMP or PCP)
-  and removes the mapping when sharing stops; no mapping needed for
-  download-only use (06 #26).
+- **Mode boundary:** Local inference downloads use verified HTTPS/
+  mirror and open no listener, tracker announce or router mapping.
+  Shared mode enables peer transfer, seeding and relay setup.
+- **Port:** each install keeps one stable UDP port. While Shared mode
+  seeding is on, the daemon asks the router to open it (UPnP-IGD,
+  NAT-PMP or PCP) and removes the mapping when seeding stops; no
+  mapping is needed for Local inference downloads (06 #26/#33).
 - **Hole punching:** a peer first reached over a relay gets up to 10 s
   to find a direct path; otherwise it is used for control only (next
   rule). S1: a home router punched through in 152 ms.
@@ -336,32 +351,38 @@ a kernel or an arbitrary payload to execute.
 
 ## 9. Trust tiers (shown on every response)
 
-Rule (06 #32): by default a network user's chat is readable only by
-that user. Network chat is **private mode** unless the user turns on
-**community mode** for a conversation, where the donor can read what it
-computes. Donors keep full privacy for their own local use.
+Rule (06 #32/#33): **Local inference** is the private default — nothing
+leaves the machine and nothing is donated. **Shared mode** is an
+explicit opt-in where ordinary donors can read what they compute:
+encrypted tunnels and relays protect transit and IP linkage, not the
+computing host. **Private network mode** runs only on attested
+confidential hardware and never silently falls back to Shared mode.
 
 | Tier | Who sees prompts/activations | Default |
 |---|---|---|
-| Local | nobody | yes |
+| Local inference | nobody else; no donation, listener, mapping or swarm traffic | yes |
 | Household / private relay | machines the user paired | opt-in |
-| Network, private mode | nobody but the user: runs only on attested confidential hardware (boost nodes, premium servers, donors with confidential GPUs/VMs), §10.1 | default for network chat |
-| Network, community mode, whole model (3a) | the donor running the model sees the prompt and answer, without a stable account, key or IP tied to the sender (the prompt itself can identify them; §10.2) | opt-in per conversation, warning shown |
-| Network, community mode, pipeline (3b) | stage operators can partly reconstruct inputs from activations, without a stable account, key or IP tied to the sender; first/last layers local where the user's device can run them (otherwise those donors see prompt and answer) | opt-in per conversation, warning shown |
+| Shared mode, whole model (3a) | the donor running the model sees the prompt and answer, without a stable account, key or IP tied to the sender (the prompt itself can identify them; §10.2). A malicious host can inspect what it computes. | explicit Shared mode + warning |
+| Shared mode, pipeline (3b) | stage operators can partly reconstruct inputs from activations, without a stable account, key or IP tied to the sender; first/last layers local where the requester can run them (otherwise those donors see prompt and answer). A malicious host can inspect what it computes. | explicit Shared mode + warning |
+| Private network mode | nobody but the user: runs only on attested confidential hardware (boost nodes, premium servers, rare donors), §10.1 | opt-in when available; never a silent fallback |
 
-No silent downgrade: when private capacity is busy, the user waits in
-the queue or chooses local or community mode; the app never switches
-mode by itself.
+No silent downgrade: when private-network capacity is busy, the user
+waits in the queue or explicitly chooses Local inference or Shared
+mode; the app never switches modes by itself. A Shared mode request
+does not require the requester to download or run the model locally,
+and does not require donating resources (contribution earns priority).
+Every resource contribution toggle is off until the user enables it.
 
 ## 10. Phase 3 additions (specified before Phase 3 starts)
 
-### 10.1 Private mode: attested confidential hardware
+### 10.1 Private network mode: attested confidential hardware
 
-- A private-mode server runs a published, reproducible server image
+- A private-network server runs a published, reproducible server image
   inside a confidential VM (AMD SEV-SNP or Intel TDX) with a
   confidential-computing GPU (H100 class or newer) where it serves
   GPU models. Memory and the CPU–GPU link are encrypted; the
-  machine's owner can't read them.
+  machine's owner cannot read them through the hypervisor. Vendor/
+  hardware trust and side-channel/availability limits still apply.
 - Before sending anything, the client checks a fresh hardware
   attestation (vendor-signed report, nonce from the client): the
   measured image must match an image digest published in the
@@ -373,18 +394,21 @@ mode by itself.
   is published and its measurement is attested.
 - Served by revenue-funded boost nodes (free queue, 04) and premium
   servers (paid); donors with such hardware may join under the same
-  rules. Messages are the `gen_*`/`stage_*` messages below inside the
-  attested session.
+  rules. It is not the default for Shared mode. Messages are the
+  `gen_*`/`stage_*` messages below inside the attested session.
 
-### 10.2 Community mode and privacy measures
+### 10.2 Shared mode and privacy measures
 
-Community mode (opt-in per conversation) runs on ordinary donors. These
-measures apply wherever they fit:
+Shared mode is explicit opt-in and runs inference on ordinary donors.
+The donor computes the prompt/activations and **can read them**; these
+measures reduce casual exposure and linkability wherever they fit:
 - **Unlinkability:** a fresh node key per conversation; chat messages
   are end-to-end encrypted to the conversation key and reach the donor
   through a relay (the relay sees the user's IP, not the content; the
-  donor sees content, not the IP). No account id, device key or stable
-  node id is sent. Receipts are signed with the conversation key.
+  donor sees content, not the IP). Neither encryption nor a relay hides
+  the content from the donor that computes it. No account id, device
+  key or stable node id is sent. Receipts are signed with the
+  conversation key.
 - **Unlinkable credits:** priority is spent as blind tokens (Privacy
   Pass style) issued against earned credits, so spending reveals
   nothing about who earned them.
@@ -392,7 +416,8 @@ measures apply wherever they fit:
   e-mail addresses, phone numbers, account-like numbers and similar
   with placeholders, and restores them in the answer locally.
 - **Sensitive-content warning:** a local check flags health, money and
-  secret-looking content and suggests private mode or local.
+  secret-looking content and suggests Local inference or private
+  network mode.
 - **Spread the exposure:** a random donor (or set of stage donors) per
   conversation; in a pipeline the client keeps the first and last
   layers when it can, and no donor holds two neighbouring stages of the
@@ -407,29 +432,49 @@ measures apply wherever they fit:
   voided and who is published on the `denylist` channel.
 - **Size and timing padding:** prompt and output sizes are padded to
   buckets; tokens are sent in small batches on a fixed cadence.
+- **Limits:** these measures do not protect against a donor that owns
+  or modifies the host/OS/client. Canary audits can detect/deter some
+  scripted leakers after disclosure and denylist them; they cannot undo
+  disclosure. Local inference is the fully private option; private
+  network mode requires attested hardware.
 
 ### 10.3 Messages, executors, checks
 
-- **Whole-model routing (3a):** `gen_offer` (man, max tokens,
+- **Warm whole-model routing (3a):** `gen_offer` (man, max tokens,
   deadline, sampling params) → `gen_accept` (lease id) / `gen_decline`;
   `gen_input` (lease, prompt token ids); `gen_output` (lease, token ids
-  with top-k logprobs for spot checks); `gen_cancel`. The donor runs the
-  manifest's own GGUF in its sandboxed `llama-server`, reached only
-  through the daemon. Receipts and spot checks as below, with steps =
-  output tokens; a spot check re-runs the prompt on another donor and
-  compares top-k logprobs on sampled steps.
-- **ONNX stage variants (3b):** a tiler-produced variant with `format:
-  "onnx"`: one graph file per stage (no weights; op allowlist =
-  standard `ai.onnx` ops without control flow or I/O ops, plus a named
-  list of ONNX Runtime contrib ops for attention/quantized matmul),
-  plus external-data weight files. Stages target ~1 GiB of weights so
-  2 GiB-VRAM donors can host one. Graphs and weights are files in the
-  manifest like any other, tiled and verified the same way.
+  with top-k logprobs for spot checks); `gen_cancel`. The requester
+  needs no local model. The donor runs the manifest's own GGUF in its
+  sandboxed `llama-server`, reached only through the daemon, and only
+  when the model plus KV/activation headroom fits its Shared mode
+  envelope (or on an operator boost/premium node). Receipts and spot
+  checks as below, with steps = output tokens; a spot check re-runs the
+  prompt on another donor and compares top-k logprobs on sampled steps.
+- **ONNX stage variants (3b, including DeepSeek-class MoE):** a
+  tiler-produced variant with `format: "onnx"`: one graph file per
+  stage/expert slice (no weights; op allowlist = standard `ai.onnx`
+  ops without control flow or I/O ops, plus a named list of ONNX
+  Runtime contrib ops for attention/quantized matmul), plus
+  external-data weight files. Stage/expert slices are sized to fit the
+  donor's RAM/VRAM cap with KV/activation headroom (starting target
+  around 1 GiB or smaller where caps require). Graphs and weights are
+  files in the manifest like any other, tiled and verified the same
+  way. A Shared mode request coordinates a warm route across donors and
+  downloads/runs nothing locally; DeepSeek-class MoE is the long-term
+  target, starting with smaller models.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
   deadline) → `stage_accept` (lease id) / `stage_decline`;
   `stage_input` / `stage_output` (lease, step, tensor whose dtype and
   shape the manifest fixed); `stage_cancel`. Requester-coordinated
-  `queue_join` / `queue_pos`.
+  `queue_join` / `queue_pos`; placements are kept warm by the
+  requester and re-planned on churn.
+- **Shared mode execution limits (06 #34):** work runs in preemptible
+  chunks under the donor's sliding-window duty caps with bounded
+  burst/overshoot and foreground/lease eviction; a request queues when
+  budget is unavailable. Local inference is not donation and runs at
+  the user's chosen rate/settings. Memory must fit caps; Shared mode
+  throughput is not full-GPU speed, while operator boost/premium nodes
+  are outside the volunteer 10% envelope.
 - **Receipts:** deterministic CBOR signed by both node keys:
   `{ v, man, stage, lease, steps: [from, to], in_hash, out_hash,
   requester, donor, start, end }`, where `requester` is the
@@ -461,6 +506,10 @@ Fixed (starting values, revisable with evidence in 06):
 - Piece 1 MiB; stall limit 5 s; hole-punch wait 10 s (S1).
 - HTTPS: 8 parallel ranges, re-resolve hourly (06 #21).
 - Spot-check rate and tolerance as in §10.
+- Shared mode caps: sliding-window ~10% duty/bandwidth ceilings with
+  bounded bursts and preemption; whole-model routing only where the
+  model fits the donor envelope; pipeline slices fit donor memory caps
+  (calibrate in Phase 3 spikes) (06 #33/#34).
 
 Open:
 - Hugging Face's egress allowance for anonymous app traffic (S2: no
@@ -471,5 +520,11 @@ Open:
 - MoE expert grouping implementation and per-model group sizes
   (`experts.group_size`, §4).
 - Exact ONNX contrib-op allowlist (before Phase 3).
+- Shared mode throughput targets under default 10% caps; warm-route
+  scheduling under churn; DeepSeek-class MoE pipeline feasibility
+  (start with distills/smaller MoE; full 671B-class likely needs
+  co-located boost nodes first).
+- Model request/vote anti-abuse policy and optional third-party curated
+  index trust policy (06 #35).
 - Full manifest signing/verification, tracker/index/tombstone and
   combined peer+HTTPS scheduler prototypes (Phase 0 work).

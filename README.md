@@ -3,11 +3,12 @@
 Quiltmesh is a token-free network and desktop app for open AI models,
 built for ordinary people on home PCs, laptops and home connections
 (institutions are out of scope): LimeWire-style discovery,
-BitTorrent-style tile distribution, tiered local/home-LAN/public
-inference (slow is acceptable), compiler-aware fetch and placement,
-opt-in hard-capped resource donation, reciprocity credits instead of a
-token, and light monetization (sponsor zone, ad-boost, premium servers)
-that never paywalls access.
+BitTorrent-style tile distribution, private Local inference and opt-in
+Shared mode inference (no model download needed; warm whole-model and
+stage/expert warm routes, with DeepSeek-class MoE as the long-term
+target), opt-in hard-capped resource donation, reciprocity credits
+instead of a token, and light monetization (sponsor zone, ad-boost,
+premium servers) that never paywalls access.
 
 **Status (18 Dec 2026): local + LAN/tracker P2P MVP working.** Design
 documents, the protocol draft (v0.3) and six of the eight pre-Phase 0
@@ -37,8 +38,9 @@ for seeding and fetching with automatic UPnP/NAT-PMP/PCP router mapping, and
 can use configured iroh relays for hole punching while refusing relayed bulk.
 Single- and multi-file manifests download, resume, verify and seed per file.
 Production signing-key custody, transparency-log proofs (S7), governor/sandbox
-product integration (S5 passed on Linux, Windows and macOS) and signed
-installers are still pending. Decisions are recorded in
+product integration (S5 passed on Linux, Windows and macOS), signed
+installers, the Local inference / Shared mode master switch and the
+curated model request/vote flow are still pending. Decisions are recorded in
 [06-decisions.md](06-decisions.md).
 
 ## Docs

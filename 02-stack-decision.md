@@ -61,10 +61,13 @@ at the end.
   real internet, 83–93% of seeder supply in the lab. Still to measure:
   direct-path % behind symmetric/double NAT (mobile carriers) and
   activation RTT (Phase 3).
-- **Local whole-model inference: sandboxed `llama-server` subprocess**
-  (Ollama precedent: Go daemon supervises native runner). CPU/CUDA/
-  Metal/Vulkan/ROCm, n_gpu_layers, KV control. No subset-layer stage
-  API; never expose ggml RPC publicly (unauthenticated, CVE-2026-137567).
+- **Local inference & whole-model execution: sandboxed `llama-server`
+  subprocess** (Ollama precedent: Go daemon supervises native runner).
+  CPU/CUDA/Metal/Vulkan/ROCm, n_gpu_layers, KV control. Used for Local
+  inference at the user's chosen settings and, in Shared mode, for
+  whole-model routing only when the model fits the donor's cap/envelope
+  or an operator boost node. No subset-layer stage API; never expose
+  ggml RPC publicly (unauthenticated, CVE-2026-137567).
   S6 requirements (03 / SPEC §7.1): `llama-server` listens only on a
   Unix socket in a 0700 directory (Windows: named pipe/Unix socket where
   supported, otherwise loopback with a random port); a per-session API
@@ -73,16 +76,22 @@ at the end.
   daemon over IPC where possible; any daemon TCP listener requires an
   exact `Host`, refuses foreign `Origin` and CORS preflight, and checks
   a 0600 bearer token. Never run `llama-server` on TCP without a key.
-- **Whole-model routing (Phase 3a)** reuses the sandboxed
+- **Shared mode whole-model routing (Phase 3a)** reuses the sandboxed
   `llama-server` executor; the remote request reaches it only through
-  the daemon's own messages.
-- **Relay stage inference (Phase 3b): ONNX Runtime raw sessions**, one signed
-  subgraph per stage, explicit hidden-state + past_key_values tensors,
-  external-data weights hashed/signed per tile. Go onnxruntime_go in
-  executor (cgo, exact ORT version coupling; EP silent CPU fallback
-  must fail closed) or Rust ort (still 2.0.0-rc.15 Oct 2026).
-  Two executors, not one: llama.cpp cannot do stages without forking
-  or insecure RPC — reject both.
+  the daemon's own messages. Ordinary donors run only in Shared mode
+  and only while the model plus KV/activation headroom fits their
+  memory/duty caps; operator boost/premium nodes are outside the
+  volunteer 10% envelope.
+- **Shared mode pipeline stages (Phase 3b, including DeepSeek-class
+  MoE): ONNX Runtime raw sessions**, one signed subgraph per stage,
+  explicit hidden-state + past_key_values tensors, external-data
+  weights hashed/signed per tile, stage/expert slices sized to fit
+  donor memory caps. Requesters need no local model; warm routes are
+  requester-coordinated over iroh. Go onnxruntime_go in executor (cgo,
+  exact ORT version coupling; EP silent CPU fallback must fail closed)
+  or Rust ort (still 2.0.0-rc.15 Oct 2026). Two executors, not one:
+  llama.cpp cannot do stages without forking or insecure RPC — reject
+  both.
 - **GUI: Tauri v2** (Rust shell, Go daemon as externalBin sidecar).
   Tray + autostart + single-instance + mandatory Ed25519-signed
   updater + sidecars first-party; ~3–10 MB. Caveats: JS/TS frontend,
@@ -111,8 +120,12 @@ at the end.
   CPU/memory cap exists**; bound is watchdog reaction time.
   **Consumer GPU: no fleet-wide hard cap** (MIG datacenter-only,
   MPS Linux/conflicting on GeForce, Vulkan priority is a hint,
-  Metal none). GPU bound = small tiles + measured duty cycle +
-  governor kill. Cap honesty per OS is a product requirement.
+  Metal none). GPU bound = small preemptible chunks + measured duty
+  bucket + governor kill. Caps are sliding-window duty ceilings with
+  bounded bursts, not instantaneous limits (06 #34); inference work is
+  chunked/preempted/queued and must fit the memory cap. Local
+  inference is not donation and runs at the user's chosen rate. Cap
+  honesty per OS is a product requirement.
 - **Storage: single in-place upstream files + SQLite metadata index**
   (06 #2, SPEC §2). Tiles are byte ranges written into one sparse file
   per upstream model file; no second CAS copy. SQLite (WAL) is the
@@ -130,11 +143,13 @@ at the end.
 Checked by spikes so far (18 Dec 2026): iroh tile transfer throughput
 and UDP-blocked behaviour (S1), HTTPS range fallback speed and terms
 (S2), Go↔Rust sidecar (S3), llama-server lock-down on Linux (S6),
-tiler/validator (S8). Still unverified: S4 signed install, S5 sandboxed
-daemon, S7 Rekor acceptance; iroh direct-path % behind symmetric NAT;
+tiler/validator (S8). Still unverified: S4 signed install,
+S7 Rekor acceptance; iroh direct-path % behind symmetric NAT;
 Hugging Face's anonymous egress allowance; Windows Job Object CpuRate
 denominator; GPU in AppContainer; CUDA MPS on consumer GeForce; Metal
 GPU duty-cycle APIs; DirectML ORT status; Velopack feed-signing absence
 (absence in sources, not proof); sigstore-rust/.NET Sigstore audit
-status; ONNX stage executor end-to-end; Tauri sidecar
-signing/notarization. S1–S8 specs are in 05/07.
+status; ONNX stage executor end-to-end; Shared mode duty/burst
+scheduler and warm-route pipeline; full DeepSeek-class MoE pipeline
+feasibility; Tauri sidecar signing/notarization. S1–S8 specs are in
+05/07.
