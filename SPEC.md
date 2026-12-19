@@ -336,16 +336,79 @@ a kernel or an arbitrary payload to execute.
 
 ## 9. Trust tiers (shown on every response)
 
+Rule (06 #32): a network user's chat is readable only by that user.
+Network chat is **private mode** unless the user turns on **community
+mode** for a conversation. Donors keep full privacy for their own local
+use.
+
 | Tier | Who sees prompts/activations | Default |
 |---|---|---|
 | Local | nobody | yes |
 | Household / private relay | machines the user paired | opt-in |
-| Public swarm, whole model (Phase 3a) | the donor running the model sees prompt and answer in plain text | opt-in, warning shown |
-| Public swarm, pipeline (Phase 3b) | stage operators can reconstruct inputs from activations; first/last layers kept local where the requester can run them (otherwise those donors see prompt and answer) | opt-in, warning shown |
-| Project boost node | the maintainer's servers serving the free queue (no logging) | free, when available |
-| Premium server | the maintainer's servers (private session, no logging) | paid |
+| Network, private mode | nobody but the user: runs only on attested confidential hardware (boost nodes, premium servers, donors with confidential GPUs/VMs), §10.1 | default for network chat |
+| Network, community mode, whole model (3a) | the donor running the model sees the prompt and answer, but not who sent them (§10.2) | opt-in per conversation, warning shown |
+| Network, community mode, pipeline (3b) | stage operators can partly reconstruct inputs from activations, not who sent them; first/last layers local where the user's device can run them (otherwise those donors see prompt and answer) | opt-in per conversation, warning shown |
+
+No silent downgrade: when private capacity is busy, the user waits in
+the queue or chooses local or community mode; the app never switches
+mode by itself.
 
 ## 10. Phase 3 additions (specified before Phase 3 starts)
+
+### 10.1 Private mode: attested confidential hardware
+
+- A private-mode server runs a published, reproducible server image
+  inside a confidential VM (AMD SEV-SNP or Intel TDX) with a
+  confidential-computing GPU (H100 class or newer) where it serves
+  GPU models. Memory and the CPU–GPU link are encrypted; the
+  machine's owner can't read them.
+- Before sending anything, the client checks a fresh hardware
+  attestation (vendor-signed report, nonce from the client): the
+  measured image must match an image digest published in the
+  transparency log (S7) and signed under the update keys (03). The
+  session key is bound to the attestation, so only that VM can
+  decrypt the chat.
+- The image keeps no prompts or answers beyond the session (no disk
+  writes, logs without content); this is checkable because the image
+  is published and its measurement is attested.
+- Served by revenue-funded boost nodes (free queue, 04) and premium
+  servers (paid); donors with such hardware may join under the same
+  rules. Messages are the `gen_*`/`stage_*` messages below inside the
+  attested session.
+
+### 10.2 Community mode and privacy measures
+
+Community mode (opt-in per conversation) runs on ordinary donors. These
+measures apply wherever they fit:
+- **Unlinkability:** a fresh node key per conversation; chat traffic
+  reaches the donor through a relay (the relay sees the user's IP, not
+  the content; the donor sees content, not the IP). No account id,
+  device key or stable node id is sent. Receipts are signed with the
+  conversation key.
+- **Unlinkable credits:** priority is spent as blind tokens (Privacy
+  Pass style) issued against earned credits, so spending reveals
+  nothing about who earned them.
+- **Placeholder swap:** before sending, the client replaces names,
+  e-mail addresses, phone numbers, account-like numbers and similar
+  with placeholders, and restores them in the answer locally.
+- **Sensitive-content warning:** a local check flags health, money and
+  secret-looking content and suggests private mode or local.
+- **Spread the exposure:** a random donor (or set of stage donors) per
+  conversation; in a pipeline the client keeps the first and last
+  layers when it can, and no donor holds two neighbouring stages of the
+  same conversation.
+- **Donor-side defaults:** donor software never writes prompts or
+  answers to disk or logs, keeps them out of swap and crash dumps where
+  the OS allows, wipes session state at the end and never shows content
+  in its UI. This stops casual snooping, not a donor who modifies the
+  client — the warning says so.
+- **Canary audits:** some audit prompts carry unique fake secrets; one
+  found outside the network identifies the donor, whose receipts are
+  voided and who is published on the `denylist` channel.
+- **Size and timing padding:** prompt and output sizes are padded to
+  buckets; tokens are sent in small batches on a fixed cadence.
+
+### 10.3 Messages, executors, checks
 
 - **Whole-model routing (3a):** `gen_offer` (man, max tokens,
   deadline, sampling params) → `gen_accept` (lease id) / `gen_decline`;
@@ -369,13 +432,16 @@ a kernel or an arbitrary payload to execute.
   `queue_join` / `queue_pos`.
 - **Receipts:** deterministic CBOR signed by both node keys:
   `{ v, man, stage, lease, steps: [from, to], in_hash, out_hash,
-  requester, donor, start, end }`. Proves agreement, not correctness.
+  requester, donor, start, end }`, where `requester` is the
+  conversation key (§10.2). Proves agreement, not correctness.
 - **Spot checks:** auditors re-run 2% of steps, and 100% of a new
   donor's first 20 leases. Pass = cosine similarity ≥0.999 for fp16
   hidden states (starting value; tune in Phase 3). A failure voids the
   donor's receipts for that lease and is published on the `denylist`
   channel by auditors the user follows. No fraud proofs or slashing —
-  float kernels differ across GPUs.
+  float kernels differ across GPUs. Audit requests are
+  indistinguishable from real ones (same keys, relays, sizes, timing),
+  so a donor can't behave only when checked.
 
 ## 11. Versioning
 

@@ -110,7 +110,7 @@ donor-served model inference in v1 (06 #29).
   model: fuzzed headers rejected, planted exploit stays sandboxed.
 - Gate: plain-language usability test — ≥4 of 5 non-technical users
   correctly explain what sharing does, how to pause it, and what the
-  public swarm can see of their prompts.
+  network modes (private, community) can see of their prompts.
 
 ## Phase 3 — Public network inference (v2)
 The network serves inference to users who don't run models locally,
@@ -119,9 +119,14 @@ in two steps (06 #30). Legal review first (06 #10).
 ### 3a — Whole-model routing
 A request goes to one opted-in donor that holds the whole model and
 runs it in its sandboxed `llama-server`; tokens stream back over iroh.
-Queue, portable receipts, spot audits, trust labels (the donor sees
-the prompt and answer). Covers every model that fits one donor's GPU or
-RAM — most chat models people use.
+Queue, portable receipts, spot audits, trust labels. Private mode by
+default on attested confidential hardware (boost nodes, premium);
+community mode on ordinary donors as an opt-in per conversation, with
+the SPEC §10.2 privacy measures (06 #32). Covers every model that fits
+one donor's GPU or RAM — most chat models people use.
+- Spike first: client verifies a confidential-VM + GPU attestation
+  against a logged image digest and binds the session key to it;
+  measure the speed cost against the same GPU without it.
 - Gate: a user with no local model gets a first token within 10 s and
   ≥10 tokens/s for a 7–8B model at the 75th percentile, with ≥20 donors
   in one region (starting values; tune in the spike).
@@ -130,7 +135,13 @@ RAM — most chat models people use.
 - Gate: queue fairness and per-identity rate limits hold under a
   scripted freeloading load; donors' caps never exceeded.
 - Gate: the trust label test — ≥4 of 5 non-technical users correctly
-  say who can read a public-network answer.
+  say who can read a private-mode and a community-mode answer.
+- Gate: a donor in community mode learns no IP address, stable key or
+  account for any requester (packet capture on a test donor); audit
+  requests are indistinguishable from real ones; canary audits catch a
+  scripted leaking donor.
+- Gate: private mode never falls back to community mode without the
+  user choosing it.
 
 ### 3b — Pipeline across donors (models too big for one donor)
 ONNX stage executor, requester-coordinated pipeline over iroh; each
@@ -176,7 +187,7 @@ maintainer-hosted; donated capacity serves the public swarm only.
 ## Standing risks
 HF/Ollama/LM Studio absorb P2P/LAN features; upstream host changes
 terms or rate limits for HTTPS fallback (mirror mitigates); seed
-health vs listing count; public-tier privacy limits; abuse/liability
+health vs listing count; community-mode privacy limits and private-mode capacity cost; abuse/liability
 for donor-served generation; relay costs; float nondeterminism limits
 verification to spot-checks, not fraud proofs; consumer-only revenue
 (premium must carry the project); Windows code-signing/SmartScreen
