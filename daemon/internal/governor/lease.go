@@ -146,6 +146,23 @@ func (m *LeaseManager) RevokeAll() {
 	m.leases = map[string]leaseEntry{}
 }
 
+// Import mirrors an externally granted lease into this manager. Callers must
+// only pass leases authorized by the governor watchdog; expiry is still
+// enforced strictly against the supplied timestamps.
+func (m *LeaseManager) Import(l Lease) {
+	if l.ID == "" {
+		return
+	}
+	granted := l.GrantedAt.UTC()
+	expires := l.ExpiresAt.UTC()
+	if !expires.After(granted) {
+		return
+	}
+	m.mu.Lock()
+	m.leases[l.ID] = leaseEntry{grantedAt: granted, expiresAt: expires}
+	m.mu.Unlock()
+}
+
 // Active returns unexpired leases sorted by ID and prunes expired entries.
 func (m *LeaseManager) Active(now time.Time) []Lease {
 	m.mu.Lock()

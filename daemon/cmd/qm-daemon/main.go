@@ -29,6 +29,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
@@ -94,7 +95,7 @@ func main() {
 	llamaPath := flag.String("llama-server", "", "path to llama-server (default: QUILTMESH_LLAMA_SERVER or PATH)")
 	sidecarPath := flag.String("sidecar", "", "path to qm-transfer sidecar (default: QUILTMESH_SIDECAR, beside daemon, or PATH)")
 	requestsURL := flag.String("requests-url", defaultRequestsURL(), "base URL of qm-requests board (/v0) to proxy under /api/requests (empty disables)")
-	nativeTokenFile := flag.String("native-approval-token-file", os.Getenv("QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE"), "0600 file holding the native approval token for PUT /api/governor/native (created in state dir if empty)")
+	governorConfig := flag.String("governor-config", os.Getenv("QUILTMESH_GOVERNOR_CONFIG"), "0600 config for the separate qm-governor watchdog (default: <governor-state-dir>/governor.json; Shared mode fails closed to Local-only when absent)")
 	signedCatalog := flag.String("signed-catalog", os.Getenv("QUILTMESH_SIGNED_CATALOG"), "directory with signed tiler-list.json and manifests/*.json to add to the catalogue")
 	trustRoots := flag.String("trust-roots", os.Getenv("QUILTMESH_TRUST_ROOTS"), "JSON file pinning index keys for -signed-catalog")
 	uplinkMbit := flag.Float64("uplink-mbit", 20, "assumed/measured uplink capacity Mbit/s (upload cap = pct% of this)")
@@ -136,7 +137,7 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *nativeTokenFile); err != nil {
+	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -148,60 +149,47 @@ func defaultRequestsURL() string {
 	return "http://127.0.0.1:8788"
 }
 
-func loadOrCreateNativeToken(stateDir, explicitPath string) (string, error) {
-	path := strings.TrimSpace(explicitPath)
-	if path == "" {
-		path = filepath.Join(stateDir, "native-approval.token")
-	}
-	if raw, err := os.ReadFile(path); err == nil {
-		st, statErr := os.Stat(path)
-		if statErr != nil {
-			return "", statErr
-		}
-		if st.Mode().Perm()&0o077 != 0 {
-			return "", fmt.Errorf("native approval token file %s is group/world accessible (want 0600)", path)
-		}
-		tok := strings.TrimSpace(string(raw))
-		if tok == "" {
-			return "", fmt.Errorf("native approval token file %s is empty", path)
-		}
-		return tok, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	if dir := filepath.Dir(path); dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", err
-		}
-	}
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	tok := hex.EncodeToString(buf)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", err
-	}
-	if _, err := f.WriteString(tok + "\n"); err != nil {
-		f.Close()
-		_ = os.Remove(path)
-		return "", err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		_ = os.Remove(path)
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", err
-	}
-	_ = os.Chmod(path, 0o600)
-	return tok, nil
+type localOnlyGovernorBackend struct {
+	gov *governor.Governor
 }
 
-func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, nativeTokenFile string) error {
+func newLocalOnlyGovernorBackend() (*localOnlyGovernorBackend, error) {
+	gov, err := governor.New(governor.DefaultEnvelope(), time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return &localOnlyGovernorBackend{gov: gov}, nil
+}
+
+func (b *localOnlyGovernorBackend) Envelope() (governor.Envelope, error) {
+	return b.gov.Envelope(), nil
+}
+
+func (b *localOnlyGovernorBackend) UpdateUI(next governor.Envelope) (governor.Envelope, error) {
+	return b.gov.ApplyUIUpdate(next, time.Now())
+}
+
+func (b *localOnlyGovernorBackend) UpdateNative(governor.Envelope, string) (governor.Envelope, error) {
+	return governor.Envelope{}, fmt.Errorf("%w: Shared mode unavailable without the governor watchdog", governor.ErrGovernorUnavailable)
+}
+
+type watchdogGovernorBackend struct {
+	client *watchdog.Client
+}
+
+func (b watchdogGovernorBackend) Envelope() (governor.Envelope, error) {
+	return b.client.FetchEnvelope()
+}
+
+func (b watchdogGovernorBackend) UpdateUI(next governor.Envelope) (governor.Envelope, error) {
+	return b.client.UpdateUI(next)
+}
+
+func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHeader string) (governor.Envelope, error) {
+	return b.client.UpdateNative(next, approvalHeader)
+}
+
+func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig string) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -212,10 +200,6 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 	}
 	if err := os.Chmod(stateDir, 0o700); err != nil {
 		return err
-	}
-	nativeToken, err := loadOrCreateNativeToken(stateDir, nativeTokenFile)
-	if err != nil {
-		return fmt.Errorf("native approval token: %w", err)
 	}
 	entries, err := catalog.Load()
 	if err != nil {
@@ -252,6 +236,47 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 	if err != nil {
 		return err
 	}
+	govConfigPath := strings.TrimSpace(governorConfig)
+	govConfigExplicit := govConfigPath != ""
+	if !govConfigExplicit {
+		govConfigPath = watchdog.DefaultConfigPath()
+	}
+	var govBackend api.GovernorBackend
+	var govController governor.Controller
+	var governorClient *watchdog.Client
+	if cfg, readErr := watchdog.ReadConfigFile(govConfigPath); readErr == nil {
+		client, clientErr := watchdog.NewClient(watchdog.ClientConfig{
+			URL:   cfg.URL,
+			Token: cfg.Token,
+		})
+		if clientErr != nil {
+			if govConfigExplicit {
+				return fmt.Errorf("governor watchdog %s: %w", govConfigPath, clientErr)
+			}
+			log.Printf("governor watchdog unavailable (%v); running Local inference only", clientErr)
+		} else {
+			governorClient = client
+			defer governorClient.Close()
+			govBackend = watchdogGovernorBackend{client: client}
+			govController = client
+			log.Printf("governor watchdog connected")
+		}
+	} else if govConfigExplicit {
+		return fmt.Errorf("governor watchdog config %s: %w", govConfigPath, readErr)
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		log.Printf("governor watchdog unavailable (%v); running Local inference only", readErr)
+	} else {
+		log.Printf("governor watchdog not running (no %s); running Local inference only", govConfigPath)
+	}
+	if governorClient == nil {
+		local, localErr := newLocalOnlyGovernorBackend()
+		if localErr != nil {
+			return localErr
+		}
+		govBackend = local
+		govController = local.gov
+	}
+	initialEnv := govController.Envelope()
 	nodeKey, err := identity.LoadOrCreate(stateDir)
 	if err != nil {
 		return fmt.Errorf("node identity: %w", err)
@@ -285,6 +310,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		OnIdle:      idle.IsIdle,
 		OnBattery:   power.OnBattery,
 		GuardState:  guardState,
+		Governor:    govController,
 	})
 	defer xfer.Close()
 	if xfer.Enabled() {
@@ -337,20 +363,20 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 	url := fmt.Sprintf("http://127.0.0.1:%d", port)
 	allowedOrigins := append([]string{"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}, extraOrigins...)
 	apiSrv, err := api.New(api.Config{
-		Catalog:             entries,
-		Store:               st,
-		Downloads:           dl,
-		Executor:            exec,
-		Seeding:             xfer,
-		Token:               token,
-		AllowedHosts:        []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)},
-		AllowedOrigins:      allowedOrigins,
-		Device:              device,
-		Idle:                idle,
-		Power:               power,
-		Governor:            xfer,
-		RequestsURL:         requestsURL,
-		NativeApprovalToken: nativeToken,
+		Catalog:         entries,
+		Store:           st,
+		Downloads:       dl,
+		Executor:        exec,
+		Seeding:         xfer,
+		Token:           token,
+		AllowedHosts:    []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)},
+		AllowedOrigins:  allowedOrigins,
+		Device:          device,
+		Idle:            idle,
+		Power:           power,
+		Governor:        xfer,
+		GovernorBackend: govBackend,
+		RequestsURL:     requestsURL,
 	})
 	if err != nil {
 		ln.Close()
@@ -383,7 +409,8 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 	log.Printf("qm-daemon %s ready at %s (state %s)", version, url, stateDir)
-	xfer.ApplyGovernorEnvelope(st.GovernorEnvelope(), st.Donation())
+	initialSettings := store.DonationFromEnvelope(initialEnv, st.Donation().Paused)
+	xfer.ApplyGovernorEnvelope(initialEnv, initialSettings)
 	err = httpSrv.Serve(ln)
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

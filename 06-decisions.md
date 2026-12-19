@@ -507,16 +507,17 @@ Blocking before Phase 0 development starts:
   daemon/store/API and UI. The metadata-only model request/vote backend
   (`qm-requests`), v1 pairwise receipt/local reciprocity ledger primitives
   (`internal/reciprocity`) and Phase 2 governor primitives
-  (`internal/governor`) are implemented with tests; governor envelope/lease/
-  guards/duty/admission are wired into seeding transfer, `ChatShared` donor
-  execution and `/api/status`; the app Model requests page is wired through a
-  daemon proxy to `qm-requests`. The governor envelope is persisted in the
-  store with lower-only UI validation and a separate native-token-gated
-  raise/enable endpoint, and the Tauri shell now shows an OS-native
-  confirmation dialog before calling that endpoint. Hosted request-board
-  deployment/maintainer console, separate governor-owned storage, manual
-  cross-OS dialog validation, OS adapters/watchdog and remaining protocol/UI
-  wiring remain Phase 1–3 work.
+  (`internal/governor`) are implemented with tests; the separate `qm-governor`
+  watchdog owns the persisted Shared-mode envelope and native approval token
+  outside daemon state, authorizes short-lived leases over authenticated
+  loopback IPC with fresh guard reports, and daemon/transfer/executor paths
+  fail closed when it is absent or dies; governor envelope/lease/guards/duty/
+  admission are wired into seeding transfer, `ChatShared` donor execution and
+  `/api/status`; the Tauri shell spawns the watchdog, shows an OS-native
+  confirmation dialog, and the app Model requests page is wired through a
+  daemon proxy to `qm-requests`. Hosted request-board deployment/maintainer
+  console, manual cross-OS dialog validation, OS adapters/sandbox limits and
+  remaining protocol/UI wiring remain Phase 1–3 work.
   Warm-route whole-model/pipeline inference (including DeepSeek-class MoE;
   protocol in `09`), private network mode and third-party curated index policy
   are not yet in the MVP. The remaining privacy requirements and tests in

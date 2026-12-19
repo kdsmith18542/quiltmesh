@@ -26,13 +26,14 @@ jobs:
       - run: go vet ./...
       - run: go test -p 8 -count=1 ./...
       - run: go build -p 8 -o /tmp/qm-daemon ./cmd/qm-daemon
+      - run: go build -p 8 -o /tmp/qm-governor ./cmd/qm-governor
       - run: go build -p 8 -o /tmp/qm-tracker ./cmd/qm-tracker
       - run: go build -p 8 -o /tmp/qm-sign ./cmd/qm-sign
       - run: go build -p 8 -o /tmp/qm-tile ./cmd/qm-tile
       - run: go build -p 8 -o /tmp/qm-requests ./cmd/qm-requests
       - name: Cross-build Windows and macOS targets
         run: |
-          GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests
-          GOOS=darwin GOARCH=arm64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests
+          GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests
+          GOOS=darwin GOARCH=arm64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

@@ -2,8 +2,10 @@
 
 Status: design specification, 18 Dec 2026; governor primitives implemented in
 `daemon/internal/governor` and wired into the daemon/transfer/executor
-Shared-mode paths (§10); OS watchdog/sandbox adapters, governor-owned envelope
-persistence/native dialog and network-capture P1 regression pending. Companion to
+Shared-mode paths (§10); separate governor watchdog process with
+governor-owned envelope persistence/lease IPC is implemented, while OS
+sandbox/limit adapters and manual cross-OS native-dialog validation remain
+pending. Companion to
 [03-security-and-governor.md](03-security-and-governor.md),
 [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md) and
@@ -310,13 +312,14 @@ Unit tests cover envelope validation/defaults/lower-only vs native updates,
 duty burst/sliding-window/refill/debt/overshoot/earliest-fund/update-limit,
 KV/memory overflow, policy bounds/clamping, guard fail-closed matrix, lease
 expiry/renew/revoke/TTL, admission queue/decline decisions, memory cap
-enforcement, resource toggles and preemption checks. **Not yet implemented:**
-separate governor watchdog process and launch/supervision, Linux cgroup/
-Landlock/seccomp, Windows Job Object/AppContainer, macOS Seatbelt/QoS/watchdog
-adapters, real GPU-busy/VRAM metering and kill, network/disk enforcement, disk
-cache eviction, metadata UI meters/activity log, and the Phase 2
-red-team/load/gate evidence (including network-capture P1 in 08). No Phase 2
-gate is claimed.
+enforcement, resource toggles and preemption checks. The separate watchdog
+process/envelope-owned store/lease IPC is implemented in §10.1. **Not yet
+implemented:** Linux cgroup/Landlock/seccomp, Windows Job Object/AppContainer,
+macOS Seatbelt/QoS/watchdog adapters, watchdog-side duty/admission authority,
+real GPU-busy/VRAM metering and kill, network/disk enforcement, disk cache
+eviction, metadata UI meters/activity log, and the Phase 2 red-team/load/gate
+evidence (including cross-OS network-capture P1 in 08). No Phase 2 gate is
+claimed.
 
 ### 10.1 Daemon/transfer/executor wiring (18 Dec 2026)
 
@@ -326,10 +329,10 @@ gate is claimed.
   to an idle-known primary state; active desktop input maps to foreground).
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
-  **Persisted envelope:** `store.Store` now persists the authoritative
-  envelope in `state.json` (`governor`), validates it fail-closed on load and
-  migrates legacy state files from `DonationSettings`; `DonationSettings` is
-  kept as a legacy projection plus the local `Paused` overlay.
+  **Persisted envelope:** the separate watchdog below is authoritative; the
+  daemon keeps a local mirror/projection in `state.json` (`governor`) with
+  fail-closed validation, legacy `DonationSettings` migration and the local
+  `Paused` overlay for compatibility/embedded-test fallback.
   `GET/PUT /api/governor` exposes read and **lower-only UI updates** (disable
   resources, lower caps, shorten lease, strengthen guards, leave Shared mode);
   `PUT /api/settings` routes through the same lower-only envelope rules.
@@ -337,39 +340,66 @@ gate is claimed.
   403 and persist nothing. **Native approval path:**
   `PUT /api/governor/native` requires the local bearer token plus a separate
   `X-QM-Native-Approval` header (constant-time compare) from a 0600 native
-  token file (`-native-approval-token-file` /
+  token file owned by the governor watchdog (`-native-approval-token-file` /
   `QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE`, default
-  `<state-dir>/native-approval.token` created 0600); the header is not exposed
-  in CORS preflight allowheaders and the endpoint is 404 when unconfigured.
-  `qm-daemon` passes the persisted envelope to `ApplyGovernorEnvelope` on
+  `<governor-state-dir>/native-approval.token` created 0600); the header is not
+  exposed in CORS preflight allowheaders and the endpoint is 404 when
+  unconfigured. **Separate watchdog process (`qm-governor`,
+  `internal/governor/watchdog`):** `qm-governor` runs with a governor-owned
+  private state directory separate from the daemon state dir (default
+  `quiltmesh-governor` under the user config dir, overridable with
+  `QUILTMESH_GOVERNOR_STATE_DIR`), persists the authoritative `envelope.json`
+  atomically with 0600 permissions (fail-closed on group/world-readable,
+  invalid or unknown-field files), owns the 0600 native approval token, and
+  serves an authenticated loopback IPC API (`/v1/envelope`,
+  `/v1/envelope/native`, `/v1/guards`, `/v1/leases`, `/v1/status`). The daemon
+  config file `governor.json` contains only the loopback URL and short-lived
+  API bearer token (never the native token). The watchdog rejects browser
+  `Origin` headers, requires fresh guard reports (`PUT /v1/guards`, stale
+  reports fail closed with `guards_stale`), immediately revokes all leases on
+  foreground/battery/metered/idle guard denial or leaving Shared mode, and
+  grants/renews short-lived leases only while Shared mode/guards are valid.
+  `qm-daemon -governor-config` (default `<governor-state-dir>/governor.json`)
+  uses the watchdog as the authoritative envelope and lease authority;
+  transfer's local mirror is resynced from accepted updates while lease
+  grant/renew/revoke always go over IPC, and any watchdog failure fails closed
+  (`ErrGovernorUnavailable`) for Shared work. If the watchdog is absent at
+  daemon startup, the daemon runs Local-only and native Shared enables return
+  503. `qm-daemon` passes the watchdog envelope to `ApplyGovernorEnvelope` on
   startup and after API updates. **Tauri native shell:** a new
   `approve_governor_envelope` Tauri command reads the daemon config and the
-  0600 native token file (`QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE` or
-  `<state-dir>/native-approval.token`), derives a plain-language summary from
-  the envelope, shows an OS-native confirmation dialog (zenity/kdialog/yad on
-  Linux, osascript on macOS, PowerShell MessageBox on Windows; unavailable
-  dialog fails closed), and only after approval sends
+  0600 native token file from the governor state dir
+  (`QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE` overrides), derives a plain-language
+  summary from the envelope, shows an OS-native confirmation dialog
+  (zenity/kdialog/yad on Linux, osascript on macOS, PowerShell MessageBox on
+  Windows; unavailable dialog fails closed), and only after approval sends
   `PUT /api/governor/native` over loopback HTTP with the local bearer token and
-  `X-QM-Native-Approval` header. The app invokes this command via Tauri IPC
-  (`requestNativeGovernorApproval`) whenever a settings change would enable
-  Shared mode/seeding/CPU/GPU/cache or raise a cap; cancellation or missing
-  native shell fails closed and persists nothing. Lowering caps/disabling/
-  leaving Shared mode still uses the lower-only UI API directly. Moving
-  envelope storage into a separate governor-owned directory/watchdog and
-  manual testing of every OS dialog are still pending.
-- **Transfer/sidecar (`internal/transfer`):** the service owns a governor and
-  derives the envelope from `DonationSettings` (`sharedMode`, seeding/network
-  resource, upload percentage, guards, caps). A 500 ms guard/lease tick renews
-  the short 2 s donor lease while seeding is eligible; foreground, battery/
-  unknown power, metered, idle-required, Shared-mode-off, monthly-quota,
-  lease-expiry and resource-disable conditions revoke the lease and preempt
-  active seeders through `stop_seed`/sidecar stop. Leases are granted only via
-  the governor; leaving Shared mode stops the sidecar and clears mode state.
-  On startup `transfer.Service` loads the persisted store envelope; API/store
-  updates flow through `ApplyGovernorEnvelope(env, settings)` rather than
-  re-deriving the envelope from legacy settings. Network upload rate still
-  comes from the sidecar limiter (`set_rate`) using the envelope's upload
-  percentage; existing monthly byte accounting remains authoritative.
+  `X-QM-Native-Approval` header; the daemon forwards the header to the watchdog
+  without ever storing the native token. The app invokes this command via
+  Tauri IPC (`requestNativeGovernorApproval`) whenever a settings change would
+  enable Shared mode/seeding/CPU/GPU/cache or raise a cap; cancellation or
+  missing native shell fails closed and persists nothing. Lowering caps/
+  disabling/leaving Shared mode still uses the lower-only UI API directly. The
+  Tauri shell spawns `qm-governor` before `qm-daemon` and waits for its config
+  file, cleaning up both on exit. Manual testing of every OS dialog is still
+  pending.
+- **Transfer/sidecar (`internal/transfer`):** the service uses a
+  `governor.Controller` (the watchdog IPC client in production, an embedded
+  governor in unit tests) and derives its legacy settings view from the
+  governor envelope (`sharedMode`, seeding/network resource, upload
+  percentage, guards, caps). A 500 ms guard/lease tick reports the current
+  guard state to the watchdog and renews the short 2 s donor lease while
+  seeding is eligible; foreground, battery/unknown power, metered,
+  idle-required, Shared-mode-off, monthly-quota, lease-expiry, resource-disable
+  or watchdog-unavailable conditions revoke the lease and preempt active
+  seeders through `stop_seed`/sidecar stop. Leases are granted only by the
+  watchdog; leaving Shared mode stops the sidecar and clears mode state. On
+  startup the daemon passes the watchdog envelope to
+  `ApplyGovernorEnvelope(env, settings)` and API updates flow through the same
+  hook rather than re-deriving the envelope from legacy settings. Network
+  upload rate still comes from the sidecar limiter (`set_rate`) using the
+  envelope's upload percentage; existing monthly byte accounting remains
+  authoritative.
 - **Executor (`internal/infer`):** `ChatShared` is the Shared-mode donor
   execution path: it requires configured governor + guard state, runs
   `Governor.Admit` (memory/KV/policy/lease/guards/duty), then checks
@@ -389,21 +419,31 @@ gate is claimed.
   native-approved raises/enables; API integration tests prove injected UI
   updates through `/api/settings` and `/api/governor` cannot raise caps/enable
   Shared work, fail to invoke the apply hook, persist nothing, and that only
-  the token-gated `/api/governor/native` path can enable/work; main token-file
-  tests cover 0600 creation/reload/fail-closed permissions; governor tests
-  cover the network gate, quantum budget check and snapshot. Tauri Rust tests
-  cover native approval summary validation, approval POSTing the envelope with
-  local+native tokens to a fake daemon, cancellation making no request, dialog
-  failure, and native token-file 0600 permission enforcement; app tests cover
-  native approval (Shared/seeding enabling), cancellation leaving Local mode
-  unchanged with no settings PUT, and injected web UI rejection without the
-  native shell/invoke call. `cmd/qm-daemon` adds a Linux process/socket
-  capture regression on the real daemon binary: Local inference opens only the
-  loopback API TCP listener (no UDP/P2P socket, no tracker request, no sidecar
-  start), native-approved Shared starts the sidecar, and Shared→Local stops the
-  sidecar/revokes leases before reporting Local.
-- **Still not built:** separate watchdog process, cgroup/Job Object/
-  Seatbelt/QoS/lease-kill OS adapters, GPU/VRAM metering/kill, network/disk
-  enforcement and cache eviction, governor-owned storage outside the daemon
-  state dir, Tauri/OS native approval dialog and token handoff, metadata UI
-  meters/activity log, relay-only inference and network-capture P1 regression.
+  the token-gated `/api/governor/native` path can enable/work; API backend
+  tests cover forwarding the native header, mirroring accepted updates,
+  rejecting raises and returning 503 when the watchdog backend is unavailable;
+  watchdog tests cover governor-owned 0600 envelope persistence/migration,
+  lower-only UI vs native token header, stale/foreground guard revocation,
+  lease grant/renew/expiry/revoke and client fail-closed on watchdog death;
+  `cmd/qm-governor` adds a real-process test proving envelope persistence
+  across watchdog restart, old leases not surviving restart, native token
+  never in daemon dir/config, API token rotation and fail-closed after kill;
+  governor tests cover the network gate, quantum budget check and snapshot.
+  Tauri Rust tests cover native approval summary validation, approval POSTing
+  the envelope with local+native tokens to a fake daemon, cancellation making
+  no request, dialog failure, and native token-file 0600 permission
+  enforcement; app tests cover native approval (Shared/seeding enabling),
+  cancellation leaving Local mode unchanged with no settings PUT, and injected
+  web UI rejection without the native shell/invoke call. `cmd/qm-daemon` adds
+  a Linux process/socket capture regression on the real daemon binary plus
+  real `qm-governor` process: Local inference opens only the loopback API TCP
+  listener (no UDP/P2P socket, no tracker request, no sidecar start),
+  native-approved Shared obtains a watchdog lease and starts the sidecar, and
+  Shared→Local stops the sidecar/revokes leases in both daemon and watchdog
+  before reporting Local.
+- **Still not built:** cgroup/Job Object/Seatbelt/QoS/lease-kill OS adapters
+  (the daemon mirror still evaluates duty/memory/admission locally while the
+  watchdog owns envelope/lease authority), GPU/VRAM metering/kill,
+  network/disk enforcement and cache eviction, manual cross-OS dialog
+  validation, pending local kill-switch persistence across watchdog outages,
+  metadata UI meters/activity log and relay-only inference.

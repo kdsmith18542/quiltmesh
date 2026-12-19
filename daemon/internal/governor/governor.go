@@ -7,6 +7,32 @@ import (
 	"time"
 )
 
+// ErrGovernorUnavailable indicates the separate governor watchdog process is
+// not reachable; callers must fail closed for Shared work while Local
+// inference remains available.
+var ErrGovernorUnavailable = errors.New("governor watchdog unavailable")
+
+// Controller is the governed-work surface used by the transfer service and
+// donor executor. *Governor implements it locally; the separate watchdog
+// process client implements the same surface over its loopback IPC while
+// mirroring envelope/duty state locally and authorizing leases remotely.
+type Controller interface {
+	Envelope() Envelope
+	SyncEnvelope(env Envelope, now time.Time) error
+	GuardsAllowed(guards GuardState) (bool, DenyReason)
+	ReportGuards(guards GuardState) error
+	GrantLease(now time.Time) (Lease, error)
+	RenewLease(id string, now time.Time) (Lease, error)
+	RevokeLease(id string)
+	RevokeAllLeases()
+	NetworkWorkAllowed(leaseID string, guards GuardState, now time.Time) (bool, DenyReason)
+	Admit(req AdmissionRequest, limits AdmissionLimits, guards GuardState, now time.Time) AdmissionDecision
+	CanStartQuantum(leaseID string, resource ResourceKind, guards GuardState, now time.Time, quantum time.Duration) (bool, DenyReason)
+	NextQuantumAllowed(leaseID string, resource ResourceKind, guards GuardState, now time.Time) (bool, DenyReason)
+	Debit(resource ResourceKind, now time.Time, actual time.Duration) (DebitResult, error)
+	Snapshot(now time.Time) GovernorSnapshot
+}
+
 // Governor combines the envelope, duty buckets, lease manager and fail-closed
 // guards. It is a pure primitive object: no goroutines or OS backstops are
 // started here (the separate watchdog/OS adapters are Phase 2 work packages).
@@ -40,12 +66,28 @@ func New(env Envelope, now time.Time) (*Governor, error) {
 	return &Governor{env: env, cpu: cpu, gpu: gpu, leases: leases}, nil
 }
 
+// Compile-time check that the in-process governor implements Controller.
+var _ Controller = (*Governor)(nil)
+
 // Envelope returns a copy of the current envelope.
 func (g *Governor) Envelope() Envelope {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.env
 }
+
+// SyncEnvelope replaces the governor envelope with an already-authoritative
+// envelope (validated/persisted by the governor store or watchdog IPC). Hard
+// ceilings are still checked and leaving Shared mode revokes all leases.
+func (g *Governor) SyncEnvelope(env Envelope, now time.Time) error {
+	_, err := g.ApplyNativeUpdate(env, now)
+	return err
+}
+
+// ReportGuards is a no-op for the in-process governor because guards are
+// supplied on every gate call. The watchdog client reports them over IPC so
+// lease grants can fail closed on stale/foreground/battery/metered state.
+func (g *Governor) ReportGuards(GuardState) error { return nil }
 
 func (g *Governor) applyLocked(next Envelope, now time.Time) error {
 	if err := g.cpu.UpdateLimit(next.Resources.CPU.DutyLimit(), now); err != nil {
@@ -121,6 +163,15 @@ func (g *Governor) RevokeLease(id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.leases.Revoke(id)
+}
+
+// ImportLease mirrors a lease granted by the external watchdog into the local
+// gate so duty/guard checks can validate it without another IPC round-trip.
+// It grants no authority by itself: the watchdog remains the lease authority.
+func (g *Governor) ImportLease(l Lease) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.leases.Import(l)
 }
 
 // RevokeAllLeases revokes all work grants immediately.

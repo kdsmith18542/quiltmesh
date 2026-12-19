@@ -365,21 +365,13 @@ func (s *Store) Donation() DonationSettings {
 
 var ErrCapRaise = errors.New("caps can only be lowered through this API")
 
-// UpdateDonation applies the legacy settings view through the lower-only UI
-// envelope path. It can lower caps, disable resources, leave Shared mode and
-// toggle the local Paused overlay; enabling Shared work/resources or raising
-// caps returns an error wrapping ErrCapRaise and
-// governor.ErrNativeApprovalRequired (the native path must be used instead).
-func (s *Store) UpdateDonation(next DonationSettings) (DonationSettings, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	curDonation := s.state.Donation
-	curEnv := governor.DefaultEnvelope()
-	if s.state.Governor != nil {
-		curEnv = s.state.Governor.Clone()
-	}
+// EnvelopeForDonationUpdate translates a legacy settings update into a
+// lower-only envelope update. It performs no persistence so both the
+// embedded store path and the external watchdog-backed API path share the
+// exact same limits/validation.
+func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) (governor.Envelope, error) {
 	if next.UploadCapPct < 0 || next.UploadCapPct > 10 || next.DiskCapGb < 0 || next.DiskCapGb > 50 {
-		return curDonation, ErrCapRaise
+		return governor.Envelope{}, ErrCapRaise
 	}
 	req := curEnv.Clone()
 	req.V = governor.EnvelopeVersion
@@ -399,9 +391,52 @@ func (s *Store) UpdateDonation(next DonationSettings) (DonationSettings, error) 
 	out, err := governor.ApplyUIUpdate(curEnv, req)
 	if err != nil {
 		if errors.Is(err, governor.ErrNativeApprovalRequired) {
-			return curDonation, fmt.Errorf("%w: %w", ErrCapRaise, err)
+			return governor.Envelope{}, fmt.Errorf("%w: %w", ErrCapRaise, err)
 		}
-		return curDonation, fmt.Errorf("%w: %v", ErrCapRaise, err)
+		return governor.Envelope{}, fmt.Errorf("%w: %v", ErrCapRaise, err)
+	}
+	return out, nil
+}
+
+// MirrorGovernorEnvelope updates the daemon's local mirror/projection of an
+// authoritative envelope after the governor watchdog accepted it. The caller
+// must only use this after watchdog/store validation; hard ceilings are still
+// checked so a malformed response cannot corrupt the local state file.
+func (s *Store) MirrorGovernorEnvelope(env governor.Envelope, paused bool) error {
+	if err := env.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prevEnv := s.state.Governor
+	prevDonation := s.state.Donation
+	nextEnv := env.Normalized()
+	s.state.Governor = &nextEnv
+	s.state.Donation = DonationFromEnvelope(nextEnv, paused)
+	if err := s.saveLocked(); err != nil {
+		s.state.Governor = prevEnv
+		s.state.Donation = prevDonation
+		return err
+	}
+	return nil
+}
+
+// UpdateDonation applies the legacy settings view through the lower-only UI
+// envelope path. It can lower caps, disable resources, leave Shared mode and
+// toggle the local Paused overlay; enabling Shared work/resources or raising
+// caps returns an error wrapping ErrCapRaise and
+// governor.ErrNativeApprovalRequired (the native path must be used instead).
+func (s *Store) UpdateDonation(next DonationSettings) (DonationSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	curDonation := s.state.Donation
+	curEnv := governor.DefaultEnvelope()
+	if s.state.Governor != nil {
+		curEnv = s.state.Governor.Clone()
+	}
+	out, err := EnvelopeForDonationUpdate(curEnv, next)
+	if err != nil {
+		return curDonation, err
 	}
 	paused := false
 	if out.SharedMode {

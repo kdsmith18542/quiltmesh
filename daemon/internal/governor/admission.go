@@ -41,6 +41,7 @@ const (
 	DenyMemoryExceeded         DenyReason = "memory_exceeded"
 	DenyDutyQueued             DenyReason = "duty_queued"
 	DenyDutyBudget             DenyReason = "duty_budget"
+	DenyGuardsStale            DenyReason = "guards_stale"
 )
 
 // GuardState is the supervisor/OS input to fail-closed guards. Unknown idle

@@ -37,21 +37,26 @@ battery, on metered connections where detected, and while the user is active
 for seeding and fetching with automatic UPnP/NAT-PMP/PCP router mapping, and
 can use configured iroh relays for hole punching while refusing relayed bulk.
 Single- and multi-file manifests download, resume, verify and seed per file.
-Production signing-key custody, transparency-log proofs (S7), governor/sandbox
-product integration (S5 passed on Linux, Windows and macOS), signed
+The separate `qm-governor` watchdog owns the persisted Shared-mode envelope in
+a governor-owned directory, authorizes short-lived donor leases over
+authenticated loopback IPC with fresh guard reports, and enforces lower-only
+UI updates vs native-token approvals; `qm-daemon` fails closed to Local-only
+when the watchdog is unavailable and the Tauri shell starts it alongside the
+daemon. Production signing-key custody, transparency-log proofs (S7),
+governor OS/sandbox adapters (S5 passed on Linux, Windows and macOS), signed
 installers, Shared mode warm-route inference, private network mode, the
 curated model request/vote hosted deployment/maintainer console (the
 metadata-only request/vote API/CLI and app page are implemented), v1 receipt/ledger
 protocol and UI wiring (deterministic-signed receipt and local ledger
-primitives are tested), Phase 2 governor OS/watchdog adapters and manual
-cross-OS native-dialog validation (persisted envelope, lower-only UI updates,
-Tauri OS-native approval dialog and token-gated native raise/enable path are
-wired into seeding, donor `ChatShared` execution and status metadata) and the
-remaining privacy acceptance tests (08; Linux daemon process/socket-capture
-P1 regression now covered, cross-OS packet capture/real-network evidence still
-pending) are still pending. Local inference is the default; Shared mode is an
-explicit opt-in that gates seeding and P2P/sidecar traffic. Decisions are
-recorded in [06-decisions.md](06-decisions.md).
+primitives are tested), manual cross-OS native-dialog validation (persisted
+governor-owned envelope, lower-only UI updates, Tauri OS-native approval
+dialog and token-gated native raise/enable path are wired into seeding, donor
+`ChatShared` execution and status metadata) and the remaining privacy
+acceptance tests (08; Linux daemon process/socket-capture P1 regression now
+covered, cross-OS packet capture/real-network evidence still pending) are
+still pending. Local inference is the default; Shared mode is an explicit
+opt-in that gates seeding and P2P/sidecar traffic. Decisions are recorded in
+[06-decisions.md](06-decisions.md).
 
 ## Docs
 

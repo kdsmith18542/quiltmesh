@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
 )
 
 // TestMain doubles as the qm-daemon executable when spawned by the mode-boundary
@@ -124,12 +126,79 @@ type daemonStatusBody struct {
 	} `json:"governor"`
 }
 
+func buildGovernorBinary(t *testing.T, dir string) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate test source path")
+	}
+	daemonRoot := filepath.Join(filepath.Dir(file), "..", "..")
+	exe := filepath.Join(dir, "qm-governor")
+	cmd := exec.Command("go", "build", "-p", "8", "-o", exe, "./cmd/qm-governor")
+	cmd.Dir = daemonRoot
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build qm-governor: %v\n%s", err, out)
+	}
+	return exe
+}
+
+func startTestGovernor(t *testing.T, exe, stateDir string) (watchdog.ConfigFile, func()) {
+	t.Helper()
+	cmd := exec.Command(exe,
+		"-state-dir", stateDir,
+		"-addr", "127.0.0.1:0",
+		"-guard-ttl", "5s",
+		"-watch-stdin",
+	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		_ = stdin.Close()
+		done := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	}
+	configPath := filepath.Join(stateDir, "governor.json")
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		cfg, err := watchdog.ReadConfigFile(configPath)
+		if err == nil && cfg.URL != "" && cfg.Token != "" {
+			return cfg, stop
+		}
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatalf("governor did not write config. output:\n%s", output.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestLocalModeBoundaryNetworkCaptureAndSharedToLocalStop(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("process socket capture uses Linux /proc")
 	}
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
+	governorStateDir := filepath.Join(dir, "governor-state")
+	governorExe := buildGovernorBinary(t, dir)
+	govCfg, stopGovernor := startTestGovernor(t, governorExe, governorStateDir)
+	defer stopGovernor()
 	logPath := filepath.Join(dir, "sidecar.log")
 	scriptPath := filepath.Join(dir, "fake-sidecar.sh")
 	script := "#!/bin/sh\n" +
@@ -152,6 +221,7 @@ func TestLocalModeBoundaryNetworkCaptureAndSharedToLocalStop(t *testing.T) {
 		"-sidecar", scriptPath,
 		"-tracker", tracker.URL,
 		"-requests-url", "",
+		"-governor-config", filepath.Join(governorStateDir, "governor.json"),
 		"-watch-stdin",
 	)
 	stdin, err := cmd.StdinPipe()
@@ -213,11 +283,30 @@ func TestLocalModeBoundaryNetworkCaptureAndSharedToLocalStop(t *testing.T) {
 	}
 	assertBoundarySockets(t, sockets, cfg.URL, "Local inference")
 
+	// Supervisor reports idle/power; the watchdog requires fresh guards before
+	// granting a donor lease.
+	idleResp := daemonRequest(t, client, cfg, http.MethodPut, "/api/idle", `{"idleSeconds":600}`, nil)
+	if idleResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(idleResp.Body)
+		t.Fatalf("idle report status = %d body=%s", idleResp.StatusCode, body)
+	}
+	idleResp.Body.Close()
+	powerResp := daemonRequest(t, client, cfg, http.MethodPut, "/api/power", `{"onBattery":false}`, nil)
+	if powerResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(powerResp.Body)
+		t.Fatalf("power report status = %d body=%s", powerResp.StatusCode, body)
+	}
+	powerResp.Body.Close()
+
 	// Native approval enables Shared mode + seeding (simulates the native
-	// dialog path), starting the sidecar.
-	tokenRaw, err := os.ReadFile(filepath.Join(stateDir, "native-approval.token"))
+	// dialog path), starting the sidecar. The 0600 native token lives in the
+	// governor-owned state dir, never the daemon state dir.
+	if _, err := os.Stat(filepath.Join(stateDir, "native-approval.token")); !os.IsNotExist(err) {
+		t.Fatalf("daemon state dir unexpectedly contains native token: %v", err)
+	}
+	tokenRaw, err := os.ReadFile(filepath.Join(governorStateDir, "native-approval.token"))
 	if err != nil {
-		t.Fatalf("read native approval token: %v", err)
+		t.Fatalf("read governor native approval token: %v", err)
 	}
 	nativeToken := strings.TrimSpace(string(tokenRaw))
 	// Use the raw JSON envelope for the native update after enabling mode/network.
@@ -240,6 +329,14 @@ func TestLocalModeBoundaryNetworkCaptureAndSharedToLocalStop(t *testing.T) {
 	}
 	nativeResp.Body.Close()
 	waitForFileContains(t, logPath, "start", 5*time.Second)
+	waitForActiveLease(t, client, cfg, &statusBody, true)
+	if statusBody.Governor == nil || statusBody.Governor.ActiveLeases < 1 {
+		t.Fatalf("Shared status without active governor lease: %+v", statusBody)
+	}
+	if st, err := os.Stat(filepath.Join(governorStateDir, "envelope.json")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("governor envelope file mode = %v err=%v", st.Mode().Perm(), err)
+	}
+	assertGovernorLeaseCount(t, govCfg, 1, true)
 
 	// Shared mode still exposes only the loopback API socket (the fake sidecar
 	// has no network sockets; the daemon must not open P2P ports itself).
@@ -268,10 +365,12 @@ func TestLocalModeBoundaryNetworkCaptureAndSharedToLocalStop(t *testing.T) {
 	leaveResp.Body.Close()
 	waitForFileContains(t, logPath, "exit", 5*time.Second)
 	waitForDaemonLocal(t, client, cfg, &statusBody)
+	waitForActiveLease(t, client, cfg, &statusBody, false)
 	if statusBody.Governor == nil || statusBody.Governor.ActiveLeases != 0 || statusBody.Governor.Envelope.SharedMode ||
 		statusBody.Governor.Envelope.Resources.Network.Enabled {
 		t.Fatalf("Local status after Shared->Local = %+v", statusBody)
 	}
+	assertGovernorLeaseCount(t, govCfg, 0, false)
 	sockets, err = inspectProcessSockets(cmd.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
@@ -388,6 +487,56 @@ func waitForDaemonHealth(t *testing.T, client *http.Client, cfg daemonConfigFile
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("daemon API did not become healthy")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func waitForActiveLease(t *testing.T, client *http.Client, cfg daemonConfigFile, dst *daemonStatusBody, wantActive bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp := daemonRequest(t, client, cfg, http.MethodGet, "/api/status", "", nil)
+		decodeJSON(t, resp, dst)
+		active := dst.Governor != nil && dst.Governor.ActiveLeases > 0
+		if active == wantActive {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("active lease state did not become %v: %+v", wantActive, dst)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func assertGovernorLeaseCount(t *testing.T, cfg watchdog.ConfigFile, want int, atLeast bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		req, _ := http.NewRequest(http.MethodGet, cfg.URL+"/v1/status", nil)
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("governor status: %v", err)
+		}
+		var body struct {
+			Governor struct {
+				ActiveLeases int `json:"activeLeases"`
+			} `json:"governor"`
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatal(err)
+			}
+			got := body.Governor.ActiveLeases
+			if (atLeast && got >= want) || (!atLeast && got == want) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("governor activeLeases did not reach %d (atLeast=%v): %s", want, atLeast, raw)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

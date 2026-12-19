@@ -1,0 +1,349 @@
+package watchdog
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+)
+
+// ServerConfig configures the loopback governor watchdog IPC server.
+type ServerConfig struct {
+	Store       *EnvelopeStore
+	APIToken    string
+	NativeToken string
+	// GuardTTL bounds how long a supervisor guard report is trusted. Zero
+	// defaults to 5 seconds; stale/unknown guards fail closed.
+	GuardTTL time.Duration
+	Now      func() time.Time
+}
+
+// Server is the authoritative watchdog governor. It owns envelope persistence,
+// lease issuance/renewal/expiry and native-token-gated raises via loopback IPC.
+type Server struct {
+	mu         sync.Mutex
+	store      *EnvelopeStore
+	gov        *governor.Governor
+	apiToken   string
+	nativeTok  string
+	guardTTL   time.Duration
+	now        func() time.Time
+	instanceID string
+
+	guards    governor.GuardState
+	guardsAt  time.Time
+	guardsSet bool
+}
+
+// NewServer opens the persisted envelope and creates the watchdog server.
+func NewServer(cfg ServerConfig) (*Server, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("watchdog: missing envelope store")
+	}
+	if strings.TrimSpace(cfg.APIToken) == "" || strings.TrimSpace(cfg.NativeToken) == "" {
+		return nil, errors.New("watchdog: missing api/native token")
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	ttl := cfg.GuardTTL
+	if ttl <= 0 {
+		ttl = 5 * time.Second
+	}
+	env, err := cfg.Store.Load()
+	if err != nil {
+		return nil, err
+	}
+	gov, err := governor.New(env, now())
+	if err != nil {
+		return nil, err
+	}
+	id, err := randomHex16()
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		store:      cfg.Store,
+		gov:        gov,
+		apiToken:   cfg.APIToken,
+		nativeTok:  cfg.NativeToken,
+		guardTTL:   ttl,
+		now:        now,
+		instanceID: id,
+	}, nil
+}
+
+// InstanceID returns this watchdog process's random instance identifier.
+func (s *Server) InstanceID() string { return s.instanceID }
+
+// Envelope returns the current authoritative envelope (not a network call).
+func (s *Server) Envelope() governor.Envelope { return s.gov.Envelope() }
+
+// RevokeAllLeases revokes all active donor leases immediately.
+func (s *Server) RevokeAllLeases() { s.gov.RevokeAllLeases() }
+
+// Snapshot returns metadata-only governor state.
+func (s *Server) Snapshot() governor.GovernorSnapshot {
+	return s.gov.Snapshot(s.now())
+}
+
+// Handler returns the authenticated loopback HTTP API.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", s.handleHealth)
+	mux.HandleFunc("GET /v1/envelope", s.handleEnvelopeGet)
+	mux.HandleFunc("PUT /v1/envelope", s.handleEnvelopeUI)
+	mux.HandleFunc("PUT /v1/envelope/native", s.handleEnvelopeNative)
+	mux.HandleFunc("PUT /v1/guards", s.handleGuardsPut)
+	mux.HandleFunc("GET /v1/status", s.handleStatus)
+	mux.HandleFunc("POST /v1/leases", s.handleLeaseGrant)
+	mux.HandleFunc("POST /v1/leases/revoke-all", s.handleLeaseRevokeAll)
+	mux.HandleFunc("POST /v1/leases/{id}/renew", s.handleLeaseRenew)
+	mux.HandleFunc("DELETE /v1/leases/{id}", s.handleLeaseRevoke)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// No browser page should talk to the governor IPC; rejecting Origin
+		// also keeps injected web UIs from trying cross-origin requests.
+		if r.Header.Get("Origin") != "" {
+			writeErr(w, http.StatusForbidden, "origin not allowed")
+			return
+		}
+		if r.URL.Path != "/v1/health" {
+			auth := r.Header.Get("Authorization")
+			tok := strings.TrimPrefix(auth, "Bearer ")
+			if !strings.HasPrefix(auth, "Bearer ") ||
+				subtle.ConstantTimeCompare([]byte(tok), []byte(s.apiToken)) != 1 {
+				writeErr(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, max int64, dst any) bool {
+	body := http.MaxBytesReader(w, r.Body, max)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad JSON body")
+		return false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeErr(w, http.StatusBadRequest, "bad JSON body")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"instanceId": s.instanceID,
+	})
+}
+
+func (s *Server) handleEnvelopeGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.gov.Envelope())
+}
+
+func (s *Server) applyEnvelope(next governor.Envelope, native bool) (governor.Envelope, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.gov.Envelope()
+	var out governor.Envelope
+	var err error
+	if native {
+		out, err = governor.ApplyNativeUpdate(cur, next)
+	} else {
+		out, err = governor.ApplyUIUpdate(cur, next)
+	}
+	if err != nil {
+		return governor.Envelope{}, err
+	}
+	if err := s.store.Save(out); err != nil {
+		return governor.Envelope{}, err
+	}
+	if err := s.gov.SyncEnvelope(out, s.now()); err != nil {
+		return governor.Envelope{}, err
+	}
+	return out, nil
+}
+
+func (s *Server) handleEnvelopeUI(w http.ResponseWriter, r *http.Request) {
+	var env governor.Envelope
+	if !decodeBody(w, r, 32<<10, &env) {
+		return
+	}
+	out, err := s.applyEnvelope(env, false)
+	if err != nil {
+		if errors.Is(err, governor.ErrNativeApprovalRequired) {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleEnvelopeNative(w http.ResponseWriter, r *http.Request) {
+	got := r.Header.Get("X-QM-Native-Approval")
+	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.nativeTok)) != 1 {
+		writeErr(w, http.StatusForbidden, "native approval required")
+		return
+	}
+	var env governor.Envelope
+	if !decodeBody(w, r, 32<<10, &env) {
+		return
+	}
+	out, err := s.applyEnvelope(env, true)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) guardsAllowedLocked(now time.Time) (bool, governor.DenyReason) {
+	env := s.gov.Envelope()
+	if !s.guardsSet {
+		return false, governor.DenyGuardsStale
+	}
+	age := now.Sub(s.guardsAt)
+	if age < 0 || age > s.guardTTL {
+		return false, governor.DenyGuardsStale
+	}
+	return governor.EvaluateGuards(env, s.guards)
+}
+
+func (s *Server) handleGuardsPut(w http.ResponseWriter, r *http.Request) {
+	var g governor.GuardState
+	if !decodeBody(w, r, 4<<10, &g) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.guards = g
+	s.guardsAt = now
+	s.guardsSet = true
+	allowed, reason := s.guardsAllowedLocked(now)
+	if !allowed {
+		s.gov.RevokeAllLeases()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"allowed": allowed,
+		"reason":  reason,
+	})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	now := s.now()
+	allowed, reason := s.guardsAllowedLocked(now)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"instanceId":    s.instanceID,
+		"envelope":      s.gov.Envelope(),
+		"governor":      s.gov.Snapshot(now),
+		"guardsAllowed": allowed,
+		"guardReason":   reason,
+	})
+}
+
+func (s *Server) handleLeaseGrant(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > 0 {
+		var empty struct{}
+		if !decodeBody(w, r, 1<<10, &empty) {
+			return
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	allowed, reason := s.guardsAllowedLocked(now)
+	if !s.gov.Envelope().SharedMode {
+		writeErr(w, http.StatusForbidden, string(governor.DenySharedModeOff))
+		return
+	}
+	if !allowed {
+		s.gov.RevokeAllLeases()
+		writeErr(w, http.StatusForbidden, string(reason))
+		return
+	}
+	lease, err := s.gov.GrantLease(now)
+	if err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, lease)
+}
+
+func (s *Server) handleLeaseRenew(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if !s.gov.Envelope().SharedMode {
+		s.gov.RevokeAllLeases()
+		writeErr(w, http.StatusForbidden, string(governor.DenySharedModeOff))
+		return
+	}
+	allowed, reason := s.guardsAllowedLocked(now)
+	if !allowed {
+		s.gov.RevokeAllLeases()
+		writeErr(w, http.StatusForbidden, string(reason))
+		return
+	}
+	lease, err := s.gov.RenewLease(id, now)
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, governor.ErrLeaseNotFound) || errors.Is(err, governor.ErrLeaseExpired) {
+			status = http.StatusNotFound
+		}
+		writeErr(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, lease)
+}
+
+func (s *Server) handleLeaseRevoke(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.gov.RevokeLease(id)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleLeaseRevokeAll(w http.ResponseWriter, r *http.Request) {
+	s.gov.RevokeAllLeases()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// DecodeEnvelopeStrict is shared by tests/client parsing.
+func DecodeEnvelopeStrict(raw []byte) (governor.Envelope, error) {
+	env, err := decodeStrictEnvelope(raw)
+	if err != nil {
+		return governor.Envelope{}, fmt.Errorf("governor envelope: %w", err)
+	}
+	return env, nil
+}
