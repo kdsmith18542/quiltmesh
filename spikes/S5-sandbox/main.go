@@ -79,6 +79,10 @@ func main() {
 		burn(os.Args[2:])
 	case "balloon":
 		balloon(os.Args[2:])
+	case "mkdata":
+		mkdata(os.Args[2:])
+	case "p2p":
+		p2p(os.Args[2:])
 	default:
 		die("unknown command " + os.Args[1])
 	}

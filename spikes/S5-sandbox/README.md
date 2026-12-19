@@ -1,4 +1,4 @@
-# S5 spike: sandboxed daemon (Linux)
+# S5 spike: sandboxed daemon (Linux, Windows)
 
 Results: [../results/S5.md](../results/S5.md).
 
@@ -15,3 +15,16 @@ go build -trimpath -o qm-s5 .
 
 `run` needs systemd with user cgroup delegation (cpu, memory, pids);
 `inner` needs Landlock (ABI ≥ 4 for TCP rules).
+
+Windows (Job Object + AppContainer) runs in CI:
+`.github/workflows/s5-windows.yml`. Locally:
+
+```powershell
+go build -o qm-s5.exe .
+.\qm-s5.exe probe -plant          # create the test secrets (unsandboxed)
+.\qm-s5.exe run -state C:\path\state -bins C:\path\bins -- C:\path\bins\qm-s5.exe probe -state C:\path\state
+```
+
+Helpers used by both: `mkdata` / `p2p seed|fetch` drive the product
+sidecar directly; `pipe-serve` / `pipe-get` test the named-pipe API
+(Windows).

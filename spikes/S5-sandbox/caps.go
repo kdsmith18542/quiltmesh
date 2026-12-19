@@ -1,5 +1,3 @@
-//go:build linux
-
 package main
 
 import (
@@ -47,7 +45,7 @@ func balloon(argv []string) {
 			b[i] = 1
 		}
 		keep = append(keep, b)
-		fmt.Fprintf(os.Stdout, "allocated %d MiB\n", got)
+		fmt.Fprintf(os.Stderr, "allocated %d MiB\n", got)
 	}
 	fmt.Println("balloon finished without being stopped")
 }
