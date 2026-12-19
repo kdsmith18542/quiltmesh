@@ -358,20 +358,32 @@ func (s *Service) ApplySettings(settings store.DonationSettings) {
 	}
 	s.mu.Lock()
 	s.settings = settings
-	should := s.shouldSeedLocked()
+	onBattery := s.onBatteryNow()
+	idle := s.idleNowLocked()
+	metered := s.meteredNow()
+	paused := onBattery || metered || (settings.IdleOnly && !idle)
+	s.guardPaused = paused
+	should := s.shouldSeedLockedWith(onBattery, idle, metered)
 	s.mu.Unlock()
 	if s.sidecar == nil {
 		return
 	}
-	if !should {
-		s.stopAllSeeds()
-		return
+	// Always push the current rate, even while a guard condition holds seeds
+	// stopped: the rate persists in the sidecar and is restored when seeding
+	// resumes (or if the sidecar restarts). 0 when sharing is off/paused.
+	ratePct := settings.UploadCapPct
+	if !settings.Seeding || settings.Paused {
+		ratePct = 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := s.sidecar.SetRate(ctx, uploadRateMbit(settings.UploadCapPct, s.uplink))
+	err := s.sidecar.SetRate(ctx, uploadRateMbit(ratePct, s.uplink))
 	cancel()
 	if err != nil {
 		s.logf("transfer: set_rate failed: %v", err)
+	}
+	if !should {
+		s.stopAllSeeds()
+		return
 	}
 	s.startMissingSeeds()
 }
