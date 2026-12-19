@@ -311,3 +311,25 @@ func TestChatSharedStreamsAndPreemptsAtQuantumBoundaries(t *testing.T) {
 		t.Fatalf("duty preemption delivered %d deltas, want 1", deltas)
 	}
 }
+
+func TestChatSharedNeverUsesLocalExecutorBroker(t *testing.T) {
+	f := newSharedFixture(t, "0", nil)
+	f.manager.cfg.LocalExecutorEndpoint = "unix:/nonexistent-local-executor"
+	msgs := []Message{{Role: "user", Content: "shared-call"}}
+	var got strings.Builder
+	if err := f.manager.ChatShared(context.Background(), "m", f.modelPath, f.spec, msgs, func(d string) error {
+		got.WriteString(d)
+		return nil
+	}); err != nil {
+		t.Fatalf("ChatShared unexpectedly used local broker: %v", err)
+	}
+	if got.String() != "Hello from fake llama" {
+		t.Fatalf("shared reply = %q", got.String())
+	}
+	// Local Chat with a configured but unavailable broker fails closed rather
+	// than silently falling back to a capped direct process.
+	if err := f.manager.Chat(context.Background(), "m", f.modelPath, msgs, func(string) error { return nil }); err == nil || !strings.Contains(err.Error(), "local executor helper unavailable") {
+		t.Fatalf("local Chat with unavailable broker err = %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+}

@@ -4,23 +4,49 @@ package supervisor
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "local-executor-helper" {
+		os.Exit(localexec.RunHelper(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "balloon" {
+		os.Exit(runDarwinBalloon())
+	}
 	if mode := os.Getenv("QM_DARWIN_SUPERVISOR_HELPER"); mode != "" {
 		os.Exit(runDarwinHelper(mode))
 	}
 	os.Exit(m.Run())
+}
+
+func runDarwinBalloon() int {
+	buf := make([]byte, 96<<20)
+	for i := range buf {
+		buf[i] = byte(i)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if p := os.Getenv("QM_LOCALEXEC_RESULT"); p != "" {
+		if err := os.WriteFile(p, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			return 2
+		}
+	}
+	time.Sleep(30 * time.Second)
+	runtime.KeepAlive(buf)
+	return 0
 }
 
 type darwinHelperResult struct {
@@ -39,10 +65,33 @@ func runDarwinHelper(mode string) int {
 	case "sleep":
 		time.Sleep(60 * time.Second)
 		return 0
+	case "localexec-client":
+		endpoint := os.Getenv("QUILTMESH_LOCAL_EXECUTOR_ENDPOINT")
+		resPath := os.Getenv("QM_LOCALEXEC_RESULT")
+		fail := func(err error) int {
+			if resPath != "" {
+				_ = os.WriteFile(resPath, []byte("ERR: "+err.Error()), 0o600)
+			}
+			return 2
+		}
+		if endpoint == "" {
+			return fail(fmt.Errorf("missing local executor endpoint"))
+		}
+		client, err := localexec.Dial(endpoint)
+		if err != nil {
+			return fail(err)
+		}
+		defer client.Close()
+		if _, err := client.Spawn(os.Args[0], []string{"balloon"}, "test-key"); err != nil {
+			return fail(err)
+		}
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return 0
 	case "spawn":
 		child := exec.Command(os.Args[0])
 		child.Env = envValueWith(append([]string(nil), os.Environ()...), "QM_DARWIN_SUPERVISOR_HELPER", "sleep")
-		child.Stdout, child.Stderr = nil, nil
+		child.Stdin = strings.NewReader("")
+		child.Stdout, child.Stderr = io.Discard, io.Discard
 		if err := child.Start(); err != nil {
 			return 2
 		}
@@ -89,11 +138,12 @@ func darwinHelperConfig(t *testing.T, mode string) Config {
 	t.Helper()
 	stateDir := filepath.Join(t.TempDir(), "state")
 	return Config{
-		Command:        []string{os.Args[0]},
-		DaemonStateDir: stateDir,
-		CPUPct:         10,
-		MemoryBytes:    64 << 20,
-		Env:            envValueWith(append([]string(nil), os.Environ()...), "QM_DARWIN_SUPERVISOR_HELPER", mode),
+		Command:           []string{os.Args[0]},
+		DaemonStateDir:    stateDir,
+		CPUPct:            10,
+		MemoryBytes:       64 << 20,
+		LocalExecutorPath: os.Args[0],
+		Env:               envValueWith(append([]string(nil), os.Environ()...), "QM_DARWIN_SUPERVISOR_HELPER", mode),
 	}
 }
 
@@ -172,11 +222,11 @@ func TestDarwinSupervisorSeatbeltAndWatchdog(t *testing.T) {
 	if procMetricsAvailable && watchdog.Status != StatusEnforced {
 		t.Fatalf("watchdog unavailable despite cgo metrics: %+v", watchdog)
 	}
-	if layer, ok := rep.LayerStatusOf("local-executor"); !ok || layer.Status != StatusUnavailable || layer.Reason == "" {
-		t.Fatalf("local-executor layer must honestly report unavailable: %+v", rep.Layers)
+	if layer, ok := rep.LayerStatusOf("local-executor"); !ok || layer.Status != StatusEnforced || layer.Reason != "" {
+		t.Fatalf("local-executor layer must report enforced: %+v", rep.Layers)
 	}
-	if rep.Mode != "degraded" {
-		t.Fatalf("report mode = %q, want degraded until Local-executor separation exists: %s", rep.Mode, rep.Summary())
+	if watchdog.Status == StatusEnforced && rep.Mode != "enforced" {
+		t.Fatalf("report mode = %q, want enforced: %s", rep.Mode, rep.Summary())
 	}
 	res := waitDarwinHelperResult(t, stdout.String())
 	if res.SecretReadErr == "" {
@@ -254,6 +304,73 @@ func TestDarwinSupervisorStopKillsTrackedChild(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("child pid %d survived supervisor stop", childPID)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestDarwinLocalExecutorCapSeparation(t *testing.T) {
+	if !procMetricsAvailable {
+		t.Skip("watchdog process metrics unavailable (built without cgo)")
+	}
+	cfg := darwinHelperConfig(t, "localexec-client")
+	cfg.MemoryBytes = 64 << 20
+	resultPath := filepath.Join(cfg.DaemonStateDir, "localexec-result.txt")
+	cfg.Env = append(cfg.Env, "QM_LOCALEXEC_RESULT="+resultPath)
+	var stdout, stderr strings.Builder
+	cfg.Stdout, cfg.Stderr = &stdout, &stderr
+	h, err := Start(cfg)
+	if err != nil {
+		t.Fatalf("Start: %v stderr=%s", err, stderr.String())
+	}
+	rep := h.Report()
+	layer, ok := rep.LayerStatusOf("local-executor")
+	if !ok || layer.Status != StatusEnforced {
+		h.Stop(2 * time.Second)
+		t.Fatalf("local-executor layer = %+v, want enforced; report=%s stderr=%s", layer, rep.Summary(), stderr.String())
+	}
+	var raw []byte
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		if b, err := os.ReadFile(resultPath); err == nil && len(b) > 0 {
+			raw = b
+			break
+		}
+		select {
+		case <-h.Done():
+			t.Fatalf("daemon helper exited before local executor result; err=%v output=%s", h.Err(), stdout.String()+stderr.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			h.Stop(2 * time.Second)
+			t.Fatalf("local executor child did not report; report=%s stderr=%s", h.Report().Summary(), stderr.String())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	text := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(text, "ERR:") {
+		h.Stop(2 * time.Second)
+		t.Fatalf("local executor broker error: %s", text)
+	}
+	childPID, err := strconv.Atoi(text)
+	if err != nil || childPID <= 0 {
+		h.Stop(2 * time.Second)
+		t.Fatalf("local executor result %q: %v", text, err)
+	}
+	if err := syscall.Kill(childPID, 0); err != nil {
+		h.Stop(2 * time.Second)
+		t.Fatalf("local executor child %d not alive after result: %v", childPID, err)
+	}
+	// The 96 MiB balloon survived the daemon watchdog's 64 MiB limit because
+	// the local-executor helper subtree is excluded from donation caps.
+	h.Stop(3 * time.Second)
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if err := syscall.Kill(childPID, 0); err == syscall.ESRCH {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("local executor child %d survived supervisor stop", childPID)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

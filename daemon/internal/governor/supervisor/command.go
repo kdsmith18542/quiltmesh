@@ -38,12 +38,15 @@ type Config struct {
 	LocalExecutorProcs  string
 	LocalExecutorActive bool
 	LocalExecutorReason string
-	InnerBinary         string
-	Stdout              io.Writer
-	Stderr              io.Writer
-	Env                 []string
-	LookPath            func(string) (string, error)
-	SystemdProbe        func(string) error
+	// LocalExecutorPath is the resolved llama-server executable the
+	// supervisor-owned local executor helper is allowed to launch.
+	LocalExecutorPath string
+	InnerBinary       string
+	Stdout            io.Writer
+	Stderr            io.Writer
+	Env               []string
+	LookPath          func(string) (string, error)
+	SystemdProbe      func(string) error
 }
 
 type parsedDaemonArgs struct {
@@ -370,9 +373,15 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 	if llama == "" {
 		llama = envMapVals["QUILTMESH_LLAMA_SERVER"]
 	}
-	if ll := resolveExistingPath(nil, llama); ll != "" {
-		roDirs[filepath.Dir(ll)] = true
-		execDirs[filepath.Dir(ll)] = true
+	llamaPath := resolveExistingPath(nil, llama)
+	if llamaPath == "" {
+		if p, err := lookPathWith(nil, "llama-server"); err == nil {
+			llamaPath = p
+		}
+	}
+	if llamaPath != "" {
+		roDirs[filepath.Dir(llamaPath)] = true
+		execDirs[filepath.Dir(llamaPath)] = true
 	}
 	sidecar := parsed.sidecar
 	if sidecar == "" {
@@ -422,18 +431,19 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		memoryMiB = memoryBytes >> 20
 	}
 	return Config{
-		Command:        append([]string{bin}, args...),
-		DaemonStateDir: stateDir,
-		BindPort:       bindPort,
-		ConnectPorts:   connectPorts,
-		ExtraReadOnly:  roList,
-		ExecDirs:       execList,
-		ExtraROFiles:   roFiles,
-		GPU:            parsed.gpu,
-		CPUPct:         opts.CPUPct,
-		MemoryMiB:      memoryMiB,
-		MemoryBytes:    memoryBytes,
-		TasksMax:       opts.TasksMax,
-		Env:            append([]string(nil), env...),
+		Command:           append([]string{bin}, args...),
+		DaemonStateDir:    stateDir,
+		BindPort:          bindPort,
+		ConnectPorts:      connectPorts,
+		ExtraReadOnly:     roList,
+		ExecDirs:          execList,
+		ExtraROFiles:      roFiles,
+		LocalExecutorPath: llamaPath,
+		GPU:               parsed.gpu,
+		CPUPct:            opts.CPUPct,
+		MemoryMiB:         memoryMiB,
+		MemoryBytes:       memoryBytes,
+		TasksMax:          opts.TasksMax,
+		Env:               append([]string(nil), env...),
 	}, nil
 }

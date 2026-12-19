@@ -217,16 +217,11 @@ func randomPipeName() (string, error) {
 	return "quiltmesh-daemon-" + hex.EncodeToString(b[:]), nil
 }
 
-// prepareWindowsAppContainer creates/reuses the daemon AppContainer profile,
-// grants only the daemon's declared paths and returns the modified command,
-// environment and container SID for the launch.
-func prepareWindowsAppContainer(cfg Config) (command []string, env []string, sid *windows.SID, err error) {
-	sid, err = winpipe.ContainerSID(winpipe.DaemonContainerName)
-	if err != nil {
-		return nil, nil, nil, err
-	}
+// grantWindowsContainerPaths grants the AppContainer SID only the daemon
+// state tree (read/write) and daemon/executor/read-only paths.
+func grantWindowsContainerPaths(cfg Config, sid *windows.SID) error {
 	if err := winpipe.GrantTree(cfg.DaemonStateDir, sid, windows.GENERIC_ALL); err != nil {
-		return nil, nil, nil, fmt.Errorf("grant state dir: %w", err)
+		return fmt.Errorf("grant state dir: %w", err)
 	}
 	dirs := map[string]bool{}
 	for _, d := range append(append([]string{}, cfg.ExtraReadOnly...), cfg.ExecDirs...) {
@@ -252,7 +247,7 @@ func prepareWindowsAppContainer(cfg Config) (command []string, env []string, sid
 			continue
 		}
 		if err := winpipe.GrantTree(d, sid, windows.GENERIC_READ|windows.GENERIC_EXECUTE); err != nil {
-			return nil, nil, nil, fmt.Errorf("grant read/exec %s: %w", d, err)
+			return fmt.Errorf("grant read/exec %s: %w", d, err)
 		}
 	}
 	for _, f := range cfg.ExtraROFiles {
@@ -267,7 +262,7 @@ func prepareWindowsAppContainer(cfg Config) (command []string, env []string, sid
 			continue
 		}
 		if err := winpipe.GrantPath(f, sid, windows.GENERIC_READ); err != nil {
-			return nil, nil, nil, fmt.Errorf("grant read %s: %w", f, err)
+			return fmt.Errorf("grant read %s: %w", f, err)
 		}
 	}
 	for _, f := range cfg.ExtraRWFiles {
@@ -282,21 +277,105 @@ func prepareWindowsAppContainer(cfg Config) (command []string, env []string, sid
 			continue
 		}
 		if err := winpipe.GrantPath(f, sid, windows.GENERIC_READ|windows.GENERIC_WRITE); err != nil {
-			return nil, nil, nil, fmt.Errorf("grant read/write %s: %w", f, err)
+			return fmt.Errorf("grant read/write %s: %w", f, err)
 		}
+	}
+	return nil
+}
+
+func windowsContainerEnv(cfg Config, sid *windows.SID) []string {
+	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
+	env := append([]string{}, cfg.Env...)
+	env = envValueWith(env, "QUILTMESH_APPCONTAINER_SID", sid.String())
+	env = envValueWith(env, "TMPDIR", tmpDir)
+	env = envValueWith(env, "TMP", tmpDir)
+	env = envValueWith(env, "TEMP", tmpDir)
+	return env
+}
+
+// prepareWindowsAppContainer creates/reuses the daemon AppContainer profile,
+// grants only the daemon's declared paths and returns the modified command,
+// environment and container SID for the launch.
+func prepareWindowsAppContainer(cfg Config) (command []string, env []string, sid *windows.SID, err error) {
+	sid, err = winpipe.ContainerSID(winpipe.DaemonContainerName)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := grantWindowsContainerPaths(cfg, sid); err != nil {
+		return nil, nil, nil, err
 	}
 	pipeName, err := randomPipeName()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	command = append(append([]string{}, cfg.Command...), "-api-pipe", pipeName)
-	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
-	env = append([]string{}, cfg.Env...)
-	env = envValueWith(env, "QUILTMESH_APPCONTAINER_SID", sid.String())
-	env = envValueWith(env, "TMPDIR", tmpDir)
-	env = envValueWith(env, "TMP", tmpDir)
-	env = envValueWith(env, "TEMP", tmpDir)
+	env = windowsContainerEnv(cfg, sid)
 	return command, env, sid, nil
+}
+
+func randomLocalExecutorName() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "quiltmesh-local-" + hex.EncodeToString(b[:]), nil
+}
+
+// startWindowsLocalExecutorHelper launches the sandboxed local-executor
+// helper in its own uncapped Job Object (no CPU/memory limits), waits until
+// its IPC endpoint is ready and returns the helper Handle plus endpoint.
+func startWindowsLocalExecutorHelper(cfg Config, sid *windows.SID) (*Handle, string, error) {
+	if strings.TrimSpace(cfg.LocalExecutorPath) == "" {
+		return nil, "", errors.New("llama-server path unavailable for local executor helper")
+	}
+	name, err := randomLocalExecutorName()
+	if err != nil {
+		return nil, "", err
+	}
+	endpoint := "pipe:" + winpipe.InsideContainerPipePath(name)
+	readyPath := filepath.Join(cfg.DaemonStateDir, "tmp", name+".ready")
+	_ = os.Remove(readyPath)
+	job, port, watchDone, err := newWindowsJob(Config{})
+	if err != nil {
+		return nil, "", fmt.Errorf("local executor job: %w", err)
+	}
+	helperCmd := []string{
+		cfg.InnerBinary, "local-executor-helper",
+		"-endpoint", endpoint,
+		"-exec", cfg.LocalExecutorPath,
+		"-ready", readyPath,
+	}
+	helperEnv := windowsContainerEnv(cfg, sid)
+	helperCfg := cfg
+	helperCfg.Command = helperCmd
+	helperCfg.Env = helperEnv
+	helperCfg.Stdout = io.Discard
+	helperCfg.Stderr = io.Discard
+	helperCfg.LocalExecutorActive = false
+	helperCfg.LocalExecutorReason = ""
+	h, err := launchWindowsProcess(helperCfg, job, port, watchDone, helperCmd, helperEnv, sid, "", nil)
+	if err != nil {
+		destroyWindowsJob(job, port, watchDone)
+		return nil, "", fmt.Errorf("start local executor helper: %w", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if st, statErr := os.Stat(readyPath); statErr == nil && !st.IsDir() {
+			return h, endpoint, nil
+		}
+		select {
+		case <-h.Done():
+			err := h.Err()
+			h.Stop(time.Second)
+			return nil, "", fmt.Errorf("local executor helper exited before ready: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			h.Stop(2 * time.Second)
+			return nil, "", errors.New("local executor helper did not become ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func windowsCommandLine(argv []string) string {
@@ -340,23 +419,25 @@ func makeInheritable(f *os.File) error {
 
 // Handle is a running supervised process on Windows.
 type Handle struct {
-	mu        sync.Mutex
-	process   windows.Handle
-	pid       int
-	stdin     io.WriteCloser
-	job       windows.Handle
-	port      windows.Handle
-	watchDone chan struct{}
-	ioWG      sync.WaitGroup
-	report    Report
-	done      chan struct{}
-	waitErr   error
-	stopOnce  sync.Once
+	mu          sync.Mutex
+	process     windows.Handle
+	pid         int
+	stdin       io.WriteCloser
+	job         windows.Handle
+	port        windows.Handle
+	watchDone   chan struct{}
+	ioWG        sync.WaitGroup
+	report      Report
+	done        chan struct{}
+	waitErr     error
+	stopOnce    sync.Once
+	localHelper *Handle
 }
 
 // Start launches the daemon under the Job Object and, when possible, an
-// AppContainer with a named-pipe API. Missing/failed layers are reported
-// honestly with reasons.
+// AppContainer with a named-pipe API and a separate uncapped local-executor
+// helper for Local inference. Missing/failed layers are reported honestly
+// with reasons.
 func Start(cfg Config) (*Handle, error) {
 	var err error
 	cfg, err = normalizeConfig(cfg)
@@ -373,9 +454,13 @@ func Start(cfg Config) (*Handle, error) {
 	}
 	_ = os.Chmod(tmpDir, 0o700)
 
+	originalCommand := append([]string(nil), cfg.Command...)
+	originalEnv := append([]string(nil), cfg.Env...)
 	job, port, watchDone, jobErr := newWindowsJob(cfg)
 	if jobErr != nil {
-		h, err := launchWindowsProcess(cfg, 0, 0, nil, cfg.Command, cfg.Env, nil, "Job Object setup failed: "+jobErr.Error())
+		cfg.LocalExecutorActive = false
+		cfg.LocalExecutorReason = "local executor helper unavailable: Job Object setup failed"
+		h, err := launchWindowsProcess(cfg, 0, 0, nil, originalCommand, originalEnv, nil, "Job Object setup failed: "+jobErr.Error(), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -384,15 +469,40 @@ func Start(cfg Config) (*Handle, error) {
 
 	command, env, sid, acErr := prepareWindowsAppContainer(cfg)
 	if acErr == nil {
-		h, err := launchWindowsProcess(cfg, job, port, watchDone, command, env, sid, "")
+		var localHelper *Handle
+		localReason := ""
+		if strings.TrimSpace(cfg.LocalExecutorPath) == "" {
+			localReason = "llama-server path unavailable for local executor helper"
+		} else {
+			helper, endpoint, herr := startWindowsLocalExecutorHelper(cfg, sid)
+			if herr != nil {
+				localReason = herr.Error()
+			} else {
+				localHelper = helper
+				env = envValueWith(env, "QUILTMESH_LOCAL_EXECUTOR_ENDPOINT", endpoint)
+				cfg.LocalExecutorActive = true
+			}
+		}
+		if cfg.LocalExecutorActive {
+			cfg.LocalExecutorReason = ""
+		} else {
+			cfg.LocalExecutorActive = false
+			cfg.LocalExecutorReason = localReason
+		}
+		h, err := launchWindowsProcess(cfg, job, port, watchDone, command, env, sid, "", localHelper)
 		if err == nil {
 			return h, nil
+		}
+		if localHelper != nil {
+			localHelper.Stop(2 * time.Second)
 		}
 		acErr = err
 		destroyWindowsJob(job, port, watchDone)
 		job, port, watchDone, jobErr = newWindowsJob(cfg)
 		if jobErr != nil {
-			h, err := launchWindowsProcess(cfg, 0, 0, nil, cfg.Command, cfg.Env, nil, "Job Object setup failed: "+jobErr.Error())
+			cfg.LocalExecutorActive = false
+			cfg.LocalExecutorReason = "local executor helper unavailable after fallback"
+			h, err := launchWindowsProcess(cfg, 0, 0, nil, originalCommand, originalEnv, nil, "Job Object setup failed: "+jobErr.Error(), nil)
 			if err != nil {
 				return nil, err
 			}
@@ -402,8 +512,12 @@ func Start(cfg Config) (*Handle, error) {
 	reason := windowsIsolationFallback
 	if acErr != nil {
 		reason += ": " + acErr.Error()
+	} else {
+		reason = windowsIsolationUnavailable
 	}
-	h, err := launchWindowsProcess(cfg, job, port, watchDone, cfg.Command, cfg.Env, nil, reason)
+	cfg.LocalExecutorActive = false
+	cfg.LocalExecutorReason = "local executor helper unavailable without AppContainer isolation"
+	h, err := launchWindowsProcess(cfg, job, port, watchDone, originalCommand, originalEnv, nil, reason, nil)
 	if err != nil {
 		destroyWindowsJob(job, port, watchDone)
 		return nil, err
@@ -411,7 +525,7 @@ func Start(cfg Config) (*Handle, error) {
 	return h, nil
 }
 
-func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan struct{}, command, env []string, containerSID *windows.SID, isolationReason string) (*Handle, error) {
+func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan struct{}, command, env []string, containerSID *windows.SID, isolationReason string, localHelper *Handle) (*Handle, error) {
 	if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
 		return nil, errors.New("supervisor: empty command")
 	}
@@ -540,7 +654,15 @@ func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan s
 		}
 		layers = append(layers, Layer{Name: "isolation", Status: StatusUnavailable, Reason: reason})
 	}
-	layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: windowsLocalExecutorReason})
+	if cfg.LocalExecutorActive {
+		layers = append(layers, Layer{Name: "local-executor", Status: StatusEnforced})
+	} else {
+		reason := cfg.LocalExecutorReason
+		if reason == "" {
+			reason = windowsLocalExecutorReason
+		}
+		layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: reason})
+	}
 	rep := FinalizeReport(Report{
 		Platform:         runtime.GOOS,
 		Layers:           layers,
@@ -594,14 +716,15 @@ func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan s
 	_ = windows.CloseHandle(pi.Thread)
 
 	h := &Handle{
-		process:   pi.Process,
-		pid:       int(pi.ProcessId),
-		stdin:     stdinW,
-		job:       job,
-		port:      port,
-		watchDone: watchDone,
-		report:    rep,
-		done:      make(chan struct{}),
+		process:     pi.Process,
+		pid:         int(pi.ProcessId),
+		stdin:       stdinW,
+		job:         job,
+		port:        port,
+		watchDone:   watchDone,
+		report:      rep,
+		done:        make(chan struct{}),
+		localHelper: localHelper,
 	}
 	outDst := cfg.Stdout
 	if outDst == nil {
@@ -646,6 +769,9 @@ func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan s
 			_ = windows.CloseHandle(proc)
 		}
 		h.teardownJob()
+		if h.localHelper != nil {
+			h.localHelper.Stop(2 * time.Second)
+		}
 		h.ioWG.Wait()
 		close(h.done)
 	}()
@@ -750,6 +876,9 @@ func (h *Handle) Stop(timeout time.Duration) {
 			}
 		}
 		h.teardownJob()
+		if h.localHelper != nil {
+			h.localHelper.Stop(2 * time.Second)
+		}
 	})
 }
 

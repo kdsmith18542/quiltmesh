@@ -498,11 +498,12 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		return err
 	}
 	exec, err := infer.New(infer.Config{
-		StateDir:         stateDir,
-		LlamaServerPath:  llamaPath,
-		ContextSize:      contextSize,
-		GPU:              gpu,
-		LocalCgroupProcs: os.Getenv("QUILTMESH_LOCAL_CGROUP_PROCS"),
+		StateDir:              stateDir,
+		LlamaServerPath:       llamaPath,
+		ContextSize:           contextSize,
+		GPU:                   gpu,
+		LocalCgroupProcs:      os.Getenv("QUILTMESH_LOCAL_CGROUP_PROCS"),
+		LocalExecutorEndpoint: os.Getenv("QUILTMESH_LOCAL_EXECUTOR_ENDPOINT"),
 	})
 	if err != nil {
 		return err
