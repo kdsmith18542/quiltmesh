@@ -358,6 +358,13 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   reports behind an admin token, maintainer review gates and no
   auto-publication from votes. The app Model requests page, hosted deployment,
   third-party index flow and C8 usability test remain pending;
+- **v1 pairwise receipt and local reciprocity ledger primitives
+  (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
+  with dual Ed25519 signatures and deterministic ids; strict decode rejects
+  unknown/non-canonical fields so content cannot be smuggled in; local ledger
+  stores only peer node ids, units, balances/timestamps and bounded receipt ids
+  in a 0600 file (canary tests scan receipts/ledger for prompt content).
+  Protocol/UI wiring, full I2–I7 and portable/blind credits remain pending;
 - **Local inference / Shared mode master switch (daemon/store/API + UI):**
   Local inference default (`sharedMode:false`), explicit UI opt-in warning,
   leaving Shared mode clears contribution flags and stops seeds/sidecar
@@ -382,5 +389,8 @@ above (must not be claimed as shipped):
 - telemetry implementation/audit (there is no telemetry in the MVP);
 - Model requests app page, hosted deployment and third-party index workflow
   (the metadata-only request/vote backend and P8 API tests are implemented);
+- Wiring v1 receipts/ledger into transfer/inference/donor flows, permanent
+  replay protection, portable receipts/issuers, blind-token credits and the
+  full I2–I7 acceptance suite;
 - private network mode attestation/image/transparency implementation;
 - CI regression wiring for P1–P10 as the corresponding features land.

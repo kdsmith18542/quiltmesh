@@ -1,6 +1,7 @@
 # Identity, Reciprocity and Blind Credits Design
 
-Status: design specification, 18 Dec 2026. Companion to
+Status: design specification, 18 Dec 2026; v1 pairwise receipts and local
+reciprocity ledger primitives implemented (§10). Companion to
 [01-architecture.md](01-architecture.md), [03-security-and-governor.md](03-security-and-governor.md),
 [04-monetization.md](04-monetization.md), [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md),
@@ -11,7 +12,8 @@ Key words MUST, SHOULD, MAY are used as in RFC 2119. Credits have **no
 monetary value**, are **not transferable, sellable or cashable**, and never
 gate free access. This document specifies identity, reciprocity, receipt
 accounting, optional privacy-preserving priority tokens and their acceptance
-tests. Phase 3/4 code is not implemented by this specification.
+tests. Portable receipts, issuer services, blind priority tokens and premium
+conversion (Phase 3/4) are not implemented by this specification.
 
 ## 1. Goals and honest limits
 
@@ -293,3 +295,45 @@ Rollout:
 3. **Phase 4:** farming/Sybil gate, legal/terms review, reward-pool conversion
    policy and independent issuer onboarding before any credit→premium
    conversion or broader rewards.
+
+## 10. Implementation status (18 Dec 2026)
+
+Implemented in `daemon/internal/reciprocity` (Go library primitives; not yet
+wired into transfer/inference protocol handling, daemon API or UI):
+
+- **Receipts (v1, deterministic CBOR):** canonical RFC 8949 deterministic
+  encoding of the metadata-only receipt map with `v=0`, `kind` (`seed_bytes`,
+  `cache_bytes`, `gen_steps`, `stage_steps`, `spot_check`), `man`, optional
+  `stage`/`lease`/`steps:[from,to]`/`spot_check`, distinct donor/requester
+  Ed25519 node ids, `units`, millisecond `start`/`end`, and `in_hash`/`out_hash`
+  in `sha256:`/`blake3:` form. Signatures are deterministic Ed25519 over a
+  domain-separated canonical payload; receipt id is
+  `rcpt:<sha256>` over an id-domain-separated canonical payload (fixed vector in
+  tests). Strict decoding rejects unknown fields (no prompt/answer/usage
+  smuggling), duplicate keys, non-canonical encoding, wrong types, trailing
+  bytes, oversize inputs, tampered fields and bad signatures; donor and
+  requester keys must be distinct.
+- **Local pairwise ledger (v1):** atomic `0600` JSON in a `0700` directory,
+  bound to the local node key (cross-key open fails closed), keyed by peer node
+  key with metadata only (`served_us`/`served_by_us`/verified units, decayed
+  priority balance, per-day credited counter, bounded receipt ids, timestamps).
+  Default starting values: 30-day exponential half-life; 100 GiB-equivalent
+  per-peer cap; 10 GiB-equivalent daily credit cap with 25% marginal credit
+  above the 2 GiB-equivalent threshold; 30-day receipt replay age, 5-minute
+  clock skew; 4096 peers and 256 recent receipt ids per peer. Work weights are
+  seed/cache byte = 1, generation/stage step = 1 MiB-equivalent, spot-check
+  unit = 1 MiB-equivalent (all tunable via `Config`). Inbound receipts
+  (peer served us) earn decayed priority credit; outbound receipts (we served
+  the peer) are recorded for visibility without local priority; duplicate
+  receipts are rejected while retained (bounded window); reset deletes only the
+  ledger file and keeps local model files. Metadata-only canary tests check
+  receipts/ledger files contain no prompt/answer content.
+
+Tests cover I2/I3 primitives partially: decay/caps/daily rollover, replay
+dedupe in the bounded window, outbound/inbound directions, time/party/peer
+limits, permissions, reset isolation, deterministic vector, tamper/unknown/
+non-canonical rejection and privacy canaries. **Not yet implemented:** wiring
+these primitives into seeding/Shared inference protocol flows, permanent
+global replay prevention, portable receipt collection/issuers, blind priority
+tokens (I4/I5), leaderboards (I6), Phase 4 farming gate (I7), and any UI
+reciprocity meter. Credits still have no monetary value or transfer API.

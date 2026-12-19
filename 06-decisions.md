@@ -504,11 +504,13 @@ Blocking before Phase 0 development starts:
   upload meter are implemented in the MVP. The Local inference / Shared mode
   master switch (default Local; Shared gated and warning-confirmed; leaving
   stops seeds/sidecar and clears contribution flags) is implemented in the
-  daemon/store/API and UI. Warm-route whole-model/pipeline inference
-  (including DeepSeek-class MoE; protocol in `09`), private network mode, the
-  model request/vote backend (`qm-requests`, metadata-only API/privacy tests)
-  is implemented; its app page/hosted index deployment and third-party curated
-  index policy remain Phase 1–3 work, not yet in the MVP. The remaining privacy requirements and tests in
+  daemon/store/API and UI. The metadata-only model request/vote backend
+  (`qm-requests`) and v1 pairwise receipt/local reciprocity ledger primitives
+  (`internal/reciprocity`) are implemented with privacy tests; their app
+  pages/hosted deployment and protocol/UI wiring remain Phase 1–3 work.
+  Warm-route whole-model/pipeline inference (including DeepSeek-class MoE;
+  protocol in `09`), private network mode and third-party curated index policy
+  are not yet in the MVP. The remaining privacy requirements and tests in
   `08-privacy-and-data-protection.md` (Governor mode boundary/network capture,
   prompt-free logging, relay-only Shared inference transport, telemetry audit,
   donor retention hygiene) are likewise not yet implemented or passing,
@@ -520,8 +522,9 @@ Blocking before Phase 0 development starts:
   pipeline manifest version, KV/checkpoint rules, warm-route ticket format,
   relay cost/performance, blind-token credits, DeepSeek partition sizes,
   relayed streaming framing).
-- **Catalogue/request operations:** hosted request-board/index backend and
-  maintainer moderation tooling are not built; final request/vote anti-abuse
+- **Catalogue/request operations:** the metadata-only request-board service
+  (`qm-requests`) is implemented, but hosted deployment, app page and
+  maintainer moderation UI are not built; final request/vote anti-abuse
   tuning, moderation SLA/runbook and whether optional third-party curated
   indexes are offered in-app remain operational decisions (`10` §6–8).
 - **Brand/legal:** trademark search and domain purchase for Quiltmesh
