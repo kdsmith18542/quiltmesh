@@ -232,7 +232,7 @@ func (s *Service) shouldSeedLocked() bool {
 }
 
 func (s *Service) shouldSeedLockedWith(onBattery, idle, metered bool) bool {
-	if !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 || onBattery || metered {
+	if !s.settings.SharedMode || !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 || onBattery || metered {
 		return false
 	}
 	if s.settings.IdleOnly && !idle {
@@ -240,6 +240,15 @@ func (s *Service) shouldSeedLockedWith(onBattery, idle, metered bool) bool {
 	}
 	s.refreshUploadLocked(s.now())
 	return s.uploadBytes < s.uploadCapBytes
+}
+
+func (s *Service) sharedModeEnabled() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings.SharedMode
 }
 
 // handleUploadBytes accumulates seeding upload bytes reported by the
@@ -303,6 +312,7 @@ func (s *Service) guardTick() {
 	onBattery := s.onBatteryNow()
 	metered := s.meteredNow()
 	s.mu.Lock()
+	shared := s.settings.SharedMode
 	idleOnly := s.settings.IdleOnly
 	s.mu.Unlock()
 	idle := true
@@ -314,14 +324,16 @@ func (s *Service) guardTick() {
 	s.refreshUploadLocked(now)
 	monthChanged := s.uploadMonth != before
 	wasGuardPaused := s.guardPaused
-	paused := onBattery || metered || (s.settings.IdleOnly && !idle)
-	s.guardPaused = paused
+	paused := !shared || onBattery || metered || (s.settings.IdleOnly && !idle)
+	s.guardPaused = shared && paused
 	active := len(s.seeds) > 0
 	should := s.shouldSeedLockedWith(onBattery, idle, metered)
 	s.mu.Unlock()
 	if paused {
 		if active {
 			switch {
+			case !shared:
+				s.logf("transfer: Shared mode disabled; stopping seeding")
 			case metered:
 				s.logf("transfer: metered connection; pausing seeding")
 			case onBattery:
@@ -358,14 +370,23 @@ func (s *Service) ApplySettings(settings store.DonationSettings) {
 	}
 	s.mu.Lock()
 	s.settings = settings
+	shared := settings.SharedMode
 	onBattery := s.onBatteryNow()
 	idle := s.idleNowLocked()
 	metered := s.meteredNow()
-	paused := onBattery || metered || (settings.IdleOnly && !idle)
+	paused := shared && (onBattery || metered || (settings.IdleOnly && !idle))
 	s.guardPaused = paused
 	should := s.shouldSeedLockedWith(onBattery, idle, metered)
 	s.mu.Unlock()
 	if s.sidecar == nil {
+		return
+	}
+	if !shared {
+		// Local inference: stop all Shared mode work and the sidecar
+		// (seeding, P2P fetch, listeners and port mappings) immediately.
+		// Do not start or talk to the sidecar in this mode.
+		s.stopAllSeeds()
+		s.sidecar.Stop()
 		return
 	}
 	// Always push the current rate, even while a guard condition holds seeds
@@ -389,6 +410,9 @@ func (s *Service) ApplySettings(settings store.DonationSettings) {
 }
 
 func (s *Service) startMissingSeeds() {
+	if !s.sharedModeEnabled() {
+		return
+	}
 	locals := s.store.LocalModels()
 	for _, lm := range locals {
 		e, ok := s.entries[lm.ID]
@@ -652,7 +676,7 @@ func (s *Service) StopSeeding(modelID string) {
 // ModelDownloaded is called by the download manager after a model completes;
 // it starts seeding if the user enabled it.
 func (s *Service) ModelDownloaded(modelID string) {
-	if s == nil || !s.Enabled() {
+	if s == nil || !s.Enabled() || !s.sharedModeEnabled() {
 		return
 	}
 	s.mu.Lock()
@@ -671,7 +695,7 @@ func (s *Service) ModelRemoved(modelID string) {
 // DiscoverPeers queries configured trackers and falls back to LAN mDNS through
 // the sidecar when the tracker returns no peers.
 func (s *Service) DiscoverPeers(ctx context.Context, manDigest string) []json.RawMessage {
-	if s == nil {
+	if s == nil || !s.sharedModeEnabled() {
 		return nil
 	}
 	seen := map[string]bool{}
@@ -728,6 +752,9 @@ func (s *Service) FetchTiles(
 ) error {
 	if s == nil || s.sidecar == nil {
 		return errors.New("transfer sidecar unavailable")
+	}
+	if !s.sharedModeEnabled() {
+		return errors.New("Shared mode is disabled")
 	}
 	if len(peers) == 0 {
 		return errors.New("no peers")

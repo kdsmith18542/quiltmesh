@@ -32,6 +32,10 @@ type LocalModel struct {
 }
 
 type DonationSettings struct {
+	// SharedMode is the explicit opt-in master switch. When false
+	// (the default), the machine is in Local inference: no donation,
+	// no peer transfer/tracker/listener/port mapping.
+	SharedMode   bool `json:"sharedMode"`
 	Seeding      bool `json:"seeding"`
 	StorageCache bool `json:"storageCache"`
 	CPU          bool `json:"cpu"`
@@ -44,6 +48,7 @@ type DonationSettings struct {
 
 func DefaultDonation() DonationSettings {
 	return DonationSettings{
+		SharedMode:   false,
 		Seeding:      false,
 		StorageCache: false,
 		CPU:          false,
@@ -212,6 +217,15 @@ func (s *Store) UpdateDonation(next DonationSettings) (DonationSettings, error) 
 	}
 	if next.UploadCapPct > cur.UploadCapPct || next.DiskCapGb > cur.DiskCapGb {
 		return cur, ErrCapRaise
+	}
+	if !next.SharedMode {
+		// Local inference: no contribution state survives. Re-entering
+		// Shared mode starts from all-off and requires fresh opt-ins.
+		next.Seeding = false
+		next.StorageCache = false
+		next.CPU = false
+		next.GPU = false
+		next.Paused = false
 	}
 	if next.StorageCache || next.CPU || next.GPU {
 		return cur, errors.New("storage cache and CPU/GPU donation are not available in this build")

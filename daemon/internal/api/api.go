@@ -246,10 +246,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	uploadMonth, uploadBytes := s.store.UploadUsage(time.Now())
+	settings := s.store.Donation()
+	mode := "local"
+	if settings.SharedMode {
+		mode = "shared"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":         Version,
+		"mode":            mode,
 		"device":          s.device,
-		"sharing":         s.store.Donation(),
+		"sharing":         settings,
 		"activeDownloads": active,
 		"downloaded":      len(s.store.LocalModels()),
 		"uploadMonth":     uploadMonth,

@@ -336,14 +336,21 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   chat view (session state is in memory); local state 0700/0600 with keys
   0600 and API token file 0600;
 - strict GGUF validation, signed catalogue/updates design, S5/S6 spike
-  protections.
+  protections;
+- **Local inference / Shared mode master switch (daemon/store/API + UI):**
+  Local inference default (`sharedMode:false`), explicit UI opt-in warning,
+  leaving Shared mode clears contribution flags and stops seeds/sidecar
+  (P2P fetch, tracker query/announce, mDNS, listener, port mapping). Tests
+  cover store normalization, status mode and the sidecar/P2P boundary;
+  the full network-capture/Governor-integrated P1 regression remains to wire
+  into CI when the governor lands.
 
 Design requirements that are not yet implemented or verified by the P-tests
 above (must not be claimed as shipped):
 
-- Local inference / Shared mode master switch and Governor-enforced mode
-  boundary, including turning off sidecar/P2P/tracker/mDNS/listeners/port
-  mapping in Local mode;
+- Governor-enforced mode boundary (the daemon/UI boundary exists, but the
+  separate watchdog process and network-capture P1 regression are not built
+  yet);
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
 - prompt-free logging canary CI test and crash/core-dump/swap hygiene in

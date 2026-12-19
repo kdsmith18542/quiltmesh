@@ -45,6 +45,7 @@ export interface ChatMessage {
 }
 
 export interface DonationSettings {
+  sharedMode: boolean;
   seeding: boolean;
   storageCache: boolean;
   cpu: boolean;

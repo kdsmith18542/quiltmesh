@@ -244,12 +244,17 @@ func TestSettingsOnlyLowerCaps(t *testing.T) {
 	env := setup(t)
 	h := env.srv.Handler()
 	cur := env.st.Donation()
+	cur.SharedMode = true
 	cur.Seeding = true
 	cur.UploadCapPct = 5
 	body, _ := json.Marshal(cur)
 	w := request(h, http.MethodPut, "/api/settings", string(body))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"uploadCapPct":5`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"uploadCapPct":5`) || !strings.Contains(w.Body.String(), `"sharedMode":true`) {
 		t.Fatalf("lower settings = %d %s", w.Code, w.Body)
+	}
+	w = request(h, http.MethodGet, "/api/status", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"mode":"shared"`) {
+		t.Fatalf("shared status = %d %s", w.Code, w.Body)
 	}
 	raise := cur
 	raise.UploadCapPct = 10
@@ -341,6 +346,9 @@ func TestStatusIncludesUploadUsage(t *testing.T) {
 	}
 	if body["uploadCapBytes"].(float64) != float64(store.MonthlyUploadLimitBytes) {
 		t.Fatalf("uploadCapBytes = %v", body["uploadCapBytes"])
+	}
+	if body["mode"] != "local" {
+		t.Fatalf("default mode = %v, want local", body["mode"])
 	}
 	if month, _ := body["uploadMonth"].(string); len(month) != 7 || month[4] != '-' {
 		t.Fatalf("uploadMonth = %q", month)

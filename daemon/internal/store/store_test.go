@@ -46,10 +46,11 @@ func TestDonationCannotRaiseCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur := s.Donation()
-	if cur.UploadCapPct != 10 || cur.DiskCapGb != 50 || cur.Seeding {
+	if cur.SharedMode || cur.Seeding || cur.UploadCapPct != 10 || cur.DiskCapGb != 50 {
 		t.Fatalf("unexpected defaults: %+v", cur)
 	}
 	lower := cur
+	lower.SharedMode = true
 	lower.Seeding = true
 	lower.UploadCapPct = 5
 	if got, err := s.UpdateDonation(lower); err != nil || got.UploadCapPct != 5 || !got.Seeding {
@@ -67,6 +68,49 @@ func TestDonationCannotRaiseCaps(t *testing.T) {
 	future.CPU = true
 	if _, err := s.UpdateDonation(future); err == nil {
 		t.Fatal("accepted CPU donation in MVP build")
+	}
+}
+
+func TestSharedModeIsExplicitAndLocalClearsContribution(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seeding/a contribution request in Local inference must not survive.
+	local := s.Donation()
+	local.Seeding = true
+	got, err := s.UpdateDonation(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SharedMode || got.Seeding {
+		t.Fatalf("Local inference kept donation state: %+v", got)
+	}
+	shared := got
+	shared.SharedMode = true
+	got, err = s.UpdateDonation(shared)
+	if err != nil || !got.SharedMode || got.Seeding {
+		t.Fatalf("enter Shared mode: %+v err=%v", got, err)
+	}
+	seeding := got
+	seeding.Seeding = true
+	got, err = s.UpdateDonation(seeding)
+	if err != nil || !got.SharedMode || !got.Seeding {
+		t.Fatalf("opt in to seeding: %+v err=%v", got, err)
+	}
+	leave := got
+	leave.SharedMode = false
+	got, err = s.UpdateDonation(leave)
+	if err != nil || got.SharedMode || got.Seeding || got.Paused {
+		t.Fatalf("leave Shared mode: %+v err=%v", got, err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := reopened.Donation(); d.SharedMode || d.Seeding {
+		t.Fatalf("persisted mode not Local: %+v", d)
 	}
 }
 

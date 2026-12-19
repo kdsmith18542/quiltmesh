@@ -52,7 +52,7 @@ export function Sidebar({ view, onNavigate, activeDownloads, hasLocalModel, shar
     },
   ];
 
-  const sharingLabel = sharingState === 'on' ? 'Sharing on' : sharingState === 'paused' ? 'Sharing paused' : 'Sharing off';
+  const sharingLabel = sharingState === 'on' ? 'Shared mode on' : sharingState === 'paused' ? 'Shared mode paused' : 'Local inference';
 
   return (
     <aside className="sidebar">

@@ -55,6 +55,7 @@ export interface ApiPowerState {
 
 export interface ApiStatus {
   version: string;
+  mode?: 'local' | 'shared';
   device: DeviceProfile;
   sharing: ApiDonationSettings;
   activeDownloads: number;
@@ -67,6 +68,7 @@ export interface ApiStatus {
 }
 
 export interface ApiDonationSettings {
+  sharedMode: boolean;
   seeding: boolean;
   storageCache: boolean;
   cpu: boolean;

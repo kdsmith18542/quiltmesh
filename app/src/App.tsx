@@ -20,6 +20,7 @@ import type { ChatMessage, DownloadJob, Model, View } from './types';
 const STORAGE_ONBOARDED = 'qm.preview.onboarded';
 
 const defaultSettings: ApiDonationSettings = {
+  sharedMode: false,
   seeding: false,
   storageCache: false,
   cpu: false,
@@ -144,11 +145,11 @@ export default function App() {
   }, [models, view]);
 
   const lastDownloaded = downloadedIds.length > 0 ? downloadedIds[downloadedIds.length - 1] : undefined;
-  const sharingState: 'off' | 'paused' | 'on' = settings.paused
-    ? 'paused'
-    : settings.seeding || settings.storageCache || settings.cpu || settings.gpu
-      ? 'on'
-      : 'off';
+  const sharingState: 'off' | 'paused' | 'on' = !settings.sharedMode
+    ? 'off'
+    : settings.paused
+      ? 'paused'
+      : 'on';
 
   const navigate = (next: View) => {
     if (next.name === 'chat' && !next.modelId) {
@@ -158,16 +159,7 @@ export default function App() {
     setView(next);
   };
 
-  const finishOnboarding = async (prefs: { seeding: boolean }) => {
-    try {
-      if (prefs.seeding !== settings.seeding) {
-        const saved = await daemonApi.updateSettings({ ...settings, seeding: prefs.seeding, paused: false });
-        setSettings(saved);
-        setStatus((current) => (current ? { ...current, sharing: saved } : current));
-      }
-    } catch (err) {
-      setNotice(errorMessage(err));
-    }
+  const finishOnboarding = () => {
     setOnboarded(true);
     try {
       window.localStorage.setItem(STORAGE_ONBOARDED, '1');
@@ -379,7 +371,7 @@ export default function App() {
   }
 
   if (!onboarded) {
-    return <Onboarding initialSeeding={settings.seeding} onFinish={(prefs) => void finishOnboarding(prefs)} />;
+    return <Onboarding onFinish={finishOnboarding} />;
   }
 
   const activeDownloadCount = models.filter(

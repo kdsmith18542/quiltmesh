@@ -23,7 +23,7 @@ function waitingReason(
   idle?: ApiIdleState | null,
   power?: ApiPowerState | null,
 ): string | null {
-  if (!settings.seeding || settings.paused) return null;
+  if (!settings.sharedMode || !settings.seeding || settings.paused) return null;
   if (power?.onBattery) {
     return power.known
       ? 'Seeding is waiting: this PC is running on battery power.'
@@ -39,9 +39,15 @@ function waitingReason(
 
 export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDonateProps) {
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
-  const stateLabel = settings.paused ? 'Sharing paused' : anyEnabled ? 'Sharing on' : 'Sharing is off';
+  const stateLabel = !settings.sharedMode
+    ? 'Local inference'
+    : settings.paused
+      ? 'Shared mode paused'
+      : 'Shared mode on';
 
   const update = (patch: Partial<DonationSettings>) => onChange({ ...settings, ...patch });
+  const setSharedMode = (next: boolean) =>
+    update(next ? { sharedMode: true } : { sharedMode: false, seeding: false, paused: false });
   const uploadPercent = upload && upload.capBytes > 0
     ? Math.min(100, Math.round((upload.bytes / upload.capBytes) * 100))
     : 0;
@@ -51,13 +57,14 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
     <div className="page">
       <header className="page-head">
         <div>
-          <span className="eyebrow">Share &amp; donate</span>
-          <h1>Your computer, your limits.</h1>
+          <span className="eyebrow">Local inference / Shared mode</span>
+          <h1>Local by default. Shared only if you choose.</h1>
           <p className="page-lead">
-            Nothing here is on unless you choose it. You never have to donate to download models or chat privately.
+            Local inference is private and shares nothing. Shared mode is an explicit opt-in for shared inference
+            and/or capped donation.
           </p>
         </div>
-        <div className={`sharing-state state-${settings.paused ? 'paused' : anyEnabled ? 'on' : 'off'}`}>
+        <div className={`sharing-state state-${!settings.sharedMode ? 'off' : settings.paused ? 'paused' : 'on'}`}>
           <span className="status-dot" />
           {stateLabel}
         </div>
@@ -74,11 +81,29 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
         </div>
       </section>
 
+      <section className="card">
+        <div className="toggle-card">
+          <Toggle
+            checked={settings.sharedMode}
+            onChange={setSharedMode}
+            label="Enable Shared mode"
+            description="Off: Local inference — private, no donation, no peer-to-peer traffic. On: opt in to Shared mode shared inference and/or contribution; ordinary donors can read prompts they compute, and you can lower every limit or leave anytime."
+          />
+        </div>
+        {settings.sharedMode && (
+          <p className="fine-print">
+            Shared mode warning: requests can be computed by other people's machines, which can read what they compute.
+            Local inference remains the private option. Turning Shared mode off stops all Shared work, seeds, listeners
+            and port mappings immediately.
+          </p>
+        )}
+      </section>
+
       <div className="share-grid">
         <section className="card">
           <div className="card-title-row">
             <h2 className="card-title">Ways to help</h2>
-            {anyEnabled && (
+            {settings.sharedMode && anyEnabled && (
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -93,12 +118,15 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
           <div className="toggle-card-list">
             <div className="toggle-card">
               <Toggle
-                checked={settings.seeding && !settings.paused}
+                checked={settings.sharedMode && settings.seeding && !settings.paused}
                 onChange={(next) => update({ seeding: next, paused: false })}
                 label="Share models I downloaded"
-                description="Help other people download files you already chose to keep on this PC. Only these files — never other models."
+                description={settings.sharedMode
+                  ? 'Help other people download files you already chose to keep on this PC. Only these files — never other models.'
+                  : 'Available in Shared mode. Local inference shares nothing.'}
+                disabled={!settings.sharedMode}
               />
-              {settings.seeding && !settings.paused && (
+              {settings.sharedMode && settings.seeding && !settings.paused && (
                 <div className="cap-control">
                   <label htmlFor="upload-cap">Upload limit</label>
                   <div className="range-row">
@@ -125,10 +153,10 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
 
             <div className="toggle-card is-later">
               <Toggle
-                checked={settings.storageCache}
+                checked={settings.sharedMode && settings.storageCache}
                 onChange={(next) => update({ storageCache: next })}
                 label="Store a small cache for others"
-                description="A separate opt-in for caching pieces of models you agree to hold. Never stores models without permission."
+                description="Shared mode: a separate opt-in for caching pieces of models you agree to hold. Never stores models without permission."
                 badge="Later phase"
                 disabled
               />
@@ -136,7 +164,7 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
 
             <div className="toggle-card is-later">
               <Toggle
-                checked={settings.cpu}
+                checked={settings.sharedMode && settings.cpu}
                 onChange={(next) => update({ cpu: next })}
                 label="Donate spare CPU time"
                 description="Shared mode: small pipeline stages, draft, embedding and spot-check work during idle time, inside the 10% ceiling."
@@ -147,7 +175,7 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
 
             <div className="toggle-card is-later">
               <Toggle
-                checked={settings.gpu}
+                checked={settings.sharedMode && settings.gpu}
                 onChange={(next) => update({ gpu: next })}
                 label="Donate spare GPU time"
                 description="Shared mode: opt-in model requests or pipeline stages only when the GPU is otherwise idle, within the 10% ceiling. Prompts may be readable by the donor in Shared mode."

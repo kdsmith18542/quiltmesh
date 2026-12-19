@@ -38,7 +38,7 @@ export function Settings({ device, onReviewConsent, onReload }: SettingsProps) {
         <section className="card">
           <h2 className="card-title">Controls</h2>
           <p className="muted-text small-text">
-            Sharing choices are stored by the local daemon. Reload to read the current daemon state.
+            Mode and sharing choices are stored by the local daemon. Reload to read the current daemon state.
           </p>
           <div className="settings-actions">
             <button type="button" className="btn btn-secondary" onClick={onReviewConsent}>

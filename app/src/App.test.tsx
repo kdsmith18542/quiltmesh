@@ -5,6 +5,7 @@ import App from './App';
 import type { ApiDonationSettings, ApiIdleState, ApiModel, ApiPowerState } from './lib/daemon';
 
 const baseSettings: ApiDonationSettings = {
+  sharedMode: false,
   seeding: false,
   storageCache: false,
   cpu: false,
@@ -75,6 +76,7 @@ beforeEach(() => {
     if (url.endsWith('/api/status')) {
       return jsonResponse({
         version: '0.1.0',
+        mode: settings.sharedMode ? 'shared' : 'local',
         device: {
           os: 'linux',
           arch: 'amd64',
@@ -99,6 +101,13 @@ beforeEach(() => {
     if (url.endsWith('/api/settings')) {
       if (init?.method === 'PUT') {
         const next = JSON.parse(String(init.body)) as ApiDonationSettings;
+        if (!next.sharedMode) {
+          next.seeding = false;
+          next.storageCache = false;
+          next.cpu = false;
+          next.gpu = false;
+          next.paused = false;
+        }
         if (next.uploadCapPct > settings.uploadCapPct) {
           return jsonResponse({ error: 'caps can only be lowered through this API' }, 403);
         }
@@ -123,7 +132,7 @@ describe('Quiltmesh app with daemon API', () => {
     expect(await screen.findByText('Your models. Your computer. Your call.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
-    expect(screen.getByText('Sharing is off unless you say so.')).toBeTruthy();
+    expect(screen.getByText('Local inference is on. Shared mode is off.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     expect(await screen.findByRole('heading', { name: 'Find a model for your PC.' })).toBeTruthy();
@@ -144,17 +153,26 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.queryByText('Qwen3 0.6B')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
-    expect(screen.getByRole('heading', { name: 'Your computer, your limits.' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Local by default. Shared only if you choose.' })).toBeTruthy();
     expect(screen.getByText(/1\.50 GB of 53\.69 GB this month/)).toBeTruthy();
 
+    const sharedSwitch = screen.getByRole('switch', { name: 'Enable Shared mode' });
+    expect(sharedSwitch.getAttribute('aria-checked')).toBe('false');
     const seedSwitch = screen.getByRole('switch', { name: 'Share models I downloaded' });
     expect(seedSwitch.getAttribute('aria-checked')).toBe('false');
-    fireEvent.click(seedSwitch);
-    await waitFor(() => expect(seedSwitch.getAttribute('aria-checked')).toBe('true'));
+    expect((seedSwitch as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(sharedSwitch);
+    await waitFor(() => expect(settings.sharedMode).toBe(true));
+    const enabledSeedSwitch = await screen.findByRole('switch', { name: 'Share models I downloaded' });
+    await waitFor(() => expect((enabledSeedSwitch as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(enabledSeedSwitch);
+    await waitFor(() => expect(settings.seeding).toBe(true));
     const range = await screen.findByLabelText('Upload limit');
     fireEvent.change(range, { target: { value: '5' } });
 
     await waitFor(() => {
+      expect(settings.sharedMode).toBe(true);
       expect(settings.seeding).toBe(true);
       expect(settings.uploadCapPct).toBe(5);
     });
@@ -169,8 +187,35 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
     fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
-    fireEvent.click(screen.getByRole('switch', { name: 'Share models I downloaded' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    await waitFor(() => expect(settings.sharedMode).toBe(true));
+    const seedSwitch = await screen.findByRole('switch', { name: 'Share models I downloaded' });
+    await waitFor(() => expect((seedSwitch as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(seedSwitch);
     expect(await screen.findByRole('status')).toBeTruthy();
     expect(await screen.findByText(/power source can't be determined/i)).toBeTruthy();
+  });
+
+  it('leaving Shared mode clears contribution and returns to Local inference', async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    await waitFor(() => expect(settings.sharedMode).toBe(true));
+    const seedSwitch = await screen.findByRole('switch', { name: 'Share models I downloaded' });
+    await waitFor(() => expect((seedSwitch as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(seedSwitch);
+    await waitFor(() => expect(settings.seeding).toBe(true));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    await waitFor(() => {
+      expect(settings.sharedMode).toBe(false);
+      expect(settings.seeding).toBe(false);
+    });
+    const offSeedSwitch = await screen.findByRole('switch', { name: 'Share models I downloaded' });
+    expect(offSeedSwitch.getAttribute('aria-checked')).toBe('false');
+    expect((offSeedSwitch as HTMLButtonElement).disabled).toBe(true);
   });
 });
