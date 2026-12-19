@@ -107,10 +107,11 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 - Hosted relay deployment and cross-OS governor sandbox integration are
   pending: the Tauri shell now spawns `qm-governor`; on Linux it launches
   `qm-daemon` under the governor supervisor (cgroup v2 CPU/memory/tasks limits
-  + Landlock + seccomp) and Share & donate shows a warning whenever
+  + Landlock + seccomp, live envelope-linked limits and a separate uncapped
+  Local-inference executor cgroup) and Share & donate shows a warning whenever
   `/api/status` reports a degraded or unavailable sandbox layer. Windows/macOS
-  sandbox adapters, dynamic envelope-linked limits / a separate Local-inference
-  executor cgroup, manual cross-OS dialog validation, reporting idle/power via
+  sandbox adapters, capped cgroup wiring for the future shared donor executor,
+  manual cross-OS dialog validation, reporting idle/power via
   `PUT /api/idle` / `PUT /api/power` from a sandboxed supervisor and packaged
   sidecar bundling remain future work. The sidecar already accepts
   `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching, never

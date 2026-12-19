@@ -526,8 +526,9 @@ Blocking before Phase 0 development starts:
   loopback IPC with fresh guard reports, daemon/transfer/executor paths fail
   closed when it is absent or dies, and an offline lower-only kill switch
   queues/reconciles leave-Shared updates; on Linux it launches the daemon
-  under cgroup v2 CPU/memory/tasks limits, Landlock and seccomp with honest
-  per-layer degraded reporting; governor envelope/lease/guards/duty/
+  under cgroup v2 CPU/memory/tasks limits, Landlock and seccomp with live
+  envelope-linked daemon limits, a separate uncapped Local-inference executor
+  cgroup and honest per-layer degraded reporting; governor envelope/lease/guards/duty/
   admission are evaluated by the watchdog IPC and wired into seeding transfer,
   `ChatShared` donor execution and `/api/status`; the Tauri shell spawns the
   watchdog, shows an OS-native

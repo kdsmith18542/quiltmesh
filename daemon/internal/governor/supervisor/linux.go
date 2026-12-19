@@ -31,17 +31,20 @@ import (
 const sandboxReportPrefix = "QM_SANDBOX_REPORT "
 
 type innerConfig struct {
-	StateDir       string   `json:"stateDir"`
-	BindPort       uint16   `json:"bindPort"`
-	ConnectPorts   []uint16 `json:"connectPorts"`
-	ExtraReadOnly  []string `json:"extraReadOnly"`
-	ExtraROFiles   []string `json:"extraROFiles"`
-	GPU            bool     `json:"gpu"`
-	CPUPct         float64  `json:"cpuPct"`
-	MemoryMiB      uint64   `json:"memoryMiB"`
-	TasksMax       int      `json:"tasksMax"`
-	CgroupExpected bool     `json:"cgroupExpected"`
-	CgroupReason   string   `json:"cgroupReason,omitempty"`
+	StateDir            string   `json:"stateDir"`
+	BindPort            uint16   `json:"bindPort"`
+	ConnectPorts        []uint16 `json:"connectPorts"`
+	ExtraReadOnly       []string `json:"extraReadOnly"`
+	ExtraROFiles        []string `json:"extraROFiles"`
+	ExtraRWFiles        []string `json:"extraRWFiles"`
+	GPU                 bool     `json:"gpu"`
+	CPUPct              float64  `json:"cpuPct"`
+	MemoryBytes         uint64   `json:"memoryBytes"`
+	TasksMax            int      `json:"tasksMax"`
+	CgroupExpected      bool     `json:"cgroupExpected"`
+	CgroupReason        string   `json:"cgroupReason,omitempty"`
+	LocalExecutorActive bool     `json:"localExecutorActive"`
+	LocalExecutorReason string   `json:"localExecutorReason,omitempty"`
 }
 
 func normalizeConfig(cfg Config) (Config, error) {
@@ -75,6 +78,12 @@ func normalizeConfig(cfg Config) (Config, error) {
 	}
 	if cfg.Env == nil {
 		cfg.Env = os.Environ()
+	}
+	if cfg.MemoryBytes == 0 && cfg.MemoryMiB > 0 {
+		cfg.MemoryBytes = cfg.MemoryMiB << 20
+	}
+	if cfg.MemoryMiB == 0 && cfg.MemoryBytes > 0 {
+		cfg.MemoryMiB = cfg.MemoryBytes >> 20
 	}
 	// Make sure binary directories and the governor config file are readable.
 	ro := map[string]bool{}
@@ -160,6 +169,119 @@ type Handle struct {
 	waitErr    error
 	stopOnce   sync.Once
 	systemdRun string
+	local      *localScope
+}
+
+type localScope struct {
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	unit      string
+	procsPath string
+	done      chan struct{}
+	waitErr   error
+	mu        sync.Mutex
+	stderr    strings.Builder
+}
+
+func (l *localScope) stop() {
+	if l == nil {
+		return
+	}
+	if l.stdin != nil {
+		_ = l.stdin.Close()
+	}
+	if l.unit != "" {
+		if path, err := exec.LookPath("systemctl"); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = exec.CommandContext(ctx, path, "--user", "stop", l.unit).Run()
+			cancel()
+		}
+	}
+	select {
+	case <-l.done:
+		return
+	case <-time.After(2 * time.Second):
+	}
+	if l.cmd != nil && l.cmd.Process != nil {
+		_ = l.cmd.Process.Kill()
+	}
+	select {
+	case <-l.done:
+	case <-time.After(time.Second):
+	}
+}
+
+func startLocalScope(cfg Config, systemdRunPath string) (*localScope, error) {
+	unit := "quiltmesh-local-" + randomHexSuffix()
+	cmd := exec.Command(systemdRunPath, "--user", "--scope", "--quiet", "--collect", "--unit="+unit, "--", cfg.InnerBinary, "local-holder")
+	env := cfg.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	cmd.Env = env
+	cmd.Stdout = io.Discard
+	var errBuf strings.Builder
+	cmd.Stderr = &errBuf
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	l := &localScope{cmd: cmd, stdin: stdin, unit: unit, done: make(chan struct{})}
+	go func() {
+		err := cmd.Wait()
+		l.mu.Lock()
+		l.waitErr = err
+		l.stderr = errBuf
+		l.mu.Unlock()
+		close(l.done)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		rel := processCgroupRel(cmd.Process.Pid)
+		if rel != "" && rel != "/" && strings.Contains(rel, unit) {
+			procsPath := filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(rel, "/"), "cgroup.procs")
+			if st, err := os.Stat(procsPath); err == nil && !st.IsDir() {
+				l.procsPath = procsPath
+				return l, nil
+			}
+		}
+		select {
+		case <-l.done:
+			l.mu.Lock()
+			msg := l.stderr.String()
+			err := l.waitErr
+			l.mu.Unlock()
+			return nil, fmt.Errorf("local executor scope exited before becoming ready (unit=%s): %v %s", unit, err, strings.TrimSpace(msg))
+		default:
+		}
+		if time.Now().After(deadline) {
+			l.stop()
+			return nil, fmt.Errorf("local executor scope %s did not become ready", unit)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func randomHexSuffix() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func processCgroupRel(pid int) string {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "0::") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "0::"))
+		}
+	}
+	return ""
 }
 
 // Report returns the effective sandbox report for this launch.
@@ -264,8 +386,8 @@ func daemonProperties(cfg Config) []string {
 		quota := cfg.CPUPct * float64(runtime.NumCPU())
 		props = append(props, fmt.Sprintf("CPUQuota=%.0f%%", quota))
 	}
-	if cfg.MemoryMiB > 0 {
-		props = append(props, fmt.Sprintf("MemoryMax=%dM", cfg.MemoryMiB), "MemorySwapMax=0")
+	if cfg.MemoryBytes > 0 {
+		props = append(props, fmt.Sprintf("MemoryMax=%d", cfg.MemoryBytes), "MemorySwapMax=0")
 	}
 	if cfg.TasksMax > 0 {
 		props = append(props, fmt.Sprintf("TasksMax=%d", cfg.TasksMax))
@@ -293,17 +415,20 @@ func daemonProperties(cfg Config) []string {
 
 func (s *linuxSupervisor) startOne(cfg Config, useSystemd bool, systemdRunPath, cgroupReason string) (*Handle, error) {
 	innerCfg := innerConfig{
-		StateDir:       cfg.DaemonStateDir,
-		BindPort:       cfg.BindPort,
-		ConnectPorts:   append([]uint16(nil), cfg.ConnectPorts...),
-		ExtraReadOnly:  append([]string(nil), cfg.ExtraReadOnly...),
-		ExtraROFiles:   append([]string(nil), cfg.ExtraROFiles...),
-		GPU:            cfg.GPU,
-		CPUPct:         cfg.CPUPct,
-		MemoryMiB:      cfg.MemoryMiB,
-		TasksMax:       cfg.TasksMax,
-		CgroupExpected: useSystemd,
-		CgroupReason:   cgroupReason,
+		StateDir:            cfg.DaemonStateDir,
+		BindPort:            cfg.BindPort,
+		ConnectPorts:        append([]uint16(nil), cfg.ConnectPorts...),
+		ExtraReadOnly:       append([]string(nil), cfg.ExtraReadOnly...),
+		ExtraROFiles:        append([]string(nil), cfg.ExtraROFiles...),
+		ExtraRWFiles:        append([]string(nil), cfg.ExtraRWFiles...),
+		GPU:                 cfg.GPU,
+		CPUPct:              cfg.CPUPct,
+		MemoryBytes:         cfg.MemoryBytes,
+		TasksMax:            cfg.TasksMax,
+		CgroupExpected:      useSystemd,
+		CgroupReason:        cgroupReason,
+		LocalExecutorActive: cfg.LocalExecutorActive,
+		LocalExecutorReason: cfg.LocalExecutorReason,
 	}
 	rawCfg, err := json.Marshal(innerCfg)
 	if err != nil {
@@ -378,15 +503,16 @@ func (s *linuxSupervisor) startOne(cfg Config, useSystemd bool, systemdRunPath, 
 		return nil, fmt.Errorf("supervisor child exited before sandbox report: %v", h.Err())
 	case <-time.After(5 * time.Second):
 		rep := FinalizeReport(Report{
-			Platform:       "linux",
-			Layers:         []Layer{{Name: "report", Status: StatusDegraded, Reason: "sandbox status report timed out"}},
-			CPULimitPct:    cfg.CPUPct,
-			MemoryLimitMiB: cfg.MemoryMiB,
-			TasksMax:       cfg.TasksMax,
-			BindPort:       cfg.BindPort,
-			ConnectPorts:   append([]uint16(nil), cfg.ConnectPorts...),
-			GPU:            cfg.GPU,
-			Supervised:     true,
+			Platform:         "linux",
+			Layers:           []Layer{{Name: "report", Status: StatusDegraded, Reason: "sandbox status report timed out"}},
+			CPULimitPct:      cfg.CPUPct,
+			MemoryLimitMiB:   cfg.MemoryBytes >> 20,
+			MemoryLimitBytes: cfg.MemoryBytes,
+			TasksMax:         cfg.TasksMax,
+			BindPort:         cfg.BindPort,
+			ConnectPorts:     append([]uint16(nil), cfg.ConnectPorts...),
+			GPU:              cfg.GPU,
+			Supervised:       true,
 		})
 		h.mu.Lock()
 		h.report = rep
@@ -420,14 +546,51 @@ func Start(cfg Config) (*Handle, error) {
 
 	s := &linuxSupervisor{}
 	systemdRunPath, cgroupReason, cgroupOK := cgroupProbe(cfg.LookPath, cfg.SystemdProbe)
+	originalEnv := append([]string(nil), cfg.Env...)
+	baseLocalReason := "cgroup v2 unavailable; separate Local-inference executor cgroup not created"
+	if cgroupReason != "" {
+		baseLocalReason += ": " + cgroupReason
+	}
 	if cgroupOK {
-		h, err := s.startOne(cfg, true, systemdRunPath, "")
-		if err == nil {
-			return h, nil
+		local, localErr := startLocalScope(cfg, systemdRunPath)
+		if localErr != nil {
+			cfg.LocalExecutorActive = false
+			cfg.LocalExecutorReason = "local executor cgroup: " + localErr.Error()
+		} else {
+			cfg.LocalExecutorActive = true
+			cfg.LocalExecutorProcs = local.procsPath
+			cfg.Env = envValueWith(cfg.Env, "QUILTMESH_LOCAL_CGROUP_PROCS", local.procsPath)
+			cfg.ExtraRWFiles = append(append([]string(nil), cfg.ExtraRWFiles...), local.procsPath)
+			h, err := s.startOne(cfg, true, systemdRunPath, "")
+			if err == nil {
+				h.mu.Lock()
+				h.local = local
+				h.mu.Unlock()
+				go func() {
+					<-local.done
+					h.mu.Lock()
+					select {
+					case <-h.done:
+						// normal shutdown: daemon already exited
+					default:
+						h.setLayerLocked("local-executor", StatusUnavailable, "local executor cgroup holder exited")
+						h.report = FinalizeReport(h.report)
+					}
+					h.mu.Unlock()
+				}()
+				return h, nil
+			}
+			local.stop()
+			cfg.Env = originalEnv
+			cfg.ExtraRWFiles = nil
+			cfg.LocalExecutorProcs = ""
+			cfg.LocalExecutorActive = false
+			cfg.LocalExecutorReason = "local executor cgroup unavailable after daemon launch fallback"
+			cgroupReason = "systemd-run launch failed, cgroup limits not applied: " + err.Error()
 		}
-		// systemd-run failed before the inner launcher could report; fall
-		// back to a direct Landlock/seccomp launch and report cgroup degraded.
-		cgroupReason = "systemd-run launch failed, cgroup limits not applied: " + err.Error()
+	} else {
+		cfg.LocalExecutorActive = false
+		cfg.LocalExecutorReason = baseLocalReason
 	}
 	h, err := s.startOne(cfg, false, "", cgroupReason)
 	if err != nil {
@@ -436,12 +599,75 @@ func Start(cfg Config) (*Handle, error) {
 	return h, nil
 }
 
+func (h *Handle) setLayerLocked(name string, status LayerStatus, reason string) {
+	for i := range h.report.Layers {
+		if h.report.Layers[i].Name == name {
+			h.report.Layers[i].Status = status
+			h.report.Layers[i].Reason = reason
+			return
+		}
+	}
+	h.report.Layers = append(h.report.Layers, Layer{Name: name, Status: status, Reason: reason})
+}
+
+// UpdateLimits applies live cgroup v2 CPU/memory/tasks limits to the running
+// daemon/background service unit (via systemd set-property). The Local
+// inference executor lives in its own separate uncapped scope cgroup and is
+// intentionally not affected by donation caps.
+func (h *Handle) UpdateLimits(limits Limits) error {
+	if h == nil {
+		return errors.New("supervisor: nil handle")
+	}
+	if limits.CPUPct <= 0 || limits.MemoryBytes == 0 {
+		return errors.New("supervisor: invalid limits")
+	}
+	h.mu.Lock()
+	unit := h.unit
+	h.mu.Unlock()
+	if unit == "" {
+		return errors.New("supervisor: cgroup v2 unit unavailable")
+	}
+	systemctl, err := exec.LookPath("systemctl")
+	if err != nil {
+		return fmt.Errorf("supervisor: systemctl not found: %w", err)
+	}
+	quota := limits.CPUPct * float64(runtime.NumCPU())
+	props := []string{
+		fmt.Sprintf("CPUQuota=%.0f%%", quota),
+		fmt.Sprintf("MemoryMax=%d", limits.MemoryBytes),
+		"MemorySwapMax=0",
+	}
+	if limits.TasksMax > 0 {
+		props = append(props, fmt.Sprintf("TasksMax=%d", limits.TasksMax))
+	}
+	args := append([]string{"--user", "set-property", unit}, props...)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, systemctl, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("supervisor: set-property %s: %v: %s", unit, err, strings.TrimSpace(string(out)))
+	}
+	h.mu.Lock()
+	h.report.CPULimitPct = limits.CPUPct
+	h.report.MemoryLimitBytes = limits.MemoryBytes
+	h.report.MemoryLimitMiB = limits.MemoryBytes >> 20
+	if limits.TasksMax > 0 {
+		h.report.TasksMax = limits.TasksMax
+	}
+	h.report = FinalizeReport(h.report)
+	h.mu.Unlock()
+	return nil
+}
+
 // Stop terminates the supervised process/unit and waits up to timeout.
 func (h *Handle) Stop(timeout time.Duration) {
 	if h == nil {
 		return
 	}
 	h.stopOnce.Do(func() {
+		h.mu.Lock()
+		local := h.local
+		h.mu.Unlock()
 		if h.stdin != nil {
 			_ = h.stdin.Close()
 		}
@@ -456,17 +682,23 @@ func (h *Handle) Stop(timeout time.Duration) {
 		}
 		timer := time.NewTimer(timeout)
 		defer timer.Stop()
+		stopped := false
 		select {
 		case <-h.done:
-			return
+			stopped = true
 		case <-timer.C:
 		}
-		if h.cmd != nil && h.cmd.Process != nil {
-			_ = h.cmd.Process.Kill()
+		if !stopped {
+			if h.cmd != nil && h.cmd.Process != nil {
+				_ = h.cmd.Process.Kill()
+			}
+			select {
+			case <-h.done:
+			case <-time.After(2 * time.Second):
+			}
 		}
-		select {
-		case <-h.done:
-		case <-time.After(2 * time.Second):
+		if local != nil {
+			local.stop()
 		}
 	})
 }
@@ -488,6 +720,9 @@ func buildRules(cfg innerConfig, daemonPath, selfPath string) ([]landlock.Rule, 
 	}
 	if len(cfg.ExtraROFiles) > 0 {
 		pathRules = append(pathRules, landlock.ROFiles(cfg.ExtraROFiles...).IgnoreIfMissing())
+	}
+	if len(cfg.ExtraRWFiles) > 0 {
+		pathRules = append(pathRules, landlock.RWFiles(cfg.ExtraRWFiles...).IgnoreIfMissing())
 	}
 	if cfg.GPU {
 		pathRules = append(pathRules,
@@ -549,9 +784,9 @@ func checkCgroupLimits(cfg innerConfig) (LayerStatus, string) {
 			}
 		}
 	}
-	if cfg.MemoryMiB > 0 {
+	if cfg.MemoryBytes > 0 {
 		checked++
-		want := strconv.FormatUint(cfg.MemoryMiB*1024*1024, 10)
+		want := strconv.FormatUint(cfg.MemoryBytes, 10)
 		memMax, err := os.ReadFile(filepath.Join(dir, "memory.max"))
 		if err != nil {
 			failures = append(failures, "cannot read memory.max: "+err.Error())
@@ -666,18 +901,28 @@ func ExecInner(args []string) int {
 	} else {
 		layers = append(layers, Layer{Name: "seccomp", Status: StatusEnforced})
 	}
+	if cfg.LocalExecutorActive {
+		layers = append(layers, Layer{Name: "local-executor", Status: StatusEnforced})
+	} else {
+		reason := cfg.LocalExecutorReason
+		if reason == "" {
+			reason = "separate Local-inference executor cgroup unavailable"
+		}
+		layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: reason})
+	}
 
 	rep := FinalizeReport(Report{
-		Platform:       "linux",
-		Layers:         layers,
-		LandlockABI:    abi,
-		CPULimitPct:    cfg.CPUPct,
-		MemoryLimitMiB: cfg.MemoryMiB,
-		TasksMax:       cfg.TasksMax,
-		BindPort:       cfg.BindPort,
-		ConnectPorts:   cfg.ConnectPorts,
-		GPU:            cfg.GPU,
-		Supervised:     true,
+		Platform:         "linux",
+		Layers:           layers,
+		LandlockABI:      abi,
+		CPULimitPct:      cfg.CPUPct,
+		MemoryLimitMiB:   cfg.MemoryBytes >> 20,
+		MemoryLimitBytes: cfg.MemoryBytes,
+		TasksMax:         cfg.TasksMax,
+		BindPort:         cfg.BindPort,
+		ConnectPorts:     cfg.ConnectPorts,
+		GPU:              cfg.GPU,
+		Supervised:       true,
 	})
 	repJSON, _ := json.Marshal(rep)
 	_, _ = fmt.Fprintf(os.Stderr, "%s%s\n", sandboxReportPrefix, repJSON)
@@ -689,4 +934,26 @@ func ExecInner(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// KillLocalScopePeers best-effort kills other processes in this process's
+// cgroup. The local-holder uses it on stdin EOF so an orphaned llama-server
+// cannot survive the holder when the governor dies abruptly.
+func KillLocalScopePeers() {
+	rel := processCgroupRel(os.Getpid())
+	if rel == "" || rel == "/" {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(rel, "/"), "cgroup.procs"))
+	if err != nil {
+		return
+	}
+	self := os.Getpid()
+	for _, field := range strings.Fields(string(raw)) {
+		pid, err := strconv.Atoi(field)
+		if err != nil || pid <= 0 || pid == self {
+			continue
+		}
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
 }

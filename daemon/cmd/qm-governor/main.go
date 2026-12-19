@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -20,9 +21,11 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
@@ -73,6 +76,15 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchSt
 	if err != nil {
 		return err
 	}
+	fallbackLimits := supervisor.Limits{
+		CPUPct:      sandboxOptions.CPUPct,
+		MemoryBytes: sandboxOptions.MemoryBytes,
+		TasksMax:    sandboxOptions.TasksMax,
+	}
+	if fallbackLimits.MemoryBytes == 0 && sandboxOptions.MemoryMiB > 0 {
+		fallbackLimits.MemoryBytes = sandboxOptions.MemoryMiB << 20
+	}
+	initialLimits := supervisor.LimitsFromEnvelope(srv.Envelope(), fallbackLimits)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", addr, err)
@@ -110,11 +122,38 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchSt
 		}()
 	}
 
+	var supMu sync.Mutex
+	var currentSup *supervisor.Handle
+	var queuedEnv *governor.Envelope
+	applyLimits := func(env governor.Envelope) {
+		supMu.Lock()
+		h := currentSup
+		if h == nil {
+			cp := env.Clone()
+			queuedEnv = &cp
+			supMu.Unlock()
+			return
+		}
+		supMu.Unlock()
+		lim := supervisor.LimitsFromEnvelope(env, fallbackLimits)
+		if err := h.UpdateLimits(lim); err != nil {
+			log.Printf("governor: sandbox limit update failed: %v", err)
+		}
+		srv.SetSandboxReport(h.Report())
+	}
+	if strings.TrimSpace(superviseDaemon) != "" {
+		srv.SetEnvelopeObserver(applyLimits)
+	}
+
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
 
 	var sup *supervisor.Handle
 	if strings.TrimSpace(superviseDaemon) != "" {
+		sandboxOptions.CPUPct = initialLimits.CPUPct
+		sandboxOptions.MemoryBytes = initialLimits.MemoryBytes
+		sandboxOptions.MemoryMiB = initialLimits.MemoryBytes >> 20
+		sandboxOptions.TasksMax = initialLimits.TasksMax
 		command := append([]string{superviseDaemon}, daemonArgs...)
 		env := setEnv(os.Environ(), "QUILTMESH_GOVERNOR_CONFIG", configPath)
 		// The supervised daemon talks to this watchdog over loopback TCP, so
@@ -134,12 +173,20 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchSt
 			_ = httpSrv.Close()
 			return fmt.Errorf("supervise daemon: %w", err)
 		}
+		supMu.Lock()
+		currentSup = sup
+		queued := queuedEnv
+		queuedEnv = nil
+		supMu.Unlock()
 		report := sup.Report()
 		srv.SetSandboxReport(report)
 		if report.Mode == "enforced" {
 			log.Printf("sandbox: %s", report.Summary())
 		} else {
 			log.Printf("sandbox DEGRADED: %s", report.Summary())
+		}
+		if queued != nil {
+			applyLimits(*queued)
 		}
 		go func() {
 			<-sup.Done()
@@ -176,6 +223,14 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
 		os.Exit(supervisor.ExecInner(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "local-holder" {
+		// Holds the separate uncapped Local-inference executor scope cgroup
+		// open until stdin closes or the scope is stopped, then reaps any
+		// executor children left in the cgroup.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		supervisor.KillLocalScopePeers()
+		return
+	}
 	stateDirDefault := os.Getenv("QUILTMESH_GOVERNOR_STATE_DIR")
 	if strings.TrimSpace(stateDirDefault) == "" {
 		stateDirDefault = watchdog.DefaultStateDir()
@@ -186,8 +241,8 @@ func main() {
 	guardTTL := flag.Duration("guard-ttl", 5*time.Second, "how long a supervisor guard report is trusted before lease grants fail closed")
 	watchStdin := flag.Bool("watch-stdin", false, "exit when stdin closes (for the Tauri supervisor)")
 	superviseDaemon := flag.String("supervise-daemon", "", "path to daemon executable to launch under the OS supervisor/sandbox; daemon args follow --")
-	sandboxCPUPct := flag.Float64("sandbox-cpu-pct", 10, "cgroup CPU quota percent across all CPUs (0 disables CPUQuota)")
-	sandboxMemoryMiB := flag.Uint64("sandbox-memory-mib", 2048, "cgroup hard memory limit MiB (0 disables MemoryMax)")
+	sandboxCPUPct := flag.Float64("sandbox-cpu-pct", 10, "fallback cgroup CPU quota percent across all CPUs when envelope lacks a duty value")
+	sandboxMemoryMiB := flag.Uint64("sandbox-memory-mib", 2048, "fallback cgroup hard memory limit MiB when envelope lacks a RAM limit")
 	sandboxTasks := flag.Int("sandbox-tasks", 256, "cgroup max tasks/threads (0 disables TasksMax)")
 	var sandboxConnect []uint16
 	flag.Func("sandbox-tcp-connect", "extra TCP port the daemon/sidecar may connect to (repeatable)", func(v string) error {

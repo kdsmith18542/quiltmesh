@@ -355,13 +355,20 @@ func TestGovernorSupervisesDaemonUnderLinuxSandbox(t *testing.T) {
 	}
 	t.Logf("supervised daemon sandbox: mode=%s layers=%+v", status.Sandbox.Mode, status.Sandbox.Layers)
 	if status.Sandbox.Mode == "enforced" {
-		if len(status.Sandbox.Layers) != 3 {
+		if len(status.Sandbox.Layers) != 4 {
 			t.Fatalf("enforced sandbox layers = %+v", status.Sandbox.Layers)
 		}
+		seenLocal := false
 		for _, l := range status.Sandbox.Layers {
 			if l.Status != "enforced" {
 				t.Fatalf("enforced mode with layer %+v", l)
 			}
+			if l.Name == "local-executor" {
+				seenLocal = true
+			}
+		}
+		if !seenLocal {
+			t.Fatalf("enforced sandbox missing local-executor layer: %+v", status.Sandbox.Layers)
 		}
 	} else {
 		if status.Sandbox.Mode == "" {
@@ -400,6 +407,70 @@ func TestGovernorSupervisesDaemonUnderLinuxSandbox(t *testing.T) {
 	gresp.Body.Close()
 	if gresp.StatusCode != http.StatusOK || !strings.Contains(string(rawGov), `"sharedMode":false`) {
 		t.Fatalf("daemon governor envelope = %d %s", gresp.StatusCode, rawGov)
+	}
+
+	// Lowering the envelope's CPU duty / RAM allowance through the UI API
+	// updates the live daemon cgroup limits via the supervisor observer.
+	if status.Sandbox.Mode == "enforced" {
+		req, _ := http.NewRequest(http.MethodGet, daemonCfg.URL+"/api/governor", nil)
+		req.Header.Set("Authorization", "Bearer "+daemonCfg.Token)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envMap map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&envMap); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		resources, _ := envMap["resources"].(map[string]any)
+		if resources == nil {
+			t.Fatalf("unexpected envelope: %v", envMap)
+		}
+		cpu, _ := resources["cpu"].(map[string]any)
+		ram, _ := resources["ram"].(map[string]any)
+		if cpu == nil || ram == nil {
+			t.Fatalf("unexpected envelope resources: %v", resources)
+		}
+		cpu["dutyPct"] = 5
+		ram["maxBytes"] = 1 << 30
+		rawLower, _ := json.Marshal(envMap)
+		req, _ = http.NewRequest(http.MethodPut, daemonCfg.URL+"/api/governor", bytes.NewReader(rawLower))
+		req.Header.Set("Authorization", "Bearer "+daemonCfg.Token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err = httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawLowerResp, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("lower envelope = %d %s", resp.StatusCode, rawLowerResp)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			gReq, _ := http.NewRequest(http.MethodGet, govCfg.URL+"/v1/status", nil)
+			gReq.Header.Set("Authorization", "Bearer "+govCfg.Token)
+			gResp, err := httpClient.Do(gReq)
+			if err == nil {
+				var live struct {
+					Sandbox *struct {
+						Mode           string  `json:"mode"`
+						CPULimitPct    float64 `json:"cpuLimitPct"`
+						MemoryLimitMiB uint64  `json:"memoryLimitMiB"`
+					} `json:"sandbox"`
+				}
+				_ = json.NewDecoder(gResp.Body).Decode(&live)
+				gResp.Body.Close()
+				if live.Sandbox != nil && live.Sandbox.CPULimitPct == 5 && live.Sandbox.MemoryLimitMiB == 1024 {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("live sandbox limits did not update: %s", output.String())
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
 	}
 
 	// Graceful governor stdin close stops the supervised daemon/unit and

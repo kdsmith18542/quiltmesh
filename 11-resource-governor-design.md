@@ -317,9 +317,8 @@ expiry/renew/revoke/TTL, admission queue/decline decisions, memory cap
 enforcement, resource toggles and preemption checks. The separate watchdog
 process/envelope-owned store/lease/admission/duty IPC is implemented in
 §10.1. **Not yet implemented:** Windows Job Object/AppContainer, macOS
-Seatbelt/QoS/watchdog adapters, dynamic limits tied to live envelope updates
-or a separate Local-inference executor cgroup, real GPU-busy/VRAM metering and
-kill, network/disk enforcement, disk cache eviction, metadata UI activity log,
+Seatbelt/QoS/watchdog adapters, real GPU-busy/VRAM metering and kill,
+network/disk enforcement, disk cache eviction, metadata UI activity log,
 and the Phase 2 red-team/load/gate evidence (including cross-OS
 network-capture P1 in 08). No Phase 2 gate is claimed.
 
@@ -413,30 +412,47 @@ network-capture P1 in 08). No Phase 2 gate is claimed.
   to a pre-allocated loopback port so Landlock can allow exactly the API bind
   port; the helper also verifies `/sys/fs/cgroup/.../{cpu.max,memory.max,
   pids.max}` match requested values before reporting `cgroup=enforced`.
-  Defaults are S5-shaped (`10%` CPU, 2048 MiB, 256 tasks; configurable via
-  `-sandbox-cpu-pct`, `-sandbox-memory-mib`, `-sandbox-tasks`,
-  `-sandbox-tcp-connect`, `-sandbox-ro`). The helper emits a metadata-only
+  Defaults are S5-shaped (`10%` CPU, `RAM.MaxBytes` memory, 256 tasks;
+  `-sandbox-cpu-pct`/`-sandbox-memory-mib` are fallbacks when the envelope
+  lacks a value; `-sandbox-tasks`, `-sandbox-tcp-connect`, `-sandbox-ro`
+  configure other limits/paths). **Daemon/background cgroup limits track the
+  live envelope:** initial `CPUQuota`/`MemoryMax` come from
+  `CPU.DutyPct`/`RAM.MaxBytes` (floors 0.5%/64 MiB keep the control process
+  alive), and every accepted UI/native envelope update invokes a watchdog
+  observer that calls `systemctl --user set-property` for the transient unit
+  (reported fields updated only on success). **Local-inference executor
+  cgroup separation:** the supervisor starts a second transient scope
+  (`quiltmesh-local-*.scope`, holder process in `local-holder` mode) with no
+  donation caps and passes its `cgroup.procs` path to the daemon via
+  `QUILTMESH_LOCAL_CGROUP_PROCS`; Landlock allows only that file RW. The
+  daemon's `infer.Manager` moves every Local `llama-server` process into that
+  scope immediately after spawn, so Local inference is not bounded by the
+  10%/2 GiB donation cgroup. The holder reaps remaining executor processes on
+  stdin EOF; Phase 3's donor `ChatShared` executor MUST NOT use this uncapped
+  local scope when it is wired to an API. A synthetic `local-executor` layer
+  in the report says `enforced` when the separate scope is active or
+  `unavailable` with a reason when cgroup delegation is missing/failed (the
+  overall mode then becomes degraded). The helper emits a metadata-only
   `Report` (`enforced|degraded|unavailable` per layer + reasons) on stderr and
   in `QUILTMESH_SANDBOX_REPORT` for the daemon: `qm-governor` exposes it in
   `/v1/status`, `qm-daemon` exposes it in `/api/status`, the app shows a
   degraded-sandbox warning on Share & donate, and startup logs say
   `sandbox DEGRADED: ...`. If systemd-user cgroup delegation is missing or its
   probe/launch fails, the supervisor falls back to direct Landlock/seccomp
-  launch and honestly reports `cgroup=unavailable` with the reason; if
-  Landlock ABI <4 it would report degraded without TCP rules, and if a layer
-  fails to apply the reason is reported rather than silently claiming
-  enforcement. Tauri spawns `qm-governor` with
+  launch and honestly reports `cgroup` and `local-executor` unavailable with
+  reasons; if Landlock ABI <4 it would report degraded without TCP rules, and
+  if a layer fails to apply the reason is reported rather than silently
+  claiming enforcement. Tauri spawns `qm-governor` with
   `-supervise-daemon <qm-daemon> -- <daemon args>` on Linux and closes the
   governor's stdin gracefully on exit so the supervised daemon/unit stops.
-  Startup cgroup limits are process-wide and configured at launch; splitting
-  the Local-inference executor into its own uncapped cgroup and linking limits
-  to live envelope updates remains pending (honest limitation, especially for
-  large CPU-local models). Tests cover daemon-arg policy derivation, real
-  `systemd-run`+Landlock+seccomp enforcement with a helper (including
-  secret-file denial, allowed/forbidden TCP, bind port, MPTCP refusal and
-  cgroup file values), degraded mode when systemd is missing/probe fails, and
-  a real `qm-governor -supervise-daemon` process launching the real daemon and
-  reporting the sandbox through both status APIs.
+  Tests cover daemon-arg policy derivation, real `systemd-run`+Landlock+seccomp
+  enforcement with a helper (including secret-file denial, allowed/forbidden
+  TCP, bind port, MPTCP refusal, cgroup file values, local-executor cgroup
+  isolation/move, and live `UpdateLimits` file updates), degraded mode when
+  systemd is missing/probe fails, and a real
+  `qm-governor -supervise-daemon` process launching the real daemon, updating
+  sandbox limits through a live envelope API update, and reporting the sandbox
+  through both status APIs.
 - **Transfer/sidecar (`internal/transfer`):** the service uses a
   `governor.Controller` (the watchdog IPC client in production, an embedded
   governor in unit tests) and derives its legacy settings view from the
@@ -506,7 +522,7 @@ network-capture P1 in 08). No Phase 2 gate is claimed.
   runs under the sandbox and reports it via `/api/status` and `/v1/status`
   before stopping cleanly on governor stdin close.
 - **Still not built:** Windows Job Object/AppContainer and macOS
-  Seatbelt/QoS/watchdog adapters, dynamic envelope-linked cgroup limits /
-  separate Local-inference executor cgroup, GPU/VRAM metering/kill, network/
-  disk enforcement and cache eviction, manual cross-OS dialog validation,
-  metadata UI meters/activity log and relay-only inference.
+  Seatbelt/QoS/watchdog adapters, capped cgroup wiring for the Phase 3 shared
+  donor executor, GPU/VRAM metering/kill, network/disk enforcement and cache
+  eviction, manual cross-OS dialog validation, metadata UI meters/activity log
+  and relay-only inference.

@@ -41,12 +41,14 @@ The separate `qm-governor` watchdog owns the persisted Shared-mode envelope in
 a governor-owned directory, authorizes short-lived donor leases over
 authenticated loopback IPC with fresh guard reports, enforces lower-only UI
 updates vs native-token approvals, and on Linux supervises the daemon under
-cgroup v2 CPU/memory/tasks limits plus Landlock/seccomp with honest degraded-
-layer reporting; `qm-daemon` fails closed to Local-only when the watchdog is
-unavailable and the Tauri shell starts it alongside the daemon. Production
-signing-key custody, transparency-log proofs (S7), Windows/macOS governor OS/
-sandbox adapters and dynamic envelope-linked limits / a separate
-Local-inference executor cgroup (Linux S5 adapter is implemented), signed
+cgroup v2 CPU/memory/tasks limits (linked to live envelope updates) plus
+Landlock/seccomp, with Local inference in a separate uncapped executor cgroup,
+honest degraded-layer reporting; `qm-daemon` fails closed to Local-only when
+the watchdog is unavailable and the Tauri shell starts it alongside the
+daemon. Production signing-key custody, transparency-log proofs (S7),
+Windows/macOS governor OS/sandbox adapters, capped cgroup wiring for the
+future shared donor executor (Linux S5 adapter + local split are implemented),
+signed
 installers, Shared mode warm-route inference, private network mode, the
 curated model request/vote hosted deployment/maintainer console (the
 metadata-only request/vote API/CLI and app page are implemented), v1 receipt/ledger
