@@ -53,16 +53,18 @@ jobs:
             log show --last 3m --style compact --predicate 'sender == "Sandbox"' 2>/dev/null | grep -i qm-s5 | tail -40 || true
             exit 1
           fi
-      - name: Orphan process (new session, reparented to launchd)
+      - name: Orphan processes (new session, reparented to launchd), 20 tries each
         run: |
-          for mode in "-no-sandbox" ""; do
-            rm -f "$STATE/orphan.pid"
-            "$S5" run $mode -state "$STATE" -bins "$BINS" -timeout 30s -- "$S5" spawn-orphan -pidfile "$STATE/orphan.pid" || true
-            sleep 1
-            P=$(cat "$STATE/orphan.pid" 2>/dev/null || echo "")
-            if [ -z "$P" ]; then echo "orphan ($mode): not started"
-            elif kill -0 "$P" 2>/dev/null; then echo "orphan ($mode): SURVIVED the run (pid $P, parent $(ps -o ppid= -p $P))"; kill -9 "$P"
-            else echo "orphan ($mode): gone"; fi
+          for track in false true; do
+            survived=0
+            for i in $(seq 1 20); do
+              rm -f "$STATE/orphan.pid"
+              "$S5" run -track-bins=$track -state "$STATE" -bins "$BINS" -timeout 30s -- "$S5" spawn-orphan -pidfile "$STATE/orphan.pid" >/dev/null 2>&1 || true
+              sleep 0.3
+              P=$(cat "$STATE/orphan.pid" 2>/dev/null || echo "")
+              if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then survived=$((survived+1)); kill -9 "$P"; fi
+            done
+            echo "sandboxed, track-bins=$track: orphan survived the run $survived of 20 times"
           done
       - name: CPU share (10% of all CPUs, 20 s burn)
         run: |
@@ -79,3 +81,75 @@ jobs:
           echo "exit code $rc"
           cat mem.txt
           [ "$rc" -ne 0 ] || { echo "balloon was not stopped"; exit 1; }
+
+  real-programs:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        working-directory: sidecar
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            sidecar/target
+          key: cargo-s5mac-${{ runner.os }}-${{ hashFiles('sidecar/Cargo.lock', 'sidecar/rust-toolchain.toml') }}
+          restore-keys: cargo-s5mac-${{ runner.os }}-
+      - name: Build daemon, sidecar, launcher
+        run: |
+          BINS="$RUNNER_TEMP/bins"; OUT="$RUNNER_TEMP/outbins"; mkdir -p "$BINS" "$OUT"
+          (cd sidecar && cargo build -j 3 --locked --release)
+          cp sidecar/target/release/qm-transfer "$BINS/"
+          (cd daemon && go build -trimpath -o "$BINS/qm-daemon" ./cmd/qm-daemon)
+          (cd spikes/S5-sandbox && go build -trimpath -o "$BINS/qm-s5" .)
+          cp "$BINS"/* "$OUT/"   # separate copies for programs outside the sandbox
+          echo "BINS=$BINS" >> "$GITHUB_ENV"; echo "OUT=$OUT" >> "$GITHUB_ENV"
+      - name: Daemon in the sandbox, API from outside
+        run: |
+          set +e
+          D="$RUNNER_TEMP/dstate"; mkdir -p "$D"
+          "$OUT/qm-s5" run -state "$D" -bins "$BINS" -timeout 120s -acct dacct.txt -- "$BINS/qm-daemon" -state-dir "$D" -addr 127.0.0.1:8791 -sidecar "$BINS/qm-transfer" -p2p-port 41641 > dlog.txt 2>&1 &
+          sleep 8
+          cat dlog.txt
+          TOK=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$D/daemon.json")
+          echo "== GET /api/status from outside"
+          curl -sS -m 5 -H "Authorization: Bearer $TOK" http://127.0.0.1:8791/api/status | python3 -m json.tool | head -60 || echo "API: BLOCKED"
+          pkill -f "qm-s5 run -state $D"
+          sleep 2
+          cat dacct.txt
+          echo "daemon still running after launcher got SIGTERM: $(pgrep -f "$BINS/qm-daemon" >/dev/null && echo yes || echo no)"
+          pkill -9 -f "$BINS/qm-" ; sleep 1
+          echo "== launcher killed with SIGKILL (governor crash)"
+          "$OUT/qm-s5" run -state "$D" -bins "$BINS" -timeout 120s -- "$BINS/qm-daemon" -state-dir "$D" -addr 127.0.0.1:8791 -sidecar "$BINS/qm-transfer" -p2p-port 41641 > dlog2.txt 2>&1 &
+          sleep 6
+          pkill -9 -f "qm-s5 run -state $D"
+          sleep 2
+          echo "daemon still running after launcher got SIGKILL: $(pgrep -f "$BINS/qm-daemon" >/dev/null && echo yes || echo no)"
+          pkill -9 -f "$BINS/qm-"
+          exit 0
+      - name: Sidecar P2P across the sandbox boundary
+        run: |
+          set +e
+          IN="$RUNNER_TEMP/inside"; O="$RUNNER_TEMP/outside"; mkdir -p "$IN" "$O"
+          "$OUT/qm-s5" mkdata -out "$O/data.bin" -mib 64
+          cp "$O"/data.bin* "$IN/"
+          echo "== outside seeds -> inside fetches"
+          "$OUT/qm-s5" p2p seed -sidecar "$OUT/qm-transfer" -file "$O/data.bin" -ticket-out "$O/ticket.json" -bind 0.0.0.0:7788 -secs 60 > seed1.txt 2>&1 &
+          for i in $(seq 1 30); do [ -s "$O/ticket.json" ] && break; sleep 1; done
+          cp "$O/ticket.json" "$IN/peer.json"
+          "$OUT/qm-s5" run -state "$IN" -bins "$BINS" -timeout 120s -- "$BINS/qm-s5" p2p fetch -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket "$IN/peer.json" -out "$IN/got.bin" 2>&1 | grep -E "fetch ok|timed out|direct|JOB|qm-s5:" | sed -E 's/missing=\[[^]]*\]/missing=[...]/'
+          pkill -f "$OUT/qm-s5 p2p seed" || true; sleep 1
+          echo "== inside seeds -> outside fetches"
+          rm -f "$IN/ticket.json"
+          "$OUT/qm-s5" run -state "$IN" -bins "$BINS" -timeout 120s -- "$BINS/qm-s5" p2p seed -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket-out "$IN/ticket.json" -bind 0.0.0.0:7789 -secs 60 > seed2.txt 2>&1 &
+          for i in $(seq 1 30); do [ -s "$IN/ticket.json" ] && break; sleep 1; done
+          cp "$IN/ticket.json" "$O/peer.json"
+          "$OUT/qm-s5" p2p fetch -sidecar "$OUT/qm-transfer" -file "$O/data.bin" -ticket "$O/peer.json" -out "$O/got.bin" 2>&1 | grep -E "fetch ok|timed out|direct" | sed -E 's/missing=\[[^]]*\]/missing=[...]/'
+          pkill -f "$OUT/qm-s5 run -state $IN" || true
+          sleep 1; echo "seeder log:"; tail -5 seed2.txt

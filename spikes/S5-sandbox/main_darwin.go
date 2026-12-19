@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -63,7 +64,7 @@ type cfg struct {
 	state, bins, loopPorts, acct string
 	cpuPct, memMiB              int
 	sample, timeout             time.Duration
-	noSandbox, noBG             bool
+	noSandbox, noBG, trackBins  bool
 }
 
 func (c *cfg) flags(fs *flag.FlagSet) {
@@ -77,6 +78,7 @@ func (c *cfg) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.acct, "acct", "", "also write the accounting line here")
 	fs.BoolVar(&c.noSandbox, "no-sandbox", false, "watchdog only, no Seatbelt profile")
 	fs.BoolVar(&c.noBG, "no-bg", false, "do not use background QoS")
+	fs.BoolVar(&c.trackBins, "track-bins", true, "also track any process running a binary from -bins (catches processes that left the tree)")
 }
 
 func real(p string) string {
@@ -168,6 +170,13 @@ func run(argv []string) int {
 	go func() { exited <- cmd.Wait() }()
 
 	tree := map[int]*tracked{root: {alive: true}}
+	seen := map[int]bool{}
+	binsPrefix := real(c.bins) + "/"
+	for p := range parents() { // processes that existed before the run are not ours
+		if p != root {
+			seen[p] = true
+		}
+	}
 	ncpu := runtime.NumCPU()
 	share := float64(c.cpuPct) / 100 * float64(ncpu)
 	burst := time.Duration(share * float64(200*time.Millisecond))
@@ -184,6 +193,8 @@ func run(argv []string) int {
 	}
 	tick := time.NewTicker(c.sample)
 	defer tick.Stop()
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	var timeout <-chan time.Time
 	if c.timeout > 0 {
 		timeout = time.After(c.timeout)
@@ -203,15 +214,32 @@ loop:
 				code = 1
 			}
 			break loop
+		case s := <-sigs:
+			fmt.Fprintf(os.Stderr, "qm-s5: %v; killing the tree\n", s)
+			reason = "signal"
+			signalAll(syscall.SIGKILL)
+			signalAll(syscall.SIGCONT)
 		case <-timeout:
 			fmt.Fprintf(os.Stderr, "qm-s5: still running after %v; killing the tree\n", c.timeout)
 			reason = "timeout"
 			signalAll(syscall.SIGKILL)
 		case <-tick.C:
 			for p, pp := range parents() {
-				if _, ok := tree[p]; !ok {
-					if t, ok := tree[pp]; ok && t.alive {
+				if _, ok := tree[p]; ok {
+					continue
+				}
+				if t, ok := tree[pp]; ok && t.alive {
+					tree[p] = &tracked{alive: true}
+					continue
+				}
+				// Exec is only allowed from -bins inside the sandbox, so every
+				// sandboxed process runs a binary from there, wherever it
+				// moved in the process tree.
+				if c.trackBins && c.bins != "" && !seen[p] {
+					seen[p] = true
+					if strings.HasPrefix(exePath(p), binsPrefix) && p != os.Getpid() {
 						tree[p] = &tracked{alive: true}
+						fmt.Fprintf(os.Stderr, "qm-s5: tracking pid %d (outside the tree, binary from -bins)\n", p)
 					}
 				}
 			}
