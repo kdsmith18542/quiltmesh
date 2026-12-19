@@ -302,6 +302,7 @@ func TestAllowHost(t *testing.T) {
 type fakeP2P struct {
 	peers      []json.RawMessage
 	fetchFn    func(ctx context.Context, out, digest string, tiles []manifest.Tile, peers []json.RawMessage, onTile func(string) error, onProgress func(uint64)) error
+	mu         sync.Mutex
 	downloaded []string
 	removed    []string
 }
@@ -313,8 +314,34 @@ func (f *fakeP2P) FetchTiles(ctx context.Context, out, digest string, tiles []ma
 	}
 	return errors.New("peer unavailable")
 }
-func (f *fakeP2P) ModelDownloaded(id string) { f.downloaded = append(f.downloaded, id) }
-func (f *fakeP2P) ModelRemoved(id string)    { f.removed = append(f.removed, id) }
+func (f *fakeP2P) ModelDownloaded(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.downloaded = append(f.downloaded, id)
+}
+
+func (f *fakeP2P) ModelRemoved(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = append(f.removed, id)
+}
+
+// waitDownloaded returns the ModelDownloaded calls once at least one has
+// arrived. The manager marks the job done before it notifies P2P, so a test
+// that has just seen StatusDone must wait for the callback.
+func (f *fakeP2P) waitDownloaded(t *testing.T) []string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f.mu.Lock()
+		got := append([]string(nil), f.downloaded...)
+		f.mu.Unlock()
+		if len(got) > 0 || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
 
 func TestDownloadFallsBackToHTTPSWhenPeersFail(t *testing.T) {
 	data := make([]byte, 1800)
@@ -353,8 +380,8 @@ func TestDownloadFallsBackToHTTPSWhenPeersFail(t *testing.T) {
 	if err != nil || string(got) != string(data) {
 		t.Fatalf("fallback download mismatch: err=%v len=%d", err, len(got))
 	}
-	if len(p2p.downloaded) != 1 || p2p.downloaded[0] != entry.ID {
-		t.Fatalf("ModelDownloaded callbacks = %v", p2p.downloaded)
+	if downloaded := p2p.waitDownloaded(t); len(downloaded) != 1 || downloaded[0] != entry.ID {
+		t.Fatalf("ModelDownloaded callbacks = %v", downloaded)
 	}
 }
 
@@ -482,8 +509,8 @@ func TestDownloadSucceedsFromPeersWhenHTTPSUnavailable(t *testing.T) {
 	if err != nil || string(got) != string(data) {
 		t.Fatalf("peer-only content mismatch: err=%v len=%d", err, len(got))
 	}
-	if len(p2p.downloaded) != 1 || p2p.downloaded[0] != entry.ID {
-		t.Fatalf("ModelDownloaded = %v", p2p.downloaded)
+	if downloaded := p2p.waitDownloaded(t); len(downloaded) != 1 || downloaded[0] != entry.ID {
+		t.Fatalf("ModelDownloaded = %v", downloaded)
 	}
 	allowMu.Lock()
 	calls := allowCalls
