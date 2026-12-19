@@ -342,6 +342,7 @@ a kernel or an arbitrary payload to execute.
 | Household / private relay | machines the user paired | opt-in |
 | Public swarm, whole model (Phase 3a) | the donor running the model sees prompt and answer in plain text | opt-in, warning shown |
 | Public swarm, pipeline (Phase 3b) | stage operators can reconstruct inputs from activations; first/last layers kept local where the requester can run them (otherwise those donors see prompt and answer) | opt-in, warning shown |
+| Project boost node | the maintainer's servers serving the free queue (no logging) | free, when available |
 | Premium server | the maintainer's servers (private session, no logging) | paid |
 
 ## 10. Phase 3 additions (specified before Phase 3 starts)

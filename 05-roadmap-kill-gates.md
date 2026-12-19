@@ -167,6 +167,11 @@ maintainer-hosted; donated capacity serves the public swarm only.
   cannot extract premium requests worth more than their cost; ad-boost
   and credit→premium conversion stay off until this passes.
 - Gate: free swarm quality not degraded by premium (charter audit).
+- Network boost (06 #31) once revenue exceeds fixed costs, reserve and
+  reward pool: egress/seed nodes first (useful from v1), GPU/CPU boost
+  nodes once Phase 3 serves inference. Gate: the free network passes
+  its own gates with every boost node switched off; published boost
+  report shows queue-time and availability gains per dollar.
 
 ## Standing risks
 HF/Ollama/LM Studio absorb P2P/LAN features; upstream host changes

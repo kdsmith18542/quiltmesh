@@ -176,7 +176,8 @@ set them lower or disable a resource type at any time.
   servers: premium is maintainer-hosted and funded from
   premium/sponsor revenue. Donation remains opt-in for the public swarm
   even if that revenue later covers hosting; surplus expands free
-  capacity rather than removing donation.
+  capacity rather than removing donation (revenue-funded boost nodes,
+  04 / 06 #31, join the free queue as ordinary peers).
 - **Nobody remote can raise the cap:** no peer/index/update path
   raises it; updates preserve or lower. The GUI web view can only
   *lower* caps; raising one goes through a native OS dialog shown by

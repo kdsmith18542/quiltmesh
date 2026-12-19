@@ -147,7 +147,8 @@ only behind passed gates.
     maintainer-hosted GPU-backed nodes and funded separately, never from
     donated resources. Starting premium price: about US$8/month (revise
     with real server costs); reward pool 10% of revenue; credit→premium
-    conversion off until the farming gate passes.
+    conversion off until the farming gate passes. Revenue beyond fixed
+    costs, reserve and reward pool funds free network boost (#31).
 15. **Business shape:** sole maintainer to start; take payments
     through a merchant-of-record payment provider so it handles
     global sales tax/VAT; GitHub Sponsors/Open Collective for
@@ -257,6 +258,19 @@ only behind passed gates.
     for the models it is needed for. Trade-off: a whole-model donor sees
     the prompt in plain text, worse than a stage operator; mitigated
     only by honest labelling and local-by-default.
+31. **Network boost from revenue** (18 Dec 2026): as revenue grows,
+    surplus funds maintainer-run boost nodes for the free network —
+    egress/seed nodes (rare tiles, new models, the mirror), GPU nodes
+    (free whole-model requests, missing pipeline stages) and CPU nodes
+    (audits, small models, relays, CPU stages). Funding order: fixed
+    costs, reserve, reward pool, then boost. Boost nodes are ordinary
+    peers in the same queue and rules, labelled as project servers;
+    the network must work with all of them off; boost never serves
+    premium and is never sold. Details in 04.
+    *Why:* revenue should make the free network faster for everyone,
+    as the charter promises ("surplus expands free capacity"), without
+    making it depend on the maintainer or turning free speed into a
+    paid product.
 
 ## Still open
 
