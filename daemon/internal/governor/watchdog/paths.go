@@ -34,7 +34,10 @@ func DefaultConfigPath() string {
 // ConfigFile is written 0600 by the governor process for daemon clients. It
 // never contains the native approval token.
 type ConfigFile struct {
-	URL       string    `json:"url"`
+	URL string `json:"url"`
+	// Pipe is an optional Windows named-pipe path the daemon inside an
+	// AppContainer uses for watchdog IPC (loopback TCP is isolated there).
+	Pipe      string    `json:"pipe,omitempty"`
 	Token     string    `json:"token"`
 	PID       int       `json:"pid,omitempty"`
 	Version   string    `json:"version,omitempty"`
@@ -51,6 +54,12 @@ func randomHex16() (string, error) {
 
 // WriteConfigFile atomically writes the 0600 governor config file in dir.
 func WriteConfigFile(dir, url, token, version string) (string, error) {
+	return WriteConfigFileWithPipe(dir, url, "", token, version)
+}
+
+// WriteConfigFileWithPipe writes the config including an optional Windows
+// named-pipe IPC path.
+func WriteConfigFileWithPipe(dir, url, pipe, token, version string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -59,6 +68,7 @@ func WriteConfigFile(dir, url, token, version string) (string, error) {
 	}
 	cfg := ConfigFile{
 		URL:       url,
+		Pipe:      pipe,
 		Token:     token,
 		PID:       os.Getpid(),
 		Version:   version,

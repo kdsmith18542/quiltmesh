@@ -61,15 +61,17 @@ func randomToken() (string, error) {
 
 type daemonConfig struct {
 	URL       string    `json:"url"`
+	Pipe      string    `json:"pipe,omitempty"`
 	Token     string    `json:"token"`
 	PID       int       `json:"pid"`
 	Version   string    `json:"version"`
 	StartedAt time.Time `json:"started_at"`
 }
 
-func writeDaemonConfig(stateDir, url, token string) error {
+func writeDaemonConfig(stateDir, url, pipe, token string) error {
 	cfg := daemonConfig{
 		URL:       url,
+		Pipe:      pipe,
 		Token:     token,
 		PID:       os.Getpid(),
 		Version:   version,
@@ -92,6 +94,7 @@ func writeDaemonConfig(stateDir, url, token string) error {
 func main() {
 	stateDir := flag.String("state-dir", defaultStateDir(), "private state directory")
 	addr := flag.String("addr", "127.0.0.1:8791", "loopback listen address")
+	apiPipe := flag.String("api-pipe", os.Getenv("QUILTMESH_API_PIPE"), "Windows named-pipe API name (set by the AppContainer supervisor; empty uses -addr TCP)")
 	llamaPath := flag.String("llama-server", "", "path to llama-server (default: QUILTMESH_LLAMA_SERVER or PATH)")
 	sidecarPath := flag.String("sidecar", "", "path to qm-transfer sidecar (default: QUILTMESH_SIDECAR, beside daemon, or PATH)")
 	requestsURL := flag.String("requests-url", defaultRequestsURL(), "base URL of qm-requests board (/v0) to proxy under /api/requests (empty disables)")
@@ -137,7 +140,7 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -335,7 +338,7 @@ func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHe
 	return b.client.UpdateNative(next, approvalHeader)
 }
 
-func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig string) error {
+func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig string) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -393,6 +396,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 	if cfg, readErr := watchdog.ReadConfigFile(govConfigPath); readErr == nil {
 		client, clientErr := watchdog.NewClient(watchdog.ClientConfig{
 			URL:   cfg.URL,
+			Pipe:  cfg.Pipe,
 			Token: cfg.Token,
 		})
 		if clientErr != nil {
@@ -509,12 +513,12 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", addr)
+	apiLn, err := listenDaemonAPI(addr, apiPipe)
 	if err != nil {
-		return fmt.Errorf("listen %s: %w", addr, err)
+		return err
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	url := fmt.Sprintf("http://127.0.0.1:%d", port)
+	ln := apiLn.ln
+	url := apiLn.url
 	allowedOrigins := append([]string{"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}, extraOrigins...)
 	var sandboxReport json.RawMessage
 	if raw := strings.TrimSpace(os.Getenv("QUILTMESH_SANDBOX_REPORT")); raw != "" {
@@ -531,7 +535,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		Executor:        exec,
 		Seeding:         xfer,
 		Token:           token,
-		AllowedHosts:    []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)},
+		AllowedHosts:    apiLn.allowedHosts,
 		AllowedOrigins:  allowedOrigins,
 		Device:          device,
 		Idle:            idle,
@@ -545,7 +549,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		ln.Close()
 		return err
 	}
-	if err := writeDaemonConfig(stateDir, url, token); err != nil {
+	if err := writeDaemonConfig(stateDir, url, apiLn.pipe, token); err != nil {
 		ln.Close()
 		return err
 	}
@@ -571,7 +575,11 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		defer cancel()
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("qm-daemon %s ready at %s (state %s)", version, url, stateDir)
+	if apiLn.pipe != "" {
+		log.Printf("qm-daemon %s ready on named pipe %s (state %s)", version, apiLn.pipe, stateDir)
+	} else {
+		log.Printf("qm-daemon %s ready at %s (state %s)", version, url, stateDir)
+	}
 	initialSettings := store.DonationFromEnvelope(initialEnv, st.Donation().Paused)
 	xfer.ApplyGovernorEnvelope(initialEnv, initialSettings)
 	err = httpSrv.Serve(ln)

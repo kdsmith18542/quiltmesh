@@ -16,8 +16,13 @@ import (
 
 // ClientConfig configures the daemon-side watchdog IPC client.
 type ClientConfig struct {
-	URL        string
-	Token      string
+	URL   string
+	Token string
+	// Pipe optionally selects a Windows named-pipe endpoint for watchdog IPC
+	// (used by the AppContainer-sandboxed daemon). URL remains required and is
+	// used as the request base/Host; the transport dials the pipe instead of
+	// loopback TCP.
+	Pipe       string
 	Now        func() time.Time
 	HTTPClient *http.Client
 }
@@ -67,6 +72,16 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		now = time.Now
 	}
 	hc := cfg.HTTPClient
+	if cfg.Pipe != "" {
+		if hc != nil {
+			return nil, errors.New("watchdog: Pipe and HTTPClient are mutually exclusive")
+		}
+		var err error
+		hc, err = namedPipeHTTPClient(cfg.Pipe)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if hc == nil {
 		hc = &http.Client{Timeout: 2 * time.Second}
 	}

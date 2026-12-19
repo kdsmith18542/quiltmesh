@@ -3,6 +3,7 @@
 package supervisor
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -22,6 +23,13 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+type winHelperResult struct {
+	SecretReadErr  string `json:"secretReadErr"`
+	EscapeWriteErr string `json:"escapeWriteErr"`
+	HomeListErr    string `json:"homeListErr"`
+	StateWriteOK   bool   `json:"stateWriteOk"`
+}
+
 func runWindowsHelper(mode string) int {
 	switch mode {
 	case "wait":
@@ -29,6 +37,33 @@ func runWindowsHelper(mode string) int {
 		return 0
 	case "sleep":
 		time.Sleep(60 * time.Second)
+		return 0
+	case "probe":
+		var res winHelperResult
+		if p := os.Getenv("QM_WIN_SECRET"); p != "" {
+			if _, err := os.ReadFile(p); err != nil {
+				res.SecretReadErr = err.Error()
+			}
+		}
+		if p := os.Getenv("QM_WIN_ESCAPE"); p != "" {
+			if err := os.WriteFile(p, []byte("escape"), 0o600); err != nil {
+				res.EscapeWriteErr = err.Error()
+			}
+		}
+		home := os.Getenv("USERPROFILE")
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		if home != "" {
+			if _, err := os.ReadDir(home); err != nil {
+				res.HomeListErr = err.Error()
+			}
+		}
+		if dir := os.Getenv("QM_WIN_STATE"); dir != "" {
+			res.StateWriteOK = os.WriteFile(filepath.Join(dir, "helper-write.txt"), []byte("ok"), 0o600) == nil
+		}
+		raw, _ := json.Marshal(res)
+		_, _ = os.Stdout.Write(append(raw, '\n'))
 		return 0
 	case "spawn":
 		child := exec.Command(os.Args[0])
@@ -80,12 +115,14 @@ func TestWindowsJobLimitFlagsAndCPURate(t *testing.T) {
 func helperConfig(t *testing.T, mode string) Config {
 	t.Helper()
 	stateDir := filepath.Join(t.TempDir(), "state")
+	env := envValueWith(append([]string(nil), os.Environ()...), "QM_WIN_SUPERVISOR_HELPER", mode)
+	env = envValueWith(env, "QM_WIN_STATE", stateDir)
 	return Config{
 		Command:        []string{os.Args[0]},
 		DaemonStateDir: stateDir,
 		CPUPct:         10,
 		MemoryBytes:    128 << 20,
-		Env:            envValueWith(append([]string(nil), os.Environ()...), "QM_WIN_SUPERVISOR_HELPER", mode),
+		Env:            env,
 	}
 }
 
@@ -102,18 +139,18 @@ func TestWindowsJobSupervisorReportsAndUpdatesLimits(t *testing.T) {
 		t.Fatalf("platform = %q", rep.Platform)
 	}
 	jobLayer, ok := rep.LayerStatusOf("job")
-	if !ok || jobLayer.Status == StatusUnavailable {
-		t.Skipf("Windows Job Object unavailable on this host: %s stderr=%s", rep.Summary(), stderr.String())
+	if !ok {
+		t.Fatalf("job layer missing: %+v", rep.Layers)
 	}
 	if jobLayer.Status != StatusEnforced {
-		t.Fatalf("job layer = %+v, want enforced", jobLayer)
+		t.Fatalf("job layer = %+v, want enforced; report=%s stderr=%s", jobLayer, rep.Summary(), stderr.String())
 	}
 	iso, ok := rep.LayerStatusOf("isolation")
-	if !ok || iso.Status != StatusUnavailable || iso.Reason == "" {
-		t.Fatalf("isolation layer must honestly report unavailable: %+v", rep.Layers)
+	if !ok || iso.Status != StatusEnforced || iso.Reason != "" {
+		t.Fatalf("isolation layer = %+v, want enforced (AppContainer); report=%s stderr=%s", iso, rep.Summary(), stderr.String())
 	}
 	if rep.Mode != "degraded" {
-		t.Fatalf("report mode = %q, want degraded (job only): %s", rep.Mode, rep.Summary())
+		t.Fatalf("report mode = %q, want degraded due to local-executor: %s", rep.Mode, rep.Summary())
 	}
 	if layer, ok := rep.LayerStatusOf("local-executor"); !ok || layer.Status != StatusUnavailable || layer.Reason == "" {
 		t.Fatalf("local-executor must honestly report unavailable: %+v", rep.Layers)
@@ -147,9 +184,63 @@ func processAlive(pid int) bool {
 	return err == nil && ev == uint32(windows.WAIT_TIMEOUT)
 }
 
+func TestWindowsAppContainerBlocksOutsideAccessAndAllowsState(t *testing.T) {
+	cfg := helperConfig(t, "probe")
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("do-not-read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escape := filepath.Join(outside, "escape.txt")
+	cfg.Env = append(cfg.Env,
+		"QM_WIN_SECRET="+secret,
+		"QM_WIN_ESCAPE="+escape,
+	)
+	var stdout, stderr strings.Builder
+	cfg.Stdout, cfg.Stderr = &stdout, &stderr
+	h, err := Start(cfg)
+	if err != nil {
+		t.Fatalf("Start: %v stderr=%s", err, stderr.String())
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(15 * time.Second):
+		h.Stop(2 * time.Second)
+		t.Fatalf("helper timed out; report=%s stderr=%s", h.Report().Summary(), stderr.String())
+	}
+	iso, ok := h.Report().LayerStatusOf("isolation")
+	if !ok || iso.Status != StatusEnforced {
+		t.Fatalf("isolation not enforced: report=%s stderr=%s", h.Report().Summary(), stderr.String())
+	}
+	line := strings.TrimSpace(stdout.String())
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	var res winHelperResult
+	if err := json.Unmarshal([]byte(line), &res); err != nil {
+		t.Fatalf("parse helper output %q: %v stderr=%s", stdout.String(), err, stderr.String())
+	}
+	if res.SecretReadErr == "" {
+		t.Errorf("AppContainer enforced but outside secret was readable: %+v", res)
+	}
+	if res.EscapeWriteErr == "" {
+		t.Errorf("AppContainer enforced but outside write succeeded: %+v", res)
+	}
+	if res.HomeListErr == "" {
+		t.Errorf("AppContainer enforced but user home was listable: %+v", res)
+	}
+	if !res.StateWriteOK {
+		t.Errorf("state dir not writable inside AppContainer: %+v stderr=%s", res, stderr.String())
+	}
+	if _, err := os.Stat(escape); err == nil {
+		t.Fatal("escape file was created outside the AppContainer state dir")
+	}
+	h.Stop(2 * time.Second)
+}
+
 func TestWindowsJobStopKillsChildProcesses(t *testing.T) {
 	cfg := helperConfig(t, "spawn")
-	childPIDFile := filepath.Join(t.TempDir(), "child.pid")
+	childPIDFile := filepath.Join(cfg.DaemonStateDir, "child.pid")
 	cfg.Env = append(cfg.Env, "QM_WIN_CHILD_PID="+childPIDFile)
 	h, err := Start(cfg)
 	if err != nil {

@@ -229,6 +229,7 @@ func buildTestBinary(t *testing.T, root, dir, pkg, name string) string {
 
 type daemonConfigForTest struct {
 	URL   string `json:"url"`
+	Pipe  string `json:"pipe"`
 	Token string `json:"token"`
 	PID   int    `json:"pid"`
 }
@@ -241,7 +242,7 @@ func waitForDaemonConfigFile(t *testing.T, path string, timeout time.Duration, o
 		raw, err := os.ReadFile(path)
 		if err == nil {
 			var cfg daemonConfigForTest
-			if err := json.Unmarshal(raw, &cfg); err == nil && cfg.URL != "" && cfg.Token != "" {
+			if err := json.Unmarshal(raw, &cfg); err == nil && (cfg.URL != "" || cfg.Pipe != "") && cfg.Token != "" {
 				return cfg
 			} else {
 				lastErr = err

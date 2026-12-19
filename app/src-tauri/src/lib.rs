@@ -10,10 +10,16 @@ use std::{
 
 use tauri::Manager;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct DaemonConfig {
+    #[serde(default)]
     url: String,
+    #[serde(default)]
     token: String,
+    /// Windows named-pipe path for the daemon API inside AppContainer modes.
+    /// Empty for normal loopback TCP daemons.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pipe: String,
 }
 
 #[derive(Default)]
@@ -80,6 +86,13 @@ fn daemon_binary() -> Option<PathBuf> {
 }
 
 fn daemon_reachable(cfg: &DaemonConfig) -> bool {
+    if !cfg.pipe.is_empty() {
+        return std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&cfg.pipe)
+            .is_ok();
+    }
     let Ok(u) = url::Url::parse(&cfg.url) else {
         return false;
     };
@@ -262,6 +275,98 @@ fn wait_for_governor_config(timeout: Duration) {
     }
 }
 
+#[cfg(windows)]
+mod pipe_bridge {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    static TARGET: Mutex<Option<String>> = Mutex::new(None);
+    static BRIDGE_URL: OnceLock<String> = OnceLock::new();
+    static BRIDGE_INIT: Mutex<()> = Mutex::new(());
+
+    pub fn ensure(pipe: &str) -> Result<String, String> {
+        let normalized = pipe.trim().to_string();
+        if !normalized.to_ascii_lowercase().starts_with(r"\\.\pipe\") {
+            return Err("invalid daemon named-pipe path".to_string());
+        }
+        *TARGET
+            .lock()
+            .map_err(|_| "daemon pipe state lock failed".to_string())? = Some(normalized);
+        if let Some(url) = BRIDGE_URL.get() {
+            return Ok(url.clone());
+        }
+        let _guard = BRIDGE_INIT
+            .lock()
+            .map_err(|_| "daemon bridge init lock failed".to_string())?;
+        if let Some(url) = BRIDGE_URL.get() {
+            return Ok(url.clone());
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|e| format!("cannot bind daemon loopback bridge: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("cannot read daemon bridge address: {e}"))?
+            .port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("cannot configure daemon bridge listener: {e}"))?;
+        let url = format!("http://127.0.0.1:{port}");
+        let _ = BRIDGE_URL.set(url.clone());
+        tauri::async_runtime::spawn(async move {
+            let listener = match tokio::net::TcpListener::from_std(listener) {
+                Ok(l) => l,
+                Err(_) => return,
+            };
+            loop {
+                let (mut tcp, _) = match listener.accept().await {
+                    Ok(v) => v,
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        continue;
+                    }
+                };
+                tokio::spawn(async move {
+                    let target = TARGET
+                        .lock()
+                        .ok()
+                        .and_then(|guard| guard.clone());
+                    let Some(target) = target else {
+                        return;
+                    };
+                    let mut client = None;
+                    for _ in 0..50 {
+                        match tokio::net::windows::named_pipe::ClientOptions::new().open(&target) {
+                            Ok(c) => {
+                                client = Some(c);
+                                break;
+                            }
+                            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                        }
+                    }
+                    let Some(mut client) = client else {
+                        return;
+                    };
+                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut client).await;
+                });
+            }
+        });
+        Ok(url)
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_pipe_bridge(pipe: &str) -> Result<String, String> {
+    if pipe.is_empty() {
+        return Ok(String::new());
+    }
+    Err("daemon named-pipe transport is only supported on Windows".to_string())
+}
+
+#[cfg(windows)]
+fn ensure_pipe_bridge(pipe: &str) -> Result<String, String> {
+    pipe_bridge::ensure(pipe)
+}
+
 #[tauri::command]
 fn daemon_config() -> Result<DaemonConfig, String> {
     // The daemon is normally spawned in setup; retry briefly so the webview
@@ -269,7 +374,15 @@ fn daemon_config() -> Result<DaemonConfig, String> {
     let mut last = String::new();
     for _ in 0..50 {
         match read_daemon_config() {
-            Ok(cfg) => return Ok(cfg),
+            Ok(mut cfg) => {
+                if cfg.pipe.is_empty() {
+                    return Ok(cfg);
+                }
+                let url = ensure_pipe_bridge(&cfg.pipe)?;
+                cfg.url = url;
+                cfg.pipe.clear();
+                return Ok(cfg);
+            }
             Err(err) => last = err,
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -382,6 +495,7 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
     ))
 }
 
+#[cfg(target_os = "linux")]
 fn run_confirm_program(program: &str, args: &[&str]) -> Result<Option<bool>, String> {
     match Command::new(program).args(args).output() {
         Ok(out) => {
@@ -508,53 +622,22 @@ fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn put_governor_native(
-    cfg: &DaemonConfig,
-    native_token: &str,
-    envelope: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let url = url::Url::parse(&cfg.url).map_err(|_| "invalid daemon URL".to_string())?;
-    if url.scheme() != "http" {
-        return Err("daemon URL must use loopback http".to_string());
+fn connect_daemon_pipe(path: &str, timeout: Duration) -> Result<std::fs::File, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+            Ok(f) => return Ok(f),
+            Err(err) => {
+                if Instant::now() >= deadline {
+                    return Err(format!("cannot open daemon pipe {path}: {err}"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
     }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "invalid daemon URL".to_string())?;
-    if host != "127.0.0.1" && host != "localhost" {
-        return Err("daemon URL must be loopback".to_string());
-    }
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| "invalid daemon URL port".to_string())?;
-    let mut addrs = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("cannot resolve daemon address: {e}"))?;
-    let addr = addrs
-        .next()
-        .ok_or_else(|| "cannot resolve daemon address".to_string())?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-        .map_err(|e| format!("cannot reach daemon: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let body = serde_json::to_string(envelope).map_err(|e| format!("encode envelope: {e}"))?;
-    let base = url.path().trim_end_matches('/');
-    let path = format!("{base}/api/governor/native");
-    let host_header = format!("{host}:{port}");
-    let request = format!(
-        "PUT {path} HTTP/1.1\r\nHost: {host_header}\r\nAuthorization: Bearer {}\r\nX-QM-Native-Approval: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        cfg.token,
-        native_token,
-        body.len(),
-        body
-    );
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|e| format!("failed to send native approval: {e}"))?;
-    let _ = stream.flush();
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("failed to read native approval response: {e}"))?;
+}
+
+fn parse_daemon_http_response(raw: &[u8]) -> Result<serde_json::Value, String> {
     if raw.is_empty() {
         return Err("empty daemon response".to_string());
     }
@@ -588,6 +671,74 @@ fn put_governor_native(
             .unwrap_or_else(|| format!("HTTP {status}"));
         Err(format!("native approval failed: {msg}"))
     }
+}
+
+fn put_governor_native(
+    cfg: &DaemonConfig,
+    native_token: &str,
+    envelope: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let body = serde_json::to_string(envelope).map_err(|e| format!("encode envelope: {e}"))?;
+    let mut raw = Vec::new();
+    if !cfg.pipe.is_empty() {
+        let mut stream = connect_daemon_pipe(&cfg.pipe, Duration::from_secs(5))?;
+        let request = format!(
+            "PUT /api/governor/native HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nX-QM-Native-Approval: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            cfg.token,
+            native_token,
+            body.len(),
+            body
+        );
+        stream
+            .write_all(request.as_bytes())
+            .map_err(|e| format!("failed to send native approval: {e}"))?;
+        let _ = stream.flush();
+        stream
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("failed to read native approval response: {e}"))?;
+        return parse_daemon_http_response(&raw);
+    }
+    let url = url::Url::parse(&cfg.url).map_err(|_| "invalid daemon URL".to_string())?;
+    if url.scheme() != "http" {
+        return Err("daemon URL must use loopback http".to_string());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "invalid daemon URL".to_string())?;
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err("daemon URL must be loopback".to_string());
+    }
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "invalid daemon URL port".to_string())?;
+    let mut addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve daemon address: {e}"))?;
+    let addr = addrs
+        .next()
+        .ok_or_else(|| "cannot resolve daemon address".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("cannot reach daemon: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let base = url.path().trim_end_matches('/');
+    let path = format!("{base}/api/governor/native");
+    let host_header = format!("{host}:{port}");
+    let request = format!(
+        "PUT {path} HTTP/1.1\r\nHost: {host_header}\r\nAuthorization: Bearer {}\r\nX-QM-Native-Approval: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        cfg.token,
+        native_token,
+        body.len(),
+        body
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("failed to send native approval: {e}"))?;
+    let _ = stream.flush();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to read native approval response: {e}"))?;
+    parse_daemon_http_response(&raw)
 }
 
 fn approve_governor_envelope_impl<F>(
@@ -762,6 +913,7 @@ mod tests {
         let cfg = DaemonConfig {
             url: format!("http://127.0.0.1:{}", addr.port()),
             token: "local-secret".to_string(),
+            ..Default::default()
         };
         let env = sample_envelope();
         let mut shown = String::new();
@@ -789,6 +941,7 @@ mod tests {
             // connection error instead of the cancellation error.
             url: "http://127.0.0.1:1".to_string(),
             token: "local-secret".to_string(),
+            ..Default::default()
         };
         let err = approve_governor_envelope_impl(&sample_envelope(), &cfg, "native-secret", |_| {
             Ok(false)
@@ -826,6 +979,20 @@ mod tests {
         assert!(!governor_config_reachable(&path));
     }
 
+    #[test]
+    fn daemon_config_accepts_optional_pipe_and_omits_it_when_empty() {
+        let with_pipe: DaemonConfig = serde_json::from_str(
+            r#"{"url":"","token":"tok","pipe":"\\\\.\\pipe\\quiltmesh-daemon-abc"}"#,
+        )
+        .unwrap();
+        assert_eq!(with_pipe.token, "tok");
+        assert!(with_pipe.pipe.ends_with("quiltmesh-daemon-abc"));
+        let old: DaemonConfig = serde_json::from_str(r#"{"url":"http://127.0.0.1:1","token":"t"}"#).unwrap();
+        assert!(old.pipe.is_empty());
+        let serialized = serde_json::to_string(&old).unwrap();
+        assert!(!serialized.contains("pipe"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn native_token_file_permissions_are_enforced() {
@@ -848,4 +1015,124 @@ mod tests {
         assert!(read_native_token(&path).is_err());
         let _ = fs::remove_file(&path);
     }
+    #[cfg(windows)]
+    fn spawn_http_pipe_server(
+        pipe: String,
+        body: &'static str,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::thread::JoinHandle<String>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let mut server = tokio::net::windows::named_pipe::ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .create(&pipe)
+                    .unwrap();
+                ready_tx.send(()).unwrap();
+                server.connect().await.unwrap();
+                let mut data = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = server.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data);
+                    if let Some(pos) = text.find("\r\n\r\n") {
+                        let head = text[..pos].to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if data.len() >= pos + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = server.write_all(resp.as_bytes()).await;
+                let _ = server.flush().await;
+                String::from_utf8_lossy(&data).to_string()
+            })
+        });
+        (ready_rx, handle)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pipe_native_approval_roundtrip() {
+        let pipe = format!(
+            r"\\.\pipe\qm-native-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let body = r#"{"v":0,"sharedMode":true}"#;
+        let (ready, server) = spawn_http_pipe_server(pipe.clone(), body);
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("pipe server ready");
+        let cfg = DaemonConfig {
+            pipe,
+            token: "local-secret".to_string(),
+            ..Default::default()
+        };
+        let out = put_governor_native(&cfg, "native-secret", &serde_json::json!({"v":0})).unwrap();
+        assert_eq!(out["sharedMode"], true);
+        let req = server.join().unwrap();
+        assert!(req.starts_with("PUT /api/governor/native HTTP/1.1\r\n"));
+        assert!(req.contains("Host: 127.0.0.1\r\n"));
+        assert!(req.contains("Authorization: Bearer local-secret\r\n"));
+        assert!(req.contains("X-QM-Native-Approval: native-secret\r\n"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pipe_bridge_forwards_loopback_tcp_to_named_pipe() {
+        use std::io::{Read as _, Write as _};
+        let pipe = format!(
+            r"\\.\pipe\qm-bridge-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let body = "ok";
+        let (ready, server) = spawn_http_pipe_server(pipe.clone(), body);
+        ready
+            .recv_timeout(Duration::from_secs(5))
+            .expect("pipe server ready");
+        let url = pipe_bridge::ensure(&pipe).unwrap();
+        let u = url::Url::parse(&url).unwrap();
+        let addr = (u.host_str().unwrap(), u.port().unwrap());
+        let mut tcp = TcpStream::connect(addr).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        tcp.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        tcp.write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut raw = Vec::new();
+        tcp.read_to_end(&mut raw).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "response={text}");
+        assert!(text.ends_with("ok"), "response={text}");
+        let req = server.join().unwrap();
+        assert!(req.starts_with("GET /api/health HTTP/1.1\r\n"), "request={req}");
+    }
+
 }

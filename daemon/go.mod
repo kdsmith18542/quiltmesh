@@ -5,6 +5,7 @@ go 1.26.3
 toolchain go1.26.12
 
 require (
+	github.com/Microsoft/go-winio v0.6.4
 	github.com/cloudflare/circl v1.6.5
 	github.com/landlock-lsm/go-landlock v0.11.2
 	lukechampine.com/blake3 v1.5.3

@@ -3,28 +3,37 @@
 package supervisor
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"runtime"
+	"sort"
+	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/winpipe"
 	"golang.org/x/sys/windows"
 )
 
-// Windows adapter: Job Object resource limits (CPU hard rate, job memory
-// limit, kill-on-close, no breakaway, UI restrictions), a completion-port
-// memory-limit watchdog, and an honest report. AppContainer isolation is not
-// enabled yet because it blocks the daemon's loopback HTTP API; the daemon
-// API must move to a named pipe before AppContainer can be turned on (S5,
-// 11 §10). Job Object alone does not isolate filesystem/network access, so
-// the isolation layer is reported unavailable/degraded.
+// Windows adapter: a Job Object (CPU hard rate, job memory limit,
+// kill-on-close, no breakaway, UI restrictions) plus an AppContainer profile
+// whose only filesystem grants are the daemon state directory and read/exec
+// on the daemon/executor directories. The daemon API uses a named pipe inside
+// the AppContainer namespace; outside clients open it through the session's
+// AppContainerNamedObjects path. A completion-port watchdog terminates the job
+// if Windows reports the memory limit (S5 found Go can hang at the limit).
+//
+// If AppContainer setup or launch fails, the adapter falls back to the Job
+// Object alone and reports isolation=unavailable with the reason, rather than
+// claiming isolation it did not get. The local-executor layer is reported
+// unavailable until Local inference gets a separate uncapped job/scope.
 
 const (
 	windowsJobCpuRateEnable  = 0x1
@@ -33,6 +42,9 @@ const (
 	jobMsgProcessMemoryLimit = 9
 	jobMsgJobMemoryLimit     = 10
 	jobWatchStop             = 0xFFFFFFFF
+	// PROC_THREAD_ATTRIBUTE_* values (winbase.h).
+	procThreadAttributeSecurityCapabilities = 0x00020009
+	procThreadAttributeJobList              = 0x0002000D
 )
 
 var windowsUILimitAll = uint32(
@@ -56,15 +68,22 @@ type windowsJobCompletionPort struct {
 	Port windows.Handle
 }
 
-var procNtResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
-
-func resumeSuspendedProcess(h windows.Handle) error {
-	r, _, e := procNtResumeProcess.Call(uintptr(h))
-	if r != 0 {
-		return fmt.Errorf("NtResumeProcess: NTSTATUS 0x%x (%v)", uint32(r), e)
-	}
-	return nil
+type windowsSecurityCapabilities struct {
+	AppContainerSid *windows.SID
+	Capabilities    *windows.SIDAndAttributes
+	CapabilityCount uint32
+	Reserved        uint32
 }
+
+var windowsContainerCapabilities = []string{
+	"S-1-15-3-1", // internetClient
+	"S-1-15-3-2", // internetClientServer
+	"S-1-15-3-3", // privateNetworkClientServer
+}
+
+const windowsIsolationUnavailable = "AppContainer unavailable"
+const windowsIsolationFallback = "AppContainer disabled after setup/launch failure"
+const windowsLocalExecutorReason = "Local inference runs inside the capped Job Object until a separate uncapped Local executor job is implemented"
 
 // windowsJobLimitFlags returns the Job Object limit flags that are always
 // set: child processes cannot break away, closing the last job handle kills
@@ -167,63 +186,6 @@ func newWindowsJob(cfg Config) (windows.Handle, windows.Handle, chan struct{}, e
 	return job, port, watchDone, nil
 }
 
-func windowsBaseReport(cfg Config, layers []Layer) Report {
-	return FinalizeReport(Report{
-		Platform:         runtime.GOOS,
-		Layers:           layers,
-		CPULimitPct:      cfg.CPUPct,
-		MemoryLimitMiB:   cfg.MemoryBytes >> 20,
-		MemoryLimitBytes: cfg.MemoryBytes,
-		Supervised:       true,
-	})
-}
-
-const windowsIsolationReason = "AppContainer not enabled: daemon API uses loopback TCP and must move to a named pipe first"
-const windowsLocalExecutorReason = "Local inference runs inside the capped Job Object until a separate uncapped Local executor job is implemented"
-
-// Handle is a running supervised process on Windows.
-type Handle struct {
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	job       windows.Handle
-	port      windows.Handle
-	watchDone chan struct{}
-	report    Report
-	done      chan struct{}
-	waitErr   error
-	stopOnce  sync.Once
-}
-
-// Start launches the daemon inside a Job Object with CPU/memory limits when
-// the host supports it, and otherwise falls back to a direct launch with an
-// honest unavailable report.
-func Start(cfg Config) (*Handle, error) {
-	var err error
-	cfg, err = normalizeConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(cfg.DaemonStateDir, 0o700); err != nil {
-		return nil, err
-	}
-	_ = os.Chmod(cfg.DaemonStateDir, 0o700)
-
-	job, port, watchDone, jobErr := newWindowsJob(cfg)
-	if jobErr != nil {
-		return startWindowsDirect(cfg, jobErr)
-	}
-	h, err := startWindowsInJob(cfg, job, port, watchDone)
-	if err == nil {
-		return h, nil
-	}
-	// The suspended child was already terminated/waited by startWindowsInJob.
-	// Tear down the unused job before falling back to a direct launch.
-	stopWindowsWatch(port, watchDone)
-	_ = windows.CloseHandle(job)
-	return startWindowsDirect(cfg, err)
-}
-
 func stopWindowsWatch(port windows.Handle, watchDone chan struct{}) {
 	if port != 0 {
 		_ = windows.PostQueuedCompletionStatus(port, jobWatchStop, 0, nil)
@@ -239,113 +201,460 @@ func stopWindowsWatch(port windows.Handle, watchDone chan struct{}) {
 	}
 }
 
-func newWindowsCmd(cfg Config) (*exec.Cmd, io.WriteCloser, error) {
-	cmd := exec.Command(cfg.Command[0], cfg.Command[1:]...)
-	cmd.Env = cfg.Env
-	cmd.Stdout = cfg.Stdout
-	if cmd.Stdout == nil {
-		cmd.Stdout = os.Stdout
+func destroyWindowsJob(job, port windows.Handle, watchDone chan struct{}) {
+	stopWindowsWatch(port, watchDone)
+	if job != 0 {
+		_ = windows.CloseHandle(job)
 	}
-	cmd.Stderr = cfg.Stderr
-	if cmd.Stderr == nil {
-		cmd.Stderr = os.Stderr
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, nil, err
-	}
-	return cmd, stdin, nil
 }
 
-func startWindowsInJob(cfg Config, job, port windows.Handle, watchDone chan struct{}) (*Handle, error) {
-	cmd, stdin, err := newWindowsCmd(cfg)
+func randomPipeName() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "quiltmesh-daemon-" + hex.EncodeToString(b[:]), nil
+}
+
+// prepareWindowsAppContainer creates/reuses the daemon AppContainer profile,
+// grants only the daemon's declared paths and returns the modified command,
+// environment and container SID for the launch.
+func prepareWindowsAppContainer(cfg Config) (command []string, env []string, sid *windows.SID, err error) {
+	sid, err = winpipe.ContainerSID(winpipe.DaemonContainerName)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	// Create the process suspended so it never runs a single instruction
-	// outside the Job Object. AssignProcessToJobObject then follows before
-	// NtResumeProcess lets it run.
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("start suspended: %w", err)
+	if err := winpipe.GrantTree(cfg.DaemonStateDir, sid, windows.GENERIC_ALL); err != nil {
+		return nil, nil, nil, fmt.Errorf("grant state dir: %w", err)
 	}
-	fail := func(err error) (*Handle, error) {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
+	dirs := map[string]bool{}
+	for _, d := range append(append([]string{}, cfg.ExtraReadOnly...), cfg.ExecDirs...) {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
 		}
-		_ = cmd.Wait()
-		_ = stdin.Close()
+		if abs, absErr := filepath.Abs(d); absErr == nil {
+			d = abs
+		}
+		dirs[d] = true
+	}
+	dirList := make([]string, 0, len(dirs))
+	for d := range dirs {
+		dirList = append(dirList, d)
+	}
+	sort.Strings(dirList)
+	for _, d := range dirList {
+		if d == cfg.DaemonStateDir {
+			continue
+		}
+		if _, statErr := os.Stat(d); statErr != nil {
+			continue
+		}
+		if err := winpipe.GrantTree(d, sid, windows.GENERIC_READ|windows.GENERIC_EXECUTE); err != nil {
+			return nil, nil, nil, fmt.Errorf("grant read/exec %s: %w", d, err)
+		}
+	}
+	for _, f := range cfg.ExtraROFiles {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if abs, absErr := filepath.Abs(f); absErr == nil {
+			f = abs
+		}
+		if _, statErr := os.Stat(f); statErr != nil {
+			continue
+		}
+		if err := winpipe.GrantPath(f, sid, windows.GENERIC_READ); err != nil {
+			return nil, nil, nil, fmt.Errorf("grant read %s: %w", f, err)
+		}
+	}
+	for _, f := range cfg.ExtraRWFiles {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if abs, absErr := filepath.Abs(f); absErr == nil {
+			f = abs
+		}
+		if _, statErr := os.Stat(f); statErr != nil {
+			continue
+		}
+		if err := winpipe.GrantPath(f, sid, windows.GENERIC_READ|windows.GENERIC_WRITE); err != nil {
+			return nil, nil, nil, fmt.Errorf("grant read/write %s: %w", f, err)
+		}
+	}
+	pipeName, err := randomPipeName()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	command = append(append([]string{}, cfg.Command...), "-api-pipe", pipeName)
+	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
+	env = append([]string{}, cfg.Env...)
+	env = envValueWith(env, "QUILTMESH_APPCONTAINER_SID", sid.String())
+	env = envValueWith(env, "TMPDIR", tmpDir)
+	env = envValueWith(env, "TMP", tmpDir)
+	env = envValueWith(env, "TEMP", tmpDir)
+	return command, env, sid, nil
+}
+
+func windowsCommandLine(argv []string) string {
+	parts := make([]string, len(argv))
+	for i, a := range argv {
+		parts[i] = windows.EscapeArg(a)
+	}
+	return strings.Join(parts, " ")
+}
+
+func windowsEnvBlock(env []string) []uint16 {
+	byKey := map[string]string{}
+	order := []string{}
+	for _, kv := range env {
+		i := strings.IndexByte(kv, '=')
+		if i <= 0 {
+			continue
+		}
+		key := strings.ToLower(kv[:i])
+		if _, ok := byKey[key]; !ok {
+			order = append(order, key)
+		}
+		byKey[key] = kv
+	}
+	sort.Strings(order)
+	var out []uint16
+	for _, key := range order {
+		u, err := windows.UTF16FromString(byKey[key])
+		if err != nil {
+			continue
+		}
+		out = append(out, u...)
+	}
+	out = append(out, 0)
+	return out
+}
+
+func makeInheritable(f *os.File) error {
+	return windows.SetHandleInformation(windows.Handle(f.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT)
+}
+
+// Handle is a running supervised process on Windows.
+type Handle struct {
+	mu        sync.Mutex
+	process   windows.Handle
+	pid       int
+	stdin     io.WriteCloser
+	job       windows.Handle
+	port      windows.Handle
+	watchDone chan struct{}
+	ioWG      sync.WaitGroup
+	report    Report
+	done      chan struct{}
+	waitErr   error
+	stopOnce  sync.Once
+}
+
+// Start launches the daemon under the Job Object and, when possible, an
+// AppContainer with a named-pipe API. Missing/failed layers are reported
+// honestly with reasons.
+func Start(cfg Config) (*Handle, error) {
+	var err error
+	cfg, err = normalizeConfig(cfg)
+	if err != nil {
 		return nil, err
 	}
-	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_SUSPEND_RESUME|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(cmd.Process.Pid))
-	if err != nil {
-		return fail(fmt.Errorf("OpenProcess: %w", err))
+	if err := os.MkdirAll(cfg.DaemonStateDir, 0o700); err != nil {
+		return nil, err
 	}
-	defer windows.CloseHandle(proc)
-	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
-		return fail(fmt.Errorf("AssignProcessToJobObject: %w", err))
+	_ = os.Chmod(cfg.DaemonStateDir, 0o700)
+	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return nil, err
 	}
-	if err := resumeSuspendedProcess(proc); err != nil {
-		return fail(err)
+	_ = os.Chmod(tmpDir, 0o700)
+
+	job, port, watchDone, jobErr := newWindowsJob(cfg)
+	if jobErr != nil {
+		h, err := launchWindowsProcess(cfg, 0, 0, nil, cfg.Command, cfg.Env, nil, "Job Object setup failed: "+jobErr.Error())
+		if err != nil {
+			return nil, err
+		}
+		return h, nil
 	}
 
-	rep := windowsBaseReport(cfg, []Layer{
-		{Name: "job", Status: StatusEnforced},
-		{Name: "isolation", Status: StatusUnavailable, Reason: windowsIsolationReason},
-		{Name: "local-executor", Status: StatusUnavailable, Reason: windowsLocalExecutorReason},
+	command, env, sid, acErr := prepareWindowsAppContainer(cfg)
+	if acErr == nil {
+		h, err := launchWindowsProcess(cfg, job, port, watchDone, command, env, sid, "")
+		if err == nil {
+			return h, nil
+		}
+		acErr = err
+		destroyWindowsJob(job, port, watchDone)
+		job, port, watchDone, jobErr = newWindowsJob(cfg)
+		if jobErr != nil {
+			h, err := launchWindowsProcess(cfg, 0, 0, nil, cfg.Command, cfg.Env, nil, "Job Object setup failed: "+jobErr.Error())
+			if err != nil {
+				return nil, err
+			}
+			return h, nil
+		}
+	}
+	reason := windowsIsolationFallback
+	if acErr != nil {
+		reason += ": " + acErr.Error()
+	}
+	h, err := launchWindowsProcess(cfg, job, port, watchDone, cfg.Command, cfg.Env, nil, reason)
+	if err != nil {
+		destroyWindowsJob(job, port, watchDone)
+		return nil, err
+	}
+	return h, nil
+}
+
+func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan struct{}, command, env []string, containerSID *windows.SID, isolationReason string) (*Handle, error) {
+	if len(command) == 0 || strings.TrimSpace(command[0]) == "" {
+		return nil, errors.New("supervisor: empty command")
+	}
+	if env == nil {
+		env = os.Environ()
+	}
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("stdin pipe: %w", err)
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		return nil, fmt.Errorf("stdout pipe: %w", err)
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		return nil, fmt.Errorf("stderr pipe: %w", err)
+	}
+	closeParentChildEnds := func() {
+		_ = stdinR.Close()
+		_ = stdoutW.Close()
+		_ = stderrW.Close()
+	}
+	closeAll := func() {
+		closeParentChildEnds()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stderrR.Close()
+	}
+	for _, f := range []*os.File{stdinR, stdoutW, stderrW} {
+		if err := makeInheritable(f); err != nil {
+			closeAll()
+			return nil, fmt.Errorf("inheritable pipe handle: %w", err)
+		}
+	}
+
+	maxAttrs := uint32(1) // handle list
+	if job != 0 {
+		maxAttrs++
+	}
+	if containerSID != nil {
+		maxAttrs++
+	}
+	attrs, err := windows.NewProcThreadAttributeList(maxAttrs)
+	if err != nil {
+		closeAll()
+		return nil, fmt.Errorf("attribute list: %w", err)
+	}
+	defer attrs.Delete()
+	handles := []windows.Handle{
+		windows.Handle(stdinR.Fd()),
+		windows.Handle(stdoutW.Fd()),
+		windows.Handle(stderrW.Fd()),
+	}
+	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0])); err != nil {
+		closeAll()
+		return nil, fmt.Errorf("handle list attribute: %w", err)
+	}
+	if job != 0 {
+		if err := attrs.Update(procThreadAttributeJobList, unsafe.Pointer(&job), unsafe.Sizeof(job)); err != nil {
+			closeAll()
+			return nil, fmt.Errorf("job list attribute: %w", err)
+		}
+	}
+	var capAttrs []windows.SIDAndAttributes
+	var sc windowsSecurityCapabilities
+	var capSIDs []string
+	if containerSID != nil {
+		for _, sidStr := range windowsContainerCapabilities {
+			csid, err := windows.StringToSid(sidStr)
+			if err != nil {
+				closeAll()
+				return nil, fmt.Errorf("capability %s: %w", sidStr, err)
+			}
+			capAttrs = append(capAttrs, windows.SIDAndAttributes{Sid: csid, Attributes: windows.SE_GROUP_ENABLED})
+		}
+		sc.AppContainerSid = containerSID
+		sc.CapabilityCount = uint32(len(capAttrs))
+		if len(capAttrs) > 0 {
+			sc.Capabilities = &capAttrs[0]
+		}
+		if err := attrs.Update(procThreadAttributeSecurityCapabilities, unsafe.Pointer(&sc), unsafe.Sizeof(sc)); err != nil {
+			closeAll()
+			return nil, fmt.Errorf("security capabilities attribute: %w", err)
+		}
+		capSIDs = windowsContainerCapabilities
+	}
+
+	appName, err := windows.UTF16PtrFromString(command[0])
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	cmdLine, err := windows.UTF16PtrFromString(windowsCommandLine(command))
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	curDir, err := windows.UTF16PtrFromString(cfg.DaemonStateDir)
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	envBlock := windowsEnvBlock(env)
+	si := windows.StartupInfoEx{
+		StartupInfo: windows.StartupInfo{
+			Cb:        uint32(unsafe.Sizeof(windows.StartupInfoEx{})),
+			Flags:     windows.STARTF_USESTDHANDLES,
+			StdInput:  handles[0],
+			StdOutput: handles[1],
+			StdErr:    handles[2],
+		},
+		ProcThreadAttributeList: attrs.List(),
+	}
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT | windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_NO_WINDOW)
+	var pi windows.ProcessInformation
+	err = windows.CreateProcess(appName, cmdLine, nil, nil, true, flags, &envBlock[0], curDir, &si.StartupInfo, &pi)
+	runtime.KeepAlive(handles)
+	runtime.KeepAlive(capAttrs)
+	runtime.KeepAlive(sc)
+	runtime.KeepAlive(capSIDs)
+	runtime.KeepAlive(envBlock)
+	if err != nil {
+		closeAll()
+		return nil, fmt.Errorf("CreateProcess: %w", err)
+	}
+	closeParentChildEnds()
+	if _, err := windows.ResumeThread(pi.Thread); err != nil {
+		if job != 0 {
+			_ = windows.TerminateJobObject(job, 1)
+		} else {
+			_ = windows.TerminateProcess(pi.Process, 1)
+		}
+		_, _ = windows.WaitForSingleObject(pi.Process, 2000)
+		_ = windows.CloseHandle(pi.Thread)
+		_ = windows.CloseHandle(pi.Process)
+		closeAll()
+		return nil, fmt.Errorf("ResumeThread: %w", err)
+	}
+	_ = windows.CloseHandle(pi.Thread)
+
+	layers := []Layer{}
+	if job != 0 {
+		layers = append(layers, Layer{Name: "job", Status: StatusEnforced})
+	} else {
+		reason := isolationReason
+		if reason == "" {
+			reason = "Job Object unavailable"
+		}
+		layers = append(layers, Layer{Name: "job", Status: StatusUnavailable, Reason: reason})
+	}
+	if containerSID != nil {
+		layers = append(layers, Layer{Name: "isolation", Status: StatusEnforced})
+	} else {
+		reason := isolationReason
+		if reason == "" {
+			reason = windowsIsolationUnavailable
+		}
+		layers = append(layers, Layer{Name: "isolation", Status: StatusUnavailable, Reason: reason})
+	}
+	layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: windowsLocalExecutorReason})
+	rep := FinalizeReport(Report{
+		Platform:         runtime.GOOS,
+		Layers:           layers,
+		CPULimitPct:      cfg.CPUPct,
+		MemoryLimitMiB:   cfg.MemoryBytes >> 20,
+		MemoryLimitBytes: cfg.MemoryBytes,
+		Supervised:       true,
 	})
 	h := &Handle{
-		cmd:       cmd,
-		stdin:     stdin,
+		process:   pi.Process,
+		pid:       int(pi.ProcessId),
+		stdin:     stdinW,
 		job:       job,
 		port:      port,
 		watchDone: watchDone,
 		report:    rep,
 		done:      make(chan struct{}),
 	}
+	outDst := cfg.Stdout
+	if outDst == nil {
+		outDst = os.Stdout
+	}
+	errDst := cfg.Stderr
+	if errDst == nil {
+		errDst = os.Stderr
+	}
+	copyPipe := func(src *os.File, dst io.Writer) {
+		h.ioWG.Add(1)
+		go func() {
+			defer h.ioWG.Done()
+			defer src.Close()
+			_, _ = io.Copy(dst, src)
+		}()
+	}
+	copyPipe(stdoutR, outDst)
+	copyPipe(stderrR, errDst)
+
 	go func() {
-		err := cmd.Wait()
+		event, waitCallErr := windows.WaitForSingleObject(h.process, windows.INFINITE)
+		var exitCode uint32
+		if waitCallErr == nil && event == windows.WAIT_OBJECT_0 {
+			if err := windows.GetExitCodeProcess(h.process, &exitCode); err != nil {
+				waitCallErr = err
+			}
+		}
+		var waitErr error
+		switch {
+		case waitCallErr != nil:
+			waitErr = waitCallErr
+		case exitCode != 0:
+			waitErr = fmt.Errorf("exit status %d", exitCode)
+		}
 		h.mu.Lock()
-		h.waitErr = err
+		h.waitErr = waitErr
+		proc := h.process
+		h.process = 0
 		h.mu.Unlock()
+		if proc != 0 {
+			_ = windows.CloseHandle(proc)
+		}
+		h.teardownJob()
+		h.ioWG.Wait()
 		close(h.done)
 	}()
 	return h, nil
 }
 
-func startWindowsDirect(cfg Config, jobErr error) (*Handle, error) {
-	cmd, stdin, err := newWindowsCmd(cfg)
-	if err != nil {
-		return nil, err
+func (h *Handle) teardownJob() {
+	h.mu.Lock()
+	job, port, watchDone := h.job, h.port, h.watchDone
+	h.job, h.port, h.watchDone = 0, 0, nil
+	h.mu.Unlock()
+	stopWindowsWatch(port, watchDone)
+	if job != 0 {
+		// KILL_ON_JOB_CLOSE reaps any sidecar/executor still in the job.
+		_ = windows.CloseHandle(job)
 	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, err
-	}
-	reason := "Job Object unavailable"
-	if jobErr != nil {
-		reason = "Job Object setup failed: " + jobErr.Error()
-	}
-	rep := windowsBaseReport(cfg, []Layer{
-		{Name: "job", Status: StatusUnavailable, Reason: reason},
-		{Name: "isolation", Status: StatusUnavailable, Reason: windowsIsolationReason},
-		{Name: "local-executor", Status: StatusUnavailable, Reason: windowsLocalExecutorReason},
-	})
-	h := &Handle{
-		cmd:    cmd,
-		stdin:  stdin,
-		report: rep,
-		done:   make(chan struct{}),
-	}
-	go func() {
-		err := cmd.Wait()
-		h.mu.Lock()
-		h.waitErr = err
-		h.mu.Unlock()
-		close(h.done)
-	}()
-	return h, nil
 }
 
 func (h *Handle) Report() Report {
@@ -396,9 +705,6 @@ func (h *Handle) Stop(timeout time.Duration) {
 	h.stopOnce.Do(func() {
 		h.mu.Lock()
 		stdin := h.stdin
-		job := h.job
-		port := h.port
-		watchDone := h.watchDone
 		h.mu.Unlock()
 		if stdin != nil {
 			_ = stdin.Close()
@@ -412,14 +718,23 @@ func (h *Handle) Stop(timeout time.Duration) {
 		case <-timer.C:
 		}
 		if !stopped {
+			h.mu.Lock()
+			job, proc := h.job, h.process
+			h.mu.Unlock()
 			if job != 0 {
 				_ = windows.TerminateJobObject(job, 1)
+			}
+			if proc != 0 {
+				_ = windows.TerminateProcess(proc, 1)
 			}
 			select {
 			case <-h.done:
 			case <-time.After(2 * time.Second):
-				if h.cmd != nil && h.cmd.Process != nil {
-					_ = h.cmd.Process.Kill()
+				h.mu.Lock()
+				proc = h.process
+				h.mu.Unlock()
+				if proc != 0 {
+					_ = windows.TerminateProcess(proc, 1)
 				}
 				select {
 				case <-h.done:
@@ -427,13 +742,7 @@ func (h *Handle) Stop(timeout time.Duration) {
 				}
 			}
 		}
-		stopWindowsWatch(port, watchDone)
-		h.mu.Lock()
-		h.job, h.port = 0, 0
-		h.mu.Unlock()
-		if job != 0 {
-			_ = windows.CloseHandle(job)
-		}
+		h.teardownJob()
 	})
 }
 

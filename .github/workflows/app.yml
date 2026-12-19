@@ -26,3 +26,21 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+
+  tauri-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build frontend
+        working-directory: app
+        run: npm ci && npm run build
+      - name: Tauri Rust tests (pipe client/bridge)
+        working-directory: app
+        run: cargo test -j 4 --locked --manifest-path src-tauri/Cargo.toml --lib
