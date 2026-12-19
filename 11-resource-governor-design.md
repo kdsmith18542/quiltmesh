@@ -320,15 +320,31 @@ gate is claimed.
 
 ### 10.1 Daemon/transfer/executor wiring (18 Dec 2026)
 
-- **Daemon/API (`qm-daemon`, `internal/api`):** `main` maps live hardware
-  idle/power state plus metered detection into `governor.GuardState` (unknown
-  idle/power fails closed; `-assume-idle` maps to an idle-known primary state;
-  active desktop input maps to foreground). `GET /api/status` includes a
-  metadata-only `governor` snapshot (envelope, CPU/GPU duty buckets, active
-  lease count). Existing `/api/settings` remains the persisted MVP settings
-  source and applies a derived envelope; lower-only validation stays in the
-  store, while the governor's native-dialog-only raise path and separate
-  governor-owned envelope persistence remain future work.
+- **Daemon/API (`qm-daemon`, `internal/api`, `internal/store`):** `main` maps
+  live hardware idle/power state plus metered detection into
+  `governor.GuardState` (unknown idle/power fails closed; `-assume-idle` maps
+  to an idle-known primary state; active desktop input maps to foreground).
+  `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
+  CPU/GPU duty buckets, active lease count).
+  **Persisted envelope:** `store.Store` now persists the authoritative
+  envelope in `state.json` (`governor`), validates it fail-closed on load and
+  migrates legacy state files from `DonationSettings`; `DonationSettings` is
+  kept as a legacy projection plus the local `Paused` overlay.
+  `GET/PUT /api/governor` exposes read and **lower-only UI updates** (disable
+  resources, lower caps, shorten lease, strengthen guards, leave Shared mode);
+  `PUT /api/settings` routes through the same lower-only envelope rules.
+  Attempts to raise caps, enable Shared mode/resources or weaken guards return
+  403 and persist nothing. **Native approval path:**
+  `PUT /api/governor/native` requires the local bearer token plus a separate
+  `X-QM-Native-Approval` header (constant-time compare) from a 0600 native
+  token file (`-native-approval-token-file` /
+  `QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE`, default
+  `<state-dir>/native-approval.token` created 0600); the header is not exposed
+  in CORS preflight allowheaders and the endpoint is 404 when unconfigured.
+  `qm-daemon` passes the persisted envelope to `ApplyGovernorEnvelope` on
+  startup and after API updates. The Tauri/native dialog UI that reads the
+  token and calls this endpoint is still future work; moving envelope storage
+  into a separate governor-owned directory/watchdog is also pending.
 - **Transfer/sidecar (`internal/transfer`):** the service owns a governor and
   derives the envelope from `DonationSettings` (`sharedMode`, seeding/network
   resource, upload percentage, guards, caps). A 500 ms guard/lease tick renews
@@ -337,9 +353,11 @@ gate is claimed.
   lease-expiry and resource-disable conditions revoke the lease and preempt
   active seeders through `stop_seed`/sidecar stop. Leases are granted only via
   the governor; leaving Shared mode stops the sidecar and clears mode state.
-  Network upload rate still comes from the sidecar limiter (`set_rate`) using
-  the envelope's upload percentage; existing monthly byte accounting remains
-  authoritative.
+  On startup `transfer.Service` loads the persisted store envelope; API/store
+  updates flow through `ApplyGovernorEnvelope(env, settings)` rather than
+  re-deriving the envelope from legacy settings. Network upload rate still
+  comes from the sidecar limiter (`set_rate`) using the envelope's upload
+  percentage; existing monthly byte accounting remains authoritative.
 - **Executor (`internal/infer`):** `ChatShared` is the Shared-mode donor
   execution path: it requires configured governor + guard state, runs
   `Governor.Admit` (memory/KV/policy/lease/guards/duty), then checks
@@ -349,15 +367,21 @@ gate is claimed.
   missing governor/guards fails closed. Local inference `Chat` intentionally
   bypasses donation caps/leases (11 §1) and a test verifies it still works when
   Shared guards would deny.
-- **Tests:** transfer integration tests cover envelope mapping, lease grant,
-  foreground preemption/resume, unknown-power fail-closed and Shared→Local
-  sidecar stop with zero active leases; executor integration tests cover
-  admission denials, duty-bucket exhaustion/preemption, foreground, lease and
-  Shared→Local preemption mid-stream, metadata-only failures and prompt-free
-  state; daemon API tests cover the governor status snapshot; governor tests
-  cover the new network gate, quantum budget check and snapshot.
+- **Tests:** transfer integration tests cover envelope mapping, persisted
+  envelope loading/applying, lease grant, foreground preemption/resume,
+  unknown-power fail-closed and Shared→Local sidecar stop with zero active
+  leases; executor integration tests cover admission denials, duty-bucket
+  exhaustion/preemption, foreground, lease and Shared→Local preemption
+  mid-stream, metadata-only failures and prompt-free state; store tests cover
+  envelope persistence, migration, lower-only UI persistence and
+  native-approved raises/enables; API integration tests prove injected UI
+  updates through `/api/settings` and `/api/governor` cannot raise caps/enable
+  Shared work, fail to invoke the apply hook, persist nothing, and that only
+  the token-gated `/api/governor/native` path can enable/work; main token-file
+  tests cover 0600 creation/reload/fail-closed permissions; governor tests
+  cover the network gate, quantum budget check and snapshot.
 - **Still not built:** separate watchdog process, cgroup/Job Object/
   Seatbelt/QoS/lease-kill OS adapters, GPU/VRAM metering/kill, network/disk
-  enforcement and cache eviction, governor-owned envelope persistence/native
-  OS dialog, metadata UI meters/activity log, relay-only inference and
-  network-capture P1 regression.
+  enforcement and cache eviction, governor-owned storage outside the daemon
+  state dir, Tauri/OS native approval dialog and token handoff, metadata UI
+  meters/activity log, relay-only inference and network-capture P1 regression.

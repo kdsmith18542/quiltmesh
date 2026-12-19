@@ -4,8 +4,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
 func TestOpenAndPersist(t *testing.T) {
@@ -49,25 +53,79 @@ func TestDonationCannotRaiseCaps(t *testing.T) {
 	if cur.SharedMode || cur.Seeding || cur.UploadCapPct != 10 || cur.DiskCapGb != 50 {
 		t.Fatalf("unexpected defaults: %+v", cur)
 	}
-	lower := cur
-	lower.SharedMode = true
-	lower.Seeding = true
+	// UI path cannot enable Shared mode/seeding from Local.
+	uiEnable := cur
+	uiEnable.SharedMode = true
+	uiEnable.Seeding = true
+	uiEnable.UploadCapPct = 5
+	if _, err := s.UpdateDonation(uiEnable); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("UI enable error = %v, want ErrCapRaise/native", err)
+	}
+	if got := s.GovernorEnvelope(); got.SharedMode || got.Resources.Network.Enabled {
+		t.Fatalf("rejected UI enable changed persisted envelope: %+v", got)
+	}
+
+	// The native-gated path can enable Shared mode and seeding.
+	env := s.GovernorEnvelope()
+	env.SharedMode = true
+	env.Resources.Network.Enabled = true
+	if _, err := s.UpdateGovernorEnvelopeNative(env); err != nil {
+		t.Fatalf("native enable failed: %v", err)
+	}
+	got := s.Donation()
+	if !got.SharedMode || !got.Seeding {
+		t.Fatalf("native enable projection = %+v", got)
+	}
+
+	// UI can now lower caps.
+	lower := got
 	lower.UploadCapPct = 5
-	if got, err := s.UpdateDonation(lower); err != nil || got.UploadCapPct != 5 || !got.Seeding {
+	got, err = s.UpdateDonation(lower)
+	if err != nil || got.UploadCapPct != 5 || !got.Seeding {
 		t.Fatalf("lowering failed: %+v err=%v", got, err)
 	}
-	if _, err := s.UpdateDonation(cur); !errors.Is(err, ErrCapRaise) {
-		t.Fatalf("raising cap error = %v, want ErrCapRaise", err)
+	if env := s.GovernorEnvelope(); env.Resources.Network.UpPct != 5 {
+		t.Fatalf("lower cap not persisted in envelope: %+v", env)
 	}
-	bad := s.Donation()
+	// Raising via UI fails closed.
+	raise := got
+	raise.UploadCapPct = 10
+	if _, err := s.UpdateDonation(raise); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("raise cap error = %v", err)
+	}
+	bad := got
 	bad.UploadCapPct = 11
 	if _, err := s.UpdateDonation(bad); !errors.Is(err, ErrCapRaise) {
 		t.Fatalf("above ceiling error = %v", err)
 	}
-	future := s.Donation()
-	future.CPU = true
-	if _, err := s.UpdateDonation(future); err == nil {
-		t.Fatal("accepted CPU donation in MVP build")
+	// UI cannot enable CPU/GPU/storage-cache resources either.
+	for name, mut := range map[string]func(*DonationSettings){
+		"cpu":          func(d *DonationSettings) { d.CPU = true },
+		"gpu":          func(d *DonationSettings) { d.GPU = true },
+		"storageCache": func(d *DonationSettings) { d.StorageCache = true },
+	} {
+		future := got
+		mut(&future)
+		if _, err := s.UpdateDonation(future); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
+			t.Fatalf("UI enable %s error = %v", name, err)
+		}
+	}
+	// UI cannot weaken guards.
+	weaken := got
+	weaken.IdleOnly = false
+	if _, err := s.UpdateDonation(weaken); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("weaken idleOnly error = %v", err)
+	}
+	// Native approval can enable CPU/GPU/RAM within hard ceilings.
+	env2 := s.GovernorEnvelope()
+	env2.Resources.CPU.Enabled = true
+	env2.Resources.GPU.Enabled = true
+	env2.Resources.RAM.Enabled = true
+	if _, err := s.UpdateGovernorEnvelopeNative(env2); err != nil {
+		t.Fatalf("native CPU/GPU enable failed: %v", err)
+	}
+	if proj := s.Donation(); !proj.CPU || !proj.GPU {
+		t.Fatalf("native CPU/GPU projection = %+v", proj)
 	}
 }
 
@@ -87,23 +145,46 @@ func TestSharedModeIsExplicitAndLocalClearsContribution(t *testing.T) {
 	if got.SharedMode || got.Seeding {
 		t.Fatalf("Local inference kept donation state: %+v", got)
 	}
+	// UI cannot enter Shared mode; native approval can.
 	shared := got
 	shared.SharedMode = true
-	got, err = s.UpdateDonation(shared)
-	if err != nil || !got.SharedMode || got.Seeding {
-		t.Fatalf("enter Shared mode: %+v err=%v", got, err)
+	if _, err := s.UpdateDonation(shared); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("UI enter Shared error = %v", err)
 	}
+	env := s.GovernorEnvelope()
+	env.SharedMode = true
+	if _, err := s.UpdateGovernorEnvelopeNative(env); err != nil {
+		t.Fatal(err)
+	}
+	got = s.Donation()
+	if !got.SharedMode || got.Seeding {
+		t.Fatalf("native enter Shared projection: %+v", got)
+	}
+	// UI cannot enable seeding; native approval can.
 	seeding := got
 	seeding.Seeding = true
-	got, err = s.UpdateDonation(seeding)
-	if err != nil || !got.SharedMode || !got.Seeding {
-		t.Fatalf("opt in to seeding: %+v err=%v", got, err)
+	if _, err := s.UpdateDonation(seeding); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("UI enable seeding error = %v", err)
 	}
+	env = s.GovernorEnvelope()
+	env.Resources.Network.Enabled = true
+	if _, err := s.UpdateGovernorEnvelopeNative(env); err != nil {
+		t.Fatal(err)
+	}
+	got = s.Donation()
+	if !got.SharedMode || !got.Seeding {
+		t.Fatalf("native enabling seeding projection: %+v", got)
+	}
+	// Leaving Shared mode is allowed from UI and clears contribution state.
 	leave := got
 	leave.SharedMode = false
+	leave.Seeding = true
 	got, err = s.UpdateDonation(leave)
 	if err != nil || got.SharedMode || got.Seeding || got.Paused {
 		t.Fatalf("leave Shared mode: %+v err=%v", got, err)
+	}
+	if env := s.GovernorEnvelope(); env.SharedMode || env.Resources.Network.Enabled {
+		t.Fatalf("leaving Shared mode kept envelope resources: %+v", env)
 	}
 	reopened, err := Open(dir)
 	if err != nil {
@@ -112,7 +193,154 @@ func TestSharedModeIsExplicitAndLocalClearsContribution(t *testing.T) {
 	if d := reopened.Donation(); d.SharedMode || d.Seeding {
 		t.Fatalf("persisted mode not Local: %+v", d)
 	}
+	if env := reopened.GovernorEnvelope(); env.SharedMode || env.Resources.Network.Enabled {
+		t.Fatalf("persisted envelope not Local: %+v", env)
+	}
 }
+
+func TestGovernorEnvelopePersistenceUIAndNativePaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Default is persisted Local envelope.
+	if got := s.GovernorEnvelope(); got.SharedMode || got.Resources.Network.Enabled || got.Resources.GPU.Enabled {
+		t.Fatalf("default envelope not Local: %+v", got)
+	}
+	enabled := s.GovernorEnvelope()
+	enabled.SharedMode = true
+	enabled.Resources.Network.Enabled = true
+	enabled.Resources.Network.UpPct = 7
+	enabled.Resources.GPU.Enabled = true
+	enabled.Resources.GPU.DutyPct = 5
+	enabled.Resources.GPU.BurstMs = 100
+	enabled.Resources.RAM.Enabled = true
+	enabled.Guards.IdleThresholdSec = 600
+	enabled.Resources.Network.UpKbpsOverride = i64(500)
+	if _, err := s.UpdateGovernorEnvelopeNative(enabled); err != nil {
+		t.Fatalf("native update failed: %v", err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.GovernorEnvelope(); !reflect.DeepEqual(got, enabled) {
+		t.Fatalf("persisted envelope = %+v want %+v", got, enabled)
+	}
+	if proj := reopened.Donation(); !proj.SharedMode || !proj.Seeding || proj.UploadCapPct != 7 || !proj.GPU {
+		t.Fatalf("projection = %+v", proj)
+	}
+
+	// Lower-only UI update persists across restart.
+	lower := reopened.GovernorEnvelope()
+	lower.Resources.Network.UpPct = 3
+	lower.Resources.GPU.DutyPct = 2
+	lower.Resources.GPU.Enabled = false
+	lower.Guards.IdleThresholdSec = 900
+	lower.LeaseMs = 1500
+	lower.Resources.Network.UpKbpsOverride = i64(200)
+	out, err := reopened.UpdateGovernorEnvelopeUI(lower)
+	if err != nil {
+		t.Fatalf("UI lower update failed: %v", err)
+	}
+	if !reflect.DeepEqual(out, lower) {
+		t.Fatalf("UI output = %+v want %+v", out, lower)
+	}
+	reopened2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened2.GovernorEnvelope(); !reflect.DeepEqual(got, lower) {
+		t.Fatalf("lowered envelope not persisted: %+v", got)
+	}
+
+	// Every raise/enable/weaken transition is rejected from UI and persists nothing.
+	attempts := map[string]func(*governor.Envelope){
+		"enable gpu":     func(e *governor.Envelope) { e.Resources.GPU.Enabled = true },
+		"raise gpu pct":  func(e *governor.Envelope) { e.Resources.GPU.DutyPct = 3 },
+		"raise network":  func(e *governor.Envelope) { e.Resources.Network.UpPct = 4 },
+		"raise override": func(e *governor.Envelope) { e.Resources.Network.UpKbpsOverride = i64(300) },
+		"weaken idle":    func(e *governor.Envelope) { e.Guards.IdleThresholdSec = 300 },
+		"raise lease":    func(e *governor.Envelope) { e.LeaseMs = 1800 },
+	}
+	for name, mutate := range attempts {
+		t.Run(name, func(t *testing.T) {
+			next := reopened2.GovernorEnvelope()
+			mutate(&next)
+			if _, err := reopened2.UpdateGovernorEnvelopeUI(next); !errors.Is(err, governor.ErrNativeApprovalRequired) {
+				t.Fatalf("UI %s error = %v", name, err)
+			}
+			if got := reopened2.GovernorEnvelope(); !reflect.DeepEqual(got, lower) {
+				t.Fatalf("rejected UI %s changed envelope: %+v", name, got)
+			}
+		})
+	}
+	// UI can leave Shared mode and disable resources; then cannot re-enable.
+	left := reopened2.GovernorEnvelope()
+	left.SharedMode = false
+	left.Resources.Network.Enabled = true
+	out, err = reopened2.UpdateGovernorEnvelopeUI(left)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.SharedMode || out.Resources.Network.Enabled || out.Resources.GPU.Enabled {
+		t.Fatalf("UI leaving Shared kept resources: %+v", out)
+	}
+	reEnable := reopened2.GovernorEnvelope()
+	reEnable.SharedMode = true
+	reEnable.Resources.Network.Enabled = true
+	if _, err := reopened2.UpdateGovernorEnvelopeUI(reEnable); !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("UI re-enable Shared error = %v", err)
+	}
+	// Invalid envelope rejected on both paths.
+	bad := reopened2.GovernorEnvelope()
+	bad.Resources.CPU.DutyPct = 11
+	if _, err := reopened2.UpdateGovernorEnvelopeNative(bad); err == nil {
+		t.Fatal("native accepted invalid envelope")
+	}
+	if _, err := reopened2.UpdateGovernorEnvelopeUI(bad); err == nil {
+		t.Fatal("UI accepted invalid envelope")
+	}
+}
+
+func TestStoreMigratesLegacyDonationToEnvelope(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"version":1,"models":{},"donation":{"sharedMode":true,"seeding":true,"uploadCapPct":4,"diskCapGb":20,"idleOnly":true},"upload":{"month":"","bytes":0}}`
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := s.GovernorEnvelope()
+	if !env.SharedMode || !env.Resources.Network.Enabled || env.Resources.Network.UpPct != 4 ||
+		env.Resources.Disk.MaxBytes != 20<<30 || !env.Guards.IdleOnly {
+		t.Fatalf("migrated envelope = %+v", env)
+	}
+	proj := s.Donation()
+	if !proj.SharedMode || !proj.Seeding || proj.UploadCapPct != 4 || proj.DiskCapGb != 20 {
+		t.Fatalf("migrated projection = %+v", proj)
+	}
+	// Invalid persisted envelope fails closed on open.
+	badDir := filepath.Join(t.TempDir(), "bad")
+	if err := os.MkdirAll(badDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	badJSON := `{"version":1,"models":{},"donation":{"sharedMode":false,"uploadCapPct":10,"diskCapGb":50,"idleOnly":true},"governor":{"v":0,"sharedMode":false,"resources":{"cpu":{"enabled":false,"dutyPct":99,"windowMs":10000,"burstMs":250},"gpu":{"enabled":false,"dutyPct":10,"windowMs":10000,"burstMs":250,"vramBytes":1073741824},"ram":{"enabled":false,"maxBytes":2147483648},"disk":{"enabled":false,"maxBytes":53687091200,"maxFreePct":10},"network":{"enabled":false,"upPct":10,"downPct":10,"upKbpsOverride":null,"downKbpsOverride":null},"uploadBytesMonth":53687091200},"guards":{"idleOnly":true,"idleThresholdSec":300,"pauseOnBattery":true,"pauseOnMetered":true,"foregroundEvict":true},"leaseMs":2000}}`
+	if err := os.WriteFile(filepath.Join(badDir, "state.json"), []byte(badJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(badDir); err == nil || !strings.Contains(err.Error(), "governor") {
+		t.Fatalf("invalid persisted envelope error = %v", err)
+	}
+}
+
+func i64(v int64) *int64 { return &v }
 
 func TestMonthlyUploadUsagePersistsAndResets(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")

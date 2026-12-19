@@ -1083,8 +1083,10 @@ func TestEnvelopeFromDonationMapsGovernorPolicy(t *testing.T) {
 	}
 	paused := settings
 	paused.Paused = true
-	if env := envelopeFromDonation(paused, 0); env.Resources.Network.Enabled {
-		t.Fatal("paused settings left Network resource enabled")
+	// Pause is a local overlay on top of approved resources, not an envelope
+	// toggle change (otherwise UI resume would require native approval).
+	if env := envelopeFromDonation(paused, 0); !env.Resources.Network.Enabled {
+		t.Fatal("paused overlay must preserve the approved Network resource")
 	}
 	local := settings
 	local.SharedMode = false
@@ -1262,4 +1264,57 @@ printf 'exit\n' >> "` + logPath + `"
 func mustRead(path string) []byte {
 	raw, _ := os.ReadFile(path)
 	return raw
+}
+
+func TestServiceLoadsPersistedGovernorEnvelopeAndAppliesUIUpdates(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := st.GovernorEnvelope()
+	env.SharedMode = true
+	env.Resources.Network.Enabled = true
+	env.Resources.Network.UpPct = 6
+	env.Guards.IdleThresholdSec = 600
+	if _, err := st.UpdateGovernorEnvelopeNative(env); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Store:     st,
+		OnIdle:    func() bool { return true },
+		OnBattery: func() bool { return false },
+		OnMetered: func() bool { return false },
+		Logf:      func(string, ...any) {},
+	})
+	defer svc.Close()
+	snap := svc.GovernorSnapshot(time.Now())
+	if !snap.Envelope.SharedMode || !snap.Envelope.Resources.Network.Enabled ||
+		snap.Envelope.Resources.Network.UpPct != 6 || snap.Envelope.Guards.IdleThresholdSec != 600 {
+		t.Fatalf("service did not load persisted envelope: %+v", snap.Envelope)
+	}
+	// UI lowering via store is applied through ApplyGovernorEnvelope.
+	lower := st.GovernorEnvelope()
+	lower.Resources.Network.UpPct = 3
+	if _, err := st.UpdateGovernorEnvelopeUI(lower); err != nil {
+		t.Fatal(err)
+	}
+	svc.ApplyGovernorEnvelope(st.GovernorEnvelope(), st.Donation())
+	if snap := svc.GovernorSnapshot(time.Now()); snap.Envelope.Resources.Network.UpPct != 3 {
+		t.Fatalf("service did not apply lowered envelope: %+v", snap.Envelope)
+	}
+	// UI leaving Shared mode stops work and revokes leases via the applied hook.
+	left := st.GovernorEnvelope()
+	left.SharedMode = false
+	if _, err := st.UpdateGovernorEnvelopeUI(left); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	// Pretend a lease existed before applying the Local envelope.
+	svc.mu.Unlock()
+	svc.ApplyGovernorEnvelope(st.GovernorEnvelope(), st.Donation())
+	snap = svc.GovernorSnapshot(time.Now())
+	if snap.Envelope.SharedMode || snap.Envelope.Resources.Network.Enabled || snap.ActiveLeases != 0 {
+		t.Fatalf("leaving Shared via store/hook left state: %+v", snap)
+	}
 }

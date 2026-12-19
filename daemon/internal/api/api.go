@@ -47,6 +47,12 @@ type SettingsHook interface {
 	ApplySettings(settings store.DonationSettings)
 }
 
+// EnvelopeHook is implemented by services that can apply the persisted
+// authoritative governor envelope together with its legacy settings view.
+type EnvelopeHook interface {
+	ApplyGovernorEnvelope(env governor.Envelope, settings store.DonationSettings)
+}
+
 // GovernorReporter exposes metadata-only governor status for /api/status.
 type GovernorReporter interface {
 	GovernorSnapshot(now time.Time) governor.GovernorSnapshot
@@ -66,6 +72,10 @@ type Config struct {
 	Idle           *hardware.IdleTracker   // optional; enables PUT /api/idle
 	Power          *hardware.PowerTracker  // optional; enables PUT /api/power
 	Governor       GovernorReporter        // optional; adds metadata-only governor snapshot to status
+	// NativeApprovalToken gates PUT /api/governor/native (raise/enable
+	// actions). It must be held by the native governor/dialog shell, not the
+	// webview; empty disables the native endpoint (404).
+	NativeApprovalToken string
 	// RequestsURL is the base URL of a metadata-only qm-requests service
 	// (/v0/requests...). The daemon proxies public request/vote/report routes
 	// under /api/requests; admin routes are never proxied and the local API
@@ -90,6 +100,7 @@ type Server struct {
 	governor      GovernorReporter
 	requestsBase  *url.URL
 	requestsHTTP  *http.Client
+	nativeToken   string
 }
 
 func New(cfg Config) (*Server, error) {
@@ -115,6 +126,7 @@ func New(cfg Config) (*Server, error) {
 		power:         cfg.Power,
 		governor:      cfg.Governor,
 		requestsHTTP:  &http.Client{Timeout: 10 * time.Second},
+		nativeToken:   cfg.NativeApprovalToken,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
 		u, err := url.Parse(strings.TrimSpace(cfg.RequestsURL))
@@ -159,6 +171,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/downloads", s.handleDownloads)
 	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
+	mux.HandleFunc("GET /api/governor", s.handleGovernorGet)
+	mux.HandleFunc("PUT /api/governor", s.handleGovernorPut)
+	mux.HandleFunc("PUT /api/governor/native", s.handleGovernorNativePut)
 	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
 	mux.HandleFunc("PUT /api/idle", s.handleIdlePut)
 	mux.HandleFunc("PUT /api/power", s.handlePowerPut)
@@ -564,6 +579,17 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.store.Donation())
 }
 
+func (s *Server) applyEnvelopeHook(env governor.Envelope) {
+	settings := s.store.Donation()
+	if hook, ok := s.seeding.(EnvelopeHook); ok {
+		hook.ApplyGovernorEnvelope(env, settings)
+		return
+	}
+	if s.seeding != nil {
+		s.seeding.ApplySettings(settings)
+	}
+}
+
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	body := http.MaxBytesReader(w, r.Body, 64<<10)
 	var next store.DonationSettings
@@ -575,16 +601,83 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.UpdateDonation(next)
 	if err != nil {
-		if errors.Is(err, store.ErrCapRaise) {
+		if errors.Is(err, store.ErrCapRaise) || errors.Is(err, governor.ErrNativeApprovalRequired) {
 			writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if s.seeding != nil {
-		s.seeding.ApplySettings(updated)
+	s.applyEnvelopeHook(s.store.GovernorEnvelope())
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func decodeGovernorEnvelope(w http.ResponseWriter, r *http.Request) (governor.Envelope, bool) {
+	var env governor.Envelope
+	body := http.MaxBytesReader(w, r.Body, 32<<10)
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&env); err != nil {
+		writeError(w, http.StatusBadRequest, "bad governor envelope JSON")
+		return governor.Envelope{}, false
 	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad governor envelope JSON")
+		return governor.Envelope{}, false
+	}
+	return env, true
+}
+
+func (s *Server) handleGovernorGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.GovernorEnvelope())
+}
+
+// handleGovernorPut is the lower-only UI/API update path. Raising caps,
+// enabling Shared mode/resources or weakening guards is rejected and persists
+// nothing; the native approval endpoint is required for those transitions.
+func (s *Server) handleGovernorPut(w http.ResponseWriter, r *http.Request) {
+	next, ok := decodeGovernorEnvelope(w, r)
+	if !ok {
+		return
+	}
+	updated, err := s.store.UpdateGovernorEnvelopeUI(next)
+	if err != nil {
+		if errors.Is(err, governor.ErrNativeApprovalRequired) || errors.Is(err, store.ErrCapRaise) {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.applyEnvelopeHook(updated)
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// handleGovernorNativePut is the governor-owned native approval path for
+// raises/enabling Shared work. It requires the separate native approval token
+// header (held by the native shell/dialog, not the webview); missing/wrong
+// approval fails closed.
+func (s *Server) handleGovernorNativePut(w http.ResponseWriter, r *http.Request) {
+	if s.nativeToken == "" {
+		writeError(w, http.StatusNotFound, "native approval unavailable")
+		return
+	}
+	got := r.Header.Get("X-QM-Native-Approval")
+	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.nativeToken)) != 1 {
+		writeError(w, http.StatusForbidden, "native approval required")
+		return
+	}
+	next, ok := decodeGovernorEnvelope(w, r)
+	if !ok {
+		return
+	}
+	updated, err := s.store.UpdateGovernorEnvelopeNative(next)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.applyEnvelopeHook(updated)
 	writeJSON(w, http.StatusOK, updated)
 }
 

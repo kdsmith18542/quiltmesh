@@ -178,6 +178,9 @@ func New(cfg Config) *Service {
 		uploadCapBytes: capBytes,
 	}
 	env := envelopeFromDonation(settings, capBytes)
+	if cfg.Store != nil {
+		env = cfg.Store.GovernorEnvelope()
+	}
 	gov, govErr := governor.New(env, now())
 	if govErr != nil {
 		logf("transfer: governor init failed, using Local default: %v", govErr)
@@ -244,34 +247,7 @@ func (s *Service) refreshUploadLocked(now time.Time) {
 // for these existing fields; additional per-resource envelope fields use the
 // safe defaults until a governor-owned envelope store/UI lands.
 func envelopeFromDonation(settings store.DonationSettings, uploadCapBytes uint64) governor.Envelope {
-	env := governor.DefaultEnvelope()
-	env.SharedMode = settings.SharedMode
-	pct := settings.UploadCapPct
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 10 {
-		pct = 10
-	}
-	env.Resources.Network.UpPct = float64(pct)
-	env.Resources.Network.Enabled = settings.SharedMode && settings.Seeding && !settings.Paused
-	env.Guards.IdleOnly = settings.IdleOnly
-	env.Guards.IdleThresholdSec = int64(hardware.IdleThreshold / time.Second)
-	env.Resources.CPU.Enabled = settings.SharedMode && settings.CPU
-	env.Resources.GPU.Enabled = settings.SharedMode && settings.GPU
-	env.Resources.RAM.Enabled = settings.SharedMode && (settings.CPU || settings.GPU)
-	env.Resources.Disk.Enabled = settings.SharedMode && settings.StorageCache
-	if settings.DiskCapGb > 0 {
-		gb := uint64(settings.DiskCapGb)
-		if gb > governor.MaxDiskBytes>>30 {
-			gb = governor.MaxDiskBytes >> 30
-		}
-		env.Resources.Disk.MaxBytes = gb << 30
-	}
-	if uploadCapBytes > 0 && uploadCapBytes <= governor.MaxMonthlyUploadBytes {
-		env.Resources.UploadBytesMonth = uploadCapBytes
-	}
-	return env
+	return store.EnvelopeFromDonation(settings, uploadCapBytes)
 }
 
 func (s *Service) guardNow() governor.GuardState {
@@ -532,17 +508,32 @@ func canSeed(e catalog.Entry) bool {
 	return e.Manifest.License.Redistribute
 }
 
-// ApplySettings starts/stops seeding and updates the upload cap according to
-// the user's opt-in settings. It is safe to call at startup and on every PUT.
+// ApplySettings applies donation settings through the derived envelope helper
+// (used by tests and compatibility paths). Production daemon updates pass the
+// persisted authoritative envelope via ApplyGovernorEnvelope.
 func (s *Service) ApplySettings(settings store.DonationSettings) {
 	if s == nil {
 		return
 	}
+	s.applySettingsWithEnvelope(settings, envelopeFromDonation(settings, s.uploadCapBytes))
+}
+
+// ApplyGovernorEnvelope applies an already-validated persisted envelope
+// (lower-only UI or native-approved store update) together with its legacy
+// settings projection. The store/API own validation; this method applies the
+// policy and side effects (lease revocation, sidecar rate/stop/resume).
+func (s *Service) ApplyGovernorEnvelope(env governor.Envelope, settings store.DonationSettings) {
+	if s == nil {
+		return
+	}
+	s.applySettingsWithEnvelope(settings, env)
+}
+
+func (s *Service) applySettingsWithEnvelope(settings store.DonationSettings, env governor.Envelope) {
 	guard := s.guardNow()
 	now := s.now()
 	s.mu.Lock()
 	s.settings = settings
-	env := envelopeFromDonation(settings, s.uploadCapBytes)
 	if _, err := s.gov.ApplyNativeUpdate(env, now); err != nil {
 		s.logf("transfer: governor envelope update failed: %v", err)
 	}

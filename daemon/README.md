@@ -138,9 +138,9 @@ Go daemon behind the Tauri UI.
 - No governor OS sandbox/watchdog process in the product yet (S5 passed on
   Linux, Windows and macOS; supervisor idle/power reporting and installers are
   pending); `internal/governor` is wired into seeding leases/guards, the
-  `ChatShared` donor executor path and status API, but OS limit adapters,
-  governor-owned envelope persistence/native dialog and Shared inference
-  protocol/API remain pending. Rate limiting is the sidecar upload token
+  `ChatShared` donor executor path, persisted store envelope and status API,
+  but OS limit adapters, separate governor-owned storage, Tauri/OS native
+  approval dialog and Shared inference protocol/API remain pending. Rate limiting is the sidecar upload token
   bucket plus governor lease/preemption, and a restarted sidecar gets its last
   upload rate re-sent before it can seed again.
 - The Local inference / Shared mode master switch is implemented for the
@@ -201,8 +201,13 @@ watchdog process yet):
   `DutySnapshot`. Leaving Shared mode revokes leases immediately.
 
 Wiring in this build:
-- `transfer.Service` owns a `Governor` derived from persisted donation
-  settings. Seeding requires a governor lease (`NetworkWorkAllowed`); a 500 ms
+- `store.Store` persists the authoritative governor envelope (`state.json`
+  `"governor"`), migrates legacy donation settings, and keeps
+  `DonationSettings` as a projection plus the local paused overlay.
+  `GET/PUT /api/governor` and `PUT /api/settings` enforce lower-only UI
+  updates; only token-gated `PUT /api/governor/native` can raise/enable.
+- `transfer.Service` owns a `Governor` loaded from the persisted envelope
+  (and receives API updates through `ApplyGovernorEnvelope`). Seeding requires a governor lease (`NetworkWorkAllowed`); a 500 ms
   guard/lease tick renews the 2 s lease and revokes it/stops seeds on
   foreground, battery/unknown power, metered, idle-required, Shared-mode-off,
   monthly-cap or lease conditions. Leaving Shared mode stops the sidecar and
@@ -216,7 +221,8 @@ Wiring in this build:
   `GuardState` and passes the transfer service as the governor reporter;
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
-- Still pending: governor-owned envelope persistence and native OS dialog,
+- Still pending: moving the persisted envelope to governor-owned storage
+  outside the daemon state dir, Tauri/OS native approval dialog integration,
   separate watchdog/OS adapters, GPU/VRAM/disk/network enforcement, disk cache
   eviction and UI meters.
 
@@ -390,10 +396,21 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
 - `POST /api/models/{id}/cancel`
 - `DELETE /api/models/{id}` — remove local model files
 - `GET /api/downloads` — jobs + local library
-- `GET /api/settings` / `PUT /api/settings` — Local inference / Shared mode
-  switch (`sharedMode`, default `false`) and donation settings. Caps can
-  only be lowered; setting `sharedMode:false` clears contribution flags;
-  storage cache/CPU/GPU toggles remain unavailable in this build.
+- `GET /api/settings` / `PUT /api/settings` — legacy donation-settings view.
+  `PUT` is **lower-only UI**: it can lower caps, disable resources, leave
+  Shared mode or toggle the local pause overlay; enabling Shared mode/seeding/
+  CPU/GPU or raising caps returns 403 (native approval required) and persists
+  nothing. `sharedMode:false` clears contribution flags.
+- `GET /api/governor` / `PUT /api/governor` — persisted authoritative governor
+  envelope (see `11-resource-governor-design.md`). `PUT` is lower-only UI
+  (403 `ErrNativeApprovalRequired` for raises/enables/weakening guards).
+- `PUT /api/governor/native` — native-approval path for raising caps/enabling
+  Shared work. Requires the local API bearer token plus a separate
+  `X-QM-Native-Approval` token from the 0600 native token file
+  (`-native-approval-token-file` / `QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE`,
+  default `<state-dir>/native-approval.token`, created 0600). Header is not
+  exposed via CORS; endpoint is 404 when unconfigured. Tauri/native dialog
+  integration is still pending.
 - `PUT /api/idle` — supervisor reports the user's idle time
   `{"idleSeconds": N}`; valid for 90 s. `GET /api/status` includes
   `idle: {known, seconds, source, idle}` (source: report, os, assumed,

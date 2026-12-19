@@ -247,35 +247,236 @@ func TestCatalogAndDownloads(t *testing.T) {
 	}
 }
 
-func TestSettingsOnlyLowerCaps(t *testing.T) {
+type fakeEnvelopeHook struct {
+	mu            sync.Mutex
+	settingsCalls int
+	envCalls      int
+	lastEnv       governor.Envelope
+}
+
+func (f *fakeEnvelopeHook) ApplySettings(settings store.DonationSettings) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settingsCalls++
+}
+
+func (f *fakeEnvelopeHook) ApplyGovernorEnvelope(env governor.Envelope, settings store.DonationSettings) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.envCalls++
+	f.lastEnv = env
+}
+
+func (f *fakeEnvelopeHook) counts() (settingsCalls, envCalls int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.settingsCalls, f.envCalls
+}
+
+func requestHeaders(handler http.Handler, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	r.Host = "127.0.0.1:8791"
+	r.Header.Set("Authorization", "Bearer test-token")
+	for k, v := range headers {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
+}
+
+func TestSettingsAndGovernorUIRejectEnableRaiseAndNativePathApplies(t *testing.T) {
 	env := setup(t)
+	env.srv.nativeToken = "native-secret"
+	hook := &fakeEnvelopeHook{}
+	env.srv.seeding = hook
 	h := env.srv.Handler()
-	cur := env.st.Donation()
-	cur.SharedMode = true
-	cur.Seeding = true
-	cur.UploadCapPct = 5
-	body, _ := json.Marshal(cur)
+
+	// Injected UI PUT /api/settings cannot enable Shared mode or seeding.
+	uiEnable := env.st.Donation()
+	uiEnable.SharedMode = true
+	uiEnable.Seeding = true
+	uiEnable.UploadCapPct = 5
+	body, _ := json.Marshal(uiEnable)
 	w := request(h, http.MethodPut, "/api/settings", string(body))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"uploadCapPct":5`) || !strings.Contains(w.Body.String(), `"sharedMode":true`) {
-		t.Fatalf("lower settings = %d %s", w.Code, w.Body)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "native approval") {
+		t.Fatalf("UI enable settings = %d %s", w.Code, w.Body)
 	}
-	w = request(h, http.MethodGet, "/api/status", "")
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"mode":"shared"`) {
-		t.Fatalf("shared status = %d %s", w.Code, w.Body)
+	if _, envCalls := hook.counts(); envCalls != 0 {
+		t.Fatalf("rejected UI settings applied hook %d time(s)", envCalls)
 	}
-	raise := cur
+	if got := env.st.GovernorEnvelope(); got.SharedMode || got.Resources.Network.Enabled {
+		t.Fatalf("rejected UI settings changed envelope: %+v", got)
+	}
+
+	// Native endpoint requires the separate native approval token header.
+	nativeEnv := env.st.GovernorEnvelope()
+	nativeEnv.SharedMode = true
+	nativeEnv.Resources.Network.Enabled = true
+	nativeBody, _ := json.Marshal(nativeEnv)
+	for _, hdr := range []map[string]string{nil, {"X-QM-Native-Approval": "wrong"}} {
+		w = requestHeaders(h, http.MethodPut, "/api/governor/native", string(nativeBody), hdr)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("native without valid approval = %d %s", w.Code, w.Body)
+		}
+	}
+	if _, envCalls := hook.counts(); envCalls != 0 {
+		t.Fatalf("rejected native calls applied hook %d time(s)", envCalls)
+	}
+	w = requestHeaders(h, http.MethodPut, "/api/governor/native", string(nativeBody), map[string]string{
+		"X-QM-Native-Approval": "native-secret",
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sharedMode":true`) {
+		t.Fatalf("native enable = %d %s", w.Code, w.Body)
+	}
+	if _, envCalls := hook.counts(); envCalls != 1 {
+		t.Fatalf("native enable hook calls = %d, want 1", envCalls)
+	}
+	if env := env.st.GovernorEnvelope(); !env.SharedMode || !env.Resources.Network.Enabled {
+		t.Fatalf("native enable not persisted: %+v", env)
+	}
+	if st := request(h, http.MethodGet, "/api/settings", "").Body.String(); !strings.Contains(st, `"sharedMode":true`) || !strings.Contains(st, `"seeding":true`) {
+		t.Fatalf("settings projection after native = %s", st)
+	}
+	if gov := request(h, http.MethodGet, "/api/governor", "").Body.String(); !strings.Contains(gov, `"sharedMode":true`) || !strings.Contains(gov, `"upPct":10`) {
+		t.Fatalf("GET /api/governor = %s", gov)
+	}
+	if status := request(h, http.MethodGet, "/api/status", "").Body.String(); !strings.Contains(status, `"mode":"shared"`) {
+		t.Fatalf("status mode = %s", status)
+	}
+
+	// UI can lower caps/disable resources but cannot raise or enable them.
+	cur := env.st.Donation()
+	lower := cur
+	lower.UploadCapPct = 5
+	body, _ = json.Marshal(lower)
+	w = request(h, http.MethodPut, "/api/settings", string(body))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"uploadCapPct":5`) {
+		t.Fatalf("UI lower settings = %d %s", w.Code, w.Body)
+	}
+	if _, envCalls := hook.counts(); envCalls != 2 {
+		t.Fatalf("UI lower hook calls = %d, want 2", envCalls)
+	}
+	reopened, err := store.Open(filepath.Join(env.dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envp := reopened.GovernorEnvelope(); !envp.SharedMode || envp.Resources.Network.UpPct != 5 {
+		t.Fatalf("UI lower not persisted: %+v", envp)
+	}
+
+	raise := lower
 	raise.UploadCapPct = 10
 	body, _ = json.Marshal(raise)
 	w = request(h, http.MethodPut, "/api/settings", string(body))
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("raise settings = %d %s", w.Code, w.Body)
+		t.Fatalf("UI raise settings = %d %s", w.Code, w.Body)
 	}
-	future := cur
-	future.CPU = true
-	body, _ = json.Marshal(future)
+	cpu := lower
+	cpu.CPU = true
+	body, _ = json.Marshal(cpu)
 	w = request(h, http.MethodPut, "/api/settings", string(body))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("future toggle = %d %s", w.Code, w.Body)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("UI enable CPU = %d %s", w.Code, w.Body)
+	}
+	// Injected UI envelope endpoint cannot raise a cap either.
+	raiseEnv := env.st.GovernorEnvelope()
+	raiseEnv.Resources.Network.UpPct = 10
+	body, _ = json.Marshal(raiseEnv)
+	w = request(h, http.MethodPut, "/api/governor", string(body))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("UI raise envelope = %d %s", w.Code, w.Body)
+	}
+	if _, envCalls := hook.counts(); envCalls != 2 {
+		t.Fatalf("rejected UI updates applied hook; envCalls=%d", envCalls)
+	}
+	if envp := env.st.GovernorEnvelope(); envp.Resources.Network.UpPct != 5 || envp.SharedMode != true {
+		t.Fatalf("rejected UI updates changed persisted envelope: %+v", envp)
+	}
+
+	// UI can disable seeding; re-enabling it requires native approval.
+	noSeed := env.st.Donation()
+	noSeed.Seeding = false
+	body, _ = json.Marshal(noSeed)
+	if w = request(h, http.MethodPut, "/api/settings", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("UI disable seeding = %d %s", w.Code, w.Body)
+	}
+	reSeed := env.st.Donation()
+	reSeed.Seeding = true
+	body, _ = json.Marshal(reSeed)
+	if w = request(h, http.MethodPut, "/api/settings", string(body)); w.Code != http.StatusForbidden {
+		t.Fatalf("UI re-enable seeding = %d %s", w.Code, w.Body)
+	}
+
+	// UI can leave Shared mode; re-enabling from either UI endpoint is denied.
+	leave := env.st.Donation()
+	leave.SharedMode = false
+	leave.Seeding = true // stale toggle must be cleared/normalized
+	body, _ = json.Marshal(leave)
+	if w = request(h, http.MethodPut, "/api/settings", string(body)); w.Code != http.StatusOK {
+		t.Fatalf("UI leave Shared = %d %s", w.Code, w.Body)
+	}
+	if envp := env.st.GovernorEnvelope(); envp.SharedMode || envp.Resources.Network.Enabled {
+		t.Fatalf("UI leave Shared kept envelope resources: %+v", envp)
+	}
+	uiShared := env.st.Donation()
+	uiShared.SharedMode = true
+	body, _ = json.Marshal(uiShared)
+	if w = request(h, http.MethodPut, "/api/settings", string(body)); w.Code != http.StatusForbidden {
+		t.Fatalf("UI re-enable Shared settings = %d %s", w.Code, w.Body)
+	}
+	uiEnv := env.st.GovernorEnvelope()
+	uiEnv.SharedMode = true
+	uiEnv.Resources.Network.Enabled = true
+	body, _ = json.Marshal(uiEnv)
+	if w = request(h, http.MethodPut, "/api/governor", string(body)); w.Code != http.StatusForbidden {
+		t.Fatalf("UI re-enable Shared envelope = %d %s", w.Code, w.Body)
+	}
+	if envp := env.st.GovernorEnvelope(); envp.SharedMode {
+		t.Fatalf("rejected re-enable persisted Shared: %+v", envp)
+	}
+}
+
+func TestGovernorEndpointValidationDisabledAndCORS(t *testing.T) {
+	env := setup(t)
+	h := env.srv.Handler()
+	if w := request(h, http.MethodGet, "/api/governor", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sharedMode":false`) {
+		t.Fatalf("GET /api/governor = %d %s", w.Code, w.Body)
+	}
+	// Native endpoint is disabled (404) unless a native token is configured.
+	envp := env.st.GovernorEnvelope()
+	envp.SharedMode = true
+	body, _ := json.Marshal(envp)
+	if w := requestHeaders(h, http.MethodPut, "/api/governor/native", string(body), map[string]string{"X-QM-Native-Approval": "anything"}); w.Code != http.StatusNotFound {
+		t.Fatalf("disabled native endpoint = %d %s", w.Code, w.Body)
+	}
+	// Native header is not exposed in CORS preflight allowed headers.
+	r := httptest.NewRequest(http.MethodOptions, "/api/governor/native", nil)
+	r.Host = "127.0.0.1:8791"
+	r.Header.Set("Origin", "tauri://localhost")
+	r.Header.Set("Access-Control-Request-Method", "PUT")
+	r.Header.Set("Access-Control-Request-Headers", "X-QM-Native-Approval")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent || strings.Contains(w.Header().Get("Access-Control-Allow-Headers"), "X-QM-Native-Approval") {
+		t.Fatalf("native preflight = %d headers=%v", w.Code, w.Header())
+	}
+	// Malformed, unknown-field, oversize and invalid envelopes fail closed.
+	for _, bad := range []string{
+		`{bad`,
+		`{"v":0,"unknown":true}`,
+		`{"v":0,"sharedMode":false,"resources":{},"guards":{},"leaseMs":0}`,
+		`{"v":0,"sharedMode":false,"resources":{"cpu":{"enabled":false,"dutyPct":99,"windowMs":10000,"burstMs":250},"gpu":{"enabled":false,"dutyPct":10,"windowMs":10000,"burstMs":250,"vramBytes":1073741824},"ram":{"enabled":false,"maxBytes":2147483648},"disk":{"enabled":false,"maxBytes":53687091200,"maxFreePct":10},"network":{"enabled":false,"upPct":10,"downPct":10},"uploadBytesMonth":53687091200},"guards":{"idleOnly":true,"idleThresholdSec":300,"pauseOnBattery":true,"pauseOnMetered":true,"foregroundEvict":true},"leaseMs":2000}`,
+	} {
+		if w := request(h, http.MethodPut, "/api/governor", bad); w.Code != http.StatusBadRequest {
+			t.Fatalf("bad envelope %q = %d %s", bad, w.Code, w.Body)
+		}
+	}
+	if envp := env.st.GovernorEnvelope(); envp.SharedMode || envp.Resources.Network.Enabled {
+		t.Fatalf("invalid envelopes changed state: %+v", envp)
 	}
 }
 
