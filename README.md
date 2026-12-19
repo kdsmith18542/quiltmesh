@@ -11,8 +11,8 @@ that never paywalls access.
 
 **Status (18 Dec 2026): local + LAN/tracker P2P MVP working.** Design
 documents, the protocol draft (v0.3) and six of the eight pre-Phase 0
-spike reports (S1, S2, S3, S5 Linux, S6, S8; with open follow-ups
-recorded in their reports and in 06; S5 also covers Windows) are in
+spike reports (S1, S2, S3, S5, S6, S8; with open follow-ups
+recorded in their reports and in 06; S5 also covers Windows and macOS) are in
 place; S4 signed install
 and S7 transparency log are not started. Throwaway spike
 code lives under `spikes/`, the loopback-only mirror under

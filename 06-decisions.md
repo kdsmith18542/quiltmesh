@@ -244,7 +244,8 @@ Blocking before Phase 0 development starts:
 
 - **S4 signed install** and **S7 Rekor acceptance** are not started.
   **S5 sandboxed daemon** passes on Linux; on Windows isolation and caps
-  pass, including seeding to peers on other machines; macOS is not started. S7 requires maintainer approval because
+  pass, including seeding to peers on other machines; on macOS it passes
+  with caps enforced by the governor's watchdog. S7 requires maintainer approval because
   entries are public and permanent. Code-signing certificates have lead
   time and should be ordered before S4.
 - **S1:** symmetric/double NAT and the direct-path rate (a seeder
@@ -265,8 +266,11 @@ Blocking before Phase 0 development starts:
   done by the governor or allowed through (S5 finding 3); Windows: daemon API over a named pipe when sandboxed,
   job memory-limit watchdog in the governor, an installer firewall rule
   for the container SID (unsolicited inbound is untested), GPU inside
-  the AppContainer; macOS App Sandbox and
-  watchdog; a tighter executor-only sandbox; UDP port limits on
+  the AppContainer; macOS: battery state reported by the governor
+  (`pmset` cannot run in the sandbox and currently reads as mains
+  power), the 2 s lease (a crashed governor leaves the daemon
+  running), sandboxed seeding throughput and Metal on real hardware,
+  App Sandbox entitlements on a signed build (S4); a tighter executor-only sandbox; UDP port limits on
   Landlock ABI 10 kernels; distributions without user cgroup
   delegation.
 - **Donation policy:** whether donors get per-model allowlists for

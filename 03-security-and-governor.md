@@ -37,7 +37,7 @@ set them lower or disable a resource type at any time.
   user, so governor caps alone cannot stop it): the governor starts the
   daemon inside OS limits and a sandbox — Windows Job Object
   (breakaway disallowed) + AppContainer; Linux cgroup + Landlock/
-  seccomp; macOS App Sandbox. The daemon gets only network, the tile
+  seccomp; macOS Seatbelt profile (App Sandbox in signed builds). The daemon gets only network, the tile
   store and its IPC sockets — it cannot spawn processes outside its
   job/cgroup, schedule tasks, or reach user files. Escaping then needs
   a separate sandbox-escape exploit. Honest limit: on macOS there is
@@ -54,6 +54,13 @@ set them lower or disable a resource type at any time.
   API moves to a named pipe in the container's namespace; the governor
   kills the job on the job's memory-limit notice (a process at the
   limit can hang, not exit).
+  macOS (S5): a deny-by-default Seatbelt profile blocks every escape
+  tested; the governor's watchdog holds the CPU share by pausing the
+  tree, kills it at the memory limit (within 18 ms), and also tracks
+  processes that leave the tree by their executable's location (the
+  sandbox may only start binaries from the app's own directory). A
+  crashed governor leaves the daemon running, so the lease below is
+  required on macOS.
 - **Own inference is only unrestricted while the user is there.**
   Uncapped local inference runs only for a request the user started in
   the GUI with recent user input; anything else falls under the cap.
