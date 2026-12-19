@@ -74,7 +74,7 @@ while IFS= read -r line; do
         exit 1
       fi
       ;;
-    set_rate) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+    set_rate) printf 'set_rate\n' >> "` + logPath + `"; printf '{"ev":"ack","id":%s}\n' "$id" ;;
     stop_seed) printf '{"ev":"ack","id":%s}\n' "$id" ;;
     discover) printf '{"ev":"peers","id":%s,"peers":[]}\n' "$id" ;;
     *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
@@ -102,6 +102,11 @@ done
 	for {
 		raw, err := os.ReadFile(logPath)
 		if err == nil && strings.Count(string(raw), "seed\n") >= 2 {
+			// A restarted sidecar starts with a zero limiter, so its last
+			// upload cap must be re-sent before it seeds again.
+			if strings.Count(string(raw), "set_rate\n") < 3 {
+				t.Fatalf("upload rate not restored on sidecar restart; log=%q", string(raw))
+			}
 			break
 		}
 		if time.Now().After(deadline) {
@@ -751,6 +756,83 @@ done
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for two seed commands: %q", string(raw))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestApplySettingsWhileGuardPausedSetsRateAndResumes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	cmdsPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-paused-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + cmdsPath + `"
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	battery := true
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		OnBattery:   func() bool { return battery },
+		OnIdle:      func() bool { return true },
+		OnMetered:   func() bool { return false },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.Seeding = true
+	settings.UploadCapPct = 5
+	svc.ApplySettings(settings)
+
+	raw, _ := os.ReadFile(cmdsPath)
+	s := string(raw)
+	if strings.Contains(s, `"cmd":"seed"`) {
+		t.Fatalf("seeded while on battery: %s", s)
+	}
+	if !strings.Contains(s, `"cmd":"set_rate"`) || !strings.Contains(s, `"up_mbit":1`) {
+		t.Fatalf("upload rate for the lowered 5%% cap was not sent while paused: %s", s)
+	}
+	battery = false
+	svc.guardTick()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		raw, _ = os.ReadFile(cmdsPath)
+		if strings.Contains(string(raw), `"cmd":"seed"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("seeding did not resume after leaving battery pause: %s", raw)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

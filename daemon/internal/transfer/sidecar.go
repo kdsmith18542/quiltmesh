@@ -42,6 +42,8 @@ type sidecar struct {
 	closed   bool
 	onExit   func()
 	onUpload func(uint64)
+	rateMbit float64
+	rateSet  bool
 
 	writeMu sync.Mutex
 
@@ -111,6 +113,13 @@ func (s *sidecar) ensureStarted() (chan struct{}, error) {
 	}
 	done := make(chan struct{})
 	s.cmd, s.stdin, s.done = cmd, in, done
+	if s.rateSet {
+		// A fresh sidecar process starts with a zero (unlimited) limiter;
+		// restore the last rate before any command that could seed.
+		raw, _ := json.Marshal(map[string]any{"cmd": "set_rate", "id": 0, "up_mbit": s.rateMbit})
+		raw = append(raw, '\n')
+		_, _ = in.Write(raw)
+	}
 	go s.readLoop(out, cmd, done)
 	return done, nil
 }
@@ -255,6 +264,10 @@ func (s *sidecar) StopSeed(ctx context.Context, seedID uint64) error {
 }
 
 func (s *sidecar) SetRate(ctx context.Context, upMbit float64) error {
+	s.startMu.Lock()
+	s.rateMbit = upMbit
+	s.rateSet = true
+	s.startMu.Unlock()
 	_, err := s.call(ctx, map[string]any{
 		"cmd":     "set_rate",
 		"up_mbit": upMbit,
