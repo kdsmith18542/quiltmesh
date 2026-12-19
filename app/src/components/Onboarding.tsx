@@ -1,15 +1,12 @@
 import { useState } from 'react';
 import { Icon } from './Icons';
-import { Toggle } from './Toggle';
 
 interface OnboardingProps {
-  initialSeeding?: boolean;
-  onFinish: (prefs: { seeding: boolean }) => void;
+  onFinish: () => void;
 }
 
-export function Onboarding({ initialSeeding = false, onFinish }: OnboardingProps) {
+export function Onboarding({ onFinish }: OnboardingProps) {
   const [step, setStep] = useState<0 | 1>(0);
-  const [seeding, setSeeding] = useState(initialSeeding);
 
   return (
     <div className="onboarding-backdrop">
@@ -63,26 +60,18 @@ export function Onboarding({ initialSeeding = false, onFinish }: OnboardingProps
           ) : (
             <>
               <span className="eyebrow">One quick choice</span>
-              <h1 id="onboarding-title">Sharing is off unless you say so.</h1>
+              <h1 id="onboarding-title">Local inference is on. Shared mode is off.</h1>
               <p className="onboarding-lead">
-                Quiltmesh works without sharing. If you want to help, you can share model files you already chose to
-                download — within a hard 10% limit that you control.
+                Quiltmesh starts private and local. Nothing is shared or donated unless you later turn on Shared
+                mode in Share &amp; donate.
               </p>
 
-              <div className="consent-card">
-                <Toggle
-                  checked={seeding}
-                  onChange={setSeeding}
-                  label="Help share models I download"
-                  description="Only files you chose to get. No background downloads of other models. You can pause or lower the limit anytime."
-                />
-              </div>
-
               <div className="consent-note">
-                <Icon name="info" size={17} />
+                <Icon name="shield" size={17} />
                 <p>
-                  More ways to help — a small cache for others, CPU or GPU donation — will be separate opt-ins later.
-                  All of them are off by default.
+                  <strong>Local inference:</strong> models download over verified HTTPS and run only on this PC; no
+                  peer-to-peer traffic, listener or donation. <strong>Shared mode</strong> is an explicit opt-in for
+                  shared inference and capped contribution — ordinary donors can read prompts they compute.
                 </p>
               </div>
 
@@ -90,12 +79,13 @@ export function Onboarding({ initialSeeding = false, onFinish }: OnboardingProps
                 <button type="button" className="btn btn-ghost" onClick={() => setStep(0)}>
                   Back
                 </button>
-                <button type="button" className="btn btn-primary btn-lg" onClick={() => onFinish({ seeding })}>
+                <button type="button" className="btn btn-primary btn-lg" onClick={onFinish}>
                   Start Quiltmesh <Icon name="arrow-right" size={17} />
                 </button>
               </div>
               <p className="onboarding-fineprint">
-                You can change this anytime in <strong>Share &amp; donate</strong>. Nothing remote can raise your limits.
+                You can switch to Shared mode or paused sharing anytime in <strong>Share &amp; donate</strong>. Nothing
+                remote can raise your limits.
               </p>
             </>
           )}

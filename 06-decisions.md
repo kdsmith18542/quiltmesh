@@ -450,13 +450,16 @@ Blocking before Phase 0 development starts:
   (metered where OS/tooling reports it), automatic UPnP/NAT-PMP/PCP mapping for
   the stable peer port, tracker health/stats probes and the live monthly
   upload meter are implemented in the MVP. The Local inference / Shared mode
-  master switch, warm-route whole-model/pipeline inference (including
-  DeepSeek-class MoE), private network mode, the model request/vote flow and
-  third-party curated index policy are design/Phase 2–3 work, not yet in the
-  MVP. The privacy requirements and tests in `08-privacy-and-data-protection.md`
-  (mode boundary, prompt-free logging, relay-only Shared inference transport,
-  telemetry audit, donor retention hygiene) are likewise not yet implemented
-  or passing, except where noted in that document.
+  master switch (default Local; Shared gated and warning-confirmed; leaving
+  stops seeds/sidecar and clears contribution flags) is implemented in the
+  daemon/store/API and UI. Warm-route whole-model/pipeline inference
+  (including DeepSeek-class MoE), private network mode, the model request/vote
+  flow and third-party curated index policy are design/Phase 2–3 work, not
+  yet in the MVP. The remaining privacy requirements and tests in
+  `08-privacy-and-data-protection.md` (Governor mode boundary/network capture,
+  prompt-free logging, relay-only Shared inference transport, telemetry audit,
+  donor retention hygiene) are likewise not yet implemented or passing,
+  except where noted in that document.
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);

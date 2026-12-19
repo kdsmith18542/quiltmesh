@@ -23,24 +23,30 @@ Go daemon behind the Tauri UI.
   GPU offload, with context capped at 4096.
 - Streams OpenAI-compatible chat completions from llama-server over SSE to
   the UI. Prompts are never logged.
-- Persistent local library state and donation settings (`state.json` for the
-  MVP; SQLite metadata index is the planned replacement). Donation API can
-  only lower caps and cannot enable the future CPU/GPU/cache toggles yet.
+- Persistent local library state, Local inference / Shared mode switch and
+  donation settings (`state.json` for the MVP; SQLite metadata index is the
+  planned replacement). **Local inference is the default** (`sharedMode:
+  false`): no donation, no sidecar/P2P fetch, no tracker query/announce, no
+  mDNS, no listener or port mapping. Shared mode is an explicit opt-in after
+  the UI warning; leaving it stops seeds/sidecar immediately and clears
+  contribution flags. The donation API can only lower caps and cannot enable
+  the future CPU/GPU/cache toggles yet.
 - **P2P transfer sidecar (`sidecar/`, `qm-transfer`):** verified piece
   fetching and seeding over iroh QUIC (ALPN `quiltmesh/0`, BBRv3, direct IP
   paths; optional relay URLs for hole punching/connection setup with bulk
   bytes still refused over relays), JSON-lines IPC, LAN mDNS discovery
   (`_quiltmesh._tcp.local.`) and tracker announces.
-- **Peer+HTTPS parallel scheduler:** when peers are discovered (tracker,
-  else LAN), the sidecar fetches missing tiles concurrently with the HTTPS
-  range workers. HTTPS workers skip tiles already completed by peers; when
+- **Peer+HTTPS parallel scheduler (Shared mode only):** when Shared mode is
+  on and peers are discovered (tracker, else LAN), the sidecar fetches
+  missing tiles concurrently with the HTTPS range workers. HTTPS workers skip tiles already completed by peers; when
   HTTPS finishes remaining tiles the peer job is cancelled, so a slow or
   missing peer never delays a download. HTTPS sources resolve lazily; peers
   can finish a download even if the HTTPS source is refused or fails, and
   both sources are tried before a download is marked failed. Pause cancels
   both; resume uses the completed-tile journal.
-- **Opt-in seeding:** with **Share models I downloaded** enabled, the daemon
-  starts seeding only local library files already chosen by the user. The
+- **Opt-in seeding (Shared mode only):** with Shared mode and **Share models
+  I downloaded** enabled, the daemon starts seeding only local library files
+  already chosen by the user. The
   upload cap is `uploadCapPct` × `-uplink-mbit` (conservative default
   20 Mbit/s assumption -> 2 Mbit/s at 10%; real uplink measurement is
   pending). Uploaded bytes are reported by the sidecar, persisted per UTC
@@ -107,11 +113,12 @@ Go daemon behind the Tauri UI.
   pending); rate limiting is the sidecar's upload token bucket and settings
   validation, and a restarted sidecar gets its last upload rate re-sent
   before it can seed again.
-- The Local inference / Shared mode master switch is not implemented yet:
-  seeding is an explicit opt-in setting today, but the daemon does not yet
-  enforce a Local mode that disables P2P/tracker/port-mapping traffic, nor
-  Shared mode warm-route inference, model requests/votes or private network
-  mode (Phase 2–3 design, 06 #33–#35).
+- The Local inference / Shared mode master switch is implemented for the
+  daemon's current P2P/seeding boundary (default Local inference disables
+  sidecar/P2P fetch, seeding, tracker and mDNS; Shared mode is explicit).
+  Shared mode warm-route inference, model requests/votes, private network
+  mode and the full Phase 2 governor/privacy acceptance tests (08) are not
+  implemented yet (Phase 2–3 design, 06 #33–#37).
 - If the sidecar crashes or exits unexpectedly, the daemon clears its stale
   seed handles and re-seeds opted-in local models after a capped backoff
   (1s doubling to 32s; reset on a successful seed). Pending peer fetches
@@ -212,7 +219,8 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
 
 ## API (v0.1)
 
-- `GET /api/status` — daemon version, device profile, sharing settings,
+- `GET /api/status` — daemon version, `mode` (`local` or `shared`), device
+  profile, sharing settings (`sharedMode`, contribution flags, caps),
   active downloads and persisted monthly upload usage (`uploadMonth`,
   `uploadBytes`, `uploadCapBytes`)
 - `GET /api/catalog` — model views with size/fit/download state/job
@@ -222,7 +230,10 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
 - `POST /api/models/{id}/cancel`
 - `DELETE /api/models/{id}` — remove local model files
 - `GET /api/downloads` — jobs + local library
-- `GET /api/settings` / `PUT /api/settings` — donation settings (lower only)
+- `GET /api/settings` / `PUT /api/settings` — Local inference / Shared mode
+  switch (`sharedMode`, default `false`) and donation settings. Caps can
+  only be lowered; setting `sharedMode:false` clears contribution flags;
+  storage cache/CPU/GPU toggles remain unavailable in this build.
 - `PUT /api/idle` — supervisor reports the user's idle time
   `{"idleSeconds": N}`; valid for 90 s. `GET /api/status` includes
   `idle: {known, seconds, source, idle}` (source: report, os, assumed,

@@ -57,8 +57,10 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 - Catalogue and device profile from `GET /api/catalog`, `/api/status`.
 - Share & Donate shows the daemon's persisted monthly seeding usage and cap
   from `/api/status` (polled while the page is open).
-- First-run onboarding and Share & donate settings from `GET/PUT /api/settings`
-  (the UI can only lower caps; future storage/CPU/GPU toggles are disabled).
+- First-run onboarding starts in Local inference; Share & donate settings
+  come from `GET/PUT /api/settings` (the UI can only lower caps, enables
+  Shared mode explicitly with a warning, and future storage/CPU/GPU toggles
+  stay disabled).
 - Verified HTTPS tile downloads: start/pause/resume/cancel/delete and progress
   polling via `/api/models/{id}/download`, `/pause`, `/cancel`, `DELETE`.
 - Peer-assisted downloads and opt-in seeding when the daemon is started with
@@ -73,10 +75,11 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 - Share & Donate explains when opt-in seeding is temporarily held (on battery,
   unknown power source, or idle-only waiting for user inactivity), using the
   daemon's `idle` and `power` fields in `/api/status`.
-- The design modes are **Local inference** (default, private, no donation)
-  and **Shared mode** (explicit opt-in for shared inference/contribution);
-  the master mode switch, model request/vote page and Shared mode warm-route
-  UI are not implemented in the Phase 0 MVP yet.
+- **Local inference** is the default mode (private, no donation, no P2P
+  traffic). **Shared mode** is an explicit opt-in on Share & donate with a
+  plain-language warning; leaving it stops sharing and clears contribution
+  toggles. The model request/vote page and Shared mode warm-route UI are not
+  implemented in the Phase 0 MVP yet.
 
 ## Still pending
 

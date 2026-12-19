@@ -39,9 +39,11 @@ can use configured iroh relays for hole punching while refusing relayed bulk.
 Single- and multi-file manifests download, resume, verify and seed per file.
 Production signing-key custody, transparency-log proofs (S7), governor/sandbox
 product integration (S5 passed on Linux, Windows and macOS), signed
-installers, the Local inference / Shared mode master switch and the
-curated model request/vote flow are still pending. Decisions are recorded in
-[06-decisions.md](06-decisions.md).
+installers, Shared mode warm-route inference, private network mode, the
+curated model request/vote flow and the remaining privacy acceptance tests
+(08) are still pending. Local inference is the default; Shared mode is an
+explicit opt-in that gates seeding and P2P/sidecar traffic. Decisions are
+recorded in [06-decisions.md](06-decisions.md).
 
 ## Docs
 

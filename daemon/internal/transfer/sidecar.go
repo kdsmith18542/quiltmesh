@@ -362,11 +362,11 @@ func (s *sidecar) Fetch(
 	}
 }
 
-func (s *sidecar) Close() {
+func (s *sidecar) Stop() {
 	s.startMu.Lock()
-	s.closed = true
 	cmd, stdin, done := s.cmd, s.stdin, s.done
-	s.cmd = nil
+	s.cmd, s.stdin, s.done = nil, nil, nil
+	s.rateSet, s.rateMbit = false, 0
 	s.startMu.Unlock()
 	if cmd == nil {
 		return
@@ -380,4 +380,11 @@ func (s *sidecar) Close() {
 		}
 		<-done
 	}
+}
+
+func (s *sidecar) Close() {
+	s.startMu.Lock()
+	s.closed = true
+	s.startMu.Unlock()
+	s.Stop()
 }

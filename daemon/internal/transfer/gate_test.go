@@ -121,6 +121,7 @@ func TestFiveSeedersGate(t *testing.T) {
 		})
 		services = append(services, svc)
 		settings := st.Donation()
+		settings.SharedMode = true
 		settings.Seeding = true
 		settings.UploadCapPct = capPct
 		svc.ApplySettings(settings)

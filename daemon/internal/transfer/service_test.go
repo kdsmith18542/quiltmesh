@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,6 +96,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	settings.UploadCapPct = 10
 	svc.ApplySettings(settings)
@@ -155,6 +158,7 @@ func TestMonthlyUploadQuotaStopsSeedingAndResets(t *testing.T) {
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	svc.ApplySettings(settings)
 
@@ -225,6 +229,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	svc.ApplySettings(settings)
 
@@ -272,6 +277,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	svc.ApplySettings(settings)
 	deadline := time.Now().Add(4 * time.Second)
@@ -336,6 +342,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	svc.ApplySettings(settings)
 	deadline := time.Now().Add(4 * time.Second)
@@ -404,6 +411,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	svc.ApplySettings(settings)
 
@@ -511,6 +519,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	svc.ApplySettings(settings)
 	select {
@@ -577,6 +586,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	if !settings.IdleOnly {
 		t.Fatal("test expects IdleOnly default true")
@@ -732,6 +742,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	svc.ApplySettings(settings)
 	deadline := time.Now().Add(4 * time.Second)
@@ -811,6 +822,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	settings.UploadCapPct = 5
 	svc.ApplySettings(settings)
@@ -888,6 +900,7 @@ done
 	})
 	defer svc.Close()
 	settings := st.Donation()
+	settings.SharedMode = true
 	settings.Seeding = true
 	svc.ApplySettings(settings)
 	count := func(word string) int {
@@ -925,4 +938,118 @@ done
 	metered = false
 	svc.guardTick()
 	waitFor("reseed after leaving metered", func() bool { return count("seed") >= 2 })
+}
+
+func TestLocalModeBoundaryAndLeavingSharedStopsSidecar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-mode-sidecar.sh")
+	script := `#!/bin/sh
+printf 'start\n' >> "` + logPath + `"
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '%s\n' "$cmd" >> "` + logPath + `"
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+printf 'exit\n' >> "` + logPath + `"
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var trackerHits int64
+	trackerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&trackerHits, 1)
+		http.Error(w, "should not be called in Local inference", http.StatusInternalServerError)
+	}))
+	defer trackerSrv.Close()
+	svc := New(Config{
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		TrackerURLs: []string{trackerSrv.URL},
+		OnIdle:      func() bool { return true },
+		OnBattery:   func() bool { return false },
+		OnMetered:   func() bool { return false },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation() // default Local inference
+	settings.Seeding = true   // even a stray seeding flag must not act in Local
+	svc.ApplySettings(settings)
+	svc.ModelDownloaded(entry.ID)
+	if peers := svc.DiscoverPeers(context.Background(), "man:test"); len(peers) != 0 {
+		t.Fatalf("Local inference discovered peers: %+v", peers)
+	}
+	if err := svc.FetchTiles(context.Background(), modelPath, "man:test", entry.Manifest.Tiles, []json.RawMessage{json.RawMessage(`{"id":"peer"}`)}, nil, nil); err == nil || !strings.Contains(err.Error(), "Shared mode") {
+		t.Fatalf("Local inference peer fetch error = %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if raw, err := os.ReadFile(logPath); err == nil && len(raw) > 0 {
+		t.Fatalf("Local inference started or used the sidecar: %q", raw)
+	}
+	if atomic.LoadInt64(&trackerHits) != 0 {
+		t.Fatalf("Local inference contacted tracker %d time(s)", trackerHits)
+	}
+
+	// Enabling Shared mode starts the sidecar and seeds; leaving stops both.
+	settings.SharedMode = true
+	svc.ApplySettings(settings)
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		raw, _ := os.ReadFile(logPath)
+		if strings.Contains(string(raw), "seed\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Shared mode did not seed: %q", raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	settings.SharedMode = false
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		raw, _ := os.ReadFile(logPath)
+		if strings.Contains(string(raw), "exit\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leaving Shared mode did not stop the sidecar: %q", raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	svc.mu.Lock()
+	active := len(svc.seeds)
+	svc.mu.Unlock()
+	if active != 0 {
+		t.Fatalf("seeds still active after leaving Shared mode: %d", active)
+	}
+	if err := svc.FetchTiles(context.Background(), modelPath, "man:test", entry.Manifest.Tiles, []json.RawMessage{json.RawMessage(`{"id":"peer"}`)}, nil, nil); err == nil || !strings.Contains(err.Error(), "Shared mode") {
+		t.Fatalf("peer fetch after leaving Shared mode error = %v", err)
+	}
 }
