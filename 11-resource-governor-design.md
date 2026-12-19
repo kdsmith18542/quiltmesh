@@ -397,7 +397,11 @@ gate is claimed.
   failure, and native token-file 0600 permission enforcement; app tests cover
   native approval (Shared/seeding enabling), cancellation leaving Local mode
   unchanged with no settings PUT, and injected web UI rejection without the
-  native shell/invoke call.
+  native shell/invoke call. `cmd/qm-daemon` adds a Linux process/socket
+  capture regression on the real daemon binary: Local inference opens only the
+  loopback API TCP listener (no UDP/P2P socket, no tracker request, no sidecar
+  start), native-approved Shared starts the sidecar, and Shared→Local stops the
+  sidecar/revokes leases before reporting Local.
 - **Still not built:** separate watchdog process, cgroup/Job Object/
   Seatbelt/QoS/lease-kill OS adapters, GPU/VRAM metering/kill, network/disk
   enforcement and cache eviction, governor-owned storage outside the daemon

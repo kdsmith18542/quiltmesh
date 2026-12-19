@@ -230,7 +230,11 @@ Wiring in this build:
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
 transfer lease/preemption/mode-boundary integration, executor Shared
-admission/quantum/foreground/lease/mode preemption and API snapshot output.
+admission/quantum/foreground/lease/mode preemption, API snapshot output, and a
+Linux daemon-process socket/network capture test (`cmd/qm-daemon`) proving
+Local inference opens only the loopback API TCP listener (no UDP/P2P socket,
+no tracker contact, no sidecar) and Shared→Local stops the sidecar and clears
+leases.
 
 ## Reciprocity primitives (`internal/reciprocity`)
 
