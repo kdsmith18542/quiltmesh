@@ -413,10 +413,20 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   donation caps, while the local-executor layer is reported honestly. Tests
   cover enforced and degraded modes, secret-file/TCP denial, MPTCP refusal,
   cgroup values, local-executor isolation/move, live limit updates and a
-  supervised real-daemon process. Windows/macOS OS adapters, capped cgroup
-  wiring for the future shared donor executor, manual cross-OS dialog
-  validation and cross-OS/real network packet-capture evidence remain
-  pending;
+  supervised real-daemon process. Capped cgroup wiring for the future shared
+  donor executor, manual cross-OS dialog validation, cross-OS/real network
+  packet-capture evidence and Windows/macOS Local-executor cap separation
+  remain pending; **Windows and macOS OS adapters (19 Dec 2026):** `supervisor.Start` now launches the
+  daemon under a Windows Job Object (suspended start, hard CPU rate, job
+  memory limit, completion-port memory-limit kill, kill-on-close, no
+  breakaway, UI restrictions, live envelope updates) while reporting
+  AppContainer/named-pipe isolation and Local-executor separation
+  unavailable (degraded), and under macOS Seatbelt + background QoS + a
+  libproc/cgo process-tree watchdog (CPU pause/SIGSTOP, memory kill,
+  tracked-orphan sweep, live envelope updates; without cgo the watchdog is
+  reported unavailable). Missing/failed layers carry reasons and degrade the
+  report rather than overstating enforcement. Tauri supervises on Linux,
+  Windows and macOS; platform adapter tests run on Windows/macOS CI jobs;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -444,8 +454,8 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   fails closed and an offline lower-only leave-Shared through `/api/settings`
   stops the sidecar, returns to Local and queues a 0600 pending envelope for
   reconciliation without touching the dead watchdog's file. Cross-OS packet
-  capture/real-network P1 evidence and OS governor/sandbox adapters remain
-  pending.
+  capture/real-network P1 evidence and real-device Windows/macOS adapter
+  validation (including AppContainer/named-pipe isolation) remain pending.
 
 Design requirements that are not yet implemented or verified by the P-tests
 above (must not be claimed as shipped):
@@ -455,8 +465,11 @@ above (must not be claimed as shipped):
   process/socket-capture P1 test are implemented and pass; the Linux cgroup v2
   + Landlock + seccomp supervisor adapter is implemented with live
   envelope-linked daemon limits, a separate uncapped Local-inference executor
-  cgroup and enforced/degraded reporting, while Windows/macOS adapters and
-  cross-OS/real-network packet-capture evidence are not built yet;
+  cgroup and enforced/degraded reporting; Windows Job Object CPU/memory +
+  memory-limit watchdog and macOS Seatbelt/QoS/watchdog adapters are
+  implemented with honest degraded layers (Windows AppContainer/named-pipe
+  isolation and Windows/macOS Local-executor cap separation still pending),
+  while cross-OS/real-network packet-capture evidence is not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
 - remaining prompt-free logging canary coverage for sidecar/relay/Shared

@@ -1,0 +1,492 @@
+//go:build darwin
+
+package supervisor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	darwinSandboxExec = "/usr/bin/sandbox-exec"
+	darwinTaskpolicy  = "/usr/sbin/taskpolicy"
+)
+
+// darwinSupervisor implements the macOS S5 adapter: a Seatbelt profile
+// (deny by default, exec limited to the daemon/executor directories),
+// background QoS via taskpolicy, and a governor watchdog that tracks the
+// process tree (including processes that leave the tree but run binaries
+// from the executor directories), pauses it to hold the CPU share and kills
+// it at the memory limit. macOS has no unprivileged kernel CPU/memory cap,
+// so the report names the watchdog honestly rather than claiming a kernel
+// cgroup/Job Object limit. Without cgo/libproc process metrics the watchdog
+// layer is reported unavailable and the sandbox remains enforced.
+
+type Handle struct {
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	stdin        io.WriteCloser
+	report       Report
+	limits       Limits
+	execDirs     []string
+	rootPID      int
+	started      time.Time
+	done         chan struct{}
+	waitErr      error
+	stopOnce     sync.Once
+	memoryKilled bool
+}
+
+func darwinPathVariants(paths []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil && real != p && !seen[real] {
+			seen[real] = true
+			out = append(out, real)
+		}
+	}
+	for _, p := range paths {
+		add(p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func darwinPolicyFor(cfg Config) seatbeltPolicy {
+	execDirs := append([]string{}, cfg.ExecDirs...)
+	execDirs = append(execDirs, filepath.Dir(cfg.Command[0]))
+	state := cfg.DaemonStateDir
+	if real, err := filepath.EvalSymlinks(state); err == nil && real != "" {
+		state = real
+	}
+	return seatbeltPolicy{
+		StateDir:       state,
+		ExecDirs:       darwinPathVariants(execDirs),
+		ReadOnlyDirs:   darwinPathVariants(cfg.ExtraReadOnly),
+		ReadOnlyFiles:  darwinPathVariants(cfg.ExtraROFiles),
+		ReadWriteFiles: darwinPathVariants(cfg.ExtraRWFiles),
+		LoopbackPorts:  append([]uint16(nil), cfg.ConnectPorts...),
+		GPU:            cfg.GPU,
+	}
+}
+
+func darwinProfileFor(cfg Config) string {
+	return BuildSeatbeltProfile(darwinPolicyFor(cfg))
+}
+
+func darwinExecutable(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func darwinPreflightSeatbelt(profile string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, darwinSandboxExec, "-p", profile, "/usr/bin/true").CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		if msg != "" {
+			return fmt.Errorf("sandbox-exec preflight failed: %v: %s", err, msg)
+		}
+		return fmt.Errorf("sandbox-exec preflight failed: %w", err)
+	}
+	return nil
+}
+
+// Start launches the daemon under Seatbelt + background QoS + the watchdog
+// where supported, degrading individual layers honestly when unavailable.
+func Start(cfg Config) (*Handle, error) {
+	var err error
+	cfg, err = normalizeConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cfg.DaemonStateDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(cfg.DaemonStateDir, 0o700); err != nil {
+		return nil, err
+	}
+	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(tmpDir, 0o700)
+
+	policy := darwinPolicyFor(cfg)
+	profile := BuildSeatbeltProfile(policy)
+	seatbeltReason := ""
+	sandboxOK := darwinExecutable(darwinSandboxExec)
+	if !sandboxOK {
+		seatbeltReason = "sandbox-exec not found"
+	} else {
+		// Validate SBPL parsing/availability with the same policy plus
+		// /usr/bin so the preflight /usr/bin/true target is executable.
+		preflightPolicy := policy
+		preflightPolicy.ExecDirs = append(append([]string{}, policy.ExecDirs...), "/usr/bin")
+		if err := darwinPreflightSeatbelt(BuildSeatbeltProfile(preflightPolicy)); err != nil {
+			sandboxOK = false
+			seatbeltReason = err.Error()
+		}
+	}
+	taskpolicyOK := darwinExecutable(darwinTaskpolicy)
+	qosReason := ""
+	if !taskpolicyOK {
+		qosReason = "taskpolicy not found"
+	}
+	watchdogOK := procMetricsAvailable && (cfg.CPUPct > 0 || cfg.MemoryBytes > 0)
+	watchdogReason := ""
+	if !procMetricsAvailable {
+		watchdogReason = "process metrics unavailable (built without cgo/libproc)"
+	} else if !watchdogOK {
+		watchdogReason = "no CPU/memory limit configured"
+	}
+
+	argv := make([]string, 0, len(cfg.Command)+5)
+	if taskpolicyOK {
+		argv = append(argv, darwinTaskpolicy, "-b")
+	}
+	if sandboxOK {
+		argv = append(argv, darwinSandboxExec, "-p", profile)
+	}
+	argv = append(argv, cfg.Command...)
+	cmd := exec.Command(argv[0], argv[1:]...)
+	env := append([]string(nil), cfg.Env...)
+	env = envValueWith(env, "TMPDIR", tmpDir)
+	cmd.Env = env
+	cmd.Stdout = cfg.Stdout
+	if cmd.Stdout == nil {
+		cmd.Stdout = os.Stdout
+	}
+	cmd.Stderr = cfg.Stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = os.Stderr
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return nil, err
+	}
+
+	layers := []Layer{}
+	if sandboxOK {
+		layers = append(layers, Layer{Name: "seatbelt", Status: StatusEnforced})
+	} else {
+		layers = append(layers, Layer{Name: "seatbelt", Status: StatusUnavailable, Reason: seatbeltReason})
+	}
+	if taskpolicyOK {
+		layers = append(layers, Layer{Name: "qos", Status: StatusEnforced})
+	} else {
+		layers = append(layers, Layer{Name: "qos", Status: StatusUnavailable, Reason: qosReason})
+	}
+	if watchdogOK {
+		layers = append(layers, Layer{Name: "watchdog", Status: StatusEnforced})
+	} else {
+		layers = append(layers, Layer{Name: "watchdog", Status: StatusUnavailable, Reason: watchdogReason})
+	}
+	layers = append(layers, Layer{Name: "local-executor", Status: StatusUnavailable, Reason: "Local inference stays under the CPU/memory watchdog until a separate uncapped Local executor scope is implemented"})
+	rep := FinalizeReport(Report{
+		Platform:         runtime.GOOS,
+		Layers:           layers,
+		CPULimitPct:      cfg.CPUPct,
+		MemoryLimitMiB:   cfg.MemoryBytes >> 20,
+		MemoryLimitBytes: cfg.MemoryBytes,
+		BindPort:         cfg.BindPort,
+		ConnectPorts:     append([]uint16(nil), cfg.ConnectPorts...),
+		GPU:              cfg.GPU,
+		Supervised:       true,
+	})
+	execDirs := darwinPathVariants(append(append([]string{}, cfg.ExecDirs...), filepath.Dir(cfg.Command[0])))
+	h := &Handle{
+		cmd:      cmd,
+		stdin:    stdin,
+		report:   rep,
+		limits:   Limits{CPUPct: cfg.CPUPct, MemoryBytes: cfg.MemoryBytes, TasksMax: cfg.TasksMax},
+		execDirs: execDirs,
+		rootPID:  cmd.Process.Pid,
+		started:  time.Now(),
+		done:     make(chan struct{}),
+	}
+	exitCh := make(chan struct{})
+	go func() {
+		err := cmd.Wait()
+		h.mu.Lock()
+		h.waitErr = err
+		h.mu.Unlock()
+		close(exitCh)
+	}()
+	go func() {
+		h.watch(exitCh)
+		close(h.done)
+	}()
+	return h, nil
+}
+
+// watch enforces the CPU share and memory limit until the root process exits.
+// It also performs a final sweep so processes that escaped the process tree
+// (new session, reparented to launchd) but ran a binary from the executor
+// directories are killed with the run.
+func (h *Handle) watch(exitCh <-chan struct{}) {
+	if !procMetricsAvailable {
+		<-exitCh
+		return
+	}
+	type watched struct {
+		alive bool
+		cpu   time.Duration
+		mem   uint64
+	}
+	tree := map[int]*watched{h.rootPID: {alive: true}}
+	seen := map[int]bool{}
+	for p := range procParents() {
+		if p != h.rootPID {
+			seen[p] = true
+		}
+	}
+	prefixes := make([]string, 0, len(h.execDirs))
+	for _, d := range h.execDirs {
+		d = strings.TrimRight(d, string(os.PathSeparator))
+		if d != "" {
+			prefixes = append(prefixes, d+string(os.PathSeparator))
+		}
+	}
+	matchesExecDir := func(path string) bool {
+		if path == "" {
+			return false
+		}
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(path, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	signalAll := func(sig syscall.Signal) {
+		for pid, t := range tree {
+			if pid != os.Getpid() && t.alive {
+				_ = syscall.Kill(pid, sig)
+			}
+		}
+	}
+	scan := func() {
+		for pid, ppid := range procParents() {
+			if _, ok := tree[pid]; ok {
+				continue
+			}
+			if t, ok := tree[ppid]; ok && t.alive {
+				tree[pid] = &watched{alive: true}
+				seen[pid] = true
+				continue
+			}
+			if !seen[pid] {
+				seen[pid] = true
+				if pid != os.Getpid() && matchesExecDir(procExePath(pid)) {
+					tree[pid] = &watched{alive: true}
+				}
+			}
+		}
+	}
+	currentLimits := func() Limits {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.limits
+	}
+	markMemoryKill := func() {
+		h.mu.Lock()
+		h.memoryKilled = true
+		h.mu.Unlock()
+	}
+
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	stopped := false
+	killedForMemory := false
+	for {
+		select {
+		case <-exitCh:
+			// Kill anything left over, including orphans tracked by binary
+			// location; send SIGCONT first so stopped processes can die.
+			scan()
+			for pid, t := range tree {
+				if pid == os.Getpid() || !t.alive {
+					continue
+				}
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+				_ = syscall.Kill(pid, syscall.SIGCONT)
+			}
+			return
+		case <-ticker.C:
+			scan()
+			var cpu time.Duration
+			var mem uint64
+			for pid, t := range tree {
+				if !t.alive {
+					cpu += t.cpu
+					continue
+				}
+				c, m, ok := procUsage(pid)
+				if !ok {
+					t.alive = false
+					t.mem = 0
+					cpu += t.cpu
+					continue
+				}
+				t.cpu, t.mem = c, m
+				cpu += c
+				mem += m
+			}
+			lim := currentLimits()
+			if !killedForMemory && lim.MemoryBytes > 0 && mem > lim.MemoryBytes {
+				killedForMemory = true
+				markMemoryKill()
+				signalAll(syscall.SIGKILL)
+				signalAll(syscall.SIGCONT)
+				continue
+			}
+			if lim.CPUPct > 0 {
+				share := lim.CPUPct / 100 * float64(runtime.NumCPU())
+				burst := time.Duration(share * float64(200*time.Millisecond))
+				allowed := time.Duration(share*float64(time.Since(h.started))) + burst
+				if !stopped && cpu > allowed {
+					signalAll(syscall.SIGSTOP)
+					stopped = true
+				} else if stopped && cpu <= allowed {
+					signalAll(syscall.SIGCONT)
+					stopped = false
+				}
+			}
+		}
+	}
+}
+
+func (h *Handle) Report() Report {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.report
+}
+
+func (h *Handle) Done() <-chan struct{} { return h.done }
+
+func (h *Handle) Err() error {
+	<-h.done
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.memoryKilled && h.waitErr != nil {
+		return fmt.Errorf("supervisor: process tree killed after exceeding memory limit: %w", h.waitErr)
+	}
+	return h.waitErr
+}
+
+// UpdateLimits changes the live CPU share and memory limit enforced by the
+// watchdog. It fails if the watchdog layer is unavailable.
+func (h *Handle) UpdateLimits(limits Limits) error {
+	if h == nil {
+		return errors.New("supervisor: nil handle")
+	}
+	if limits.CPUPct <= 0 || limits.MemoryBytes == 0 {
+		return errors.New("supervisor: invalid limits")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if layer, ok := h.report.LayerStatusOf("watchdog"); !ok || layer.Status != StatusEnforced {
+		return errors.New("supervisor: macOS watchdog unavailable")
+	}
+	h.limits.CPUPct = limits.CPUPct
+	h.limits.MemoryBytes = limits.MemoryBytes
+	if limits.TasksMax > 0 {
+		h.limits.TasksMax = limits.TasksMax
+	}
+	h.report.CPULimitPct = limits.CPUPct
+	h.report.MemoryLimitBytes = limits.MemoryBytes
+	h.report.MemoryLimitMiB = limits.MemoryBytes >> 20
+	h.report = FinalizeReport(h.report)
+	return nil
+}
+
+// Stop closes stdin (the daemon's -watch-stdin path), sends SIGTERM to the
+// process group, and after timeout kills the group; the monitor performs the
+// final tracked-orphan sweep.
+func (h *Handle) Stop(timeout time.Duration) {
+	if h == nil {
+		return
+	}
+	h.stopOnce.Do(func() {
+		h.mu.Lock()
+		stdin := h.stdin
+		root := h.rootPID
+		h.mu.Unlock()
+		if stdin != nil {
+			_ = stdin.Close()
+		}
+		killGroup := func(sig syscall.Signal) {
+			if root <= 0 {
+				return
+			}
+			_ = syscall.Kill(-root, sig)
+			_ = syscall.Kill(root, sig)
+		}
+		killGroup(syscall.SIGTERM)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		stopped := false
+		select {
+		case <-h.done:
+			stopped = true
+		case <-timer.C:
+		}
+		if !stopped {
+			killGroup(syscall.SIGKILL)
+			killGroup(syscall.SIGCONT)
+			select {
+			case <-h.done:
+			case <-time.After(2 * time.Second):
+				if h.cmd != nil && h.cmd.Process != nil {
+					_ = h.cmd.Process.Kill()
+				}
+				select {
+				case <-h.done:
+				case <-time.After(time.Second):
+				}
+			}
+		}
+	})
+}
+
+// ExecInner is Linux-only.
+func ExecInner(args []string) int {
+	_, _ = os.Stderr.WriteString("sandbox-exec is only supported on Linux\n")
+	return 2
+}
+
+// KillLocalScopePeers is a no-op on macOS.
+func KillLocalScopePeers() {}

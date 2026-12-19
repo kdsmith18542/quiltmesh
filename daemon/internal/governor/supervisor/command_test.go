@@ -82,6 +82,21 @@ func TestBuildConfigDerivesSandboxPolicy(t *testing.T) {
 	if !reflect.DeepEqual(cfg.ExtraROFiles, []string{govCfg}) {
 		t.Fatalf("extra RO files = %v, want [%s]", cfg.ExtraROFiles, govCfg)
 	}
+	// macOS Seatbelt may exec only binaries from the daemon/executor dirs.
+	exec := map[string]bool{}
+	for _, p := range cfg.ExecDirs {
+		exec[p] = true
+	}
+	for _, want := range []string{filepath.Dir(bin), "/opt/llama/bin", "/opt/qm/bin"} {
+		if !exec[want] {
+			t.Errorf("exec dir %q missing from %v", want, cfg.ExecDirs)
+		}
+	}
+	for _, unexpected := range []string{"/opt/extra-ro"} {
+		if exec[unexpected] {
+			t.Errorf("read-only data dir %q should not be an exec dir: %v", unexpected, cfg.ExecDirs)
+		}
+	}
 }
 
 func TestBuildConfigFixedPortAndNoAddr(t *testing.T) {

@@ -2,8 +2,9 @@
 // authoritative Shared-mode envelope in a governor-owned state directory
 // (separate from the daemon's writable state), enforces lower-only UI raises
 // vs native-token approvals, and authorizes short-lived donor leases over
-// loopback IPC. On Linux it can also supervise the daemon under cgroup v2
-// CPU/memory limits plus Landlock/seccomp (the S5 sandbox shape). If it dies,
+// loopback IPC. It can also supervise the daemon through platform adapters:
+// Linux cgroup v2 + Landlock/seccomp, Windows Job Object limits + memory
+// watchdog, and macOS Seatbelt + QoS + process-tree watchdog. If it dies,
 // leases expire and the daemon fails closed for Shared work while Local
 // inference remains available.
 package main

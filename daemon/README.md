@@ -135,15 +135,21 @@ Go daemon behind the Tauri UI.
 - Sidecar fetches missing tiles in parallel with HTTPS (some duplicate
   fetching can occur at the tile level); piece-level scheduling and
   measurement of real uplink capacity are follow-ups.
-- Linux has a governor OS supervisor adapter (`qm-governor
-  -supervise-daemon`): cgroup v2 CPU/memory/tasks limits via a transient
-  `systemd-run --user` service plus Landlock filesystem/TCP rules and seccomp
-  MPTCP refusal; daemon/background limits track live envelope updates, while
-  Local-inference `llama-server` processes move into a separate uncapped
-  scope cgroup; degraded layers are reported honestly in logs, `/v1/status`,
-  `/api/status` and the app. Windows/macOS sandbox adapters, capped cgroup
-  wiring for the future shared donor executor, manual cross-OS dialog
-  validation and Shared inference protocol/API remain pending. The separate
+- OS supervisor adapters (`qm-governor -supervise-daemon`) now exist on
+  Linux, Windows and macOS: Linux uses cgroup v2 CPU/memory/tasks limits via
+  a transient `systemd-run --user` service plus Landlock filesystem/TCP rules
+  and seccomp MPTCP refusal, with daemon/background limits following live
+  envelope updates and Local `llama-server` processes moved to a separate
+  uncapped scope cgroup; Windows uses a Job Object (suspended start, hard CPU
+  rate, job memory limit, completion-port memory-limit kill, kill-on-close,
+  no breakaway, UI restrictions, live updates); macOS uses a deny-by-default
+  Seatbelt profile + background QoS + cgo/libproc process-tree watchdog
+  (CPU pause/resume, memory kill, tracked-orphan sweep, live updates).
+  Degraded layers are reported honestly in logs, `/v1/status`, `/api/status`
+  and the app. Windows AppContainer/named-pipe isolation and Windows/macOS
+  Local-executor cap separation, capped cgroup wiring for the future shared
+  donor executor, manual cross-OS dialog validation and Shared inference
+  protocol/API remain pending. The separate
   `qm-governor` watchdog owns the persisted envelope/
   lease authority and native token; `internal/governor` is wired into seeding
   leases/guards, the `ChatShared` donor executor path, daemon mirror/status
@@ -257,6 +263,21 @@ Wiring in this build:
   degraded-sandbox notice. Missing/failed systemd-user cgroup delegation falls
   back to direct Landlock/seccomp launch and reports `cgroup` and
   `local-executor` unavailable with reasons.
+- **Windows and macOS supervisor adapters (`cmd/qm-governor
+  -supervise-daemon`, `internal/governor/supervisor`):** Windows starts the
+  daemon suspended, assigns it to a Job Object before resuming, applies CPU
+  hard rate/job memory/kill-on-close/no-breakaway/UI restrictions plus a
+  completion-port memory-limit watchdog, supports live `UpdateLimits`, and
+  reports `job=enforced` with `isolation=unavailable` (AppContainer requires
+  a named-pipe API) and `local-executor=unavailable` (Local inference still
+  shares the capped job) — overall degraded; Job setup failures fall back
+  direct with the reason. macOS launches under `taskpolicy -b` +
+  `sandbox-exec -p` with a deny-by-default profile (exec only from
+  daemon/executor dirs, state read/write, loopback only for configured
+  ports) and a 50 ms libproc/cgo process-tree watchdog enforcing CPU share
+  and memory kill with live updates; builds without cgo report `watchdog`
+  unavailable. Generated Seatbelt profiles are unit-tested on every host and
+  Windows/macOS adapter tests run in CI's `supervisor-platforms` matrix.
 - `store.Store` keeps a mirror/projection of the watchdog envelope (`state.json`
   `"governor"`) for legacy settings/status compatibility and tests; the
   authoritative store is now governor-owned outside daemon writable state.
@@ -289,10 +310,11 @@ Wiring in this build:
   `GuardState` and passes the transfer service as the governor reporter;
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
-- Still pending: Windows Job Object/AppContainer and macOS Seatbelt/QoS
-  adapters, capped cgroup wiring for the future shared donor executor
-  (`ChatShared`), manual cross-OS validation of the native dialogs, GPU/VRAM/
-  disk/network enforcement, disk cache eviction and UI meters.
+- Still pending: Windows AppContainer/named-pipe isolation, Windows/macOS
+  Local-executor cap separation, capped cgroup wiring for the future shared
+  donor executor (`ChatShared`), manual cross-OS validation of the native
+  dialogs, GPU/VRAM/disk/network enforcement, disk cache eviction and UI
+  meters.
 
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
@@ -444,7 +466,7 @@ cd daemon
 go test -p 8 ./...
 go build -p 8 -o qm-governor ./cmd/qm-governor
 go build -p 8 -o qm-daemon ./cmd/qm-daemon
-# Linux supervised mode (Tauri starts this automatically):
+# Supervised mode (Tauri starts this automatically on Linux/Windows/macOS):
 ./qm-governor -state-dir /tmp/quiltmesh-governor -addr 127.0.0.1:0 \
   -supervise-daemon ./qm-daemon -- -state-dir /tmp/quiltmesh-state -watch-stdin
 # Or run separately (the daemon runs Local-only if no governor config exists):
@@ -454,9 +476,11 @@ go build -p 8 -o qm-daemon ./cmd/qm-daemon
 ```
 
 On Linux the supervisor uses `systemd-run --user` for cgroup v2 limits plus
-Landlock/seccomp inside the service; if a layer is unavailable it still starts
-with the remaining layers and reports the degraded layer/reason in logs,
-`/v1/status` and `/api/status` (`sandbox` object).
+Landlock/seccomp inside the service; Windows uses a Job Object + memory-limit
+watchdog (AppContainer pending); macOS uses Seatbelt + QoS + a libproc/cgo
+watchdog. If a layer is unavailable it still starts with the remaining layers
+and reports the degraded layer/reason in logs, `/v1/status` and `/api/status`
+(`sandbox` object).
 
 `qm-governor` writes `governor.json` (URL + per-process API token, 0600) and
 creates `native-approval.token` (0600) in its own state dir; the Tauri shell

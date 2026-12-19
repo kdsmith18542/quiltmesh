@@ -19,13 +19,17 @@ import (
 // ephemeral -addr port replaced with a fixed loopback port the sandbox can
 // allow with Landlock BindTCP).
 type Config struct {
-	Command             []string
-	DaemonStateDir      string
-	BindPort            uint16
-	ConnectPorts        []uint16
-	ExtraReadOnly       []string
-	ExtraROFiles        []string
-	ExtraRWFiles        []string
+	Command        []string
+	DaemonStateDir string
+	BindPort       uint16
+	ConnectPorts   []uint16
+	ExtraReadOnly  []string
+	ExtraROFiles   []string
+	ExtraRWFiles   []string
+	// ExecDirs are the directories whose binaries the daemon may execute
+	// (the daemon, llama-server and relief sidecar). macOS Seatbelt allows
+	// process-exec only from these directories.
+	ExecDirs            []string
 	GPU                 bool
 	CPUPct              float64
 	MemoryMiB           uint64
@@ -344,6 +348,9 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 	roDirs := map[string]bool{
 		filepath.Dir(bin): true,
 	}
+	execDirs := map[string]bool{
+		filepath.Dir(bin): true,
+	}
 	for _, d := range opts.ExtraReadOnly {
 		if d = strings.TrimSpace(d); d != "" {
 			if abs, err := filepath.Abs(d); err == nil {
@@ -365,6 +372,7 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 	}
 	if ll := resolveExistingPath(nil, llama); ll != "" {
 		roDirs[filepath.Dir(ll)] = true
+		execDirs[filepath.Dir(ll)] = true
 	}
 	sidecar := parsed.sidecar
 	if sidecar == "" {
@@ -372,6 +380,7 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 	}
 	if sc := resolveExistingPath(nil, sidecar); sc != "" {
 		roDirs[filepath.Dir(sc)] = true
+		execDirs[filepath.Dir(sc)] = true
 	}
 	signedCatalog := parsed.signedCatalog
 	if signedCatalog == "" {
@@ -398,6 +407,11 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		roList = append(roList, d)
 	}
 	sort.Strings(roList)
+	execList := make([]string, 0, len(execDirs))
+	for d := range execDirs {
+		execList = append(execList, d)
+	}
+	sort.Strings(execList)
 
 	memoryBytes := opts.MemoryBytes
 	memoryMiB := opts.MemoryMiB
@@ -413,6 +427,7 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		BindPort:       bindPort,
 		ConnectPorts:   connectPorts,
 		ExtraReadOnly:  roList,
+		ExecDirs:       execList,
 		ExtraROFiles:   roFiles,
 		GPU:            parsed.gpu,
 		CPUPct:         opts.CPUPct,
