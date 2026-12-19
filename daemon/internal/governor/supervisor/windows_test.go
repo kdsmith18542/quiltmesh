@@ -68,8 +68,14 @@ func runWindowsHelper(mode string) int {
 	case "spawn":
 		child := exec.Command(os.Args[0])
 		child.Env = envValueWith(append([]string(nil), os.Environ()...), "QM_WIN_SUPERVISOR_HELPER", "sleep")
-		child.Stdout, child.Stderr = nil, nil
+		// Do not leave stdio nil: Go's default opens NUL, which is denied
+		// inside an AppContainer. Pipes (os/exec with non-file targets) work.
+		child.Stdin = strings.NewReader("")
+		child.Stdout, child.Stderr = io.Discard, io.Discard
 		if err := child.Start(); err != nil {
+			if p := os.Getenv("QM_WIN_CHILD_PID"); p != "" {
+				_ = os.WriteFile(p+".err", []byte(err.Error()), 0o600)
+			}
 			return 2
 		}
 		if p := os.Getenv("QM_WIN_CHILD_PID"); p != "" {
@@ -258,14 +264,14 @@ func TestWindowsJobStopKillsChildProcesses(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			h.Stop(2 * time.Second)
-			rep := h.Report()
-			t.Skipf("helper could not report child pid; report=%s", rep.Summary())
+			errRaw, _ := os.ReadFile(childPIDFile + ".err")
+			t.Fatalf("helper could not report child pid (err=%s); report=%s", strings.TrimSpace(string(errRaw)), h.Report().Summary())
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	if !processAlive(childPID) {
 		h.Stop(2 * time.Second)
-		t.Skip("child helper was not observed alive before Stop")
+		t.Fatalf("child helper %d was not observed alive before Stop", childPID)
 	}
 	h.Stop(2 * time.Second)
 	deadline = time.Now().Add(3 * time.Second)
