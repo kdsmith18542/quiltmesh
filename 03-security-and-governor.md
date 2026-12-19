@@ -48,10 +48,12 @@ set them lower or disable a resource type at any time.
   (ABI ≤ 8) does not check. Known gaps on ABI 8: UDP ports and listen
   addresses are not restricted (UDP from ABI 10).
   Windows (S5): Job Object + AppContainer blocks every escape tested;
-  the Job Object alone blocks none. Nothing outside can connect into
-  the AppContainer, so the daemon API moves to a named pipe in the
-  container's namespace; the governor kills the job on the job's
-  memory-limit notice (a process at the limit can hang, not exit).
+  the Job Object alone blocks none. Seeding to and fetching from peers
+  on other machines works from inside (hole-punched, same speed). Nothing
+  on the same machine can connect into the AppContainer, so the daemon
+  API moves to a named pipe in the container's namespace; the governor
+  kills the job on the job's memory-limit notice (a process at the
+  limit can hang, not exit).
 - **Own inference is only unrestricted while the user is there.**
   Uncapped local inference runs only for a request the user started in
   the GUI with recent user input; anything else falls under the cap.
