@@ -1,7 +1,8 @@
 # Model Catalogue and Requests Workflow
 
-Status: design specification, 18 Dec 2026; metadata-only request/vote API
-and `qm-requests` CLI implemented (§11), app/hosted UX pending. Companion to
+Status: design specification, 18 Dec 2026; metadata-only request/vote API,
+`qm-requests` CLI and app Model requests page implemented (§11); hosted
+deployment and maintainer console UI pending. Companion to
 [00-vision.md](00-vision.md) pillar 1,
 [03-security-and-governor.md](03-security-and-governor.md) §2,
 [05-roadmap-kill-gates.md](05-roadmap-kill-gates.md),
@@ -315,9 +316,23 @@ Implemented in `daemon/internal/requests` (served by `daemon/cmd/qm-requests`):
   list filters/search/sort/cursor pagination, `GET /healthz` and `GET /v0/stats`.
   CLI is built and cross-built in the daemon CI workflow.
 
+- **App Model requests page (UI portion of §4):** searchable/filterable/sortable
+  status list with vote counts, advisory vote action, private report form,
+  accepted signed-manifest digest display and a metadata-only request form with
+  plain-text rendering and client-side validation. It calls the daemon API
+  `/api/requests*` proxy (configured with `-requests-url` /
+  `QUILTMESH_REQUESTS_URL`, default loopback `http://127.0.0.1:8788`), which
+  forwards only public list/create/get/vote/report routes to `qm-requests`,
+  never forwards the local daemon bearer token, rejects oversized bodies and
+  does not expose maintainer admin routes. The UI uses an in-memory anonymous
+  per-session bucket (never `localStorage`/IndexedDB/cookies), shows the
+  public-metadata/no-upload warning and never claims voting guarantees
+  acceptance. Component/App tests cover list/load-more, voting, reporting,
+  metadata submission and unavailable-board retry.
+
 Not yet implemented, so **not** claimed shipped: hosted HTTPS project-index
-deployment and app **Model requests** page/maintainer console UI (§4), signed
-catalogue publication automation from accepted requests, third-party curated
-index workflow (C6), tombstone-to-request automation (C7), and the C8
-usability test. Edge deployments should add short-lived anonymous rate
-limiting without retaining IPs with requests/votes.
+deployment and maintainer review console UI (§4), signed catalogue
+publication automation from accepted requests, third-party curated index
+workflow (C6), tombstone-to-request automation (C7), and the C8 usability
+test. Edge deployments should add short-lived anonymous rate limiting without
+retaining IPs with requests/votes.

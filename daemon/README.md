@@ -80,6 +80,15 @@ Go daemon behind the Tauri UI.
   the configured index keys. Trusted mirror hosts in that list join the
   HTTPS source allowlist. Seeding only runs for manifests whose license has
   `redistribute: true` (both preview and signed entries).
+- **Model requests proxy + page:** `qm-daemon` proxies public
+  `GET/POST /api/requests`, `GET /api/requests/{id}`,
+  `POST /api/requests/{id}/vote` and `POST /api/requests/{id}/report` to the
+  configured `qm-requests` base URL (`-requests-url` or
+  `QUILTMESH_REQUESTS_URL`, default `http://127.0.0.1:8788`; empty disables
+  with 503). Admin routes are never proxied and the local bearer token is not
+  forwarded. The app **Model requests** page uses this proxy with a
+  metadata-only form, advisory voting, private report form and in-memory
+  anonymous bucket. Hosted deployment is still pending.
 - **Metadata-only Model requests/votes service (`qm-requests`):** implements
   `GET/POST /v0/requests`, `GET /v0/requests/{id}`,
   `POST /v0/requests/{id}/vote`, `POST /v0/requests/{id}/report`, plus
@@ -137,10 +146,11 @@ Go daemon behind the Tauri UI.
 - The Local inference / Shared mode master switch is implemented for the
   daemon's current P2P/seeding boundary (default Local inference disables
   sidecar/P2P fetch, seeding, tracker and mDNS; Shared mode is explicit).
-  Shared mode warm-route inference, the app Model requests page / hosted
-  request-board deployment (the metadata-only API/CLI below is implemented),
-  private network mode and the full Phase 2 governor/privacy acceptance tests
-  (08) are not implemented yet (Phase 2–3 design, 06 #33–#37).
+  Shared mode warm-route inference, hosted request-board deployment and
+  maintainer console (the metadata-only API/CLI and app Model requests page
+  are implemented), private network mode and the full Phase 2
+  governor/privacy acceptance tests (08) are not implemented yet (Phase 2–3
+  design, 06 #33–#37).
 - v1 pairwise receipt and local reciprocity ledger primitives exist in
   `internal/reciprocity` (deterministic CBOR receipts with dual Ed25519
   signatures/ids, strict decode, metadata-only local ledger with decay/caps/
@@ -288,6 +298,11 @@ go build -p 8 -o qm-tile ./cmd/qm-tile
 ```
 
 ### Model requests service (`qm-requests`)
+
+The app reaches the board through the local daemon's `/api/requests` proxy
+(configured via `-requests-url` / `QUILTMESH_REQUESTS_URL`, default
+`http://127.0.0.1:8788`). The proxy forwards only public metadata routes and
+never forwards the daemon bearer token or exposes admin routes.
 
 `qm-requests` serves the metadata-only request/vote API and private report
 queue. It will run behind HTTPS/Caddy in deployment; the default listener is

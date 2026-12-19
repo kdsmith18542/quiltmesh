@@ -93,6 +93,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8791", "loopback listen address")
 	llamaPath := flag.String("llama-server", "", "path to llama-server (default: QUILTMESH_LLAMA_SERVER or PATH)")
 	sidecarPath := flag.String("sidecar", "", "path to qm-transfer sidecar (default: QUILTMESH_SIDECAR, beside daemon, or PATH)")
+	requestsURL := flag.String("requests-url", defaultRequestsURL(), "base URL of qm-requests board (/v0) to proxy under /api/requests (empty disables)")
 	signedCatalog := flag.String("signed-catalog", os.Getenv("QUILTMESH_SIGNED_CATALOG"), "directory with signed tiler-list.json and manifests/*.json to add to the catalogue")
 	trustRoots := flag.String("trust-roots", os.Getenv("QUILTMESH_TRUST_ROOTS"), "JSON file pinning index keys for -signed-catalog")
 	uplinkMbit := flag.Float64("uplink-mbit", 20, "assumed/measured uplink capacity Mbit/s (upload cap = pct% of this)")
@@ -134,12 +135,19 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle); err != nil {
+	if err := run(*stateDir, *addr, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool) error {
+func defaultRequestsURL() string {
+	if v := strings.TrimSpace(os.Getenv("QUILTMESH_REQUESTS_URL")); v != "" {
+		return v
+	}
+	return "http://127.0.0.1:8788"
+}
+
+func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL string) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -283,6 +291,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		Idle:           idle,
 		Power:          power,
 		Governor:       xfer,
+		RequestsURL:    requestsURL,
 	})
 	if err != nil {
 		ln.Close()

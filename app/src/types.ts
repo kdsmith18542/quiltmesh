@@ -2,6 +2,7 @@ export type View =
   | { name: 'discover' }
   | { name: 'model'; id: string }
   | { name: 'chat'; modelId: string }
+  | { name: 'requests' }
   | { name: 'downloads' }
   | { name: 'share' }
   | { name: 'settings' };

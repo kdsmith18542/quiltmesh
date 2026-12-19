@@ -40,8 +40,8 @@ Single- and multi-file manifests download, resume, verify and seed per file.
 Production signing-key custody, transparency-log proofs (S7), governor/sandbox
 product integration (S5 passed on Linux, Windows and macOS), signed
 installers, Shared mode warm-route inference, private network mode, the
-curated model request/vote app page/hosted deployment (the metadata-only
-request/vote API and `qm-requests` CLI are implemented), v1 receipt/ledger
+curated model request/vote hosted deployment/maintainer console (the
+metadata-only request/vote API/CLI and app page are implemented), v1 receipt/ledger
 protocol and UI wiring (deterministic-signed receipt and local ledger
 primitives are tested), Phase 2 governor OS/watchdog adapters (envelope,
 duty, admission, lease and guard primitives are wired into seeding, donor

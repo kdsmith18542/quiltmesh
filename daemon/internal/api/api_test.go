@@ -105,6 +105,11 @@ type testEnv struct {
 
 func setup(t *testing.T) testEnv {
 	t.Helper()
+	return setupWithRequests(t, "")
+}
+
+func setupWithRequests(t *testing.T, requestsURL string) testEnv {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
@@ -126,6 +131,7 @@ func setup(t *testing.T) testEnv {
 		AllowedOrigins: []string{"http://127.0.0.1:1420", "tauri://localhost"},
 		Device:         hardware.Profile{OS: "linux", Arch: "amd64", CPUCores: 4, RAMTotalBytes: 8 << 30},
 		ValidateModel:  func(string) error { return nil },
+		RequestsURL:    requestsURL,
 	})
 	if err != nil {
 		t.Fatal(err)

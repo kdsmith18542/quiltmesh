@@ -29,6 +29,13 @@ export function Sidebar({ view, onNavigate, activeDownloads, hasLocalModel, shar
       onClick: () => onNavigate({ name: 'discover' }),
     },
     {
+      key: 'requests',
+      label: 'Model requests',
+      icon: 'requests',
+      active: view.name === 'requests',
+      onClick: () => onNavigate({ name: 'requests' }),
+    },
+    {
       key: 'chat',
       label: 'Chat',
       icon: 'chat',
