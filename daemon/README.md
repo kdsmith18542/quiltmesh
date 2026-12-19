@@ -211,13 +211,16 @@ Wiring in this build:
   config dir, or `QUILTMESH_GOVERNOR_STATE_DIR`), persists the authoritative
   `envelope.json` atomically at 0600 (rejecting insecure/malformed files),
   owns the 0600 `native-approval.token`, and serves authenticated loopback IPC
-  (`/v1/envelope`, `/v1/envelope/native`, `/v1/guards`, `/v1/leases`,
-  `/v1/status`). `governor.json` (0600) carries only the loopback URL and a
-  per-process API bearer token, never the native token. UI updates are
-  lower-only; native updates require the `X-QM-Native-Approval` header. Stale
-  guard reports fail closed (`guards_stale`), guard denial/leaving Shared mode
-  revokes all leases immediately, leases expire strictly, and restarting or
-  killing the watchdog invalidates all leases.
+  (`/v1/envelope`, `/v1/envelope/native`, `/v1/guards`, `/v1/admit`,
+  `/v1/quantum`, `/v1/preempt`, `/v1/debit`, `/v1/leases`, `/v1/status`).
+  `governor.json` (0600) carries only the loopback URL and a per-process API
+  bearer token, never the native token. UI updates are lower-only; native
+  updates require the `X-QM-Native-Approval` header. Stale guard reports fail
+  closed (`guards_stale`), guard denial/leaving Shared mode revokes all leases
+  immediately, leases expire strictly, and restarting or killing the watchdog
+  invalidates all leases. The watchdog itself evaluates admission (memory/KV/
+  policy), duty-bucket budget/debit and per-quantum preemption checks; IPC
+  failure fails closed (`DenyGovernorUnavailable`/`ErrGovernorUnavailable`).
 - `store.Store` keeps a mirror/projection of the watchdog envelope (`state.json`
   `"governor"`) for legacy settings/status compatibility and tests; the
   authoritative store is now governor-owned outside daemon writable state.
@@ -251,17 +254,16 @@ Wiring in this build:
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
 - Still pending: OS cgroup/Job Object/Seatbelt adapters, manual cross-OS
-  validation of the native dialogs, duty/admission authority moving fully into
-  the watchdog IPC, GPU/VRAM/disk/network enforcement, disk cache eviction and
-  UI meters.
+  validation of the native dialogs, GPU/VRAM/disk/network enforcement, disk
+  cache eviction and UI meters.
 
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
 transfer lease/preemption/mode-boundary integration, executor Shared
 admission/quantum/foreground/lease/mode preemption, API snapshot output,
 API governor-backend routing/forwarding/503 fail-closed behavior, watchdog
-store/token/IPC/lease/guard/fail-closed client tests, offline lower-only
-queue/reconcile/fail-closed tests, a real `qm-governor` process
+store/token/IPC/lease/guard/admission/duty/quantum/fail-closed client tests,
+offline lower-only queue/reconcile/fail-closed tests, a real `qm-governor` process
 persistence/restart/kill test, and a Linux daemon-process socket/network
 capture test (`cmd/qm-daemon`) with the real watchdog proving Local inference
 opens only the loopback API TCP listener (no UDP/P2P socket, no tracker

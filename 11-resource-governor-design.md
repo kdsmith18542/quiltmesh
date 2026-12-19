@@ -313,13 +313,12 @@ duty burst/sliding-window/refill/debt/overshoot/earliest-fund/update-limit,
 KV/memory overflow, policy bounds/clamping, guard fail-closed matrix, lease
 expiry/renew/revoke/TTL, admission queue/decline decisions, memory cap
 enforcement, resource toggles and preemption checks. The separate watchdog
-process/envelope-owned store/lease IPC is implemented in §10.1. **Not yet
-implemented:** Linux cgroup/Landlock/seccomp, Windows Job Object/AppContainer,
-macOS Seatbelt/QoS/watchdog adapters, watchdog-side duty/admission authority,
-real GPU-busy/VRAM metering and kill, network/disk enforcement, disk cache
-eviction, metadata UI meters/activity log, and the Phase 2 red-team/load/gate
-evidence (including cross-OS network-capture P1 in 08). No Phase 2 gate is
-claimed.
+process/envelope-owned store/lease/admission/duty IPC is implemented in
+§10.1. **Not yet implemented:** Linux cgroup/Landlock/seccomp, Windows Job
+Object/AppContainer, macOS Seatbelt/QoS/watchdog adapters, real GPU-busy/VRAM
+metering and kill, network/disk enforcement, disk cache eviction, metadata UI
+meters/activity log, and the Phase 2 red-team/load/gate evidence (including
+cross-OS network-capture P1 in 08). No Phase 2 gate is claimed.
 
 ### 10.1 Daemon/transfer/executor wiring (18 Dec 2026)
 
@@ -352,7 +351,12 @@ claimed.
   atomically with 0600 permissions (fail-closed on group/world-readable,
   invalid or unknown-field files), owns the 0600 native approval token, and
   serves an authenticated loopback IPC API (`/v1/envelope`,
-  `/v1/envelope/native`, `/v1/guards`, `/v1/leases`, `/v1/status`). The daemon
+  `/v1/envelope/native`, `/v1/guards`, `/v1/admit`, `/v1/quantum`,
+  `/v1/preempt`, `/v1/debit`, `/v1/leases`, `/v1/status`). Admission,
+  duty-bucket debit/budget and per-quantum checks are evaluated by the
+  watchdog itself; any IPC failure fails closed (`DenyGovernorUnavailable` /
+  `ErrGovernorUnavailable`) and per-quantum guard reports revoke leases when
+  denied. The daemon
   config file `governor.json` contains only the loopback URL and short-lived
   API bearer token (never the native token). The watchdog rejects browser
   `Origin` headers, requires fresh guard reports (`PUT /v1/guards`, stale
@@ -435,7 +439,8 @@ claimed.
   rejecting raises and returning 503 when the watchdog backend is unavailable;
   watchdog tests cover governor-owned 0600 envelope persistence/migration,
   lower-only UI vs native token header, stale/foreground guard revocation,
-  lease grant/renew/expiry/revoke and client fail-closed on watchdog death;
+  lease grant/renew/expiry/revoke, watchdog-side admission/memory denial/duty
+  debit/quantum/preemption checks and client fail-closed on watchdog death;
   `cmd/qm-governor` adds a real-process test proving envelope persistence
   across watchdog restart, old leases not surviving restart, native token
   never in daemon dir/config, API token rotation and fail-closed after kill;
@@ -458,7 +463,7 @@ claimed.
   rejected offline raises/native updates, 0600 pending permissions and
   reconciliation (normal replay and fail-closed when remote caps changed).
 - **Still not built:** cgroup/Job Object/Seatbelt/QoS/lease-kill OS adapters
-  (the daemon mirror still evaluates duty/memory/admission locally while the
-  watchdog owns envelope/lease authority), GPU/VRAM metering/kill,
-  network/disk enforcement and cache eviction, manual cross-OS dialog
-  validation, metadata UI meters/activity log and relay-only inference.
+  (oversight is still logical watchdog IPC + mirror; there are no kernel/OS
+  caps), GPU/VRAM metering/kill, network/disk enforcement and cache eviction,
+  manual cross-OS dialog validation, metadata UI meters/activity log and
+  relay-only inference.

@@ -383,9 +383,10 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   injected web UI without the native shell fail closed. **Separate watchdog:**
   `qm-governor` owns the authoritative envelope in a governor-owned state dir
   (`envelope.json` 0600, separate from daemon state), owns the 0600 native
-  approval token, and authorizes short-lived leases over authenticated
-  loopback IPC with fresh guard reports; stale/foreground/battery/metered/idle
-  guard conditions or Shared-mode-off revoke leases immediately. `qm-daemon`
+  approval token, and authorizes short-lived leases plus admission/duty/
+  quantum checks over authenticated loopback IPC with fresh guard reports;
+  stale/foreground/battery/metered/idle guard conditions or Shared-mode-off
+  revoke leases immediately. `qm-daemon`
   fails closed to Local-only when the watchdog is absent at startup and fails
   closed on lease operations if it dies (`ErrGovernorUnavailable`); the Tauri
   shell spawns `qm-governor` before `qm-daemon`. Tests cover

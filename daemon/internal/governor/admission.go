@@ -42,6 +42,7 @@ const (
 	DenyDutyQueued             DenyReason = "duty_queued"
 	DenyDutyBudget             DenyReason = "duty_budget"
 	DenyGuardsStale            DenyReason = "guards_stale"
+	DenyGovernorUnavailable    DenyReason = "governor_unavailable"
 )
 
 // GuardState is the supervisor/OS input to fail-closed guards. Unknown idle
