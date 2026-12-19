@@ -699,3 +699,85 @@ func TestDownloadMultiFileResumesSkippingVerifiedFile(t *testing.T) {
 		t.Fatalf("file 1 ranges = %v, want only remaining tile", reqs)
 	}
 }
+
+// expiringServer answers the first range request for one file with 403, as
+// the upstream CDN does when a signed URL expires, then serves normally.
+type expiringServer struct {
+	*multiRangeServer
+	expire  string
+	expired sync.Once
+	hit     bool
+}
+
+func (s *expiringServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && strings.TrimPrefix(r.URL.Path, "/") == s.expire {
+		forbid := false
+		s.expired.Do(func() { forbid = true })
+		if forbid {
+			s.mu.Lock()
+			s.hit = true
+			s.mu.Unlock()
+			http.Error(w, "expired", http.StatusForbidden)
+			return
+		}
+	}
+	s.multiRangeServer.ServeHTTP(w, r)
+}
+
+func TestDownloadMultiFileReResolvesCurrentFileOn403(t *testing.T) {
+	d0 := make([]byte, 1200)
+	d1 := make([]byte, 2300)
+	for i := range d0 {
+		d0[i] = byte(i*19 + 2)
+	}
+	for i := range d1 {
+		d1[i] = byte(i*23 + 7)
+	}
+	handler := &expiringServer{
+		multiRangeServer: &multiRangeServer{files: map[string][]byte{"part-0.gguf": d0, "part-1.gguf": d1}},
+		expire:           "part-1.gguf",
+	}
+	srv := httptest.NewTLSServer(handler)
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeMultiEntry(t, "multi-reresolve", [][]byte{d0, d1}, [][]int{{400, 800}, {1000, 1300}}, srv.URL)
+	modelsDir := filepath.Join(dir, "models")
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: modelsDir,
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	handler.mu.Lock()
+	hit := handler.hit
+	part0 := append([]string(nil), handler.reqs["part-0.gguf"]...)
+	handler.mu.Unlock()
+	if !hit {
+		t.Fatal("403 was never served; test did not exercise re-resolve")
+	}
+	if job.Status != StatusDone || job.Progress != 100 {
+		t.Fatalf("job = %+v, want done after re-resolving file 1", job)
+	}
+	for _, rng := range part0 {
+		if rng == "bytes=0-999" || rng == "bytes=1000-2299" {
+			t.Fatalf("file 1 tile range %s was requested from file 0's URL: %v", rng, part0)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(modelsDir, entry.ID, "part-1.gguf"))
+	if err != nil || string(got) != string(d1) {
+		t.Fatalf("file 1 mismatch: err=%v len=%d", err, len(got))
+	}
+}

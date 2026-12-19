@@ -297,13 +297,16 @@ rejects:
 - **Work unit = piece:** a 1 MiB range inside a tile (last piece of a
   tile shorter), verified on its own against the tile id. Pieces of
   one tile can come from different peers and from HTTPS (06 #25).
+  Phase 0 MVP differs; see §12.1.
 - **Stalls:** a source that delivers no verified bytes for 5 s is
   dropped and its pieces re-queued; a source that sends bad data is
   dropped at once (06 #27).
 - Order: compiler priority first (`header`, then draft model, then
   tiles the plan needs, then the rest), rarest-first among equals.
+  Not implemented yet (§12.1).
 - Upload slots and rates come from the governor's envelope (03);
   peers that upload to us get upload priority back (tit-for-tat).
+  Tit-for-tat is not implemented yet (§12.1).
 - Transfer layer: §8's messages on raw iroh streams with BLAKE3
   verified streaming (bao-tree); not iroh-blobs (06 #23). Tile bytes
   are written straight into the upstream file; no second store.
@@ -572,5 +575,35 @@ Open:
   [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md) §8;
   relay operational items in
   [13-relay-operator-runbook.md](13-relay-operator-runbook.md).
-- Full manifest signing/verification, tracker/index/tombstone and
-  combined peer+HTTPS scheduler prototypes (Phase 0 work).
+- Hosted project index and publishing flow, production signing-key
+  custody (06 #13), and Rekor inclusion proofs in client acceptance
+  (§5). Hybrid manifest/tiler-list signing and verification
+  (`qm-sign`, `internal/provenance`), signed tombstones, the signed
+  tracker and the combined peer+HTTPS scheduler exist in the Phase 0
+  MVP.
+
+### 12.1 Where the Phase 0 MVP differs from this spec
+
+Checked against the code on 19 Dec 2026. Each line is either a gap to
+close or a value to re-decide in 06 with evidence.
+
+- **Piece size:** the daemon asks the sidecar for 256 KiB pieces
+  (`internal/transfer/service.go`, sidecar default `piece_kib` 256),
+  not 1 MiB (06 #25). 256 KiB was set for the 16 MiB loopback
+  five-seeder lab, where 1 MiB left too few pieces; re-measure on the
+  7–8B test model before fixing either value.
+- **HTTPS ranges:** 4 parallel range workers by default
+  (`internal/download`), not 8 (06 #21).
+- **HTTPS re-resolve:** the signed CDN URL is resolved once per
+  download and re-resolved on `401`/`403`, not on an hourly timer.
+- **HTTPS granularity:** HTTPS workers fetch whole tiles; only peer
+  fetches use pieces, so pieces of one tile do not yet mix peers and
+  HTTPS. Workers skip tiles peers have finished, so some duplicate
+  tile fetching can occur.
+- **Peer exchange:** no peer exchange exists; the tracker returns up
+  to 1024 peers per manifest. The announce interval (30 min) matches.
+- **Order and reciprocity:** tiles are fetched in manifest order; no
+  compiler priority, rarest-first or tit-for-tat.
+- **MoE experts:** all `_exps` tensors of block `<i>` go to one
+  `experts/<i>` role, split from that layer's other tensors; per-group
+  `experts.group_size` splitting is not implemented (open item above).

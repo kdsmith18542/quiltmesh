@@ -1149,7 +1149,7 @@ func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Til
 		}
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
 			resp.Body.Close()
-			u, rerr := m.resolve(ctx, rs.entry.Manifest.Files[0].Sources)
+			u, rerr := m.resolve(ctx, rs.entry.Manifest.Files[rs.fileIdx].Sources)
 			if rerr == nil {
 				rs.setURL(u)
 			}

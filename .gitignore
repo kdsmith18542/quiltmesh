@@ -4,6 +4,10 @@
 *.exe
 *.test
 *.out
+# local model files (large; never committed)
+/models/
+*.gguf
+
 # local scratch
 *.local.md
 .DS_Store
