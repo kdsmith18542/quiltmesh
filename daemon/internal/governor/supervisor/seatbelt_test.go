@@ -18,6 +18,7 @@ func TestBuildSeatbeltProfile(t *testing.T) {
 	for _, want := range []string{
 		"(version 1)",
 		"(deny default)",
+		`(import "system.sb")`,
 		`(allow process-exec (subpath "/Applications/Quiltmesh.app/Contents/MacOS"))`,
 		`(allow file-read* (subpath "/Users/test/Library/Application Support/Quiltmesh"))`,
 		`(allow file-write* (subpath "/Users/test/Library/Application Support/Quiltmesh"))`,
