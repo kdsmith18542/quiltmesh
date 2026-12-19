@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
-import type { ApiDonationSettings, ApiModel } from './lib/daemon';
+import type { ApiDonationSettings, ApiIdleState, ApiModel, ApiPowerState } from './lib/daemon';
 
 const baseSettings: ApiDonationSettings = {
   seeding: false,
@@ -60,12 +60,16 @@ function jsonResponse(data: unknown, status = 200): Response {
 
 let settings: ApiDonationSettings;
 let models: ApiModel[];
+let idleState: ApiIdleState;
+let powerState: ApiPowerState;
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   window.localStorage.clear();
   settings = { ...baseSettings };
   models = sampleModels.map((model) => ({ ...model }));
+  idleState = { known: true, seconds: 600, source: 'os', idle: true };
+  powerState = { known: true, onBattery: false, source: 'os' };
   fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/api/status')) {
@@ -87,6 +91,8 @@ beforeEach(() => {
         uploadMonth: '2026-12',
         uploadBytes: 1_500_000_000,
         uploadCapBytes: 50 * 1024 ** 3,
+        idle: idleState,
+        power: powerState,
       });
     }
     if (url.endsWith('/api/catalog')) return jsonResponse(models);
@@ -153,5 +159,18 @@ describe('Quiltmesh app with daemon API', () => {
       expect(settings.uploadCapPct).toBe(5);
     });
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('explains when seeding is waiting for power', async () => {
+    powerState = { known: false, onBattery: true, source: 'unknown' };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Share models I downloaded' }));
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(await screen.findByText(/power source can't be determined/i)).toBeTruthy();
   });
 });

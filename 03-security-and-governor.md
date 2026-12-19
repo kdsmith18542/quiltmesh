@@ -124,13 +124,16 @@ set them lower or disable a resource type at any time.
 - Donor content-category opt-ins, abuse reporting, denylists.
 
 ### 4. Donors reading other users' chats
-Rule (06 #32): a network user's chat is readable only by that user.
-Ordinary donor hardware can't hide data from its owner, so:
+Rule (06 #32): by default a network user's chat is readable only by
+that user; community mode is an explicit per-conversation opt-in where
+the donor can read what it computes. Ordinary donor hardware can't hide
+data from its owner, so:
 - **Private mode (default for network chat)** runs only on attested
   confidential hardware (confidential VMs + confidential-computing
   GPUs) with a published image whose measurement is in the
   transparency log; the session key is bound to the attestation
-  (SPEC §10.1). Boost nodes and premium servers run this way.
+  (SPEC §10.1). Boost nodes and premium servers run this way; donors
+  with such hardware may join under the same rules.
 - **Community mode** (opt-in per conversation, labelled) runs on
   ordinary donors with the SPEC §10.2 measures: unlinkability (fresh
   key per conversation, relay hides the IP), blind-token credits,

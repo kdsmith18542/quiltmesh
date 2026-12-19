@@ -462,6 +462,8 @@ export default function App() {
           <ShareDonate
             settings={settings}
             upload={status ? { month: status.uploadMonth, bytes: status.uploadBytes, capBytes: status.uploadCapBytes } : null}
+            idle={status?.idle}
+            power={status?.power}
             onChange={(next) => void changeSettings(next)}
           />
         )}

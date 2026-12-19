@@ -93,11 +93,11 @@ As ad, sponsor and premium revenue grows, surplus buys capacity for the
 peers speaking the same protocol, joining the same public queue under
 the same fair-use rules as donors:
 
-- **Egress / seed nodes:** well-connected seeders and the HTTPS mirror.
-  They prioritise rare tiles, newly published models and launch-day
-  rushes, so downloads stay fast when few people hold a model and less
-  load falls on the upstream host. Can start in v1 (the mirror already
-  exists).
+- **Egress / seed nodes:** well-connected seeders (the HTTPS mirror is
+  already funded as fixed infrastructure; surplus adds extra seed
+  capacity). They prioritise rare tiles, newly published models and
+  launch-day rushes, so downloads stay fast when few people hold a model
+  and less load falls on the upstream host. Can start in v1.
 - **GPU nodes:** serve free whole-model requests (Phase 3a) and fill
   pipeline stages nobody donates (3b), cutting queue time for everyone.
 - **CPU nodes:** spot-check audits, small models, relays for

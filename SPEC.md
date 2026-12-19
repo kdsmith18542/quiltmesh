@@ -336,18 +336,18 @@ a kernel or an arbitrary payload to execute.
 
 ## 9. Trust tiers (shown on every response)
 
-Rule (06 #32): a network user's chat is readable only by that user.
-Network chat is **private mode** unless the user turns on **community
-mode** for a conversation. Donors keep full privacy for their own local
-use.
+Rule (06 #32): by default a network user's chat is readable only by
+that user. Network chat is **private mode** unless the user turns on
+**community mode** for a conversation, where the donor can read what it
+computes. Donors keep full privacy for their own local use.
 
 | Tier | Who sees prompts/activations | Default |
 |---|---|---|
 | Local | nobody | yes |
 | Household / private relay | machines the user paired | opt-in |
 | Network, private mode | nobody but the user: runs only on attested confidential hardware (boost nodes, premium servers, donors with confidential GPUs/VMs), §10.1 | default for network chat |
-| Network, community mode, whole model (3a) | the donor running the model sees the prompt and answer, but not who sent them (§10.2) | opt-in per conversation, warning shown |
-| Network, community mode, pipeline (3b) | stage operators can partly reconstruct inputs from activations, not who sent them; first/last layers local where the user's device can run them (otherwise those donors see prompt and answer) | opt-in per conversation, warning shown |
+| Network, community mode, whole model (3a) | the donor running the model sees the prompt and answer, without a stable account, key or IP tied to the sender (the prompt itself can identify them; §10.2) | opt-in per conversation, warning shown |
+| Network, community mode, pipeline (3b) | stage operators can partly reconstruct inputs from activations, without a stable account, key or IP tied to the sender; first/last layers local where the user's device can run them (otherwise those donors see prompt and answer) | opt-in per conversation, warning shown |
 
 No silent downgrade: when private capacity is busy, the user waits in
 the queue or chooses local or community mode; the app never switches
@@ -380,11 +380,11 @@ mode by itself.
 
 Community mode (opt-in per conversation) runs on ordinary donors. These
 measures apply wherever they fit:
-- **Unlinkability:** a fresh node key per conversation; chat traffic
-  reaches the donor through a relay (the relay sees the user's IP, not
-  the content; the donor sees content, not the IP). No account id,
-  device key or stable node id is sent. Receipts are signed with the
-  conversation key.
+- **Unlinkability:** a fresh node key per conversation; chat messages
+  are end-to-end encrypted to the conversation key and reach the donor
+  through a relay (the relay sees the user's IP, not the content; the
+  donor sees content, not the IP). No account id, device key or stable
+  node id is sent. Receipts are signed with the conversation key.
 - **Unlinkable credits:** priority is spent as blind tokens (Privacy
   Pass style) issued against earned credits, so spending reveals
   nothing about who earned them.

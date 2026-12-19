@@ -127,9 +127,12 @@ one donor's GPU or RAM — most chat models people use.
 - Spike first: client verifies a confidential-VM + GPU attestation
   against a logged image digest and binds the session key to it;
   measure the speed cost against the same GPU without it.
-- Gate: a user with no local model gets a first token within 10 s and
-  ≥10 tokens/s for a 7–8B model at the 75th percentile, with ≥20 donors
-  in one region (starting values; tune in the spike).
+- Gate: in community mode, a user with no local model gets a first
+  token within 10 s and ≥10 tokens/s for a 7–8B model at the 75th
+  percentile, with ≥20 opted-in donors in one region (starting values;
+  tune in the spike). Private mode is revenue-funded (boost nodes,
+  premium); its capacity gate is at least one attested boost node in a
+  region meeting the same first-token and throughput targets.
 - Gate: spot audits catch 100% of injected wrong-model or garbage
   donors within 20 requests each.
 - Gate: queue fairness and per-identity rate limits hold under a
@@ -146,7 +149,10 @@ one donor's GPU or RAM — most chat models people use.
 ### 3b — Pipeline across donors (models too big for one donor)
 ONNX stage executor, requester-coordinated pipeline over iroh; each
 donor holds only its stage's tiles.
-Only opted-in CPU/GPU donors execute stages, within the caps (ceilings;
+Privacy rules from 3a / 06 #32 apply: private-mode stages run only on
+attested confidential hardware; community-mode stages are the explicit
+per-conversation opt-in with the SPEC §10.2 measures. Only opted-in
+CPU/GPU donors execute community-mode stages, within the caps (ceilings;
 user can lower or disable per resource). Stage work is eligible
 public-swarm inference for models requested by the network (general
 label by default), not arbitrary workloads; per-model donor allowlists

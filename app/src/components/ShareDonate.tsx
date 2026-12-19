@@ -1,3 +1,4 @@
+import type { ApiIdleState, ApiPowerState } from '../lib/daemon';
 import type { DonationSettings } from '../types';
 import { formatBytes } from '../lib/format';
 import { Icon } from './Icons';
@@ -12,10 +13,31 @@ export interface UploadMeter {
 interface ShareDonateProps {
   settings: DonationSettings;
   upload?: UploadMeter | null;
+  idle?: ApiIdleState | null;
+  power?: ApiPowerState | null;
   onChange: (next: DonationSettings) => void;
 }
 
-export function ShareDonate({ settings, upload, onChange }: ShareDonateProps) {
+function waitingReason(
+  settings: DonationSettings,
+  idle?: ApiIdleState | null,
+  power?: ApiPowerState | null,
+): string | null {
+  if (!settings.seeding || settings.paused) return null;
+  if (power?.onBattery) {
+    return power.known
+      ? 'Seeding is waiting: this PC is running on battery power.'
+      : "Seeding is waiting: this PC's power source can't be determined.";
+  }
+  if (settings.idleOnly && idle && !idle.idle) {
+    return idle.known
+      ? 'Seeding waits until you have been idle for 5 minutes.'
+      : "Seeding is waiting: idle time can't be determined while idle-only is on.";
+  }
+  return null;
+}
+
+export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDonateProps) {
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const stateLabel = settings.paused ? 'Sharing paused' : anyEnabled ? 'Sharing on' : 'Sharing is off';
 
@@ -23,6 +45,7 @@ export function ShareDonate({ settings, upload, onChange }: ShareDonateProps) {
   const uploadPercent = upload && upload.capBytes > 0
     ? Math.min(100, Math.round((upload.bytes / upload.capBytes) * 100))
     : 0;
+  const holdReason = waitingReason(settings, idle, power);
 
   return (
     <div className="page">
@@ -95,6 +118,7 @@ export function ShareDonate({ settings, upload, onChange }: ShareDonateProps) {
                     When enabled, completed downloads are shared from this PC by the local transfer sidecar. Only the models you
                     chose to download are served; no other model is fetched for other users.
                   </p>
+                  {holdReason && <p className="fine-print" role="status">{holdReason}</p>}
                 </div>
               )}
             </div>
@@ -115,7 +139,7 @@ export function ShareDonate({ settings, upload, onChange }: ShareDonateProps) {
                 checked={settings.cpu}
                 onChange={(next) => update({ cpu: next })}
                 label="Donate spare CPU time"
-                description="Small draft, embedding and spot-check work during idle time, inside the 10% ceiling."
+                description="Small pipeline stages, draft, embedding and spot-check work during idle time, inside the 10% ceiling."
                 badge="Phase 3"
                 disabled
               />
@@ -126,7 +150,7 @@ export function ShareDonate({ settings, upload, onChange }: ShareDonateProps) {
                 checked={settings.gpu}
                 onChange={(next) => update({ gpu: next })}
                 label="Donate spare GPU time"
-                description="Bursty public-swarm inference stages only when the GPU is otherwise idle, within the 10% ceiling."
+                description="Opt-in community-mode model requests or pipeline stages only when the GPU is otherwise idle, within the 10% ceiling. Prompts are visible to the donor in community mode."
                 badge="Phase 3"
                 disabled
               />

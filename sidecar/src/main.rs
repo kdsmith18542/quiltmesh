@@ -4,7 +4,7 @@
 //!   seed     {id, file, tiles, man, bind?}  -> seeding {id, ticket}
 //!   stop_seed{id, seed_id}                  -> ack {id}
 //!   set_rate {id, up_mbit}                  -> ack {id}
-//!   fetch    {id, out, tiles, peers, per_peer?, piece_kib?}
+//!   fetch    {id, out, tiles, peers, per_peer?, piece_kib?, bind?}
 //!                                           -> progress/tile/done events
 //!   cancel   {id, fetch_id}                 -> ack {id}
 //!   discover {id, man, timeout_ms?}         -> peers {id, peers}

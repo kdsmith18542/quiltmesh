@@ -70,15 +70,20 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   a daemon given `-signed-catalog` and `-trust-roots` verifies hybrid-signed
   manifests against a signed tiler list and labels them
   `Signed manifest · <tiler>`. Transparency-log proofs are still pending S7.
+- Share & Donate explains when opt-in seeding is temporarily held (on battery,
+  unknown power source, or idle-only waiting for user inactivity), using the
+  daemon's `idle` and `power` fields in `/api/status`.
 
 ## Still pending
 
-- Hosted relay deployment and the governor sandbox are pending (the sidecar
-  accepts `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching,
-  never bulk; seeding uses `-p2p-port` with automatic UPnP/NAT-PMP/PCP router
-  mapping, pauses on battery/idle-only and metered connections where detected,
-  and stops at the 50 GiB/month cap).
-- No governor process/sandbox yet (S5 pending).
+- Hosted relay deployment and governor product integration are pending: the
+  S5 sandbox spike passed on Linux, Windows and macOS, but the product governor
+  (which also reports idle time and power via `PUT /api/idle` / `PUT /api/power`
+  when the daemon is sandboxed) is not built yet. The sidecar already accepts
+  `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching, never
+  bulk; seeding uses `-p2p-port` with automatic UPnP/NAT-PMP/PCP router
+  mapping, pauses on battery/idle-only/metered where detected, and stops at the
+  50 GiB/month cap.
 - No sponsor ad manifests/serving yet; the sidebar slot is a static labelled
   placeholder.
 - Rekor transparency-log inclusion proofs, production signing-key custody

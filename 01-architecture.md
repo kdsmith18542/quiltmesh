@@ -12,7 +12,7 @@
 │  Tile Store ── verified files + index        │
 │  Transfer Engine ── LAN / peers / HTTPS      │
 │  Inference Engine ─ local + network (routed  │
-│                     model or relay stages)   │
+│                     model or pipeline stages)│
 │  Reciprocity ─────── credits, reputation     │
 │  Policy ──────────── license, trust, safety  │
 │  Executor(s) ─────── sandboxed runtime procs │
@@ -60,14 +60,14 @@ a separate process above the daemon/executors (see 03).
 4. **Inference engine — two executors, not one** (stack verification
    17 Dec 2026). Whole-model: sandboxed `llama-server` subprocess, for
    local/LAN use and, in Phase 3, for whole-model routing (a donor that
-   holds the model serves a remote user's request; 06 #30). Public
-   relay stages, for models no single donor can hold: ONNX Runtime raw
-   sessions, one signed subgraph per stage, explicit hidden-state + KV
-   tensors.
+   holds the model serves a remote user's request; 06 #30). Network
+   pipeline stages, for models no single donor can hold: ONNX Runtime
+   raw sessions, one signed subgraph per stage, explicit hidden-state +
+   KV tensors.
    llama.cpp has no subset-layer stage API and its RPC is
    unauthenticated — never expose it (whole-model routing goes through
    the daemon's own messages, never `llama-server`'s HTTP port). Modes:
-   local; whole-model routing to one donor; stage execution
+   local; whole-model routing to one donor; pipeline stage execution
    over encrypted QUIC in small preemptible units; draft+cascade;
    batch work units with quorum. Requester daemon coordinates its own pipeline — no
    central scheduler. Batch projects use federated coordinators.
