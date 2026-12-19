@@ -1,4 +1,4 @@
-# S5 spike: sandboxed daemon (Linux, Windows)
+# S5 spike: sandboxed daemon (Linux, Windows, macOS)
 
 Results: [../results/S5.md](../results/S5.md).
 
@@ -28,3 +28,14 @@ go build -o qm-s5.exe .
 Helpers used by both: `mkdata` / `p2p seed|fetch` drive the product
 sidecar directly; `pipe-serve` / `pipe-get` test the named-pipe API
 (Windows).
+
+macOS (Seatbelt + background QoS + watchdog) runs in CI:
+`.github/workflows/s5-macos.yml` and `s5-macos-remote.yml`. Locally:
+
+```sh
+go build -o qm-s5 .
+./qm-s5 probe -plant
+./qm-s5 run -state /path/state -bins /path/bins -- /path/bins/qm-s5 probe -state /path/state
+./qm-s5 profile -state /path/state -bins /path/bins   # print the Seatbelt profile
+```
+
