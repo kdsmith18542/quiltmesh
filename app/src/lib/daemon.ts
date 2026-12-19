@@ -81,6 +81,40 @@ export interface ApiDonationSettings {
   paused: boolean;
 }
 
+export interface ApiGovernorDutyResource {
+  enabled: boolean;
+  dutyPct: number;
+  windowMs: number;
+  burstMs: number;
+}
+
+export interface ApiGovernorEnvelope {
+  v: number;
+  sharedMode: boolean;
+  resources: {
+    cpu: ApiGovernorDutyResource;
+    gpu: ApiGovernorDutyResource & { vramBytes: number };
+    ram: { enabled: boolean; maxBytes: number };
+    disk: { enabled: boolean; maxBytes: number; maxFreePct: number };
+    network: {
+      enabled: boolean;
+      upPct: number;
+      downPct: number;
+      upKbpsOverride: number | null;
+      downKbpsOverride: number | null;
+    };
+    uploadBytesMonth: number;
+  };
+  guards: {
+    idleOnly: boolean;
+    idleThresholdSec: number;
+    pauseOnBattery: boolean;
+    pauseOnMetered: boolean;
+    foregroundEvict: boolean;
+  };
+  leaseMs: number;
+}
+
 export interface ApiChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -162,8 +196,12 @@ export class DaemonError extends Error {
 
 let configCache: Promise<DaemonConfig> | null = null;
 
-function isTauri(): boolean {
+export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function isTauri(): boolean {
+  return isTauriRuntime();
 }
 
 async function getConfig(): Promise<DaemonConfig> {
@@ -217,6 +255,7 @@ export const daemonApi = {
   status: () => getJson<ApiStatus>('/api/status'),
   catalog: () => getJson<ApiModel[]>('/api/catalog'),
   settings: () => getJson<ApiDonationSettings>('/api/settings'),
+  governor: () => getJson<ApiGovernorEnvelope>('/api/governor'),
   updateSettings: async (settings: ApiDonationSettings): Promise<ApiDonationSettings> => {
     const res = await apiFetch('/api/settings', { method: 'PUT', body: JSON.stringify(settings) });
     return (await res.json()) as ApiDonationSettings;

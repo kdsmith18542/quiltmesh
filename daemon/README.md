@@ -139,8 +139,9 @@ Go daemon behind the Tauri UI.
   Linux, Windows and macOS; supervisor idle/power reporting and installers are
   pending); `internal/governor` is wired into seeding leases/guards, the
   `ChatShared` donor executor path, persisted store envelope and status API,
-  but OS limit adapters, separate governor-owned storage, Tauri/OS native
-  approval dialog and Shared inference protocol/API remain pending. Rate limiting is the sidecar upload token
+  and Tauri native approval dialog are wired; OS limit adapters, separate
+  governor-owned storage, manual cross-OS dialog validation and Shared
+  inference protocol/API remain pending. Rate limiting is the sidecar upload token
   bucket plus governor lease/preemption, and a restarted sidecar gets its last
   upload rate re-sent before it can seed again.
 - The Local inference / Shared mode master switch is implemented for the
@@ -222,9 +223,9 @@ Wiring in this build:
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
 - Still pending: moving the persisted envelope to governor-owned storage
-  outside the daemon state dir, Tauri/OS native approval dialog integration,
-  separate watchdog/OS adapters, GPU/VRAM/disk/network enforcement, disk cache
-  eviction and UI meters.
+  outside the daemon state dir, manual cross-OS validation of the native
+  dialogs, separate watchdog/OS adapters, GPU/VRAM/disk/network enforcement,
+  disk cache eviction and UI meters.
 
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
@@ -409,8 +410,10 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
   `X-QM-Native-Approval` token from the 0600 native token file
   (`-native-approval-token-file` / `QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE`,
   default `<state-dir>/native-approval.token`, created 0600). Header is not
-  exposed via CORS; endpoint is 404 when unconfigured. Tauri/native dialog
-  integration is still pending.
+  exposed via CORS; endpoint is 404 when unconfigured. The Tauri shell reads
+  this token, shows an OS-native confirmation dialog and calls this endpoint
+  only after approval (`approve_governor_envelope` command); app enabling/raise
+  transitions go through that native path.
 - `PUT /api/idle` — supervisor reports the user's idle time
   `{"idleSeconds": N}`; valid for 90 s. `GET /api/status` includes
   `idle: {known, seconds, source, idle}` (source: report, os, assumed,

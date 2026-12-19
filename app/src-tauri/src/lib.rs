@@ -1,7 +1,8 @@
 use std::{
     fs,
+    io::{Read, Write},
     net::{TcpStream, ToSocketAddrs},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
     time::Duration,
@@ -113,11 +114,339 @@ fn daemon_config() -> Result<DaemonConfig, String> {
     Err(last)
 }
 
+fn native_token_path() -> Result<PathBuf, String> {
+    if let Ok(raw) = std::env::var("QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    let cfg = daemon_config_path().ok_or_else(|| "cannot locate state directory".to_string())?;
+    let dir = cfg
+        .parent()
+        .ok_or_else(|| "invalid daemon config path".to_string())?;
+    Ok(dir.join("native-approval.token"))
+}
+
+fn read_native_token(path: &Path) -> Result<String, String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("native approval token unavailable ({}): {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(format!(
+                "native approval token file {} is group/world accessible (want 0600)",
+                path.display()
+            ));
+        }
+    }
+    let _ = meta;
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("could not read native approval token file {}: {e}", path.display()))?;
+    let token = raw.trim().to_string();
+    if token.is_empty() {
+        return Err(format!("native approval token file {} is empty", path.display()));
+    }
+    Ok(token)
+}
+
+fn json_at<'a>(value: &'a serde_json::Value, path: &[&str]) -> Option<&'a serde_json::Value> {
+    let mut cur = value;
+    for key in path {
+        cur = cur.as_object()?.get(*key)?;
+    }
+    Some(cur)
+}
+
+fn json_bool_at(value: &serde_json::Value, path: &[&str]) -> Result<bool, String> {
+    json_at(value, path)
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| "invalid governor envelope".to_string())
+}
+
+fn json_number_at(value: &serde_json::Value, path: &[&str]) -> Result<f64, String> {
+    json_at(value, path)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| "invalid governor envelope".to_string())
+}
+
+fn on_off(v: bool) -> &'static str {
+    if v {
+        "ON"
+    } else {
+        "OFF"
+    }
+}
+
+fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String> {
+    if !env.is_object() {
+        return Err("invalid governor envelope".to_string());
+    }
+    let shared = json_bool_at(env, &["sharedMode"])?;
+    let net = json_bool_at(env, &["resources", "network", "enabled"])?;
+    let up_pct = json_number_at(env, &["resources", "network", "upPct"])?;
+    let cpu = json_bool_at(env, &["resources", "cpu", "enabled"])?;
+    let cpu_pct = json_number_at(env, &["resources", "cpu", "dutyPct"])?;
+    let gpu = json_bool_at(env, &["resources", "gpu", "enabled"])?;
+    let gpu_pct = json_number_at(env, &["resources", "gpu", "dutyPct"])?;
+    let ram_bytes = json_number_at(env, &["resources", "ram", "maxBytes"])?;
+    let disk_bytes = json_number_at(env, &["resources", "disk", "maxBytes"])?;
+    let lease_ms = json_number_at(env, &["leaseMs"])?;
+    let gib = 1024.0 * 1024.0 * 1024.0;
+    Ok(format!(
+        "Shared mode: {}\n\nNetwork seeding donation: {} (up to {:.1}% of upload)\nCPU donation: {} (up to {:.1}% duty)\nGPU donation: {} (up to {:.1}% duty)\nRAM allowance: {:.1} GiB\nDisk cache allowance: {:.1} GiB\nLease: {:.0} ms\n\nShared mode can run work on other people's machines and lets donors read the prompts and answers they compute; a malicious host can inspect its machine. Local inference remains private. You can lower limits, disable resources or leave Shared mode at any time.",
+        on_off(shared),
+        on_off(net),
+        up_pct,
+        on_off(cpu),
+        cpu_pct,
+        on_off(gpu),
+        gpu_pct,
+        ram_bytes / gib,
+        disk_bytes / gib,
+        lease_ms
+    ))
+}
+
+fn run_confirm_program(program: &str, args: &[&str]) -> Result<Option<bool>, String> {
+    match Command::new(program).args(args).output() {
+        Ok(out) => {
+            if out.status.success() {
+                return Ok(Some(true));
+            }
+            if out.status.code() == Some(1) {
+                return Ok(Some(false));
+            }
+            Err(format!(
+                "{program} exited with status {:?}",
+                out.status.code()
+            ))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("failed to run {program}: {err}")),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
+    if let Some(v) = run_confirm_program(
+        "zenity",
+        &[
+            "--question",
+            "--title",
+            "Quiltmesh native approval",
+            "--width",
+            "480",
+            "--ok-label",
+            "Approve",
+            "--cancel-label",
+            "Cancel",
+            "--text",
+            summary,
+        ],
+    )? {
+        return Ok(v);
+    }
+    if let Some(v) = run_confirm_program(
+        "kdialog",
+        &["--title", "Quiltmesh native approval", "--yesno", summary],
+    )? {
+        return Ok(v);
+    }
+    if let Some(v) = run_confirm_program(
+        "yad",
+        &[
+            "--title",
+            "Quiltmesh native approval",
+            "--text",
+            summary,
+            "--button=Cancel:1",
+            "--button=Approve:0",
+        ],
+    )? {
+        return Ok(v);
+    }
+    Err("native confirmation dialog unavailable (install zenity or kdialog)".to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
+    let script = r#"on run argv
+display dialog (item 1 of argv) with title "Quiltmesh native approval" buttons {"Cancel", "Approve"} default button "Approve" cancel button "Cancel"
+end run"#;
+    let out = Command::new("osascript")
+        .args(["-e", script, summary])
+        .output()
+        .map_err(|e| format!("failed to run native confirmation dialog: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).contains("Approve"));
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("User canceled") || stderr.contains("-128") {
+        return Ok(false);
+    }
+    Err("native confirmation dialog failed".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
+    let script = "Add-Type -AssemblyName PresentationFramework; $r=[System.Windows.MessageBox]::Show($env:QUILTMESH_DIALOG_TEXT,'Quiltmesh native approval',[System.Windows.MessageBoxButton]::YesNo,[System.Windows.MessageBoxImage]::Warning); if ($r -eq [System.Windows.MessageBoxResult]::Yes) { Write-Output 'Yes' } else { Write-Output 'No' }";
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Sta", "-Command", script])
+        .env("QUILTMESH_DIALOG_TEXT", summary)
+        .output()
+        .map_err(|e| format!("failed to run native confirmation dialog: {e}"))?;
+    if !out.status.success() {
+        return Err("native confirmation dialog failed".to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .eq_ignore_ascii_case("Yes"))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn confirm_native_dialog(_summary: &str) -> Result<bool, String> {
+    Err("native confirmation dialog unavailable on this platform".to_string())
+}
+
+fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    loop {
+        let line_end = data
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or_else(|| "invalid chunked response".to_string())?;
+        let line = std::str::from_utf8(&data[..line_end])
+            .map_err(|_| "invalid chunked response".to_string())?;
+        let size_str = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_str, 16)
+            .map_err(|_| "invalid chunked response".to_string())?;
+        data = &data[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        if data.len() < size + 2 {
+            return Err("invalid chunked response".to_string());
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size + 2..];
+    }
+    Ok(out)
+}
+
+fn put_governor_native(
+    cfg: &DaemonConfig,
+    native_token: &str,
+    envelope: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let url = url::Url::parse(&cfg.url).map_err(|_| "invalid daemon URL".to_string())?;
+    if url.scheme() != "http" {
+        return Err("daemon URL must use loopback http".to_string());
+    }
+    let host = url.host_str().ok_or_else(|| "invalid daemon URL".to_string())?;
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err("daemon URL must be loopback".to_string());
+    }
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "invalid daemon URL port".to_string())?;
+    let mut addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve daemon address: {e}"))?;
+    let addr = addrs
+        .next()
+        .ok_or_else(|| "cannot resolve daemon address".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("cannot reach daemon: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let body = serde_json::to_string(envelope).map_err(|e| format!("encode envelope: {e}"))?;
+    let base = url.path().trim_end_matches('/');
+    let path = format!("{base}/api/governor/native");
+    let host_header = format!("{host}:{port}");
+    let request = format!(
+        "PUT {path} HTTP/1.1\r\nHost: {host_header}\r\nAuthorization: Bearer {}\r\nX-QM-Native-Approval: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        cfg.token,
+        native_token,
+        body.len(),
+        body
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("failed to send native approval: {e}"))?;
+    let _ = stream.flush();
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to read native approval response: {e}"))?;
+    if raw.is_empty() {
+        return Err("empty daemon response".to_string());
+    }
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "invalid daemon response".to_string())?;
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let status_line = head.lines().next().unwrap_or("");
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| "invalid daemon response status".to_string())?;
+    let raw_body = &raw[split + 4..];
+    let body_bytes = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked(raw_body)?
+    } else {
+        raw_body.to_vec()
+    };
+    if (200..300).contains(&status) {
+        serde_json::from_slice(&body_bytes)
+            .map_err(|e| format!("invalid native approval response: {e}"))
+    } else {
+        let msg = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        Err(format!("native approval failed: {msg}"))
+    }
+}
+
+fn approve_governor_envelope_impl<F>(
+    envelope: &serde_json::Value,
+    cfg: &DaemonConfig,
+    native_token: &str,
+    confirm: F,
+) -> Result<serde_json::Value, String>
+where
+    F: FnOnce(&str) -> Result<bool, String>,
+{
+    let summary = governor_confirmation_text(envelope)?;
+    if !confirm(&summary)? {
+        return Err("native approval cancelled".to_string());
+    }
+    put_governor_native(cfg, native_token, envelope)
+}
+
+/// Native-governor approval command. The webview cannot read the 0600 token
+/// file directly; this command shows an OS-native confirmation dialog and
+/// calls the daemon's native approval endpoint only after the user approves.
+#[tauri::command]
+fn approve_governor_envelope(
+    envelope: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cfg = read_daemon_config()?;
+    let token_path = native_token_path()?;
+    let native_token = read_native_token(&token_path)?;
+    approve_governor_envelope_impl(&envelope, &cfg, &native_token, confirm_native_dialog)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(DaemonState::default())
-        .invoke_handler(tauri::generate_handler![daemon_config])
+        .invoke_handler(tauri::generate_handler![daemon_config, approve_governor_envelope])
         .setup(|app| {
             if let Some(child) = spawn_daemon_if_needed() {
                 let state = app.state::<DaemonState>();
@@ -143,4 +472,151 @@ pub fn run() {
             }
         }
     });
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn sample_envelope() -> Value {
+        json!({
+            "v": 0,
+            "sharedMode": true,
+            "resources": {
+                "cpu": {"enabled": false, "dutyPct": 10, "windowMs": 10000, "burstMs": 250},
+                "gpu": {"enabled": false, "dutyPct": 10, "windowMs": 10000, "burstMs": 250, "vramBytes": 1073741824u64},
+                "ram": {"enabled": false, "maxBytes": 2147483648u64},
+                "disk": {"enabled": false, "maxBytes": 53687091200u64, "maxFreePct": 10},
+                "network": {"enabled": true, "upPct": 10, "downPct": 10, "upKbpsOverride": null, "downKbpsOverride": null},
+                "uploadBytesMonth": 53687091200u64
+            },
+            "guards": {"idleOnly": true, "idleThresholdSec": 300, "pauseOnBattery": true, "pauseOnMetered": true, "foregroundEvict": true},
+            "leaseMs": 2000
+        })
+    }
+
+    fn read_request(stream: &mut TcpStream) -> String {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            let n = match stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                let content_length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= pos + 4 + content_length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    #[test]
+    fn summary_contains_expected_fields_and_rejects_malformed() {
+        let summary = governor_confirmation_text(&sample_envelope()).unwrap();
+        assert!(summary.contains("Shared mode: ON"));
+        assert!(summary.contains("Network seeding donation: ON"));
+        assert!(summary.contains("donors read the prompts"));
+        assert!(governor_confirmation_text(&json!({"sharedMode": true})).is_err());
+        assert!(governor_confirmation_text(&json!([])).is_err());
+    }
+
+    #[test]
+    fn approval_calls_native_endpoint_with_token_and_returns_updated_envelope() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let response_body = r#"{"v":0,"sharedMode":true,"approved":true}"#.to_string();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_request(&mut stream);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            req
+        });
+        let cfg = DaemonConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            token: "local-secret".to_string(),
+        };
+        let env = sample_envelope();
+        let mut shown = String::new();
+        let out = approve_governor_envelope_impl(&env, &cfg, "native-secret", |text| {
+            shown = text.to_string();
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(out["approved"], true);
+        assert!(shown.contains("Shared mode: ON"));
+        let req = handle.join().unwrap();
+        assert!(req.starts_with("PUT /api/governor/native HTTP/1.1\r\n"));
+        assert!(req.contains("Authorization: Bearer local-secret\r\n"));
+        assert!(req.contains("X-QM-Native-Approval: native-secret\r\n"));
+        assert!(req.contains("Content-Type: application/json\r\n"));
+        let body = req.split("\r\n\r\n").nth(1).unwrap();
+        let sent: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(sent, env);
+    }
+
+    #[test]
+    fn cancellation_makes_no_request() {
+        let cfg = DaemonConfig {
+            // Closed port: if cancellation were ignored this would fail with a
+            // connection error instead of the cancellation error.
+            url: "http://127.0.0.1:1".to_string(),
+            token: "local-secret".to_string(),
+        };
+        let err = approve_governor_envelope_impl(&sample_envelope(), &cfg, "native-secret", |_| {
+            Ok(false)
+        })
+        .unwrap_err();
+        assert!(err.contains("cancelled"));
+        let err = approve_governor_envelope_impl(&sample_envelope(), &cfg, "native-secret", |_| {
+            Err("dialog unavailable".to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("dialog unavailable"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_token_file_permissions_are_enforced() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!(
+            "qm-native-token-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::write(&path, "secret-token\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_native_token(&path).unwrap(), "secret-token");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_native_token(&path).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&path, "\n").unwrap();
+        assert!(read_native_token(&path).is_err());
+        let _ = fs::remove_file(&path);
+    }
 }

@@ -58,11 +58,14 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 - Share & Donate shows the daemon's persisted monthly seeding usage and cap
   from `/api/status` (polled while the page is open).
 - First-run onboarding starts in Local inference; Share & donate settings
-  come from `GET/PUT /api/settings`. The daemon now enforces lower-only UI
-  updates: enabling Shared mode/seeding or raising caps requires the native
-  token-gated `/api/governor/native` path (Tauri native-dialog integration is
-  pending, so the web UI surface currently receives a clear native-approval
-  error for those transitions while lowering/disabling/leaving works).
+  come from `GET/PUT /api/settings` and `GET /api/governor`. The daemon enforces
+  lower-only UI updates: lowering caps, disabling resources and leaving Shared
+  mode go directly through `/api/settings` or `/api/governor`; enabling Shared
+  mode/seeding or raising caps invokes the Tauri command
+  `approve_governor_envelope`, which reads the 0600 native token, shows an
+  OS-native confirmation dialog and only after approval calls
+  `PUT /api/governor/native`. Cancellation or running the web UI without the
+  native shell fails closed with nothing changed.
 - Verified HTTPS tile downloads: start/pause/resume/cancel/delete and progress
   polling via `/api/models/{id}/download`, `/pause`, `/cancel`, `DELETE`.
 - Peer-assisted downloads and opt-in seeding when the daemon is started with

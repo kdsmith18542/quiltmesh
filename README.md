@@ -43,11 +43,11 @@ installers, Shared mode warm-route inference, private network mode, the
 curated model request/vote hosted deployment/maintainer console (the
 metadata-only request/vote API/CLI and app page are implemented), v1 receipt/ledger
 protocol and UI wiring (deterministic-signed receipt and local ledger
-primitives are tested), Phase 2 governor OS/watchdog adapters and native
-approval dialog (persisted envelope, lower-only UI updates and token-gated
-native raise/enable path are implemented and wired into seeding, donor
-`ChatShared` execution and status metadata) and the remaining privacy
-acceptance tests (08) are still pending. Local inference is the default; Shared mode is an
+primitives are tested), Phase 2 governor OS/watchdog adapters and manual
+cross-OS native-dialog validation (persisted envelope, lower-only UI updates,
+Tauri OS-native approval dialog and token-gated native raise/enable path are
+wired into seeding, donor `ChatShared` execution and status metadata) and the
+remaining privacy acceptance tests (08) are still pending. Local inference is the default; Shared mode is an
 explicit opt-in that gates seeding and P2P/sidecar traffic. Decisions are
 recorded in [06-decisions.md](06-decisions.md).
 
