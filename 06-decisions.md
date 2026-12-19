@@ -529,23 +529,23 @@ Blocking before Phase 0 development starts:
   supervisor adapters with live envelope-linked limits and honest per-layer
   degraded reporting: Linux cgroup v2 CPU/memory/tasks + Landlock + seccomp
   with a separate uncapped Local-inference executor cgroup, Windows Job
-  Object CPU/memory + memory-limit watchdog (AppContainer/named-pipe
-  isolation pending), and macOS Seatbelt + QoS + libproc/cgo watchdog; governor envelope/lease/guards/duty/
+  Object CPU/memory + memory-limit watchdog + AppContainer with named-pipe
+  daemon API/watchdog IPC and Tauri loopback-to-pipe bridge, and macOS
+  Seatbelt + QoS + libproc/cgo watchdog; governor envelope/lease/guards/duty/
   admission are evaluated by the watchdog IPC and wired into seeding transfer,
   `ChatShared` donor execution and `/api/status`; the Tauri shell spawns the
   watchdog, shows an OS-native
   confirmation dialog, and the app Model requests page is wired through a
   daemon proxy to `qm-requests`. Hosted request-board deployment/maintainer
-  console, manual cross-OS dialog validation, Windows AppContainer/named-pipe
-  isolation, Windows/macOS Local-executor cap separation and remaining
-  protocol/UI wiring remain Phase 1–3 work.
+  console, manual cross-OS dialog validation, Windows/macOS Local-executor
+  cap separation and remaining protocol/UI wiring remain Phase 1–3 work.
   Warm-route whole-model/pipeline inference (including DeepSeek-class MoE;
   protocol in `09`), private network mode and third-party curated index policy
   are not yet in the MVP. The remaining privacy requirements and tests in
   `08-privacy-and-data-protection.md` (cross-OS network capture P1,
-  AppContainer/named-pipe isolation and Local-executor separation, prompt-free
-  logging, relay-only Shared inference transport, telemetry audit, donor
-  retention hygiene) are likewise not yet implemented
+  Windows/macOS Local-executor separation, prompt-free logging, relay-only
+  Shared inference transport, telemetry audit, donor retention hygiene) are
+  likewise not yet implemented
   or passing, except where noted in that document.
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE

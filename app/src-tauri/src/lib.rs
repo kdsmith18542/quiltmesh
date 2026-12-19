@@ -326,6 +326,7 @@ mod pipe_bridge {
                     }
                 };
                 tokio::spawn(async move {
+                    let _ = tcp.set_nodelay(true);
                     let target = TARGET
                         .lock()
                         .ok()

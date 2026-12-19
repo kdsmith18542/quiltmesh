@@ -142,14 +142,15 @@ Go daemon behind the Tauri UI.
   envelope updates and Local `llama-server` processes moved to a separate
   uncapped scope cgroup; Windows uses a Job Object (suspended start, hard CPU
   rate, job memory limit, completion-port memory-limit kill, kill-on-close,
-  no breakaway, UI restrictions, live updates); macOS uses a deny-by-default
-  Seatbelt profile + background QoS + cgo/libproc process-tree watchdog
+  no breakaway, UI restrictions, live updates) plus an AppContainer profile
+  with narrow filesystem ACLs and a named-pipe daemon API/watchdog IPC; macOS
+  uses a deny-by-default Seatbelt profile + background QoS + cgo/libproc
+  process-tree watchdog
   (CPU pause/resume, memory kill, tracked-orphan sweep, live updates).
   Degraded layers are reported honestly in logs, `/v1/status`, `/api/status`
-  and the app. Windows AppContainer/named-pipe isolation and Windows/macOS
-  Local-executor cap separation, capped cgroup wiring for the future shared
-  donor executor, manual cross-OS dialog validation and Shared inference
-  protocol/API remain pending. The separate
+  and the app. Windows/macOS Local-executor cap separation, capped cgroup
+  wiring for the future shared donor executor, manual cross-OS dialog
+  validation and Shared inference protocol/API remain pending. The separate
   `qm-governor` watchdog owns the persisted envelope/
   lease authority and native token; `internal/governor` is wired into seeding
   leases/guards, the `ChatShared` donor executor path, daemon mirror/status
@@ -264,20 +265,32 @@ Wiring in this build:
   back to direct Landlock/seccomp launch and reports `cgroup` and
   `local-executor` unavailable with reasons.
 - **Windows and macOS supervisor adapters (`cmd/qm-governor
-  -supervise-daemon`, `internal/governor/supervisor`):** Windows starts the
-  daemon suspended, assigns it to a Job Object before resuming, applies CPU
-  hard rate/job memory/kill-on-close/no-breakaway/UI restrictions plus a
-  completion-port memory-limit watchdog, supports live `UpdateLimits`, and
-  reports `job=enforced` with `isolation=unavailable` (AppContainer requires
-  a named-pipe API) and `local-executor=unavailable` (Local inference still
-  shares the capped job) — overall degraded; Job setup failures fall back
-  direct with the reason. macOS launches under `taskpolicy -b` +
+  -supervise-daemon`, `internal/governor/supervisor`):** Windows creates the
+  daemon suspended with `PROC_THREAD_ATTRIBUTE_JOB_LIST` and
+  `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` (stable `quiltmesh.daemon`
+  AppContainer profile with internet/client/server/private-network
+  capabilities), applying CPU hard rate/job memory/kill-on-close/no-breakaway/
+  UI restrictions plus a completion-port memory-limit watchdog and live
+  `UpdateLimits`. ACLs grant the container SID only the state tree (RW) and
+  daemon/executor/read-only paths; the daemon API is a named pipe created
+  inside the AppContainer namespace with a user+container DACL, and
+  `daemon.json` publishes the outside session path. The watchdog serves an
+  additional named pipe for envelope/lease IPC so the sandboxed daemon stays
+  connected; Tauri's Rust side bridges loopback TCP to that daemon pipe (so
+  the webview keeps working while Host/Origin/token checks remain enforced
+  and native approval also uses the pipe). Reports show `job=enforced`,
+  `isolation=enforced`, `local-executor=unavailable` (overall degraded), or
+  `isolation=unavailable[reason]` on Job-only/direct fallback. macOS launches
+  under `taskpolicy -b` +
   `sandbox-exec -p` with a deny-by-default profile (exec only from
   daemon/executor dirs, state read/write, loopback only for configured
   ports) and a 50 ms libproc/cgo process-tree watchdog enforcing CPU share
   and memory kill with live updates; builds without cgo report `watchdog`
   unavailable. Generated Seatbelt profiles are unit-tested on every host and
-  Windows/macOS adapter tests run in CI's `supervisor-platforms` matrix.
+  Windows/macOS adapter tests run in CI's `supervisor-platforms` matrix,
+  including Windows AppContainer escape probes, the AppContainer daemon
+  named-pipe API/watchdog IPC, and Windows `app` CI tests for the Tauri pipe
+  client/bridge.
 - `store.Store` keeps a mirror/projection of the watchdog envelope (`state.json`
   `"governor"`) for legacy settings/status compatibility and tests; the
   authoritative store is now governor-owned outside daemon writable state.
@@ -310,11 +323,10 @@ Wiring in this build:
   `GuardState` and passes the transfer service as the governor reporter;
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
-- Still pending: Windows AppContainer/named-pipe isolation, Windows/macOS
-  Local-executor cap separation, capped cgroup wiring for the future shared
-  donor executor (`ChatShared`), manual cross-OS validation of the native
-  dialogs, GPU/VRAM/disk/network enforcement, disk cache eviction and UI
-  meters.
+- Still pending: Windows/macOS Local-executor cap separation, capped cgroup
+  wiring for the future shared donor executor (`ChatShared`), manual cross-OS
+  validation of the native dialogs, GPU/VRAM/disk/network enforcement, disk
+  cache eviction and UI meters.
 
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
@@ -477,8 +489,9 @@ go build -p 8 -o qm-daemon ./cmd/qm-daemon
 
 On Linux the supervisor uses `systemd-run --user` for cgroup v2 limits plus
 Landlock/seccomp inside the service; Windows uses a Job Object + memory-limit
-watchdog (AppContainer pending); macOS uses Seatbelt + QoS + a libproc/cgo
-watchdog. If a layer is unavailable it still starts with the remaining layers
+watchdog + AppContainer with a named-pipe daemon API; macOS uses Seatbelt +
+QoS + a libproc/cgo watchdog. If a layer is unavailable it still starts with
+the remaining layers
 and reports the degraded layer/reason in logs, `/v1/status` and `/api/status`
 (`sandbox` object).
 

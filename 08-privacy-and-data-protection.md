@@ -416,17 +416,27 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   supervised real-daemon process. Capped cgroup wiring for the future shared
   donor executor, manual cross-OS dialog validation, cross-OS/real network
   packet-capture evidence and Windows/macOS Local-executor cap separation
-  remain pending; **Windows and macOS OS adapters (19 Dec 2026):** `supervisor.Start` now launches the
-  daemon under a Windows Job Object (suspended start, hard CPU rate, job
-  memory limit, completion-port memory-limit kill, kill-on-close, no
-  breakaway, UI restrictions, live envelope updates) while reporting
-  AppContainer/named-pipe isolation and Local-executor separation
-  unavailable (degraded), and under macOS Seatbelt + background QoS + a
-  libproc/cgo process-tree watchdog (CPU pause/SIGSTOP, memory kill,
-  tracked-orphan sweep, live envelope updates; without cgo the watchdog is
-  reported unavailable). Missing/failed layers carry reasons and degrade the
-  report rather than overstating enforcement. Tauri supervises on Linux,
-  Windows and macOS; platform adapter tests run on Windows/macOS CI jobs;
+  remain pending; **Windows and macOS OS adapters (19 Dec 2026):**
+  `supervisor.Start` launches the daemon under a Windows Job Object
+  (suspended start, hard CPU rate, job memory limit, completion-port
+  memory-limit kill, kill-on-close, no breakaway, UI restrictions, live
+  envelope updates) plus an AppContainer profile whose ACL grants only the
+  state tree and daemon/executor/read-only paths; the daemon API moves to an
+  AppContainer named pipe (published outside via the session
+  AppContainerNamedObjects path) with a user+container DACL, and the watchdog
+  serves an additional user+container ACL named pipe so the sandboxed daemon
+  reaches its lease/envelope IPC. Tauri's Rust bridge exposes the pipe to the
+  webview over a loopback TCP listener while the daemon keeps loopback
+  Host/Origin and bearer-token checks. The report marks `job=enforced`,
+  `isolation=enforced` and `local-executor=unavailable` (degraded), or
+  reports `isolation=unavailable[reason]` on fallback. macOS launches under
+  Seatbelt + background QoS + a libproc/cgo process-tree watchdog (CPU
+  pause/SIGSTOP, memory kill, tracked-orphan sweep, live envelope updates;
+  without cgo the watchdog is reported unavailable). Missing/failed layers
+  carry reasons and degrade the report rather than overstating enforcement.
+  Tauri supervises on Linux, Windows and macOS; Windows/macOS CI jobs run
+  adapter tests, including Windows AppContainer escape probes, AppContainer
+  daemon named-pipe API/watchdog IPC and Tauri pipe client/bridge tests;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -454,8 +464,8 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   fails closed and an offline lower-only leave-Shared through `/api/settings`
   stops the sidecar, returns to Local and queues a 0600 pending envelope for
   reconciliation without touching the dead watchdog's file. Cross-OS packet
-  capture/real-network P1 evidence and real-device Windows/macOS adapter
-  validation (including AppContainer/named-pipe isolation) remain pending.
+  capture/real-network P1 evidence and real-device Windows/macOS adapter paths
+  (GPU/Metal, AppContainer sidecar/llama-server execution) remain pending.
 
 Design requirements that are not yet implemented or verified by the P-tests
 above (must not be claimed as shipped):
@@ -467,9 +477,10 @@ above (must not be claimed as shipped):
   envelope-linked daemon limits, a separate uncapped Local-inference executor
   cgroup and enforced/degraded reporting; Windows Job Object CPU/memory +
   memory-limit watchdog and macOS Seatbelt/QoS/watchdog adapters are
-  implemented with honest degraded layers (Windows AppContainer/named-pipe
-  isolation and Windows/macOS Local-executor cap separation still pending),
-  while cross-OS/real-network packet-capture evidence is not built yet;
+  implemented with honest degraded layers (Windows AppContainer + named-pipe
+  API/isolation are implemented and verified on Windows CI; Windows/macOS
+  Local-executor cap separation is still pending), while cross-OS/real-network
+  packet-capture evidence is not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
 - remaining prompt-free logging canary coverage for sidecar/relay/Shared
