@@ -9,6 +9,8 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 )
 
 // ---- synthetic GGUF builder ------------------------------------------------
@@ -399,5 +401,97 @@ func TestBigTileSplitIntoParts(t *testing.T) {
 	}
 	if s := Summarise(append([]Tile{{Role: "header", Length: 1}}, tl...)); s.SplitRoles != 0 {
 		t.Fatal("parts must not count as a non-contiguous role")
+	}
+}
+
+func TestBuildManifestFromTiles(t *testing.T) {
+	b := build(llamaLike())
+	f, err := parseBytes(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tiles := Cut(f)
+	sum, err := Hash(bytes.NewReader(b), tiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "man:" + strings.Repeat("b", 64)
+	m, err := BuildManifest(f, sum, tiles, ManifestOptions{
+		ModelID:       "test/llama-small",
+		Family:        "Llama",
+		Arch:          "", // inferred from GGUF general.architecture
+		Params:        1234,
+		ContextMax:    2048,
+		VariantName:   "Q8_0",
+		QualitySuite:  "qm-eval-0",
+		FileName:      "llama-small.gguf",
+		Sources:       []string{"https://huggingface.co/test/llama-small/resolve/abc/llama-small.gguf"},
+		LicenseSPDX:   "MIT",
+		Redistribute:  true,
+		ContentLabels: []string{"general"},
+		Trackers:      []string{"https://tracker.example/v0/"},
+		Base:          &base,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Model.Arch != "llama" || m.Model.ID != "test/llama-small" || len(m.Files) != 1 || m.Files[0].Size != uint64(len(b)) ||
+		m.Files[0].SHA256 != sum || m.License.SPDX != "MIT" || !m.License.Redistribute || m.Tiler != TilerVersion ||
+		len(m.Tiles) != len(tiles) || m.Base == nil || *m.Base != base {
+		t.Fatalf("unexpected manifest: %+v", m)
+	}
+	if err := manifest.Validate(m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildManifestRejectsBadOptions(t *testing.T) {
+	b := build(llamaLike())
+	f, err := parseBytes(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tiles := Cut(f)
+	// Unhashed tiles are rejected before manifest construction.
+	if _, err := BuildManifest(f, strings.Repeat("a", 64), tiles, ManifestOptions{
+		ModelID: "m", Family: "f", VariantName: "q", QualitySuite: "s",
+		FileName: "f.gguf", Sources: []string{"https://huggingface.co/a/b"}, LicenseSPDX: "MIT",
+	}); err == nil {
+		t.Fatal("accepted unhashed tiles")
+	}
+	if _, err := Hash(bytes.NewReader(b), tiles); err != nil {
+		t.Fatal(err)
+	}
+	base := ManifestOptions{
+		ModelID: "m", Family: "f", VariantName: "q", QualitySuite: "s",
+		FileName: "f.gguf", Sources: []string{"https://huggingface.co/a/b"}, LicenseSPDX: "MIT",
+	}
+	cases := map[string]func(*ManifestOptions){
+		"no model id":  func(o *ManifestOptions) { o.ModelID = "" },
+		"no file name": func(o *ManifestOptions) { o.FileName = "" },
+		"http source":  func(o *ManifestOptions) { o.Sources = []string{"http://huggingface.co/a/b"} },
+		"no source":    func(o *ManifestOptions) { o.Sources = nil },
+		"no license":   func(o *ManifestOptions) { o.LicenseSPDX = "" },
+		"no suite":     func(o *ManifestOptions) { o.QualitySuite = "" },
+	}
+	for name, mut := range cases {
+		t.Run(name, func(t *testing.T) {
+			o := base
+			mut(&o)
+			if _, err := BuildManifest(f, strings.Repeat("a", 64), tiles, o); err == nil {
+				t.Fatal("accepted invalid manifest options")
+			}
+		})
+	}
+	if _, err := BuildManifest(f, "", tiles, base); err == nil {
+		t.Fatal("accepted missing file sha")
+	}
+	// Content label defaults to general.
+	m, err := BuildManifest(f, strings.Repeat("a", 64), tiles, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.ContentLabels) != 1 || m.ContentLabels[0] != "general" {
+		t.Fatalf("default content labels = %v", m.ContentLabels)
 	}
 }

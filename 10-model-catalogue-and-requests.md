@@ -188,8 +188,9 @@ Maintainer review (`under_review`):
    ONNX stage variant later).
 3. **Quality/tiling fit:** representative quant/variant, known quantizer,
    size/hardware fit and mirror capacity; run tiler/validator determinism
-   checks; choose variants to publish (small-fit first, larger as capacity
-   allows; DeepSeek distills/small MoE before full 671B).
+   checks (`qm-tile` validates + emits the manifest; `qm-sign` signs it);
+   choose variants to publish (small-fit first, larger as capacity allows;
+   DeepSeek distills/small MoE before full 671B).
 4. **Safety/content:** content labels (default `general`), age/abuse risk,
    malicious/tampered files, hostile GGUF parser tests in sandbox; legal
    review gate before Shared mode generation (06 #10).

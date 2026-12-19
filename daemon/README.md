@@ -176,6 +176,23 @@ manifests are accepted and downloaded/resumed file-by-file. Signed entries
 get digest-derived IDs (`qm-<hex>`) and show `Signed manifest · <tiler>` in
 the UI trust pill.
 
+### Operator tiling CLI (`qm-tile`)
+
+`qm-tile` validates a GGUF file with the strict validator, computes the
+canonical tiles and BLAKE3/SHA-256 hashes, and writes a SPEC §4 manifest
+ready for `qm-sign`. It does not sign, and `-redistribute` stays off unless
+the reviewer confirms the exact license.
+
+```bash
+go build -p 8 -o qm-tile ./cmd/qm-tile
+./qm-tile -out manifest.json \
+  -model-id org/model-family -family Family -variant-name Q4_K_M \
+  -params 7000000000 -context-max 32768 \
+  -license-spdx Apache-2.0 -redistribute \
+  -source https://huggingface.co/org/repo/resolve/<commit>/<file>.gguf \
+  model.gguf
+```
+
 ### Operator signing CLI (`qm-sign`)
 
 ```bash
