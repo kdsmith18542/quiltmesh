@@ -43,14 +43,18 @@ type Config struct {
 }
 
 type tailBuffer struct {
-	mu  sync.Mutex
-	buf []byte
-	max int
+	mu      sync.Mutex
+	buf     []byte
+	max     int
+	discard bool
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.discard {
+		return len(p), nil
+	}
 	if t.max == 0 {
 		t.max = 8 << 10
 	}
@@ -59,6 +63,13 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 		t.buf = t.buf[len(t.buf)-t.max:]
 	}
 	return len(p), nil
+}
+
+func (t *tailBuffer) Discard() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = nil
+	t.discard = true
 }
 
 func (t *tailBuffer) String() string {
@@ -105,7 +116,26 @@ func New(cfg Config) (*Manager, error) {
 	if cfg.StartTimeout <= 0 {
 		cfg.StartTimeout = 45 * time.Second
 	}
+	for _, arg := range cfg.ExtraArgs {
+		if sensitiveExecutorArg(arg) {
+			return nil, fmt.Errorf("infer: logging/prompt-dump executor arg not allowed: %s", arg)
+		}
+	}
 	return &Manager{cfg: cfg}, nil
+}
+
+// sensitiveExecutorArg rejects executor arguments that could write prompt
+// content to logs/files or raise verbosity enough to leak requests. The
+// daemon always runs llama-server with --log-disable and discards runtime
+// stdout/stderr (privacy spec 08 §6).
+func sensitiveExecutorArg(arg string) bool {
+	a := strings.ToLower(strings.TrimSpace(arg))
+	return a == "-v" || a == "-lv" ||
+		strings.HasPrefix(a, "--verbose") ||
+		strings.HasPrefix(a, "--log-jsonl") ||
+		strings.HasPrefix(a, "--log-prompts-dir") ||
+		strings.HasPrefix(a, "--log-file") ||
+		strings.HasPrefix(a, "--log-verbosity")
 }
 
 func (m *Manager) llamaPath() (string, error) {
@@ -134,6 +164,7 @@ func (m *Manager) buildArgs(socket, modelPath string) []string {
 	args := []string{
 		"--host", socket,
 		"--no-webui",
+		"--log-disable",
 		"-m", modelPath,
 		"-c", strconv.Itoa(m.cfg.ContextSize),
 	}
@@ -272,6 +303,10 @@ func (m *Manager) startLocked(modelID, modelPath string) (*serverProc, error) {
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
+				// Runtime executor output is never needed after startup;
+				// discard it so a verbose/leaky server cannot retain prompt
+				// content in the daemon's memory log tail.
+				logBuf.Discard()
 				return proc, nil
 			}
 		}
@@ -336,8 +371,10 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return fmt.Errorf("executor returned %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		// Never surface or retain executor error bodies: a server error
+		// could echo prompt content. Status code only (privacy spec 08 §6).
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return fmt.Errorf("executor returned %s", resp.Status)
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
@@ -365,7 +402,9 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 			return fmt.Errorf("decode executor stream: %w", err)
 		}
 		if chunk.Error != nil {
-			return fmt.Errorf("executor stream error: %v", chunk.Error)
+			// Error payloads from the runtime could echo input; keep it
+			// content-free (privacy spec 08 §6).
+			return errors.New("executor stream error")
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Delta.Content != "" {

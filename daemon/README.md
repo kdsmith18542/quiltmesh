@@ -22,7 +22,11 @@ Go daemon behind the Tauri UI.
   the MVP for safe development on the 8 GB GTX 1080; pass `-gpu` to allow
   GPU offload, with context capped at 4096.
 - Streams OpenAI-compatible chat completions from llama-server over SSE to
-  the UI. Prompts are never logged.
+  the UI. Prompts are never logged. Privacy hygiene: `llama-server` runs
+  with `--log-disable`, runtime stdout/stderr is discarded after startup,
+  executor error bodies are not echoed, sensitive log/prompt-dump args are
+  rejected, and Linux/macOS disables core dumps (`RLIMIT_CORE=0`) for the
+  daemon and its children; canary tests check the chat API/executor paths.
 - Persistent local library state, Local inference / Shared mode switch and
   donation settings (`state.json` for the MVP; SQLite metadata index is the
   planned replacement). **Local inference is the default** (`sharedMode:
