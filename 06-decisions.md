@@ -506,8 +506,9 @@ Blocking before Phase 0 development starts:
   stops seeds/sidecar and clears contribution flags) is implemented in the
   daemon/store/API and UI. Warm-route whole-model/pipeline inference
   (including DeepSeek-class MoE; protocol in `09`), private network mode, the
-  model request/vote flow (workflow in `10`) and third-party curated index
-  policy are design/Phase 2–3 work, not yet in the MVP. The remaining privacy requirements and tests in
+  model request/vote backend (`qm-requests`, metadata-only API/privacy tests)
+  is implemented; its app page/hosted index deployment and third-party curated
+  index policy remain Phase 1–3 work, not yet in the MVP. The remaining privacy requirements and tests in
   `08-privacy-and-data-protection.md` (Governor mode boundary/network capture,
   prompt-free logging, relay-only Shared inference transport, telemetry audit,
   donor retention hygiene) are likewise not yet implemented or passing,
