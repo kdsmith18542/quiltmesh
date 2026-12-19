@@ -174,6 +174,11 @@ func TestFiveSeedersGate(t *testing.T) {
 		Logf:        t.Logf,
 	})
 	defer fetcher.Close()
+	// Peer fetching is Shared mode only (Local inference never touches P2P).
+	// The downloader joins Shared mode but does not seed.
+	fetchSettings := fetchStore.Donation()
+	fetchSettings.SharedMode = true
+	fetcher.ApplySettings(fetchSettings)
 	outPath := filepath.Join(fetchDir, "out.gguf")
 	out, err := os.OpenFile(outPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
 	if err != nil {
