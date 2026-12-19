@@ -44,13 +44,13 @@ updates vs native-token approvals, and supervises the daemon on Linux
 (cgroup v2 CPU/memory/tasks limits linked to live envelope updates + Landlock/
 seccomp, with Local inference in a separate uncapped executor cgroup), Windows
 (Job Object CPU/memory + completion-port memory-limit watchdog + AppContainer
-with named-pipe daemon API/watchdog IPC) and macOS (Seatbelt + background QoS
-+ libproc/cgo process-tree watchdog), with honest degraded-layer reporting;
-`qm-daemon`
+with named-pipe daemon API/watchdog IPC and a separate uncapped local-executor
+helper Job) and macOS (Seatbelt + background QoS + libproc/cgo process-tree
+watchdog with a watchdog-excluded local-executor helper over an inherited
+socketpair fd), with honest degraded-layer reporting; `qm-daemon`
 fails closed to Local-only when the watchdog is unavailable and the Tauri shell
 starts it alongside the daemon. Production signing-key custody,
-transparency-log proofs (S7), Windows/macOS Local-executor cap separation,
-capped cgroup wiring for the
+transparency-log proofs (S7), capped cgroup wiring for the
 future shared donor executor (Linux S5 adapter + local split are implemented),
 signed
 installers, Shared mode warm-route inference, private network mode, the

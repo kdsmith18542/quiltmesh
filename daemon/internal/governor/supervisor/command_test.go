@@ -63,6 +63,9 @@ func TestBuildConfigDerivesSandboxPolicy(t *testing.T) {
 	if cfg.DaemonStateDir != stateDir {
 		t.Fatalf("state dir = %q, want %q", cfg.DaemonStateDir, stateDir)
 	}
+	if cfg.LocalExecutorPath != "/opt/llama/bin/llama-server" {
+		t.Fatalf("local executor path = %q", cfg.LocalExecutorPath)
+	}
 	wantPorts := []uint16{443, 8788, 8443, 9999}
 	sortPorts(wantPorts)
 	if !reflect.DeepEqual(cfg.ConnectPorts, wantPorts) {

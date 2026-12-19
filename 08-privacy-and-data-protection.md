@@ -414,9 +414,9 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   cover enforced and degraded modes, secret-file/TCP denial, MPTCP refusal,
   cgroup values, local-executor isolation/move, live limit updates and a
   supervised real-daemon process. Capped cgroup wiring for the future shared
-  donor executor, manual cross-OS dialog validation, cross-OS/real network
-  packet-capture evidence and Windows/macOS Local-executor cap separation
-  remain pending; **Windows and macOS OS adapters (19 Dec 2026):**
+  donor executor, manual cross-OS dialog validation and cross-OS/real network
+  packet-capture evidence remain pending; **Windows and macOS OS adapters
+  (19 Dec 2026):**
   `supervisor.Start` launches the daemon under a Windows Job Object
   (suspended start, hard CPU rate, job memory limit, completion-port
   memory-limit kill, kill-on-close, no breakaway, UI restrictions, live
@@ -427,16 +427,23 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   serves an additional user+container ACL named pipe so the sandboxed daemon
   reaches its lease/envelope IPC. Tauri's Rust bridge exposes the pipe to the
   webview over a loopback TCP listener while the daemon keeps loopback
-  Host/Origin and bearer-token checks. The report marks `job=enforced`,
-  `isolation=enforced` and `local-executor=unavailable` (degraded), or
-  reports `isolation=unavailable[reason]` on fallback. macOS launches under
+  Host/Origin and bearer-token checks. Local inference is launched through a
+  supervisor-owned sandboxed `local-executor-helper` in an uncapped scope:
+  Windows uses a separate uncapped Job Object; macOS passes one end of an
+  inherited Unix socketpair fd and excludes the helper subtree from watchdog
+  CPU/memory enforcement. The daemon's Local `infer.Manager` uses this
+  broker; Shared execution (`ChatShared`) uses a separate direct capped
+  process and never the uncapped helper. The report marks `job=enforced`,
+  `isolation=enforced` and `local-executor=enforced`, or reports the failed
+  layer with its reason on fallback. macOS launches under
   Seatbelt + background QoS + a libproc/cgo process-tree watchdog (CPU
   pause/SIGSTOP, memory kill, tracked-orphan sweep, live envelope updates;
   without cgo the watchdog is reported unavailable). Missing/failed layers
   carry reasons and degrade the report rather than overstating enforcement.
   Tauri supervises on Linux, Windows and macOS; Windows/macOS CI jobs run
   adapter tests, including Windows AppContainer escape probes, AppContainer
-  daemon named-pipe API/watchdog IPC and Tauri pipe client/bridge tests;
+  daemon named-pipe API/watchdog IPC, platform local-executor 64 MiB-cap vs
+  96 MiB-balloon runtime tests and Tauri pipe client/bridge tests;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -478,8 +485,8 @@ above (must not be claimed as shipped):
   cgroup and enforced/degraded reporting; Windows Job Object CPU/memory +
   memory-limit watchdog and macOS Seatbelt/QoS/watchdog adapters are
   implemented with honest degraded layers (Windows AppContainer + named-pipe
-  API/isolation are implemented and verified on Windows CI; Windows/macOS
-  Local-executor cap separation is still pending), while cross-OS/real-network
+  API/isolation and Windows/macOS Local-executor cap separation are
+  implemented and verified on Windows/macOS CI), while cross-OS/real-network
   packet-capture evidence is not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
