@@ -506,16 +506,18 @@ Blocking before Phase 0 development starts:
   master switch (default Local; Shared gated and warning-confirmed; leaving
   stops seeds/sidecar and clears contribution flags) is implemented in the
   daemon/store/API and UI. The metadata-only model request/vote backend
-  (`qm-requests`) and v1 pairwise receipt/local reciprocity ledger primitives
-  (`internal/reciprocity`) are implemented with privacy tests; their app
-  pages/hosted deployment and protocol/UI wiring remain Phase 1–3 work.
+  (`qm-requests`), v1 pairwise receipt/local reciprocity ledger primitives
+  (`internal/reciprocity`) and Phase 2 governor library primitives
+  (`internal/governor`: envelope/duty/admission/lease/guards) are implemented
+  with tests; their app pages/hosted deployment, OS adapters/watchdog and
+  protocol/UI wiring remain Phase 1–3 work.
   Warm-route whole-model/pipeline inference (including DeepSeek-class MoE;
   protocol in `09`), private network mode and third-party curated index policy
   are not yet in the MVP. The remaining privacy requirements and tests in
-  `08-privacy-and-data-protection.md` (Governor mode boundary/network capture,
-  prompt-free logging, relay-only Shared inference transport, telemetry audit,
-  donor retention hygiene) are likewise not yet implemented or passing,
-  except where noted in that document.
+  `08-privacy-and-data-protection.md` (Governor OS adapters/wiring and network
+  capture P1, prompt-free logging, relay-only Shared inference transport,
+  telemetry audit, donor retention hygiene) are likewise not yet implemented
+  or passing, except where noted in that document.
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);

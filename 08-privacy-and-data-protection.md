@@ -358,6 +358,15 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   reports behind an admin token, maintainer review gates and no
   auto-publication from votes. The app Model requests page, hosted deployment,
   third-party index flow and C8 usability test remain pending;
+- **Phase 2 governor primitives (`daemon/internal/governor`):** versioned
+  Shared-mode envelope with lower-only webview updates (raising caps/enabling
+  Shared work requires the native approval path), duty buckets with sliding-
+  window/burst bounds and honest overshoot/debt metadata, admission memory math
+  for CPU RAM/GPU VRAM and policy bounds, strict short-lived leases, and
+  fail-closed idle/power/battery/metered/foreground guards; leaving Shared mode
+  revokes leases immediately. Tests cover cap/admission/lease/guard fail-closed
+  cases. OS watchdog/sandbox adapters, daemon/sidecar wiring and the full P1
+  network-capture regression remain pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -376,9 +385,10 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
 Design requirements that are not yet implemented or verified by the P-tests
 above (must not be claimed as shipped):
 
-- Governor-enforced mode boundary (the daemon/UI boundary exists, but the
-  separate watchdog process and network-capture P1 regression are not built
-  yet);
+- Governor-enforced mode boundary: the library primitives (envelope/duty/
+  admission/lease/guards) are implemented and tested, but the separate watchdog
+  process, OS sandbox/limit adapters, daemon/sidecar/executor wiring and
+  network-capture P1 regression are not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
 - remaining prompt-free logging canary coverage for sidecar/relay/Shared

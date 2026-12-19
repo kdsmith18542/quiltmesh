@@ -1,0 +1,295 @@
+package governor
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// Governor combines the envelope, duty buckets, lease manager and fail-closed
+// guards. It is a pure primitive object: no goroutines or OS backstops are
+// started here (the separate watchdog/OS adapters are Phase 2 work packages).
+type Governor struct {
+	mu     sync.Mutex
+	env    Envelope
+	cpu    *DutyBucket
+	gpu    *DutyBucket
+	leases *LeaseManager
+}
+
+// New creates a governor from a validated envelope. When Shared mode is off,
+// contribution toggles are normalized off.
+func New(env Envelope, now time.Time) (*Governor, error) {
+	if err := env.Validate(); err != nil {
+		return nil, err
+	}
+	env = env.Normalized()
+	cpu, err := NewDutyBucket(env.Resources.CPU.DutyLimit(), now)
+	if err != nil {
+		return nil, err
+	}
+	gpu, err := NewDutyBucket(env.Resources.GPU.DutyLimit(), now)
+	if err != nil {
+		return nil, err
+	}
+	leases, err := NewLeaseManager(time.Duration(env.LeaseMs) * time.Millisecond)
+	if err != nil {
+		return nil, err
+	}
+	return &Governor{env: env, cpu: cpu, gpu: gpu, leases: leases}, nil
+}
+
+// Envelope returns a copy of the current envelope.
+func (g *Governor) Envelope() Envelope {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.env
+}
+
+func (g *Governor) applyLocked(next Envelope, now time.Time) error {
+	if err := g.cpu.UpdateLimit(next.Resources.CPU.DutyLimit(), now); err != nil {
+		return err
+	}
+	if err := g.gpu.UpdateLimit(next.Resources.GPU.DutyLimit(), now); err != nil {
+		return err
+	}
+	leaseTTL := time.Duration(next.LeaseMs) * time.Millisecond
+	if !next.SharedMode {
+		g.leases.RevokeAll()
+	}
+	if err := g.leases.SetTTL(leaseTTL); err != nil {
+		return err
+	}
+	g.env = next
+	return nil
+}
+
+// ApplyUIUpdate applies a lower-only webview update and resets/tightens
+// governor state. Leaving Shared mode immediately revokes all leases.
+func (g *Governor) ApplyUIUpdate(next Envelope, now time.Time) (Envelope, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cur := g.env
+	validated, err := ApplyUIUpdate(cur, next)
+	if err != nil {
+		return Envelope{}, err
+	}
+	if err := g.applyLocked(validated, now); err != nil {
+		return Envelope{}, err
+	}
+	return validated, nil
+}
+
+// ApplyNativeUpdate applies a native-dialog-approved envelope update (hard
+// ceilings still apply). Leaving Shared mode revokes all leases.
+func (g *Governor) ApplyNativeUpdate(next Envelope, now time.Time) (Envelope, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	validated, err := ApplyNativeUpdate(g.env, next)
+	if err != nil {
+		return Envelope{}, err
+	}
+	if err := g.applyLocked(validated, now); err != nil {
+		return Envelope{}, err
+	}
+	return validated, nil
+}
+
+// GrantLease issues a donor-work lease when Shared mode is on.
+func (g *Governor) GrantLease(now time.Time) (Lease, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.env.SharedMode {
+		return Lease{}, ErrSharedModeOff
+	}
+	return g.leases.Grant(now)
+}
+
+// RenewLease renews an active lease while Shared mode remains on.
+func (g *Governor) RenewLease(id string, now time.Time) (Lease, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.env.SharedMode {
+		return Lease{}, ErrSharedModeOff
+	}
+	return g.leases.Renew(id, now)
+}
+
+// RevokeLease revokes one lease.
+func (g *Governor) RevokeLease(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.leases.Revoke(id)
+}
+
+// RevokeAllLeases revokes all work grants immediately.
+func (g *Governor) RevokeAllLeases() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.leases.RevokeAll()
+}
+
+// Leases lists active leases, pruning expired ones.
+func (g *Governor) Leases(now time.Time) []Lease {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.leases.Active(now)
+}
+
+// resourceGateLocked performs Shared mode, resource toggle, memory toggle,
+// guard and lease checks common to admission and per-quantum continuation.
+func (g *Governor) resourceGateLocked(resource ResourceKind, leaseID string, guards GuardState, now time.Time) (DenyReason, bool) {
+	if !g.env.SharedMode {
+		return DenySharedModeOff, false
+	}
+	switch resource {
+	case ResourceCPU:
+		if !g.env.Resources.CPU.Enabled {
+			return DenyResourceDisabled, false
+		}
+		if !g.env.Resources.RAM.Enabled {
+			return DenyMemoryResourceDisabled, false
+		}
+	case ResourceGPU:
+		if !g.env.Resources.GPU.Enabled {
+			return DenyResourceDisabled, false
+		}
+	default:
+		return DenyInvalidRequest, false
+	}
+	if ok, reason := EvaluateGuards(g.env, guards); !ok {
+		return reason, false
+	}
+	if err := g.leases.Validate(leaseID, now); err != nil {
+		switch {
+		case errors.Is(err, ErrLeaseRequired):
+			return DenyLeaseRequired, false
+		case errors.Is(err, ErrLeaseExpired):
+			return DenyLeaseExpired, false
+		default:
+			return DenyLeaseUnknown, false
+		}
+	}
+	return DenyNone, true
+}
+
+// Admit evaluates a donor work request (11 §3.3). On success the caller may
+// issue gen_accept/stage_accept and must call Debit with measured resource
+// time at each quantum boundary. If duty budget is temporarily unavailable
+// but can fund the first quantum within WaitDeadline, the result is Queued
+// with DutyAt. If any cap/toggle/guard/lease fails, work is denied.
+func (g *Governor) Admit(req AdmissionRequest, limits AdmissionLimits, guards GuardState, now time.Time) AdmissionDecision {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if reason, ok := g.resourceGateLocked(req.Resource, req.LeaseID, guards, now); !ok {
+		return denyDecision(reason, MemoryEstimate{})
+	}
+	if err := limits.Validate(); err != nil {
+		return denyDecision(DenyInvalidRequest, MemoryEstimate{})
+	}
+	if req.ContextTokens == 0 || req.BatchTokens == 0 || req.MaxOutputTokens == 0 ||
+		req.FirstQuantum <= 0 || req.WaitDeadline < 0 || req.BatchTokens > req.ContextTokens {
+		return denyDecision(DenyInvalidRequest, MemoryEstimate{})
+	}
+	if req.ContextTokens > limits.MaxContextTokens {
+		return denyDecision(DenyContextExceeded, MemoryEstimate{})
+	}
+	if req.BatchTokens > limits.MaxBatchTokens {
+		return denyDecision(DenyBatchExceeded, MemoryEstimate{})
+	}
+	if req.MaxOutputTokens > limits.MaxOutputTokens {
+		return denyDecision(DenyTokensExceeded, MemoryEstimate{})
+	}
+	if req.FirstQuantum > limits.MaxFirstQuantum {
+		return denyDecision(DenyQuantumExceeded, MemoryEstimate{})
+	}
+	est, err := PeakMemory(req)
+	if err != nil {
+		return denyDecision(DenyInvalidRequest, MemoryEstimate{})
+	}
+	var memoryLimit uint64
+	var bucket *DutyBucket
+	if req.Resource == ResourceGPU {
+		memoryLimit = g.env.Resources.GPU.VRAMBytes
+		bucket = g.gpu
+	} else {
+		memoryLimit = g.env.Resources.RAM.MaxBytes
+		bucket = g.cpu
+	}
+	if est.PeakBytes > memoryLimit {
+		return denyDecision(DenyMemoryExceeded, est)
+	}
+	earliest, ok := bucket.EarliestFundTime(now, req.FirstQuantum)
+	if !ok {
+		return denyDecision(DenyDutyBudget, est)
+	}
+	wait := earliest.Sub(now)
+	if wait < 0 {
+		wait = 0
+	}
+	if wait > 0 {
+		if wait > req.WaitDeadline {
+			return AdmissionDecision{
+				Reason: DenyDutyBudget,
+				Memory: est,
+				DutyAt: earliest,
+				Wait:   wait,
+			}
+		}
+		return AdmissionDecision{
+			Queued: true,
+			Reason: DenyDutyQueued,
+			Memory: est,
+			DutyAt: earliest,
+			Wait:   wait,
+		}
+	}
+	return AdmissionDecision{Admitted: true, Reason: DenyNone, Memory: est, DutyAt: now}
+}
+
+// NextQuantumAllowed is the per-quantum preemption/fail-closed check: if
+// foreground/battery/metered guards trip, Shared mode turns off, resource
+// toggles disable or the lease expires, the donor stops at the next quantum
+// boundary.
+func (g *Governor) NextQuantumAllowed(leaseID string, resource ResourceKind, guards GuardState, now time.Time) (bool, DenyReason) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	reason, ok := g.resourceGateLocked(resource, leaseID, guards, now)
+	return ok, reason
+}
+
+// Debit records measured resource-time for a CPU/GPU bucket and reports
+// tokens/window spend and any overshoot honestly.
+func (g *Governor) Debit(resource ResourceKind, now time.Time, actual time.Duration) (DebitResult, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch resource {
+	case ResourceCPU:
+		return g.cpu.Debit(now, actual), nil
+	case ResourceGPU:
+		return g.gpu.Debit(now, actual), nil
+	default:
+		return DebitResult{}, fmt.Errorf("unknown resource %q", resource)
+	}
+}
+
+// DutySnapshot returns metadata-only budget state for CPU or GPU.
+func (g *Governor) DutySnapshot(resource ResourceKind, now time.Time) (DutySnapshot, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch resource {
+	case ResourceCPU:
+		return g.cpu.Snapshot(now), nil
+	case ResourceGPU:
+		return g.gpu.Snapshot(now), nil
+	default:
+		return DutySnapshot{}, fmt.Errorf("unknown resource %q", resource)
+	}
+}
+
+// CPU returns the CPU duty bucket (primitive access for scheduling loops).
+func (g *Governor) CPU() *DutyBucket { return g.cpu }
+
+// GPU returns the GPU duty bucket (primitive access for scheduling loops).
+func (g *Governor) GPU() *DutyBucket { return g.gpu }

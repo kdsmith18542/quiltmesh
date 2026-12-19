@@ -128,9 +128,11 @@ Go daemon behind the Tauri UI.
   measurement of real uplink capacity are follow-ups.
 - No governor process/sandbox in the product yet (S5 passed on Linux,
   Windows and macOS; supervisor idle/power reporting and installers are
-  pending); rate limiting is the sidecar's upload token bucket and settings
-  validation, and a restarted sidecar gets its last upload rate re-sent
-  before it can seed again.
+  pending); `internal/governor` provides tested envelope/duty/admission/lease/
+  guard primitives but is not wired into daemon/sidecar/executor. Rate limiting
+  is the sidecar's upload token bucket and settings validation, and a
+  restarted sidecar gets its last upload rate re-sent before it can seed
+  again.
 - The Local inference / Shared mode master switch is implemented for the
   daemon's current P2P/seeding boundary (default Local inference disables
   sidecar/P2P fetch, seeding, tracker and mDNS; Shared mode is explicit).
@@ -163,6 +165,31 @@ Go daemon behind the Tauri UI.
   a relay it refuses bulk transfer. Public relay deployment is still pending
   (battery/idle/metered pausing, the 50 GiB/month cap and router port mapping
   are implemented).
+
+## Governor primitives (`internal/governor`)
+
+`internal/governor` implements the Phase 2 library primitives from
+`11-resource-governor-design.md` (not yet wired into daemon/sidecar/executor,
+and with no OS cgroup/Job Object/Seatbelt adapters):
+
+- `Envelope`: versioned Shared-mode policy (defaults Local/off, 10% duty,
+  50 GiB monthly cap, 2 s leases, idle/battery/metered/foreground guards on),
+  validation/hard ceilings, lower-only `ApplyUIUpdate` (raising caps, enabling
+  Shared mode/resources or weakening guards returns `ErrNativeApprovalRequired`)
+  and `ApplyNativeUpdate` for the native-dialog path.
+- `DutyBucket`: token bucket with `B=min(burstMs, windowMs*pct/100, windowMs)`,
+  refill cap, strict trailing-window bound, measured `Debit` with overshoot/debt
+  reporting, `EarliestFundTime` and `UpdateLimit`.
+- Admission helpers: KV-cache byte estimate (`f32`/`f16`/`bf16`/`q8_0`/`q4_0`),
+  checked peak memory `weights + KV + activation + runtime`, policy-bound
+  checks and `ClampAdmissionRequest`.
+- `LeaseManager`/`Governor`: strict short-lived leases (expiry, renew, revoke,
+  revoke-all), fail-closed guard evaluation, `Admit` queue/deny decisions,
+  `NextQuantumAllowed` preemption check, per-resource `Debit` and metadata-only
+  `DutySnapshot`. Leaving Shared mode revokes leases immediately.
+
+Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
+caps, lease expiry, guard fail-closed behavior and queue/preemption decisions.
 
 ## Reciprocity primitives (`internal/reciprocity`)
 

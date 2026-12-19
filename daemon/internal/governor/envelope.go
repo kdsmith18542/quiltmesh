@@ -1,0 +1,366 @@
+// Package governor implements the Phase 2 resource-governor primitives from
+// 11-resource-governor-design.md: the Shared mode envelope and lower-only web
+// updates, duty token buckets with sliding-window bounds, admission/memory
+// math, leases and fail-closed guards.
+//
+// Local inference is never governed by donation caps; callers only invoke
+// these primitives for opt-in Shared mode contribution. This package is a
+// pure library of primitives (no OS sandbox/cgroup/Job Object integration and
+// no daemon wiring yet).
+package governor
+
+import (
+	"errors"
+	"fmt"
+	"math"
+)
+
+const (
+	EnvelopeVersion = 0
+
+	// MaxDutyPct is the hard 10% duty ceiling (06 #4/#33/#34).
+	MaxDutyPct = 10.0
+	// MaxMonthlyUploadBytes is the 50 GiB monthly upload ceiling.
+	MaxMonthlyUploadBytes uint64 = 50 << 30
+	// MaxDiskBytes is the default 50 GiB disk-cache ceiling.
+	MaxDiskBytes        uint64 = 50 << 30
+	maxLeaseMs                 = 60000
+	maxIdleThresholdSec        = 86400
+	maxDutyWindowMs            = 24 * 60 * 60 * 1000
+)
+
+// ErrNativeApprovalRequired indicates a change that a webview/UI must not be
+// able to make (raising caps, enabling Shared mode/resource work, weakening
+// guards); it requires the governor-owned native OS dialog path.
+var ErrNativeApprovalRequired = errors.New("change requires governor native approval")
+
+// Envelope is the versioned Shared mode governance envelope (11 §2).
+type Envelope struct {
+	V          int       `json:"v"`
+	SharedMode bool      `json:"sharedMode"`
+	Resources  Resources `json:"resources"`
+	Guards     Guards    `json:"guards"`
+	LeaseMs    int64     `json:"leaseMs"`
+}
+
+type Resources struct {
+	CPU              DutyResource    `json:"cpu"`
+	GPU              GPUResource     `json:"gpu"`
+	RAM              MemoryResource  `json:"ram"`
+	Disk             DiskResource    `json:"disk"`
+	Network          NetworkResource `json:"network"`
+	UploadBytesMonth uint64          `json:"uploadBytesMonth"`
+}
+
+type DutyResource struct {
+	Enabled  bool    `json:"enabled"`
+	DutyPct  float64 `json:"dutyPct"`
+	WindowMs int64   `json:"windowMs"`
+	BurstMs  int64   `json:"burstMs"`
+}
+
+type GPUResource struct {
+	Enabled   bool    `json:"enabled"`
+	DutyPct   float64 `json:"dutyPct"`
+	WindowMs  int64   `json:"windowMs"`
+	BurstMs   int64   `json:"burstMs"`
+	VRAMBytes uint64  `json:"vramBytes"`
+}
+
+type MemoryResource struct {
+	Enabled  bool   `json:"enabled"`
+	MaxBytes uint64 `json:"maxBytes"`
+}
+
+type DiskResource struct {
+	Enabled    bool   `json:"enabled"`
+	MaxBytes   uint64 `json:"maxBytes"`
+	MaxFreePct int    `json:"maxFreePct"`
+}
+
+type NetworkResource struct {
+	Enabled          bool    `json:"enabled"`
+	UpPct            float64 `json:"upPct"`
+	DownPct          float64 `json:"downPct"`
+	UpKbpsOverride   *int64  `json:"upKbpsOverride"`
+	DownKbpsOverride *int64  `json:"downKbpsOverride"`
+}
+
+type Guards struct {
+	IdleOnly         bool  `json:"idleOnly"`
+	IdleThresholdSec int64 `json:"idleThresholdSec"`
+	PauseOnBattery   bool  `json:"pauseOnBattery"`
+	PauseOnMetered   bool  `json:"pauseOnMetered"`
+	ForegroundEvict  bool  `json:"foregroundEvict"`
+}
+
+// DefaultEnvelope returns the safe Local-inference default envelope: Shared
+// mode off, every contribution resource off, the 10%/50 GiB ceilings,
+// idle/battery/metered/foreground guards on, 2 s leases.
+func DefaultEnvelope() Envelope {
+	return Envelope{
+		V:          EnvelopeVersion,
+		SharedMode: false,
+		Resources: Resources{
+			CPU:  DutyResource{Enabled: false, DutyPct: 10, WindowMs: 10000, BurstMs: 250},
+			GPU:  GPUResource{Enabled: false, DutyPct: 10, WindowMs: 10000, BurstMs: 250, VRAMBytes: 1 << 30},
+			RAM:  MemoryResource{Enabled: false, MaxBytes: 2 << 30},
+			Disk: DiskResource{Enabled: false, MaxBytes: 50 << 30, MaxFreePct: 10},
+			Network: NetworkResource{
+				Enabled: false,
+				UpPct:   10,
+				DownPct: 10,
+			},
+			UploadBytesMonth: MaxMonthlyUploadBytes,
+		},
+		Guards: Guards{
+			IdleOnly:         true,
+			IdleThresholdSec: 300,
+			PauseOnBattery:   true,
+			PauseOnMetered:   true,
+			ForegroundEvict:  true,
+		},
+		LeaseMs: 2000,
+	}
+}
+
+// Normalized clears contribution toggles whenever Shared mode is off so
+// leaving Shared mode stops all donated work immediately.
+func (e Envelope) Normalized() Envelope {
+	if !e.SharedMode {
+		e.Resources.CPU.Enabled = false
+		e.Resources.GPU.Enabled = false
+		e.Resources.RAM.Enabled = false
+		e.Resources.Disk.Enabled = false
+		e.Resources.Network.Enabled = false
+	}
+	return e
+}
+
+func finiteInRange(name string, v, lo, hi float64) error {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < lo || v > hi {
+		return fmt.Errorf("%s must be between %g and %g", name, lo, hi)
+	}
+	return nil
+}
+
+func validateDuty(name string, enabled bool, pct float64, windowMs, burstMs int64) error {
+	_ = enabled
+	if err := finiteInRange(name+".dutyPct", pct, 0, MaxDutyPct); err != nil {
+		return err
+	}
+	if windowMs <= 0 || windowMs > maxDutyWindowMs {
+		return fmt.Errorf("%s.windowMs must be between 1 and %d", name, maxDutyWindowMs)
+	}
+	if burstMs < 0 || burstMs > maxDutyWindowMs {
+		return fmt.Errorf("%s.burstMs must be between 0 and %d", name, maxDutyWindowMs)
+	}
+	return nil
+}
+
+// Validate checks the envelope's hard policy bounds. It does not require
+// resources to be disabled while Shared mode is off; call Normalized() or the
+// update functions for that invariant.
+func (e Envelope) Validate() error {
+	if e.V != EnvelopeVersion {
+		return fmt.Errorf("unsupported governor envelope version %d", e.V)
+	}
+	if e.LeaseMs <= 0 || e.LeaseMs > maxLeaseMs {
+		return fmt.Errorf("leaseMs must be between 1 and %d", maxLeaseMs)
+	}
+	if err := validateDuty("cpu", e.Resources.CPU.Enabled, e.Resources.CPU.DutyPct, e.Resources.CPU.WindowMs, e.Resources.CPU.BurstMs); err != nil {
+		return err
+	}
+	if err := validateDuty("gpu", e.Resources.GPU.Enabled, e.Resources.GPU.DutyPct, e.Resources.GPU.WindowMs, e.Resources.GPU.BurstMs); err != nil {
+		return err
+	}
+	if e.Resources.GPU.VRAMBytes == 0 {
+		return errors.New("gpu.vramBytes must be positive")
+	}
+	if e.Resources.RAM.MaxBytes == 0 {
+		return errors.New("ram.maxBytes must be positive")
+	}
+	if e.Resources.Disk.MaxBytes == 0 || e.Resources.Disk.MaxBytes > MaxDiskBytes {
+		return fmt.Errorf("disk.maxBytes must be between 1 and %d", MaxDiskBytes)
+	}
+	if e.Resources.Disk.MaxFreePct < 0 || e.Resources.Disk.MaxFreePct > 100 {
+		return errors.New("disk.maxFreePct must be between 0 and 100")
+	}
+	if err := finiteInRange("network.upPct", e.Resources.Network.UpPct, 0, MaxDutyPct); err != nil {
+		return err
+	}
+	if err := finiteInRange("network.downPct", e.Resources.Network.DownPct, 0, MaxDutyPct); err != nil {
+		return err
+	}
+	if o := e.Resources.Network.UpKbpsOverride; o != nil && *o <= 0 {
+		return errors.New("network.upKbpsOverride must be positive or null")
+	}
+	if o := e.Resources.Network.DownKbpsOverride; o != nil && *o <= 0 {
+		return errors.New("network.downKbpsOverride must be positive or null")
+	}
+	if e.Resources.UploadBytesMonth > MaxMonthlyUploadBytes {
+		return fmt.Errorf("uploadBytesMonth exceeds %d", MaxMonthlyUploadBytes)
+	}
+	if e.Guards.IdleThresholdSec < 0 || e.Guards.IdleThresholdSec > maxIdleThresholdSec {
+		return fmt.Errorf("guards.idleThresholdSec must be between 0 and %d", maxIdleThresholdSec)
+	}
+	return nil
+}
+
+func requireNoIncreaseFloat(name string, cur, next float64) error {
+	if next > cur {
+		return fmt.Errorf("%w: %s cannot be raised from %g to %g", ErrNativeApprovalRequired, name, cur, next)
+	}
+	return nil
+}
+
+func requireNoIncreaseUint(name string, cur, next uint64) error {
+	if next > cur {
+		return fmt.Errorf("%w: %s cannot be raised from %d to %d", ErrNativeApprovalRequired, name, cur, next)
+	}
+	return nil
+}
+
+func requireNoIncreaseInt(name string, cur, next int64) error {
+	if next > cur {
+		return fmt.Errorf("%w: %s cannot be raised from %d to %d", ErrNativeApprovalRequired, name, cur, next)
+	}
+	return nil
+}
+
+// ApplyUIUpdate applies a lower-only update from the webview/UI: it may leave
+// Shared mode, disable resources, lower caps, shorten leases, or strengthen
+// guards. Enabling Shared mode/resources, raising any cap/limit or weakening a
+// guard returns ErrNativeApprovalRequired (native governor dialog required).
+func ApplyUIUpdate(cur, next Envelope) (Envelope, error) {
+	if err := cur.Validate(); err != nil {
+		return Envelope{}, fmt.Errorf("current envelope: %w", err)
+	}
+	if err := next.Validate(); err != nil {
+		return Envelope{}, fmt.Errorf("requested envelope: %w", err)
+	}
+	cur = cur.Normalized()
+	next = next.Normalized()
+	if next.V != cur.V {
+		return Envelope{}, errors.New("envelope version cannot change")
+	}
+	if next.SharedMode && !cur.SharedMode {
+		return Envelope{}, fmt.Errorf("%w: enabling Shared mode requires native confirmation", ErrNativeApprovalRequired)
+	}
+
+	// Resources: UI may switch a resource off, never on.
+	for name, pair := range map[string][2]bool{
+		"cpu":     {cur.Resources.CPU.Enabled, next.Resources.CPU.Enabled},
+		"gpu":     {cur.Resources.GPU.Enabled, next.Resources.GPU.Enabled},
+		"ram":     {cur.Resources.RAM.Enabled, next.Resources.RAM.Enabled},
+		"disk":    {cur.Resources.Disk.Enabled, next.Resources.Disk.Enabled},
+		"network": {cur.Resources.Network.Enabled, next.Resources.Network.Enabled},
+	} {
+		if pair[1] && !pair[0] {
+			return Envelope{}, fmt.Errorf("%w: enabling %s contribution requires native confirmation", ErrNativeApprovalRequired, name)
+		}
+	}
+	if err := requireNoIncreaseFloat("cpu.dutyPct", cur.Resources.CPU.DutyPct, next.Resources.CPU.DutyPct); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseInt("cpu.windowMs", cur.Resources.CPU.WindowMs, next.Resources.CPU.WindowMs); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseInt("cpu.burstMs", cur.Resources.CPU.BurstMs, next.Resources.CPU.BurstMs); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseFloat("gpu.dutyPct", cur.Resources.GPU.DutyPct, next.Resources.GPU.DutyPct); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseInt("gpu.windowMs", cur.Resources.GPU.WindowMs, next.Resources.GPU.WindowMs); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseInt("gpu.burstMs", cur.Resources.GPU.BurstMs, next.Resources.GPU.BurstMs); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseUint("gpu.vramBytes", cur.Resources.GPU.VRAMBytes, next.Resources.GPU.VRAMBytes); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseUint("ram.maxBytes", cur.Resources.RAM.MaxBytes, next.Resources.RAM.MaxBytes); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseUint("disk.maxBytes", cur.Resources.Disk.MaxBytes, next.Resources.Disk.MaxBytes); err != nil {
+		return Envelope{}, err
+	}
+	if next.Resources.Disk.MaxFreePct < cur.Resources.Disk.MaxFreePct {
+		return Envelope{}, fmt.Errorf("%w: disk.maxFreePct cannot be lowered below %d", ErrNativeApprovalRequired, cur.Resources.Disk.MaxFreePct)
+	}
+	if err := requireNoIncreaseFloat("network.upPct", cur.Resources.Network.UpPct, next.Resources.Network.UpPct); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseFloat("network.downPct", cur.Resources.Network.DownPct, next.Resources.Network.DownPct); err != nil {
+		return Envelope{}, err
+	}
+	if err := compareOverride("network.upKbpsOverride", cur.Resources.Network.UpKbpsOverride, next.Resources.Network.UpKbpsOverride); err != nil {
+		return Envelope{}, err
+	}
+	if err := compareOverride("network.downKbpsOverride", cur.Resources.Network.DownKbpsOverride, next.Resources.Network.DownKbpsOverride); err != nil {
+		return Envelope{}, err
+	}
+	if err := requireNoIncreaseUint("uploadBytesMonth", cur.Resources.UploadBytesMonth, next.Resources.UploadBytesMonth); err != nil {
+		return Envelope{}, err
+	}
+	// Guards: UI may strengthen them, never weaken them.
+	if cur.Guards.IdleOnly && !next.Guards.IdleOnly {
+		return Envelope{}, fmt.Errorf("%w: idleOnly cannot be disabled from the UI", ErrNativeApprovalRequired)
+	}
+	if next.Guards.IdleThresholdSec < cur.Guards.IdleThresholdSec {
+		return Envelope{}, fmt.Errorf("%w: idleThresholdSec cannot be lowered from the UI", ErrNativeApprovalRequired)
+	}
+	if cur.Guards.PauseOnBattery && !next.Guards.PauseOnBattery {
+		return Envelope{}, fmt.Errorf("%w: pauseOnBattery cannot be disabled from the UI", ErrNativeApprovalRequired)
+	}
+	if cur.Guards.PauseOnMetered && !next.Guards.PauseOnMetered {
+		return Envelope{}, fmt.Errorf("%w: pauseOnMetered cannot be disabled from the UI", ErrNativeApprovalRequired)
+	}
+	if cur.Guards.ForegroundEvict && !next.Guards.ForegroundEvict {
+		return Envelope{}, fmt.Errorf("%w: foregroundEvict cannot be disabled from the UI", ErrNativeApprovalRequired)
+	}
+	if next.LeaseMs > cur.LeaseMs {
+		return Envelope{}, fmt.Errorf("%w: leaseMs cannot be raised from the UI", ErrNativeApprovalRequired)
+	}
+	return next, nil
+}
+
+func compareOverride(name string, cur, next *int64) error {
+	if cur == nil && next == nil {
+		return nil
+	}
+	if cur == nil || next == nil {
+		return fmt.Errorf("%w: %s can only be changed via native approval", ErrNativeApprovalRequired, name)
+	}
+	if *next > *cur {
+		return fmt.Errorf("%w: %s cannot be raised from %d to %d", ErrNativeApprovalRequired, name, *cur, *next)
+	}
+	return nil
+}
+
+// ApplyNativeUpdate applies a change approved through the governor-owned
+// native OS dialog. Hard ceilings still apply via Validate.
+func ApplyNativeUpdate(cur, next Envelope) (Envelope, error) {
+	if err := cur.Validate(); err != nil {
+		return Envelope{}, fmt.Errorf("current envelope: %w", err)
+	}
+	if err := next.Validate(); err != nil {
+		return Envelope{}, fmt.Errorf("requested envelope: %w", err)
+	}
+	if next.V != cur.V {
+		return Envelope{}, errors.New("envelope version cannot change")
+	}
+	return next.Normalized(), nil
+}
+
+// DutyLimit returns the DutyBucket limit for the CPU resource.
+func (r DutyResource) DutyLimit() DutyLimit {
+	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs}
+}
+
+// DutyLimit returns the DutyBucket limit for the GPU resource.
+func (r GPUResource) DutyLimit() DutyLimit {
+	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs}
+}

@@ -1,6 +1,8 @@
 # Resource Governor and Duty Scheduler Design
 
-Status: design specification, 18 Dec 2026. Companion to
+Status: design specification, 18 Dec 2026; v1 envelope/duty/admission/lease
+primitives implemented in `daemon/internal/governor` (§10), OS/watchdog
+integration and daemon/sidecar wiring pending. Companion to
 [03-security-and-governor.md](03-security-and-governor.md),
 [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md) and
@@ -259,3 +261,58 @@ Test matrix:
   ([12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)).
 - Phase 2 target-device list, installer/signing interactions, and whether
   Linux cgroup delegation requirements need a degraded-mode UI path.
+
+## 10. Implementation status (18 Dec 2026)
+
+Implemented as Go library primitives in `daemon/internal/governor` (not yet
+wired into the daemon/sidecar/executor or backed by OS adapters/watchdog):
+
+- **Envelope and update policy:** versioned `Envelope` matching §2 defaults
+  (Local default, resources off, 10% duty, 10 s window / 250 ms burst,
+  50 GiB monthly upload, 2 s lease, idle/battery/metered/foreground guards on),
+  hard-ceiling validation, `Normalized` clearing resource toggles when Shared
+  mode is off, lower-only `ApplyUIUpdate` (may leave Shared mode, disable
+  resources, lower caps, shorten leases, strengthen guards; enabling Shared
+  mode/resources, raising caps or weakening guards returns
+  `ErrNativeApprovalRequired`), and `ApplyNativeUpdate` for the governor-owned
+  native dialog path. Envelope version/lease/upper bounds reject overflow
+  values (window/burst capped at 24 h).
+- **Duty token bucket (§3.1):** `DutyBucket` with refill
+  `r=dutyPct/100`, effective burst `B=min(burstMs, windowMs*r, windowMs)`,
+  idle refill cap, strict trailing-window check
+  (`spent + nextQuantum <= windowMs*r + B`), monotonic/backward-clock-safe
+  accounting, `CanConsume`/`TryConsume`/measured `Debit` with honest
+  overshoot/debt reporting, `EarliestFundTime`, `UpdateLimit` clamping existing
+  tokens/events when caps lower, and metadata-only `DutySnapshot`.
+- **Admission math (§3.3):** conservative peak memory
+  `weights + KV(context, dtype) + activationPeak + runtimeOverhead` with
+  checked overflow arithmetic; KV support for `f32`/`f16`/`bf16`/`q8_0`/`q4_0`
+  and exact block ratios (rounded up); context/batch/output/quantum policy
+  bounds with fail-closed denial and a `ClampAdmissionRequest` helper for
+  pre-clamping offers; CPU checks RAM allowance/toggle, GPU checks VRAM
+  allowance/toggle. `Governor.Admit` requires Shared mode, resource/memory
+  toggles, guards, a valid lease, policy bounds, memory fit, and duty budget
+  fundable now or within `WaitDeadline` (returns `Queued` with `DutyAt`, or
+  denies `duty_budget`); no path lets a peer raise caps.
+- **Leases and fail-closed guards:** short-lived `LeaseManager` (crypto-random
+  ids, strict expiry `now < expiresAt`, renewal only before expiry, revoke /
+  revoke-all, TTL shortening caps existing leases). `EvaluateGuards` pauses on
+  foreground, battery, metered, insufficient idle, and fails closed on unknown
+  idle/power when the corresponding guard is enabled. `Governor` combines
+  envelope, CPU/GPU buckets and leases; `ApplyUIUpdate`/native update leaving
+  Shared mode revokes all leases immediately; `NextQuantumAllowed` is the
+  per-quantum preemption check (foreground/battery/metered/guard failure,
+  resource disable, lease expiry, Shared off); `Debit` and `DutySnapshot`
+  provide metadata-only accounting.
+
+Unit tests cover envelope validation/defaults/lower-only vs native updates,
+duty burst/sliding-window/refill/debt/overshoot/earliest-fund/update-limit,
+KV/memory overflow, policy bounds/clamping, guard fail-closed matrix, lease
+expiry/renew/revoke/TTL, admission queue/decline decisions, memory cap
+enforcement, resource toggles and preemption checks. **Not yet implemented:**
+separate governor watchdog process and launch/supervision, Linux cgroup/
+Landlock/seccomp, Windows Job Object/AppContainer, macOS Seatbelt/QoS/watchdog
+adapters, real GPU-busy/VRAM metering and kill, network/disk enforcement, disk
+cache eviction, daemon/sidecar/executor integration, metadata UI meters/activity
+log, and the Phase 2 red-team/load/gate evidence (including network-capture P1
+in 08). No Phase 2 gate is claimed by these primitives.
