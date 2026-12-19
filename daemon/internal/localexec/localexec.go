@@ -26,6 +26,7 @@ import (
 const (
 	unixPrefix = "unix:"
 	pipePrefix = "pipe:"
+	fdPrefix   = "fd:"
 )
 
 func splitEndpoint(endpoint string) (kind, addr string, err error) {
@@ -37,6 +38,9 @@ func splitEndpoint(endpoint string) (kind, addr string, err error) {
 	case strings.HasPrefix(endpoint, pipePrefix):
 		addr = strings.TrimPrefix(endpoint, pipePrefix)
 		kind = "pipe"
+	case strings.HasPrefix(endpoint, fdPrefix):
+		addr = strings.TrimPrefix(endpoint, fdPrefix)
+		kind = "fd"
 	default:
 		return "", "", fmt.Errorf("localexec: unsupported endpoint %q", endpoint)
 	}
