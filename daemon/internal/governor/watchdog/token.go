@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
 // LoadOrCreateToken loads a 0600 token file (failing closed on group/world
@@ -30,7 +32,7 @@ func LoadOrCreateToken(dir, name, explicitPath string) (string, error) {
 		if !info.Mode().IsRegular() {
 			return "", fmt.Errorf("token file %s is not a regular file", path)
 		}
-		if info.Mode().Perm()&0o077 != 0 {
+		if !securefile.Private(path, info) {
 			return "", fmt.Errorf("token file %s is group/world accessible (want 0600)", path)
 		}
 		tok := strings.TrimSpace(string(raw))
