@@ -1,8 +1,10 @@
 # Privacy and Data Protection
 
 Status: normative design and acceptance-test specification, 18 Dec 2026.
-Companion to [03-security-and-governor.md](03-security-and-governor.md) and
-[SPEC.md](SPEC.md) §9–10. Decisions: 06 #32–#37.
+Companion to [03-security-and-governor.md](03-security-and-governor.md),
+[09-shared-inference-routing.md](09-shared-inference-routing.md),
+[11-resource-governor-design.md](11-resource-governor-design.md) and
+[SPEC.md](SPEC.md) §9–10. Decisions: 06 #32–#40.
 
 Key words MUST, SHOULD, MAY are used as in RFC 2119. A requirement is not
 claimed shipped until its acceptance test in §11 passes. The current MVP

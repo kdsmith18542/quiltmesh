@@ -56,6 +56,9 @@ recorded in [06-decisions.md](06-decisions.md).
 - [06-decisions.md](06-decisions.md) — accepted decisions, name research, open items
 - [07-phase0-spikes.md](07-phase0-spikes.md) — the 8 pre-Phase 0 spikes (question, method, pass line, fallback, timebox), status and the Phase 0 test plan
 - [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md) — normative privacy/data-handling requirements and acceptance tests (mode boundary, logging, retention, Shared relay path, donor/relay duties)
+- [09-shared-inference-routing.md](09-shared-inference-routing.md) — Shared mode whole-model/pipeline protocol, warm routes, DeepSeek-class MoE slicing, duty-window execution, receipts and acceptance plan
+- [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md) — curated signed catalogue, advisory model requests/votes workflow, review/moderation, no-upload policy and third-party indexes
+- [11-resource-governor-design.md](11-resource-governor-design.md) — Shared mode envelope, duty-window/burst scheduler, admission control, per-OS enforcement, metering and Phase 2 work packages
 - [SPEC.md](SPEC.md) — protocol spec v0 draft: tiles, manifest, peer discovery, transfer (own QUIC protocol + HTTPS fallback), wire messages, receipts
 - [spikes/results/](spikes/results/) — measurement reports for completed spikes (S1, S2, S3, S5, S6, S8)
 - [infra/mirror/README.md](infra/mirror/README.md) — project HTTPS mirror deployment notes

@@ -200,6 +200,10 @@ Clients MUST also apply a trust policy before running anything:
 - A manifest is **runnable** if its signer, or any co-signer, is a
   trusted tiler. Indexes SHOULD re-tile independently and co-sign
   before listing, so the default case has ≥2 signatures.
+- The shared catalogue/request-review workflow (no raw weight uploads,
+  advisory votes, maintainer/license review, third-party index trust
+  roots) is specified in
+  [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md).
 - A manifest from an untrusted signer can be fetched but not run, unless
   the user opts in for that model after a plain-words warning; it is
   never served in Shared mode unless from a trusted/curated index
@@ -344,7 +348,7 @@ per node id.
 | `refuse` | peer→requester | reason (busy / cap / not-shared) | |
 | `peers` | both | up to 20 node ids for a man digest | peer exchange |
 | `manifest_get` / `manifest` | req/resp | man digest / envelope + log proof | |
-| `gen_*`, `stage_*`, `queue_*`, `receipt`, `spot_check`, `denylist` | — | Phase 3, §10 | |
+| `gen_*`, `stage_*`, `queue_*`, `receipt`, `spot_check`, `denylist` | — | Phase 3, §10; concrete schemas/state machines in [09-shared-inference-routing.md](09-shared-inference-routing.md) |
 
 There is deliberately no message that carries code, a graph, a script,
 a kernel or an arbitrary payload to execute.
@@ -446,6 +450,12 @@ measures reduce casual exposure and linkability wherever they fit:
 
 ### 10.3 Messages, executors, checks
 
+Concrete field-level schemas, state machines, warm-route placement, queue/
+duty scheduling, DeepSeek-class MoE slicing, failure/recompute rules and
+the Phase 3 spike plan are in
+[09-shared-inference-routing.md](09-shared-inference-routing.md)
+(06 #38); this section is the normative summary.
+
 - **Warm whole-model routing (3a):** `gen_offer` (man, max tokens,
   deadline, sampling params) → `gen_accept` (lease id) / `gen_decline`;
   `gen_input` (lease, prompt token ids); `gen_output` (lease, token ids
@@ -531,6 +541,11 @@ Open:
   (start with distills/smaller MoE; full 671B-class likely needs
   co-located boost nodes first).
 - Model request/vote anti-abuse policy and optional third-party curated
-  index trust policy (06 #35).
+  index trust policy (06 #35; workflow/acceptance tests in
+  [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
+- Detailed Shared inference open items (tokenizer assets, pipeline
+  manifest schema vNext, KV/checkpoint representation, relay transport,
+  blind-token credits, DeepSeek partition sizes/throughput) are tracked in
+  [09-shared-inference-routing.md](09-shared-inference-routing.md) §9.
 - Full manifest signing/verification, tracker/index/tombstone and
   combined peer+HTTPS scheduler prototypes (Phase 0 work).

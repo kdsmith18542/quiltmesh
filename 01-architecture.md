@@ -49,7 +49,8 @@ visible). Governor is a separate process above the daemon/executors
    byte-for-byte and executors load it directly. Data-only formats
    only; nothing unsigned or client-converted reaches an executor.
    The shared catalogue is curated and signed; users request/vote on
-   additions instead of uploading weights (06 #35).
+   additions instead of uploading weights (06 #35,
+   [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
 2. **Compiler/planner.** Inputs: mode (Local inference or Shared mode),
    manifest, hardware profile, cache state, network conditions,
    quality/trust/speed preferences, Shared mode donation envelope.
@@ -81,7 +82,9 @@ visible). Governor is a separate process above the daemon/executors
    sessions, one signed subgraph per stage, explicit hidden-state + KV
    tensors, with stage/expert slices sized to fit donor memory caps.
    DeepSeek-class MoE is the long-term pipeline target; start with
-   smaller models to prove warm routes.
+   smaller models to prove warm routes. Message schemas, state machines,
+   warm-route placement and spike plan:
+   [09-shared-inference-routing.md](09-shared-inference-routing.md).
    llama.cpp has no subset-layer stage API and its RPC is
    unauthenticated — never expose it (whole-model routing goes through
    the daemon's own messages, never `llama-server`'s HTTP port). Modes:

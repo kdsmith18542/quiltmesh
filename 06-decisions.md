@@ -356,7 +356,9 @@ only behind passed gates.
     with KV/activation headroom; whole-model inference runs only where
     the model fits the donor envelope or on operator boost/premium
     nodes. Phase 3 throughput gates are calibrated under default caps;
-    operator nodes carry the conversational target.
+    operator nodes carry the conversational target. Implementable envelope,
+    scheduler, admission and test design: `11-resource-governor-design.md`
+    (#40).
 35. **Model catalogue: curated with advisory requests/votes; no
     arbitrary user uploads** (18 Dec 2026). Shared mode serves only
     manifests tiled/signed by trusted maintainers/indexes (project index
@@ -365,8 +367,9 @@ only behind passed gates.
     Shared mode: illegal/copyrighted/poisoned files, legal/moderation
     burden, and P2P takedown is delisting, not erasure. The app offers
     a Model requests page (submit/vote by upstream model/link/license;
-    votes advisory, deduplicated/rate-limited by device key);
-    maintainers review license, upstream and safety before tiling,
+    votes advisory, deduplicated/rate-limited with rotating anonymous
+    tokens, no account or voter identity); maintainers review license,
+    upstream and safety before tiling,
     signing, mirroring and publishing. Local-only import of a user's own
     model may come later behind validation/sandbox/warning and is never
     offered to Shared mode. *Why:* retains the signed/curated trust
@@ -400,6 +403,30 @@ only behind passed gates.
     an acceptance test in that document; none is claimed shipped until
     the test passes.
 
+38. **Shared inference routing and protocol spec** (18 Dec 2026). Adopt
+    `09-shared-inference-routing.md`: warm-route placement and state
+    machines; concrete `gen_*`/`stage_*`/`queue_*`/receipt/spot-check/
+    denylist messages; tokenizer/config assets; pipeline/ONNX stage and
+    DeepSeek-class MoE expert slicing sized to donor memory caps;
+    relay-only Shared mode transport and duty-window scheduling;
+    failure/recompute/churn and privacy/abuse requirements; Phase 3
+    spikes/acceptance plan. Open items in §9 are resolved by those spikes;
+    no Shared inference guarantee is claimed before the gates pass.
+39. **Model catalogue and request/vote workflow** (18 Dec 2026). Adopt
+    `10-model-catalogue-and-requests.md`: project-curated signed catalogue
+    by default; metadata-only Model requests/vote API and app page with no
+    account/voter identity and advisory votes; maintainer license/upstream/
+    safety/tiling review before signing/publishing; no user weight uploads;
+    optional third-party curated indexes only with explicit user trust-root
+    opt-in and donor cache/share opt-in; future local-only import rules;
+    abuse/tombstone/transition and C1–C8 acceptance tests.
+40. **Resource governor and duty scheduler design** (18 Dec 2026). Adopt
+    `11-resource-governor-design.md`: the Shared mode envelope and
+    effective-cap rules; sliding-window/bounded-burst token-bucket
+    accounting; preemptible inference quanta, fair admission and leases;
+    per-resource/per-OS enforcement and honest overshoot reporting; private
+    metadata-only meters; failure/recovery; Phase 2 work packages and
+    red-team/load test plan. Local inference stays outside donation caps.
 ## Still open
 
 Blocking before Phase 0 development starts:
@@ -452,9 +479,9 @@ Blocking before Phase 0 development starts:
   master switch (default Local; Shared gated and warning-confirmed; leaving
   stops seeds/sidecar and clears contribution flags) is implemented in the
   daemon/store/API and UI. Warm-route whole-model/pipeline inference
-  (including DeepSeek-class MoE), private network mode, the model request/vote
-  flow and third-party curated index policy are design/Phase 2–3 work, not
-  yet in the MVP. The remaining privacy requirements and tests in
+  (including DeepSeek-class MoE; protocol in `09`), private network mode, the
+  model request/vote flow (workflow in `10`) and third-party curated index
+  policy are design/Phase 2–3 work, not yet in the MVP. The remaining privacy requirements and tests in
   `08-privacy-and-data-protection.md` (Governor mode boundary/network capture,
   prompt-free logging, relay-only Shared inference transport, telemetry audit,
   donor retention hygiene) are likewise not yet implemented or passing,
@@ -462,8 +489,14 @@ Blocking before Phase 0 development starts:
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);
-  decide model-request/vote anti-abuse policy and whether optional
-  third-party curated indexes are offered in-app.
+  resolve `09-shared-inference-routing.md` §9 (tokenizer manifest schema,
+  pipeline manifest version, KV/checkpoint rules, warm-route ticket format,
+  relay cost/performance, blind-token credits, DeepSeek partition sizes,
+  relayed streaming framing).
+- **Catalogue/request operations:** hosted request-board/index backend and
+  maintainer moderation tooling are not built; final request/vote anti-abuse
+  tuning, moderation SLA/runbook and whether optional third-party curated
+  indexes are offered in-app remain operational decisions (`10` §6–8).
 - **Brand/legal:** trademark search and domain purchase for Quiltmesh
   before any public release (06 #19).
 
