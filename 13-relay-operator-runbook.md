@@ -38,6 +38,14 @@ hostnames, IPs, credentials or private keys.
 - Maintainer relays are part of fixed public-good infrastructure funded under
   04/06 #12/#31; they do not serve premium exclusively, do not rank/prioritise
   paid users and do not hold user data.
+- Each relay node has its own short-lived role certificate (`role: relay`,
+  `privacy_class: relay-only`, coarse capabilities, expiry/revocation; 12
+  §2.1) signed by a pinned project/operator root, distinct from compute
+  boost/premium node keys, offline signing keys and admin keys. If one
+  operator runs both relay and compute nodes, each node still uses separate
+  keys and the client/runbook MUST disclose the joint-operation/collusion
+  caveat; unlinkability claims require relay-only transport and fail closed
+  without it. Unknown/expired/revoked relay role certificates are refused.
 
 ## 2. Topology and capacity planning
 
@@ -119,7 +127,10 @@ Recommended starting topology (06 #12: two relays, more regional later):
 5. **Registration/rollout:** add the relay URL(s) to the client/index relay
    configuration or operator-distributed config/env (`-relay-url` /
    `QUILTMESH_RELAYS` for client, relay list published with the index/README
-   as appropriate). Roll out one relay, verify, add second independent relay.
+   as appropriate). Publish the relay node's role certificate (12 §2.1) and
+   revocation reference alongside the URL; keep the node key 0600 on the relay
+   host, rotate before expiry, and never reuse a compute or admin key as the
+   relay role key. Roll out one relay, verify, add second independent relay.
    Never put relay credentials/private keys in this repo; publish only public
    relay URLs and operator/retention metadata.
 

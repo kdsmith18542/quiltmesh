@@ -37,9 +37,10 @@ claim any Phase 3 code is implemented.
   §5; direct-path fallback is forbidden for inference traffic. Private
   network mode runs only in attested sessions (SPEC §10.1) and never silently
   falls back to Shared mode.
-- Operator boost/premium nodes are labelled project servers and follow the
-  same signed manifests, receipts and audit rules; their capacity envelopes
-  are not the volunteer 10% caps.
+- Operator boost/premium nodes are labelled project servers using unique
+  per-node role certificates (12 §2.1), follow the same signed manifests,
+  receipts and audit rules, and never gain special ranking/control powers;
+  their capacity envelopes are not the volunteer 10% caps.
 
 ## 2. Model variants for Shared mode
 
@@ -323,9 +324,17 @@ the session with a content-free error and not count receipts.
 - **Abuse:** per-node rate limits, max context/tokens/deadline, request
   budgets, spot checks, denylist, contributor content-category opt-ins and
   abuse-report path on every Shared answer (06 #10/#29).
-- **Operator/boost labeling:** project servers are labelled and never get
-  special ranking/control powers; free Shared mode must work with all boost
-  nodes off (06 #31).
+- **Operator/boost labeling and identity:** project and third-party
+  boost/premium/relay nodes use unique per-node role certificates signed by a
+  pinned project/operator root (12 §2.1) with role, privacy class, coarse
+  capabilities, expiry and revocation reference; clients verify the chain
+  and fail closed on unknown/expired/revoked roles. The daemon derives
+  separate labels for operator provenance, content readability (maintainer-
+  run never implies private) and verification from the actual route,
+  certificate and attestation. Operator labels never grant special ranking,
+  moderation or control powers; free Shared mode must work with all operator
+  nodes off (06 #31), and premium/billing entitlements stay separate from
+  role certificates and conversations.
 
 ## 9. Open design items
 

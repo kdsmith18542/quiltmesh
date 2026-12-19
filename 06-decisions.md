@@ -454,6 +454,19 @@ only behind passed gates.
     certificate/incident/decommission runbooks; third-party relay
     onboarding and acceptance checklist. Maintainer relays are fixed
     public-good infrastructure funded under 04/06 #12/#31.
+43. **Operator node identity and trust labels** (19 Dec 2026). Project and
+    third-party boost, premium and relay nodes use unique per-node,
+    role-scoped short-lived certificates signed by offline/threshold
+    project/operator roots, separate from user identities, node signing/
+    admin keys, billing entitlements and per-request keys (`12` §2.1).
+    Daemon-derived labels show operator provenance, who can read content
+    and verification as separate dimensions; "maintainer-run" never implies
+    private, operator labels grant no ranking/moderation/control powers,
+    free Shared mode works with all operator nodes off, and unknown/
+    expired/revoked certificates fall back to ordinary donor status or
+    fail closed. Relay and compute nodes use distinct keys and disclose
+    joint-operation/collusion caveats. No certificate issuance, verification
+    or UI label code is shipped yet.
 ## Still open
 
 Blocking before Phase 0 development starts:
