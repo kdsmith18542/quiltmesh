@@ -65,6 +65,7 @@ type cfg struct {
 	cpuPct, memMiB              int
 	sample, timeout             time.Duration
 	noSandbox, noBG, trackBins  bool
+	allowLoopback               bool
 }
 
 func (c *cfg) flags(fs *flag.FlagSet) {
@@ -78,6 +79,7 @@ func (c *cfg) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.acct, "acct", "", "also write the accounting line here")
 	fs.BoolVar(&c.noSandbox, "no-sandbox", false, "watchdog only, no Seatbelt profile")
 	fs.BoolVar(&c.noBG, "no-bg", false, "do not use background QoS")
+	fs.BoolVar(&c.allowLoopback, "allow-loopback", false, "do not deny connections to localhost (diagnostics)")
 	fs.BoolVar(&c.trackBins, "track-bins", true, "also track any process running a binary from -bins (catches processes that left the tree)")
 }
 
@@ -120,7 +122,9 @@ func (c *cfg) profile() string {
 	w(`(allow network-bind (local ip "*:*"))`)
 	w(`(allow network-inbound (local ip "*:*"))`)
 	w(`(allow network-outbound (remote ip "*:*"))`)
-	w(`(deny network-outbound (remote ip "localhost:*"))`)
+	if !c.allowLoopback {
+		w(`(deny network-outbound (remote ip "localhost:*"))`)
+	}
 	for _, p := range strings.Split(c.loopPorts, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			w(`(allow network-outbound (remote ip "localhost:%s"))`, p)
@@ -191,6 +195,27 @@ func run(argv []string) int {
 			}
 		}
 	}
+	scan := func() {
+		for p, pp := range parents() {
+			if _, ok := tree[p]; ok {
+				continue
+			}
+			if t, ok := tree[pp]; ok && t.alive {
+				tree[p] = &tracked{alive: true}
+				continue
+			}
+			// Exec is only allowed from -bins inside the sandbox, so every
+			// sandboxed process runs a binary from there, wherever it
+			// moved in the process tree.
+			if c.trackBins && c.bins != "" && !seen[p] {
+				seen[p] = true
+				if strings.HasPrefix(exePath(p), binsPrefix) && p != os.Getpid() {
+					tree[p] = &tracked{alive: true}
+					fmt.Fprintf(os.Stderr, "qm-s5: tracking pid %d (outside the tree, binary from -bins)\n", p)
+				}
+			}
+		}
+	}
 	tick := time.NewTicker(c.sample)
 	defer tick.Stop()
 	sigs := make(chan os.Signal, 1)
@@ -224,25 +249,7 @@ loop:
 			reason = "timeout"
 			signalAll(syscall.SIGKILL)
 		case <-tick.C:
-			for p, pp := range parents() {
-				if _, ok := tree[p]; ok {
-					continue
-				}
-				if t, ok := tree[pp]; ok && t.alive {
-					tree[p] = &tracked{alive: true}
-					continue
-				}
-				// Exec is only allowed from -bins inside the sandbox, so every
-				// sandboxed process runs a binary from there, wherever it
-				// moved in the process tree.
-				if c.trackBins && c.bins != "" && !seen[p] {
-					seen[p] = true
-					if strings.HasPrefix(exePath(p), binsPrefix) && p != os.Getpid() {
-						tree[p] = &tracked{alive: true}
-						fmt.Fprintf(os.Stderr, "qm-s5: tracking pid %d (outside the tree, binary from -bins)\n", p)
-					}
-				}
-			}
+			scan()
 			var cpu time.Duration
 			var mem uint64
 			for p, t := range tree {
@@ -281,7 +288,9 @@ loop:
 			}
 		}
 	}
-	// "kill on close": anything left in the tree dies with the run
+	// "kill on close": anything left in the tree dies with the run. A
+	// final scan catches processes started since the last sample.
+	scan()
 	left := 0
 	for p, t := range tree {
 		if p != root && t.alive && syscall.Kill(p, 0) == nil {

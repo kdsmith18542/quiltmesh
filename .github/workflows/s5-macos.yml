@@ -133,23 +133,31 @@ jobs:
           echo "daemon still running after launcher got SIGKILL: $(pgrep -f "$BINS/qm-daemon" >/dev/null && echo yes || echo no)"
           pkill -9 -f "$BINS/qm-"
           exit 0
-      - name: Sidecar P2P across the sandbox boundary
+      - name: Sidecar P2P across the sandbox boundary (same machine)
         run: |
           set +e
           IN="$RUNNER_TEMP/inside"; O="$RUNNER_TEMP/outside"; mkdir -p "$IN" "$O"
           "$OUT/qm-s5" mkdata -out "$O/data.bin" -mib 64
           cp "$O"/data.bin* "$IN/"
-          echo "== outside seeds -> inside fetches"
-          "$OUT/qm-s5" p2p seed -sidecar "$OUT/qm-transfer" -file "$O/data.bin" -ticket-out "$O/ticket.json" -bind 0.0.0.0:7788 -secs 60 > seed1.txt 2>&1 &
-          for i in $(seq 1 30); do [ -s "$O/ticket.json" ] && break; sleep 1; done
-          cp "$O/ticket.json" "$IN/peer.json"
-          "$OUT/qm-s5" run -state "$IN" -bins "$BINS" -timeout 120s -- "$BINS/qm-s5" p2p fetch -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket "$IN/peer.json" -out "$IN/got.bin" 2>&1 | grep -E "fetch ok|timed out|direct|JOB|qm-s5:" | sed -E 's/missing=\[[^]]*\]/missing=[...]/'
-          pkill -f "$OUT/qm-s5 p2p seed" || true; sleep 1
-          echo "== inside seeds -> outside fetches"
-          rm -f "$IN/ticket.json"
-          "$OUT/qm-s5" run -state "$IN" -bins "$BINS" -timeout 120s -- "$BINS/qm-s5" p2p seed -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket-out "$IN/ticket.json" -bind 0.0.0.0:7789 -secs 60 > seed2.txt 2>&1 &
-          for i in $(seq 1 30); do [ -s "$IN/ticket.json" ] && break; sleep 1; done
-          cp "$IN/ticket.json" "$O/peer.json"
-          "$OUT/qm-s5" p2p fetch -sidecar "$OUT/qm-transfer" -file "$O/data.bin" -ticket "$O/peer.json" -out "$O/got.bin" 2>&1 | grep -E "fetch ok|timed out|direct" | sed -E 's/missing=\[[^]]*\]/missing=[...]/'
-          pkill -f "$OUT/qm-s5 run -state $IN" || true
-          sleep 1; echo "seeder log:"; tail -5 seed2.txt
+          clean() { sed -E 's/missing=\[[^]]*\]/missing=[...]/'; }
+          fetch_in() {  # $1 = launcher mode flags
+            rm -f "$O/ticket.json" "$IN/got.bin"
+            "$OUT/qm-s5" p2p seed -sidecar "$OUT/qm-transfer" -file "$O/data.bin" -ticket-out "$O/ticket.json" -bind 0.0.0.0:7788 -secs 60 > seed1.txt 2>&1 &
+            for i in $(seq 1 30); do [ -s "$O/ticket.json" ] && break; sleep 1; done
+            cp "$O/ticket.json" "$IN/peer.json"
+            echo "outside seeds -> inside fetches [$1]: $("$OUT/qm-s5" run $1 -state "$IN" -bins "$BINS" -timeout 120s -- "$BINS/qm-s5" p2p fetch -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket "$IN/peer.json" -out "$IN/got.bin" 2>&1 | grep -E "fetch ok" | clean)"
+            pkill -f "$OUT/qm-s5 p2p seed"; sleep 1
+          }
+          seed_in() {
+            rm -f "$IN/ticket.json" "$O/got.bin"
+            "$OUT/qm-s5" run $1 -state "$IN" -bins "$BINS" -timeout 120s -- "$BINS/qm-s5" p2p seed -sidecar "$BINS/qm-transfer" -file "$IN/data.bin" -ticket-out "$IN/ticket.json" -bind 0.0.0.0:7789 -secs 60 > seed2.txt 2>&1 &
+            for i in $(seq 1 30); do [ -s "$IN/ticket.json" ] && break; sleep 1; done
+            cp "$IN/ticket.json" "$O/peer.json"
+            echo "inside seeds -> outside fetches [$1]: $("$OUT/qm-s5" p2p fetch -sidecar "$OUT/qm-transfer" -file "$O/data.bin" -ticket "$O/peer.json" -out "$O/got.bin" 2>&1 | grep -E "fetch ok" | clean)"
+            pkill -f "$OUT/qm-s5 run"; sleep 1
+          }
+          for m in "-no-sandbox" "-allow-loopback" ""; do fetch_in "$m"; seed_in "$m"; done
+          echo "ticket: $(cat "$IN/ticket.json")"
+          echo "== sandbox denials for qm-transfer"
+          log show --last 5m --style compact --predicate 'sender == "Sandbox"' 2>/dev/null | grep -i "qm-transfer" | sed -E 's/^[0-9-]+ [0-9:.]+ //' | sort | uniq -c | sort -rn | head -15
+          exit 0
