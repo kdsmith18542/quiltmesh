@@ -46,7 +46,11 @@ type Config struct {
 	// known/seconds, power known, battery, metered, foreground) from the
 	// supervisor/hardware trackers. It takes precedence over the bool hooks.
 	GuardState func() governor.GuardState
-	Logf       func(format string, args ...any)
+	// Governor is the authoritative controller (external watchdog client in
+	// production, or an in-process governor in tests). When nil, transfer
+	// creates an embedded governor from the store envelope for compatibility.
+	Governor governor.Controller
+	Logf     func(format string, args ...any)
 	// Now and UploadCapBytes are optional test hooks; production uses
 	// time.Now and store.MonthlyUploadLimitBytes (50 GiB per UTC month).
 	Now            func() time.Time
@@ -75,7 +79,7 @@ type Service struct {
 	nodeKey      ed25519.PrivateKey
 	logf         func(format string, args ...any)
 	now          func() time.Time
-	gov          *governor.Governor
+	gov          governor.Controller
 
 	mu             sync.Mutex
 	settings       store.DonationSettings
@@ -177,16 +181,26 @@ func New(cfg Config) *Service {
 		seeds:          map[string]*seedState{},
 		uploadCapBytes: capBytes,
 	}
-	env := envelopeFromDonation(settings, capBytes)
-	if cfg.Store != nil {
-		env = cfg.Store.GovernorEnvelope()
+	if cfg.Governor != nil {
+		s.gov = cfg.Governor
+		env := cfg.Governor.Envelope()
+		paused := false
+		if cfg.Store != nil {
+			paused = cfg.Store.Donation().Paused
+		}
+		s.settings = store.DonationFromEnvelope(env, paused)
+	} else {
+		env := envelopeFromDonation(settings, capBytes)
+		if cfg.Store != nil {
+			env = cfg.Store.GovernorEnvelope()
+		}
+		gov, govErr := governor.New(env, now())
+		if govErr != nil {
+			logf("transfer: governor init failed, using Local default: %v", govErr)
+			gov, _ = governor.New(governor.DefaultEnvelope(), now())
+		}
+		s.gov = gov
 	}
-	gov, govErr := governor.New(env, now())
-	if govErr != nil {
-		logf("transfer: governor init failed, using Local default: %v", govErr)
-		gov, _ = governor.New(governor.DefaultEnvelope(), now())
-	}
-	s.gov = gov
 	for _, e := range cfg.Entries {
 		s.entries[e.ID] = e
 	}
@@ -299,8 +313,12 @@ func (s *Service) shouldSeedLocked() bool {
 	return s.shouldSeedLockedWithGuardLocked(s.guardNow(), s.now())
 }
 
-func (s *Service) renewOrGrantLeaseLocked(now time.Time, active bool) bool {
+func (s *Service) renewOrGrantLeaseLocked(now time.Time, active bool, guard governor.GuardState) bool {
 	if s.gov == nil {
+		return false
+	}
+	if err := s.gov.ReportGuards(guard); err != nil {
+		s.revokeLeaseLocked()
 		return false
 	}
 	if s.leaseID != "" {
@@ -476,7 +494,7 @@ func (s *Service) guardTick() {
 		}
 		return
 	}
-	leaseOK := s.renewOrGrantLeaseLocked(now, active)
+	leaseOK := s.renewOrGrantLeaseLocked(now, active, guard)
 	should := leaseOK && s.shouldSeedLockedWithGuardLocked(guard, now)
 	if !leaseOK || !should {
 		s.revokeLeaseLocked()
@@ -534,7 +552,7 @@ func (s *Service) applySettingsWithEnvelope(settings store.DonationSettings, env
 	now := s.now()
 	s.mu.Lock()
 	s.settings = settings
-	if _, err := s.gov.ApplyNativeUpdate(env, now); err != nil {
+	if err := s.gov.SyncEnvelope(env, now); err != nil {
 		s.logf("transfer: governor envelope update failed: %v", err)
 	}
 	shared := settings.SharedMode
@@ -567,7 +585,7 @@ func (s *Service) applySettingsWithEnvelope(settings store.DonationSettings, env
 		}
 		return
 	}
-	if !s.renewOrGrantLeaseLocked(now, false) {
+	if !s.renewOrGrantLeaseLocked(now, false, guard) {
 		s.mu.Unlock()
 		s.pushSidecarRate(settings)
 		if s.sidecar != nil {

@@ -45,7 +45,7 @@ type Config struct {
 	// Governor/SharedGuards are required only for Shared-mode donor execution
 	// (ChatShared). Local inference Chat intentionally bypasses donation caps
 	// (11 §1). Without both, ChatShared fails closed.
-	Governor     *governor.Governor
+	Governor     governor.Controller
 	SharedGuards func() governor.GuardState
 	// Now is an optional test clock; defaults to time.Now.
 	Now func() time.Time

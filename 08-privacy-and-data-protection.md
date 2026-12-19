@@ -380,13 +380,22 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   `/api/governor/native` raises/enables (header excluded from CORS). The
   Tauri shell now reads that 0600 token, shows an OS-native confirmation
   dialog, and calls the native endpoint only after approval; cancellation and
-  injected web UI without the native shell fail closed. Tests cover
+  injected web UI without the native shell fail closed. **Separate watchdog:**
+  `qm-governor` owns the authoritative envelope in a governor-owned state dir
+  (`envelope.json` 0600, separate from daemon state), owns the 0600 native
+  approval token, and authorizes short-lived leases over authenticated
+  loopback IPC with fresh guard reports; stale/foreground/battery/metered/idle
+  guard conditions or Shared-mode-off revoke leases immediately. `qm-daemon`
+  fails closed to Local-only when the watchdog is absent at startup and fails
+  closed on lease operations if it dies (`ErrGovernorUnavailable`); the Tauri
+  shell spawns `qm-governor` before `qm-daemon`. Tests cover
   persistence/migration, cap/admission/lease/guard fail-closed, preemption and
   prompt-free Shared execution state, Tauri approval/cancellation/token
-  permissions, and app approval/cancel/injection-failure behavior. OS
-  watchdog/sandbox adapters, separate governor-owned storage, manual
-  cross-OS dialog validation and the full P1 network-capture regression remain
-  pending;
+  permissions, app approval/cancel/injection-failure behavior, watchdog-owned
+  envelope/lease/guard IPC and real-process watchdog restart/kill fail-closed
+  behavior. OS sandbox/limit adapters, manual cross-OS dialog validation,
+  local kill-switch persistence across watchdog outages and cross-OS/real
+  network packet-capture evidence remain pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -400,23 +409,27 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   (P2P fetch, tracker query/announce, mDNS, listener, port mapping). Tests
   cover store normalization, status mode and the sidecar/P2P boundary.
 - **P1 Linux process/socket-capture regression (`cmd/qm-daemon`):** spawns the
-  real daemon binary and filters `/proc/<pid>/fd` socket inodes against
+  real daemon binary and the real `qm-governor` watchdog and filters
+  `/proc/<pid>/fd` socket inodes against
   `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`: fresh Local mode has no UDP sockets,
   exactly one loopback TCP listener (the local API), never starts the fake
-  sidecar and makes zero tracker requests; native-token Shared approval starts
-  the sidecar; leaving Shared via lower-only `/api/settings` stops the sidecar,
-  returns to Local with `sharedMode:false`, network resource off and zero
-  active leases, again with only the loopback API listener. Cross-OS packet
-  capture/real-network P1 evidence and OS governor/sandbox adapters remain
-  pending.
+  sidecar and makes zero tracker requests; native-token Shared approval
+  (token read from the governor state dir, never the daemon state dir)
+  obtains a real watchdog lease and starts the sidecar; leaving Shared via
+  lower-only `/api/settings` stops the sidecar, returns to Local with
+  `sharedMode:false`, network resource off and zero active leases in both
+  daemon and watchdog, again with only the loopback API listener. Cross-OS
+  packet capture/real-network P1 evidence and OS governor/sandbox adapters
+  remain pending.
 
 Design requirements that are not yet implemented or verified by the P-tests
 above (must not be claimed as shipped):
 
 - Governor-enforced mode boundary across OSes: primitives, daemon/sidecar/
-  executor wiring and the Linux process/socket-capture P1 test are implemented
-  and pass, but the separate watchdog process, OS sandbox/limit adapters and
-  cross-OS/real-network packet-capture evidence are not built yet;
+  executor wiring, separate watchdog envelope/lease process and the Linux
+  process/socket-capture P1 test are implemented and pass, but OS
+  sandbox/limit adapters and cross-OS/real-network packet-capture evidence are
+  not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
 - remaining prompt-free logging canary coverage for sidecar/relay/Shared

@@ -440,6 +440,161 @@ func TestSettingsAndGovernorUIRejectEnableRaiseAndNativePathApplies(t *testing.T
 	}
 }
 
+type fakeGovernorBackend struct {
+	mu            sync.Mutex
+	env           governor.Envelope
+	unavailable   bool
+	uiCalls       int
+	nativeCalls   int
+	lastNativeHdr string
+	lastEnv       governor.Envelope
+}
+
+func newFakeGovernorBackend() *fakeGovernorBackend {
+	return &fakeGovernorBackend{env: governor.DefaultEnvelope()}
+}
+
+func (f *fakeGovernorBackend) Envelope() (governor.Envelope, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unavailable {
+		return governor.Envelope{}, governor.ErrGovernorUnavailable
+	}
+	return f.env.Clone(), nil
+}
+
+func (f *fakeGovernorBackend) UpdateUI(next governor.Envelope) (governor.Envelope, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unavailable {
+		return governor.Envelope{}, governor.ErrGovernorUnavailable
+	}
+	out, err := governor.ApplyUIUpdate(f.env, next)
+	if err != nil {
+		return governor.Envelope{}, err
+	}
+	f.uiCalls++
+	f.env = out.Clone()
+	f.lastEnv = out.Clone()
+	return out, nil
+}
+
+func (f *fakeGovernorBackend) UpdateNative(next governor.Envelope, approvalHeader string) (governor.Envelope, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nativeCalls++
+	f.lastNativeHdr = approvalHeader
+	if approvalHeader != "native-secret" {
+		return governor.Envelope{}, governor.ErrNativeApprovalRequired
+	}
+	out, err := governor.ApplyNativeUpdate(f.env, next)
+	if err != nil {
+		return governor.Envelope{}, err
+	}
+	f.env = out.Clone()
+	f.lastEnv = out.Clone()
+	return out, nil
+}
+
+func TestAPIRoutesGovernorThroughBackendAndForwardsNativeHeader(t *testing.T) {
+	env := setup(t)
+	backend := newFakeGovernorBackend()
+	env.srv.governorBackend = backend
+	env.srv.nativeToken = "must-not-be-used-by-daemon"
+	hook := &fakeEnvelopeHook{}
+	env.srv.seeding = hook
+	h := env.srv.Handler()
+
+	// UI enable goes to the backend, which rejects it as non-native; the hook
+	// is not called and the daemon mirror stays Local.
+	enable := store.DefaultDonation()
+	enable.SharedMode = true
+	enable.Seeding = true
+	body, _ := json.Marshal(enable)
+	if w := request(h, http.MethodPut, "/api/settings", string(body)); w.Code != http.StatusForbidden {
+		t.Fatalf("UI enable via backend = %d %s", w.Code, w.Body)
+	}
+	if _, envCalls := hook.counts(); envCalls != 0 {
+		t.Fatalf("rejected backend UI update applied hook %d time(s)", envCalls)
+	}
+	if got, err := backend.Envelope(); err != nil || got.SharedMode {
+		t.Fatalf("backend changed after rejected UI enable: %+v err=%v", got, err)
+	}
+
+	// Native endpoint forwards the header; the backend (watchdog) validates it.
+	var nativeEnv governor.Envelope
+	nativeEnv = governor.DefaultEnvelope()
+	nativeEnv.SharedMode = true
+	nativeEnv.Resources.Network.Enabled = true
+	nativeBody, _ := json.Marshal(nativeEnv)
+	if w := requestHeaders(h, http.MethodPut, "/api/governor/native", string(nativeBody), nil); w.Code != http.StatusForbidden {
+		t.Fatalf("native missing header via backend = %d %s", w.Code, w.Body)
+	}
+	if w := requestHeaders(h, http.MethodPut, "/api/governor/native", string(nativeBody), map[string]string{"X-QM-Native-Approval": "wrong"}); w.Code != http.StatusForbidden {
+		t.Fatalf("native wrong header via backend = %d %s", w.Code, w.Body)
+	}
+	if w := requestHeaders(h, http.MethodPut, "/api/governor/native", string(nativeBody), map[string]string{"X-QM-Native-Approval": "native-secret"}); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sharedMode":true`) {
+		t.Fatalf("native valid via backend = %d %s", w.Code, w.Body)
+	}
+	backend.mu.Lock()
+	gotHdr, nativeCalls := backend.lastNativeHdr, backend.nativeCalls
+	backend.mu.Unlock()
+	if gotHdr != "native-secret" || nativeCalls != 2 {
+		t.Fatalf("backend native calls=%d lastHdr=%q", nativeCalls, gotHdr)
+	}
+	if _, envCalls := hook.counts(); envCalls != 1 {
+		t.Fatalf("native accepted hook calls = %d, want 1", envCalls)
+	}
+	if st := request(h, http.MethodGet, "/api/settings", "").Body.String(); !strings.Contains(st, `"sharedMode":true`) || !strings.Contains(st, `"seeding":true`) {
+		t.Fatalf("settings after backend native = %s", st)
+	}
+	if gov := request(h, http.MethodGet, "/api/governor", "").Body.String(); !strings.Contains(gov, `"sharedMode":true`) {
+		t.Fatalf("governor after backend native = %s", gov)
+	}
+	// The daemon's local state mirror is updated for compatibility tooling.
+	reopened, err := store.Open(filepath.Join(env.dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mirrored := reopened.GovernorEnvelope(); !mirrored.SharedMode || !mirrored.Resources.Network.Enabled {
+		t.Fatalf("local mirror after backend native = %+v", mirrored)
+	}
+
+	// Lowering through /api/settings updates the backend + mirror; raising is
+	// rejected by the backend.
+	lower := store.DefaultDonation()
+	lower.SharedMode = true
+	lower.Seeding = true
+	lower.UploadCapPct = 5
+	body, _ = json.Marshal(lower)
+	if w := request(h, http.MethodPut, "/api/settings", string(body)); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"uploadCapPct":5`) {
+		t.Fatalf("lower via backend = %d %s", w.Code, w.Body)
+	}
+	raise := lower
+	raise.UploadCapPct = 10
+	body, _ = json.Marshal(raise)
+	if w := request(h, http.MethodPut, "/api/settings", string(body)); w.Code != http.StatusForbidden {
+		t.Fatalf("raise via backend = %d %s", w.Code, w.Body)
+	}
+	if got, _ := backend.Envelope(); got.Resources.Network.UpPct != 5 {
+		t.Fatalf("backend env after lower/raise = %+v", got)
+	}
+
+	// Backend unavailable fails closed with 503 on reads and updates.
+	backend.mu.Lock()
+	backend.unavailable = true
+	backend.mu.Unlock()
+	if w := request(h, http.MethodGet, "/api/governor", ""); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable GET governor = %d %s", w.Code, w.Body)
+	}
+	if w := request(h, http.MethodGet, "/api/settings", ""); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable GET settings = %d %s", w.Code, w.Body)
+	}
+	if w := request(h, http.MethodPut, "/api/governor", string(nativeBody)); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable PUT governor = %d %s", w.Code, w.Body)
+	}
+}
+
 func TestGovernorEndpointValidationDisabledAndCORS(t *testing.T) {
 	env := setup(t)
 	h := env.srv.Handler()

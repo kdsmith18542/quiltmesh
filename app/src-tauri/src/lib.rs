@@ -19,6 +19,25 @@ struct DaemonConfig {
 #[derive(Default)]
 struct DaemonState {
     child: Mutex<Option<Child>>,
+    governor: Mutex<Option<Child>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ServiceConfig {
+    url: String,
+}
+
+fn governor_state_dir() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("QUILTMESH_GOVERNOR_STATE_DIR") {
+        if !dir.is_empty() {
+            return Some(PathBuf::from(dir));
+        }
+    }
+    dirs::config_dir().map(|d| d.join("quiltmesh-governor"))
+}
+
+fn governor_config_path() -> Option<PathBuf> {
+    governor_state_dir().map(|d| d.join("governor.json"))
 }
 
 fn daemon_config_path() -> Option<PathBuf> {
@@ -45,23 +64,37 @@ fn daemon_binary() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    let sidecar = dir.join(if cfg!(windows) { "qm-daemon.exe" } else { "qm-daemon" });
+    let sidecar = dir.join(if cfg!(windows) {
+        "qm-daemon.exe"
+    } else {
+        "qm-daemon"
+    });
     if sidecar.exists() {
         return Some(sidecar);
     }
-    Some(PathBuf::from(if cfg!(windows) { "qm-daemon.exe" } else { "qm-daemon" }))
+    Some(PathBuf::from(if cfg!(windows) {
+        "qm-daemon.exe"
+    } else {
+        "qm-daemon"
+    }))
 }
 
 fn daemon_reachable(cfg: &DaemonConfig) -> bool {
     let Ok(u) = url::Url::parse(&cfg.url) else {
         return false;
     };
-    let Some(host) = u.host_str() else { return false };
-    let Some(port) = u.port_or_known_default() else { return false };
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    let Some(port) = u.port_or_known_default() else {
+        return false;
+    };
     let Ok(mut addrs) = (host, port).to_socket_addrs() else {
         return false;
     };
-    let Some(addr) = addrs.next() else { return false };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
@@ -79,10 +112,7 @@ fn spawn_daemon_if_needed() -> Option<Child> {
     }
     let binary = daemon_binary()?;
     let mut command = Command::new(&binary);
-    command
-        .arg("-addr")
-        .arg("127.0.0.1:0")
-        .arg("-watch-stdin");
+    command.arg("-addr").arg("127.0.0.1:0").arg("-watch-stdin");
     if cfg!(debug_assertions) {
         command.arg("-allow-origin").arg("http://127.0.0.1:1420");
     }
@@ -96,6 +126,99 @@ fn spawn_daemon_if_needed() -> Option<Child> {
             eprintln!("Quiltmesh: could not start {:?}: {err}", binary);
             None
         }
+    }
+}
+
+fn governor_binary() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("QUILTMESH_GOVERNOR") {
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let sidecar = dir.join(if cfg!(windows) {
+        "qm-governor.exe"
+    } else {
+        "qm-governor"
+    });
+    if sidecar.exists() {
+        return Some(sidecar);
+    }
+    Some(PathBuf::from(if cfg!(windows) {
+        "qm-governor.exe"
+    } else {
+        "qm-governor"
+    }))
+}
+
+fn service_url_reachable(raw: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw) else {
+        return false;
+    };
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+        return false;
+    }
+    let Some(port) = u.port_or_known_default() else {
+        return false;
+    };
+    let Ok(mut addrs) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    let Some(addr) = addrs.next() else {
+        return false;
+    };
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+fn governor_config_reachable(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(cfg) = serde_json::from_str::<ServiceConfig>(&raw) else {
+        return false;
+    };
+    service_url_reachable(&cfg.url)
+}
+
+fn spawn_governor_if_needed() -> Option<Child> {
+    if let Some(path) = governor_config_path() {
+        if path.exists() {
+            if governor_config_reachable(&path) {
+                return None; // an existing governor watchdog is running
+            }
+            let _ = fs::remove_file(&path);
+        }
+    }
+    let binary = governor_binary()?;
+    let mut command = Command::new(&binary);
+    command.arg("-addr").arg("127.0.0.1:0").arg("-watch-stdin");
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match command.spawn() {
+        Ok(child) => Some(child),
+        Err(err) => {
+            eprintln!("Quiltmesh: could not start {:?}: {err}", binary);
+            None
+        }
+    }
+}
+
+fn wait_for_governor_config(timeout: Duration) {
+    let Some(path) = governor_config_path() else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if path.exists() && governor_config_reachable(&path) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -121,16 +244,18 @@ fn native_token_path() -> Result<PathBuf, String> {
             return Ok(PathBuf::from(trimmed));
         }
     }
-    let cfg = daemon_config_path().ok_or_else(|| "cannot locate state directory".to_string())?;
-    let dir = cfg
-        .parent()
-        .ok_or_else(|| "invalid daemon config path".to_string())?;
+    let dir =
+        governor_state_dir().ok_or_else(|| "cannot locate governor state directory".to_string())?;
     Ok(dir.join("native-approval.token"))
 }
 
 fn read_native_token(path: &Path) -> Result<String, String> {
-    let meta = fs::metadata(path)
-        .map_err(|e| format!("native approval token unavailable ({}): {e}", path.display()))?;
+    let meta = fs::metadata(path).map_err(|e| {
+        format!(
+            "native approval token unavailable ({}): {e}",
+            path.display()
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -142,11 +267,18 @@ fn read_native_token(path: &Path) -> Result<String, String> {
         }
     }
     let _ = meta;
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("could not read native approval token file {}: {e}", path.display()))?;
+    let raw = fs::read_to_string(path).map_err(|e| {
+        format!(
+            "could not read native approval token file {}: {e}",
+            path.display()
+        )
+    })?;
     let token = raw.trim().to_string();
     if token.is_empty() {
-        return Err(format!("native approval token file {} is empty", path.display()));
+        return Err(format!(
+            "native approval token file {} is empty",
+            path.display()
+        ));
     }
     Ok(token)
 }
@@ -345,7 +477,9 @@ fn put_governor_native(
     if url.scheme() != "http" {
         return Err("daemon URL must use loopback http".to_string());
     }
-    let host = url.host_str().ok_or_else(|| "invalid daemon URL".to_string())?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "invalid daemon URL".to_string())?;
     if host != "127.0.0.1" && host != "localhost" {
         return Err("daemon URL must be loopback".to_string());
     }
@@ -396,7 +530,10 @@ fn put_governor_native(
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or_else(|| "invalid daemon response status".to_string())?;
     let raw_body = &raw[split + 4..];
-    let body_bytes = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    let body_bytes = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         decode_chunked(raw_body)?
     } else {
         raw_body.to_vec()
@@ -433,9 +570,7 @@ where
 /// file directly; this command shows an OS-native confirmation dialog and
 /// calls the daemon's native approval endpoint only after the user approves.
 #[tauri::command]
-fn approve_governor_envelope(
-    envelope: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+fn approve_governor_envelope(envelope: serde_json::Value) -> Result<serde_json::Value, String> {
     let cfg = read_daemon_config()?;
     let token_path = native_token_path()?;
     let native_token = read_native_token(&token_path)?;
@@ -446,8 +581,20 @@ fn approve_governor_envelope(
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(DaemonState::default())
-        .invoke_handler(tauri::generate_handler![daemon_config, approve_governor_envelope])
+        .invoke_handler(tauri::generate_handler![
+            daemon_config,
+            approve_governor_envelope
+        ])
         .setup(|app| {
+            let governor = spawn_governor_if_needed();
+            let spawned_governor = governor.is_some();
+            if let Some(child) = governor {
+                let state = app.state::<DaemonState>();
+                *state.governor.lock().expect("governor state mutex") = Some(child);
+            }
+            if spawned_governor {
+                wait_for_governor_config(Duration::from_secs(3));
+            }
             if let Some(child) = spawn_daemon_if_needed() {
                 let state = app.state::<DaemonState>();
                 *state.child.lock().expect("daemon state mutex") = Some(child);
@@ -469,11 +616,19 @@ pub fn run() {
                         }
                     }
                 }
+                if let Ok(mut guard) = state.governor.lock() {
+                    if let Some(mut child) = guard.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if let Some(path) = governor_config_path() {
+                            let _ = fs::remove_file(path);
+                        }
+                    }
+                }
             }
         }
     });
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -595,6 +750,30 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains("dialog unavailable"));
+    }
+
+    #[test]
+    fn governor_config_reachability_checks_loopback_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let path = std::env::temp_dir().join(format!(
+            "qm-governor-config-test-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cfg = format!(
+            "{{\"url\":\"http://127.0.0.1:{}\",\"token\":\"secret\"}}",
+            port
+        );
+        fs::write(&path, cfg).unwrap();
+        assert!(governor_config_reachable(&path));
+        assert!(!service_url_reachable("http://example.com:80"));
+        assert!(!service_url_reachable("ftp://127.0.0.1:1"));
+        let _ = fs::remove_file(&path);
+        assert!(!governor_config_reachable(&path));
     }
 
     #[cfg(unix)]

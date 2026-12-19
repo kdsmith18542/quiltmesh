@@ -58,20 +58,30 @@ type GovernorReporter interface {
 	GovernorSnapshot(now time.Time) governor.GovernorSnapshot
 }
 
+// GovernorBackend is the authoritative envelope store used by the API. In
+// production this is the separate governor watchdog client; when nil, the
+// embedded daemon store path remains for tests/legacy servers.
+type GovernorBackend interface {
+	Envelope() (governor.Envelope, error)
+	UpdateUI(next governor.Envelope) (governor.Envelope, error)
+	UpdateNative(next governor.Envelope, approvalHeader string) (governor.Envelope, error)
+}
+
 type Config struct {
-	Catalog        []catalog.Entry
-	Store          *store.Store
-	Downloads      Downloader
-	Executor       Executor
-	Seeding        SettingsHook
-	Token          string
-	AllowedHosts   []string
-	AllowedOrigins []string
-	Device         hardware.Profile
-	ValidateModel  func(path string) error // defaults to gguf.ValidateFile
-	Idle           *hardware.IdleTracker   // optional; enables PUT /api/idle
-	Power          *hardware.PowerTracker  // optional; enables PUT /api/power
-	Governor       GovernorReporter        // optional; adds metadata-only governor snapshot to status
+	Catalog         []catalog.Entry
+	Store           *store.Store
+	Downloads       Downloader
+	Executor        Executor
+	Seeding         SettingsHook
+	Token           string
+	AllowedHosts    []string
+	AllowedOrigins  []string
+	Device          hardware.Profile
+	ValidateModel   func(path string) error // defaults to gguf.ValidateFile
+	Idle            *hardware.IdleTracker   // optional; enables PUT /api/idle
+	Power           *hardware.PowerTracker  // optional; enables PUT /api/power
+	Governor        GovernorReporter        // optional; adds metadata-only governor snapshot to status
+	GovernorBackend GovernorBackend         // authoritative envelope backend (watchdog); nil uses store
 	// NativeApprovalToken gates PUT /api/governor/native (raise/enable
 	// actions). It must be held by the native governor/dialog shell, not the
 	// webview; empty disables the native endpoint (404).
@@ -84,23 +94,24 @@ type Config struct {
 }
 
 type Server struct {
-	catalog       []catalog.Entry
-	entries       map[string]catalog.Entry
-	store         *store.Store
-	downloads     Downloader
-	executor      Executor
-	seeding       SettingsHook
-	token         string
-	allowedHosts  map[string]bool
-	allowedOrigin map[string]bool
-	device        hardware.Profile
-	validateModel func(path string) error
-	idle          *hardware.IdleTracker
-	power         *hardware.PowerTracker
-	governor      GovernorReporter
-	requestsBase  *url.URL
-	requestsHTTP  *http.Client
-	nativeToken   string
+	catalog         []catalog.Entry
+	entries         map[string]catalog.Entry
+	store           *store.Store
+	downloads       Downloader
+	executor        Executor
+	seeding         SettingsHook
+	token           string
+	allowedHosts    map[string]bool
+	allowedOrigin   map[string]bool
+	device          hardware.Profile
+	validateModel   func(path string) error
+	idle            *hardware.IdleTracker
+	power           *hardware.PowerTracker
+	governor        GovernorReporter
+	governorBackend GovernorBackend
+	requestsBase    *url.URL
+	requestsHTTP    *http.Client
+	nativeToken     string
 }
 
 func New(cfg Config) (*Server, error) {
@@ -111,22 +122,23 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("api: missing token")
 	}
 	s := &Server{
-		catalog:       append([]catalog.Entry(nil), cfg.Catalog...),
-		entries:       map[string]catalog.Entry{},
-		store:         cfg.Store,
-		downloads:     cfg.Downloads,
-		executor:      cfg.Executor,
-		seeding:       cfg.Seeding,
-		token:         cfg.Token,
-		allowedHosts:  map[string]bool{},
-		allowedOrigin: map[string]bool{},
-		device:        cfg.Device,
-		validateModel: cfg.ValidateModel,
-		idle:          cfg.Idle,
-		power:         cfg.Power,
-		governor:      cfg.Governor,
-		requestsHTTP:  &http.Client{Timeout: 10 * time.Second},
-		nativeToken:   cfg.NativeApprovalToken,
+		catalog:         append([]catalog.Entry(nil), cfg.Catalog...),
+		entries:         map[string]catalog.Entry{},
+		store:           cfg.Store,
+		downloads:       cfg.Downloads,
+		executor:        cfg.Executor,
+		seeding:         cfg.Seeding,
+		token:           cfg.Token,
+		allowedHosts:    map[string]bool{},
+		allowedOrigin:   map[string]bool{},
+		device:          cfg.Device,
+		validateModel:   cfg.ValidateModel,
+		idle:            cfg.Idle,
+		power:           cfg.Power,
+		governor:        cfg.Governor,
+		governorBackend: cfg.GovernorBackend,
+		requestsHTTP:    &http.Client{Timeout: 10 * time.Second},
+		nativeToken:     cfg.NativeApprovalToken,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
 		u, err := url.Parse(strings.TrimSpace(cfg.RequestsURL))
@@ -575,12 +587,35 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func writeGovernorError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, governor.ErrNativeApprovalRequired), errors.Is(err, store.ErrCapRaise):
+		writeError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, governor.ErrGovernorUnavailable):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, err.Error())
+	}
+}
+
 func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
+	if s.governorBackend != nil {
+		env, err := s.governorBackend.Envelope()
+		if err != nil {
+			writeGovernorError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, store.DonationFromEnvelope(env, s.store.Donation().Paused))
+		return
+	}
 	writeJSON(w, http.StatusOK, s.store.Donation())
 }
 
 func (s *Server) applyEnvelopeHook(env governor.Envelope) {
 	settings := s.store.Donation()
+	if s.governorBackend != nil {
+		settings = store.DonationFromEnvelope(env, s.store.Donation().Paused)
+	}
 	if hook, ok := s.seeding.(EnvelopeHook); ok {
 		hook.ApplyGovernorEnvelope(env, settings)
 		return
@@ -597,6 +632,32 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&next); err != nil {
 		writeError(w, http.StatusBadRequest, "bad settings JSON")
+		return
+	}
+	if s.governorBackend != nil {
+		cur, err := s.governorBackend.Envelope()
+		if err != nil {
+			writeGovernorError(w, err)
+			return
+		}
+		reqEnv, err := store.EnvelopeForDonationUpdate(cur, next)
+		if err != nil {
+			writeGovernorError(w, err)
+			return
+		}
+		updated, err := s.governorBackend.UpdateUI(reqEnv)
+		if err != nil {
+			writeGovernorError(w, err)
+			return
+		}
+		paused := updated.SharedMode && next.Paused
+		mirrorErr := s.store.MirrorGovernorEnvelope(updated, paused)
+		s.applyEnvelopeHook(updated)
+		if mirrorErr != nil {
+			writeError(w, http.StatusInternalServerError, mirrorErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, s.store.Donation())
 		return
 	}
 	updated, err := s.store.UpdateDonation(next)
@@ -630,6 +691,15 @@ func decodeGovernorEnvelope(w http.ResponseWriter, r *http.Request) (governor.En
 }
 
 func (s *Server) handleGovernorGet(w http.ResponseWriter, r *http.Request) {
+	if s.governorBackend != nil {
+		env, err := s.governorBackend.Envelope()
+		if err != nil {
+			writeGovernorError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, env)
+		return
+	}
 	writeJSON(w, http.StatusOK, s.store.GovernorEnvelope())
 }
 
@@ -639,6 +709,21 @@ func (s *Server) handleGovernorGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGovernorPut(w http.ResponseWriter, r *http.Request) {
 	next, ok := decodeGovernorEnvelope(w, r)
 	if !ok {
+		return
+	}
+	if s.governorBackend != nil {
+		updated, err := s.governorBackend.UpdateUI(next)
+		if err != nil {
+			writeGovernorError(w, err)
+			return
+		}
+		mirrorErr := s.store.MirrorGovernorEnvelope(updated, s.store.Donation().Paused)
+		s.applyEnvelopeHook(updated)
+		if mirrorErr != nil {
+			writeError(w, http.StatusInternalServerError, mirrorErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
 		return
 	}
 	updated, err := s.store.UpdateGovernorEnvelopeUI(next)
@@ -659,6 +744,30 @@ func (s *Server) handleGovernorPut(w http.ResponseWriter, r *http.Request) {
 // header (held by the native shell/dialog, not the webview); missing/wrong
 // approval fails closed.
 func (s *Server) handleGovernorNativePut(w http.ResponseWriter, r *http.Request) {
+	if s.governorBackend != nil {
+		got := r.Header.Get("X-QM-Native-Approval")
+		if got == "" {
+			writeError(w, http.StatusForbidden, "native approval required")
+			return
+		}
+		next, ok := decodeGovernorEnvelope(w, r)
+		if !ok {
+			return
+		}
+		updated, err := s.governorBackend.UpdateNative(next, got)
+		if err != nil {
+			writeGovernorError(w, err)
+			return
+		}
+		mirrorErr := s.store.MirrorGovernorEnvelope(updated, s.store.Donation().Paused)
+		s.applyEnvelopeHook(updated)
+		if mirrorErr != nil {
+			writeError(w, http.StatusInternalServerError, mirrorErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+		return
+	}
 	if s.nativeToken == "" {
 		writeError(w, http.StatusNotFound, "native approval unavailable")
 		return

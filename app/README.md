@@ -62,10 +62,12 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   lower-only UI updates: lowering caps, disabling resources and leaving Shared
   mode go directly through `/api/settings` or `/api/governor`; enabling Shared
   mode/seeding or raising caps invokes the Tauri command
-  `approve_governor_envelope`, which reads the 0600 native token, shows an
-  OS-native confirmation dialog and only after approval calls
-  `PUT /api/governor/native`. Cancellation or running the web UI without the
-  native shell fails closed with nothing changed.
+  `approve_governor_envelope`, which reads the 0600 native token from the
+  governor-owned state directory, shows an OS-native confirmation dialog and
+  only after approval calls `PUT /api/governor/native`; the daemon forwards the
+  approval header to the separate `qm-governor` watchdog, which owns the
+  authoritative envelope/lease state. Cancellation or running the web UI
+  without the native shell fails closed with nothing changed.
 - Verified HTTPS tile downloads: start/pause/resume/cancel/delete and progress
   polling via `/api/models/{id}/download`, `/pause`, `/cancel`, `DELETE`.
 - Peer-assisted downloads and opt-in seeding when the daemon is started with
@@ -102,10 +104,13 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 
 ## Still pending
 
-- Hosted relay deployment and governor product integration are pending: the
-  S5 sandbox spike passed on Linux, Windows and macOS, but the product governor
-  (which also reports idle time and power via `PUT /api/idle` / `PUT /api/power`
-  when the daemon is sandboxed) is not built yet. The sidecar already accepts
+- Hosted relay deployment and governor OS/sandbox integration are pending: the
+  S5 sandbox spike passed on Linux, Windows and macOS, and the Tauri shell now
+  spawns the separate `qm-governor` watchdog before `qm-daemon` (governor-owned
+  envelope/lease IPC and native token dir; manual cross-OS dialog validation
+  pending), but cgroup/Job Object/Seatbelt adapters, reporting idle/power via
+  `PUT /api/idle` / `PUT /api/power` from a sandboxed supervisor and packaged
+  sidecar bundling remain future work. The sidecar already accepts
   `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching, never
   bulk; seeding uses `-p2p-port` with automatic UPnP/NAT-PMP/PCP router
   mapping, pauses on battery/idle-only/metered where detected, and stops at the
