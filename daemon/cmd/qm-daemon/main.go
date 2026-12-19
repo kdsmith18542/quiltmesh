@@ -515,6 +515,14 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 	port := ln.Addr().(*net.TCPAddr).Port
 	url := fmt.Sprintf("http://127.0.0.1:%d", port)
 	allowedOrigins := append([]string{"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}, extraOrigins...)
+	var sandboxReport json.RawMessage
+	if raw := strings.TrimSpace(os.Getenv("QUILTMESH_SANDBOX_REPORT")); raw != "" {
+		if json.Valid([]byte(raw)) {
+			sandboxReport = json.RawMessage(raw)
+		} else {
+			log.Printf("privacy: ignoring invalid QUILTMESH_SANDBOX_REPORT")
+		}
+	}
 	apiSrv, err := api.New(api.Config{
 		Catalog:         entries,
 		Store:           st,
@@ -529,6 +537,7 @@ func run(stateDir, addr, llamaPath, sidecarPath, signedCatalog, trustRoots strin
 		Power:           power,
 		Governor:        xfer,
 		GovernorBackend: govBackend,
+		Sandbox:         sandboxReport,
 		RequestsURL:     requestsURL,
 	})
 	if err != nil {

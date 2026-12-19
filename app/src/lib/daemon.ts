@@ -55,6 +55,24 @@ export interface ApiPowerState {
   source: 'report' | 'os' | 'unknown';
 }
 
+export interface ApiSandboxLayer {
+  name: string;
+  status: 'enforced' | 'degraded' | 'unavailable' | string;
+  reason?: string;
+}
+
+export interface ApiSandboxReport {
+  platform: string;
+  mode: 'enforced' | 'degraded' | 'unavailable' | string;
+  layers: ApiSandboxLayer[];
+  landlockAbi?: number;
+  cpuLimitPct?: number;
+  memoryLimitMiB?: number;
+  tasksMax?: number;
+  gpu?: boolean;
+  supervised?: boolean;
+}
+
 export interface ApiStatus {
   version: string;
   mode?: 'local' | 'shared';
@@ -67,6 +85,7 @@ export interface ApiStatus {
   uploadCapBytes: number;
   idle?: ApiIdleState | null;
   power?: ApiPowerState | null;
+  sandbox?: ApiSandboxReport | null;
 }
 
 export interface ApiDonationSettings {

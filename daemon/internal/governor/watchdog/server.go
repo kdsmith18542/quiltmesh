@@ -40,6 +40,7 @@ type Server struct {
 	guards    governor.GuardState
 	guardsAt  time.Time
 	guardsSet bool
+	sandbox   any
 }
 
 // NewServer opens the persisted envelope and creates the watchdog server.
@@ -89,6 +90,14 @@ func (s *Server) Envelope() governor.Envelope { return s.gov.Envelope() }
 
 // RevokeAllLeases revokes all active donor leases immediately.
 func (s *Server) RevokeAllLeases() { s.gov.RevokeAllLeases() }
+
+// SetSandboxReport publishes the latest OS supervisor/sandbox report in
+// metadata-only status responses.
+func (s *Server) SetSandboxReport(report any) {
+	s.mu.Lock()
+	s.sandbox = report
+	s.mu.Unlock()
+}
 
 // Snapshot returns metadata-only governor state.
 func (s *Server) Snapshot() governor.GovernorSnapshot {
@@ -272,14 +281,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	now := s.now()
 	allowed, reason := s.guardsAllowedLocked(now)
+	sandbox := s.sandbox
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"instanceId":    s.instanceID,
 		"envelope":      s.gov.Envelope(),
 		"governor":      s.gov.Snapshot(now),
 		"guardsAllowed": allowed,
 		"guardReason":   reason,
-	})
+	}
+	if sandbox != nil {
+		resp["sandbox"] = sandbox
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type admitRPC struct {

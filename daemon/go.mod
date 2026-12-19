@@ -6,10 +6,13 @@ toolchain go1.26.12
 
 require (
 	github.com/cloudflare/circl v1.6.5
+	github.com/landlock-lsm/go-landlock v0.11.2
 	lukechampine.com/blake3 v1.5.3
 )
 
+require kernel.org/pub/linux/libs/security/libcap/psx v1.2.78 // indirect
+
 require (
 	github.com/klauspost/cpuid/v2 v2.0.9 // indirect
-	golang.org/x/sys v0.47.0
+	golang.org/x/sys v0.49.0
 )

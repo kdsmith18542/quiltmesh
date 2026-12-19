@@ -785,6 +785,32 @@ type fakeGovernorReporter struct {
 
 func (f fakeGovernorReporter) GovernorSnapshot(time.Time) governor.GovernorSnapshot { return f.snap }
 
+func TestStatusIncludesSandboxReport(t *testing.T) {
+	env := setup(t)
+	env.srv.sandbox = json.RawMessage(`{"platform":"linux","mode":"degraded","layers":[{"name":"cgroup","status":"unavailable","reason":"no systemd user session"}]}`)
+	w := request(env.srv.Handler(), http.MethodGet, "/api/status", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body)
+	}
+	var body struct {
+		Sandbox *struct {
+			Platform string `json:"platform"`
+			Mode     string `json:"mode"`
+			Layers   []struct {
+				Name   string `json:"name"`
+				Status string `json:"status"`
+			} `json:"layers"`
+		} `json:"sandbox"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Sandbox == nil || body.Sandbox.Platform != "linux" || body.Sandbox.Mode != "degraded" ||
+		len(body.Sandbox.Layers) != 1 || body.Sandbox.Layers[0].Name != "cgroup" {
+		t.Fatalf("sandbox status = %+v body=%s", body.Sandbox, w.Body)
+	}
+}
+
 func TestStatusIncludesMetadataOnlyGovernorSnapshot(t *testing.T) {
 	env := setup(t)
 	cfg := governor.DefaultEnvelope()

@@ -82,6 +82,9 @@ type Config struct {
 	Power           *hardware.PowerTracker  // optional; enables PUT /api/power
 	Governor        GovernorReporter        // optional; adds metadata-only governor snapshot to status
 	GovernorBackend GovernorBackend         // authoritative envelope backend (watchdog); nil uses store
+	// Sandbox is the metadata-only OS supervisor report injected by the
+	// governor launcher (QUILTMESH_SANDBOX_REPORT); exposed in /api/status.
+	Sandbox json.RawMessage
 	// NativeApprovalToken gates PUT /api/governor/native (raise/enable
 	// actions). It must be held by the native governor/dialog shell, not the
 	// webview; empty disables the native endpoint (404).
@@ -109,6 +112,7 @@ type Server struct {
 	power           *hardware.PowerTracker
 	governor        GovernorReporter
 	governorBackend GovernorBackend
+	sandbox         json.RawMessage
 	requestsBase    *url.URL
 	requestsHTTP    *http.Client
 	nativeToken     string
@@ -137,6 +141,7 @@ func New(cfg Config) (*Server, error) {
 		power:           cfg.Power,
 		governor:        cfg.Governor,
 		governorBackend: cfg.GovernorBackend,
+		sandbox:         append(json.RawMessage(nil), cfg.Sandbox...),
 		requestsHTTP:    &http.Client{Timeout: 10 * time.Second},
 		nativeToken:     cfg.NativeApprovalToken,
 	}
@@ -327,6 +332,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.governor != nil {
 		resp["governor"] = s.governor.GovernorSnapshot(time.Now())
+	}
+	if len(s.sandbox) > 0 && json.Valid(s.sandbox) {
+		resp["sandbox"] = s.sandbox
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
