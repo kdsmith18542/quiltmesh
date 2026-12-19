@@ -375,7 +375,18 @@ claimed.
   Windows; unavailable dialog fails closed), and only after approval sends
   `PUT /api/governor/native` over loopback HTTP with the local bearer token and
   `X-QM-Native-Approval` header; the daemon forwards the header to the watchdog
-  without ever storing the native token. The app invokes this command via
+  without ever storing the native token. **Offline lower-only kill switch:**
+  if the watchdog is unreachable by the daemon, the API serves the last known
+  envelope mirror for reads, rejects native raises with 503, and still allows
+  lower-only UI updates (lower caps/disable resources/leave Shared mode) by
+  validating against the local mirror, syncing the transfer controller
+  immediately (stopping sidecar/seeds) and persisting a 0600
+  `pending-governor-envelope.json` in daemon state. On the next watchdog
+  connection the pending envelope is replayed through the watchdog's
+  lower-only UI validation; if the watchdog envelope changed such that the
+  exact queued update is no longer lower-only, reconciliation fails closed by
+  leaving Shared mode while preserving the watchdog's lower caps, then clears
+  the pending file. The app invokes this command via
   Tauri IPC (`requestNativeGovernorApproval`) whenever a settings change would
   enable Shared mode/seeding/CPU/GPU/cache or raise a cap; cancellation or
   missing native shell fails closed and persists nothing. Lowering caps/
@@ -438,12 +449,16 @@ claimed.
   a Linux process/socket capture regression on the real daemon binary plus
   real `qm-governor` process: Local inference opens only the loopback API TCP
   listener (no UDP/P2P socket, no tracker request, no sidecar start),
-  native-approved Shared obtains a watchdog lease and starts the sidecar, and
+  native-approved Shared obtains a watchdog lease and starts the sidecar,
   Shared→Local stops the sidecar/revokes leases in both daemon and watchdog
-  before reporting Local.
+  before reporting Local, and (after re-enabling) killing the watchdog fails
+  closed while an offline leave-Shared through the API stops the sidecar,
+  reports Local and queues the 0600 pending envelope without modifying the
+  dead watchdog's file. Daemon tests also cover offline lower-only queueing,
+  rejected offline raises/native updates, 0600 pending permissions and
+  reconciliation (normal replay and fail-closed when remote caps changed).
 - **Still not built:** cgroup/Job Object/Seatbelt/QoS/lease-kill OS adapters
   (the daemon mirror still evaluates duty/memory/admission locally while the
   watchdog owns envelope/lease authority), GPU/VRAM metering/kill,
   network/disk enforcement and cache eviction, manual cross-OS dialog
-  validation, pending local kill-switch persistence across watchdog outages,
-  metadata UI meters/activity log and relay-only inference.
+  validation, metadata UI meters/activity log and relay-only inference.

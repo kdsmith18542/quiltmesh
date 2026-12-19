@@ -142,7 +142,36 @@ func buildGovernorBinary(t *testing.T, dir string) string {
 	return exe
 }
 
-func startTestGovernor(t *testing.T, exe, stateDir string) (watchdog.ConfigFile, func()) {
+type runningTestGovernor struct {
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+}
+
+func (g *runningTestGovernor) stop(graceful bool) {
+	if g == nil || g.cmd == nil {
+		return
+	}
+	if graceful {
+		_ = g.stdin.Close()
+		done := make(chan struct{})
+		go func() {
+			_ = g.cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			_ = g.cmd.Process.Kill()
+			<-done
+		}
+	} else {
+		_ = g.cmd.Process.Kill()
+		_ = g.cmd.Wait()
+	}
+	g.cmd = nil
+}
+
+func startTestGovernor(t *testing.T, exe, stateDir string) (*runningTestGovernor, watchdog.ConfigFile) {
 	t.Helper()
 	cmd := exec.Command(exe,
 		"-state-dir", stateDir,
@@ -160,29 +189,16 @@ func startTestGovernor(t *testing.T, exe, stateDir string) (watchdog.ConfigFile,
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	stop := func() {
-		_ = stdin.Close()
-		done := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			_ = cmd.Process.Kill()
-			<-done
-		}
-	}
+	proc := &runningTestGovernor{cmd: cmd, stdin: stdin}
 	configPath := filepath.Join(stateDir, "governor.json")
 	deadline := time.Now().Add(8 * time.Second)
 	for {
 		cfg, err := watchdog.ReadConfigFile(configPath)
 		if err == nil && cfg.URL != "" && cfg.Token != "" {
-			return cfg, stop
+			return proc, cfg
 		}
 		if time.Now().After(deadline) {
-			stop()
+			proc.stop(false)
 			t.Fatalf("governor did not write config. output:\n%s", output.String())
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -197,8 +213,8 @@ func TestLocalModeBoundaryNetworkCaptureAndSharedToLocalStop(t *testing.T) {
 	stateDir := filepath.Join(dir, "state")
 	governorStateDir := filepath.Join(dir, "governor-state")
 	governorExe := buildGovernorBinary(t, dir)
-	govCfg, stopGovernor := startTestGovernor(t, governorExe, governorStateDir)
-	defer stopGovernor()
+	gov, govCfg := startTestGovernor(t, governorExe, governorStateDir)
+	defer func() { gov.stop(true) }()
 	logPath := filepath.Join(dir, "sidecar.log")
 	scriptPath := filepath.Join(dir, "fake-sidecar.sh")
 	script := "#!/bin/sh\n" +
@@ -379,6 +395,70 @@ func TestLocalModeBoundaryNetworkCaptureAndSharedToLocalStop(t *testing.T) {
 	if hits := trackerHits.Load(); hits != 0 {
 		t.Fatalf("daemon contacted tracker %d time(s) without a seed", hits)
 	}
+
+	// Re-enable Shared via native approval, then kill the watchdog: donor work
+	// fails closed (leases cannot renew), and the lower-only leave-Shared API
+	// still stops the sidecar and queues a pending local envelope for
+	// reconciliation on the next watchdog start.
+	reenable := daemonRequest(t, client, cfg, http.MethodGet, "/api/governor", "", nil)
+	decodeJSONToMap(t, reenable, &env)
+	env["sharedMode"] = true
+	if resources, ok := env["resources"].(map[string]any); ok {
+		if network, ok := resources["network"].(map[string]any); ok {
+			network["enabled"] = true
+		}
+	}
+	reenableBody, _ := json.Marshal(env)
+	reenableResp := daemonRequest(t, client, cfg, http.MethodPut, "/api/governor/native", string(reenableBody), map[string]string{
+		"X-QM-Native-Approval": nativeToken,
+	})
+	if reenableResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(reenableResp.Body)
+		t.Fatalf("re-enable Shared status = %d body=%s", reenableResp.StatusCode, body)
+	}
+	reenableResp.Body.Close()
+	waitForOccurrences(t, logPath, "start", 2, 5*time.Second)
+	waitForActiveLease(t, client, cfg, &statusBody, true)
+
+	gov.stop(false)
+	waitForActiveLease(t, client, cfg, &statusBody, false)
+
+	offlineLeave := daemonRequest(t, client, cfg, http.MethodGet, "/api/settings", "", nil)
+	var offlineSettings map[string]any
+	decodeJSONToMap(t, offlineLeave, &offlineSettings)
+	if offlineSettings["sharedMode"] != true || offlineSettings["seeding"] != true {
+		t.Fatalf("settings before offline leave = %+v", offlineSettings)
+	}
+	offlineSettings["sharedMode"] = false
+	offlineLeaveBody, _ := json.Marshal(offlineSettings)
+	offlineLeaveResp := daemonRequest(t, client, cfg, http.MethodPut, "/api/settings", string(offlineLeaveBody), nil)
+	if offlineLeaveResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(offlineLeaveResp.Body)
+		t.Fatalf("offline leave Shared status = %d body=%s", offlineLeaveResp.StatusCode, body)
+	}
+	offlineLeaveResp.Body.Close()
+	waitForOccurrences(t, logPath, "exit", 2, 5*time.Second)
+	waitForDaemonLocal(t, client, cfg, &statusBody)
+	if statusBody.Governor == nil || statusBody.Governor.ActiveLeases != 0 || statusBody.Governor.Envelope.SharedMode {
+		t.Fatalf("Local status after offline leave = %+v", statusBody)
+	}
+	pendingPath := filepath.Join(stateDir, "pending-governor-envelope.json")
+	if st, err := os.Stat(pendingPath); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("pending governor envelope mode = %v err=%v", st, err)
+	}
+	// The watchdog-owned envelope still says Shared (it was dead when the user
+	// left); reconciliation is what will apply the lower-only leave on restart.
+	if raw, err := os.ReadFile(filepath.Join(governorStateDir, "envelope.json")); err != nil || !strings.Contains(string(raw), `"sharedMode": true`) {
+		t.Fatalf("watchdog envelope unexpectedly changed offline: %s err=%v", raw, err)
+	}
+	sockets, err = inspectProcessSockets(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertBoundarySockets(t, sockets, cfg.URL, "offline Shared->Local")
+	if hits := trackerHits.Load(); hits != 0 {
+		t.Fatalf("daemon contacted tracker %d time(s) after offline leave", hits)
+	}
 }
 
 func assertBoundarySockets(t *testing.T, sockets processSockets, cfgURL, phase string) {
@@ -456,6 +536,21 @@ func decodeJSON(t *testing.T, resp *http.Response, dst any) {
 func decodeJSONToMap(t *testing.T, resp *http.Response, dst *map[string]any) {
 	t.Helper()
 	decodeJSON(t, resp, dst)
+}
+
+func waitForOccurrences(t *testing.T, path, needle string, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		raw, _ := os.ReadFile(path)
+		if strings.Count(string(raw), needle) >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d occurrence(s) of %q in %s (have %q)", want, needle, path, raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func waitForFileContains(t *testing.T, path, needle string, timeout time.Duration) {

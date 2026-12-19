@@ -141,8 +141,8 @@ Go daemon behind the Tauri UI.
   persisted envelope/lease authority and native token; `internal/governor` is
   wired into seeding leases/guards, the `ChatShared` donor executor path,
   daemon mirror/status API and Tauri native approval dialog; OS limit
-  adapters, manual cross-OS dialog validation, local kill-switch persistence
-  during watchdog outages and Shared inference protocol/API remain pending.
+  adapters, manual cross-OS dialog validation and Shared inference
+  protocol/API remain pending.
   Rate limiting is the sidecar upload token bucket plus governor
   lease/preemption, and a restarted sidecar gets its last upload rate re-sent
   before it can seed again.
@@ -226,7 +226,13 @@ Wiring in this build:
   UI updates; only the native-header path can raise/enable. If the watchdog is
   absent at startup, `qm-daemon` runs Local-only and native Shared enables
   return 503. If it dies mid-run, lease operations fail closed with
-  `ErrGovernorUnavailable` and seeding stops.
+  `ErrGovernorUnavailable` and seeding stops, while reads serve the cached
+  mirror and lower-only updates (lower caps/disable/leave Shared) still apply
+  locally, stop sidecar/seeds immediately and persist a 0600
+  `pending-governor-envelope.json`. On the next watchdog connection the daemon
+  replays that pending envelope through watchdog lower-only validation; if the
+  remote envelope changed such that the exact update is no longer lower-only,
+  it fails closed by leaving Shared mode while keeping the remote lower caps.
 - `transfer.Service` uses a `governor.Controller` (watchdog IPC client in
   production, embedded governor in tests) and receives authoritative updates
   through `ApplyGovernorEnvelope`. Seeding reports guards and requires a
@@ -245,22 +251,24 @@ Wiring in this build:
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
 - Still pending: OS cgroup/Job Object/Seatbelt adapters, manual cross-OS
-  validation of the native dialogs, local lower-only kill-switch persistence
-  across a watchdog outage, duty/admission authority moving fully into the
-  watchdog IPC, GPU/VRAM/disk/network enforcement, disk cache eviction and UI
-  meters.
+  validation of the native dialogs, duty/admission authority moving fully into
+  the watchdog IPC, GPU/VRAM/disk/network enforcement, disk cache eviction and
+  UI meters.
 
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
 transfer lease/preemption/mode-boundary integration, executor Shared
 admission/quantum/foreground/lease/mode preemption, API snapshot output,
 API governor-backend routing/forwarding/503 fail-closed behavior, watchdog
-store/token/IPC/lease/guard/fail-closed client tests, a real `qm-governor`
-process persistence/restart/kill test, and a Linux daemon-process
-socket/network capture test (`cmd/qm-daemon`) with the real watchdog proving
-Local inference opens only the loopback API TCP listener (no UDP/P2P socket,
-no tracker contact, no sidecar), native-approved Shared gets a watchdog lease,
-and Shared→Local stops the sidecar and clears leases in both processes.
+store/token/IPC/lease/guard/fail-closed client tests, offline lower-only
+queue/reconcile/fail-closed tests, a real `qm-governor` process
+persistence/restart/kill test, and a Linux daemon-process socket/network
+capture test (`cmd/qm-daemon`) with the real watchdog proving Local inference
+opens only the loopback API TCP listener (no UDP/P2P socket, no tracker
+contact, no sidecar), native-approved Shared gets a watchdog lease,
+Shared→Local stops the sidecar and clears leases in both processes, and after
+watchdog kill an offline leave-Shared stops the sidecar and queues the 0600
+pending envelope.
 
 ## Reciprocity primitives (`internal/reciprocity`)
 

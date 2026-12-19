@@ -393,9 +393,12 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   prompt-free Shared execution state, Tauri approval/cancellation/token
   permissions, app approval/cancel/injection-failure behavior, watchdog-owned
   envelope/lease/guard IPC and real-process watchdog restart/kill fail-closed
-  behavior. OS sandbox/limit adapters, manual cross-OS dialog validation,
-  local kill-switch persistence across watchdog outages and cross-OS/real
-  network packet-capture evidence remain pending;
+  behavior. An offline lower-only kill switch applies lower/disable/leave-
+  Shared updates locally (queued 0600 in daemon state) when the watchdog is
+  unreachable, syncs transfer immediately and reconciles through watchdog
+  lower-only validation on restart (or fails closed leaving Shared if remote
+  caps changed). OS sandbox/limit adapters, manual cross-OS dialog validation
+  and cross-OS/real network packet-capture evidence remain pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -418,9 +421,13 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   obtains a real watchdog lease and starts the sidecar; leaving Shared via
   lower-only `/api/settings` stops the sidecar, returns to Local with
   `sharedMode:false`, network resource off and zero active leases in both
-  daemon and watchdog, again with only the loopback API listener. Cross-OS
-  packet capture/real-network P1 evidence and OS governor/sandbox adapters
-  remain pending.
+  daemon and watchdog, again with only the loopback API listener. After
+  re-enabling via native approval and killing the watchdog, lease renewal
+  fails closed and an offline lower-only leave-Shared through `/api/settings`
+  stops the sidecar, returns to Local and queues a 0600 pending envelope for
+  reconciliation without touching the dead watchdog's file. Cross-OS packet
+  capture/real-network P1 evidence and OS governor/sandbox adapters remain
+  pending.
 
 Design requirements that are not yet implemented or verified by the P-tests
 above (must not be claimed as shipped):
