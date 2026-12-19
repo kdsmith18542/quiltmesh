@@ -377,11 +377,16 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   now persisted in the store and exposed via lower-only `/api/governor` and
   `/api/settings`; injected UI raises/enables are rejected (403, persisted
   state unchanged, hook not invoked), while a separate 0600 native token gates
-  `/api/governor/native` raises/enables (header excluded from CORS). Tests
-  cover persistence/migration, cap/admission/lease/guard fail-closed,
-  preemption and prompt-free Shared execution state. OS watchdog/sandbox
-  adapters, separate governor-owned storage, Tauri/OS native dialog and the
-  full P1 network-capture regression remain pending;
+  `/api/governor/native` raises/enables (header excluded from CORS). The
+  Tauri shell now reads that 0600 token, shows an OS-native confirmation
+  dialog, and calls the native endpoint only after approval; cancellation and
+  injected web UI without the native shell fail closed. Tests cover
+  persistence/migration, cap/admission/lease/guard fail-closed, preemption and
+  prompt-free Shared execution state, Tauri approval/cancellation/token
+  permissions, and app approval/cancel/injection-failure behavior. OS
+  watchdog/sandbox adapters, separate governor-owned storage, manual
+  cross-OS dialog validation and the full P1 network-capture regression remain
+  pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects

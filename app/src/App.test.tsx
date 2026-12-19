@@ -2,7 +2,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
-import type { ApiDonationSettings, ApiIdleState, ApiModel, ApiPowerState } from './lib/daemon';
+import {
+  resetDaemonConfigCache,
+  type ApiDonationSettings,
+  type ApiGovernorEnvelope,
+  type ApiIdleState,
+  type ApiModel,
+  type ApiPowerState,
+} from './lib/daemon';
+import { envelopeForSettings, requiresNativeApproval } from './lib/governor';
 
 const baseSettings: ApiDonationSettings = {
   sharedMode: false,
@@ -15,6 +23,41 @@ const baseSettings: ApiDonationSettings = {
   idleOnly: true,
   paused: false,
 };
+
+function defaultEnvelope(): ApiGovernorEnvelope {
+  return {
+    v: 0,
+    sharedMode: false,
+    resources: {
+      cpu: { enabled: false, dutyPct: 10, windowMs: 10000, burstMs: 250 },
+      gpu: { enabled: false, dutyPct: 10, windowMs: 10000, burstMs: 250, vramBytes: 1 << 30 },
+      ram: { enabled: false, maxBytes: 2 << 30 },
+      disk: { enabled: false, maxBytes: 50 << 30, maxFreePct: 10 },
+      network: { enabled: false, upPct: 10, downPct: 10, upKbpsOverride: null, downKbpsOverride: null },
+      uploadBytesMonth: 50 << 30,
+    },
+    guards: { idleOnly: true, idleThresholdSec: 300, pauseOnBattery: true, pauseOnMetered: true, foregroundEvict: true },
+    leaseMs: 2000,
+  };
+}
+
+function settingsFromEnvelope(env: ApiGovernorEnvelope, previousPaused: boolean): ApiDonationSettings {
+  const seeding = env.sharedMode && env.resources.network.enabled;
+  const storageCache = env.sharedMode && env.resources.disk.enabled;
+  const cpu = env.sharedMode && env.resources.cpu.enabled;
+  const gpu = env.sharedMode && env.resources.gpu.enabled;
+  return {
+    sharedMode: env.sharedMode,
+    seeding,
+    storageCache,
+    cpu,
+    gpu,
+    uploadCapPct: Math.floor(env.resources.network.upPct),
+    diskCapGb: Math.floor(env.resources.disk.maxBytes / 1024 ** 3),
+    idleOnly: env.guards.idleOnly,
+    paused: previousPaused && env.sharedMode && (seeding || storageCache || cpu || gpu),
+  };
+}
 
 const sampleModels: ApiModel[] = [
   {
@@ -95,14 +138,33 @@ function storageDump(): string {
 }
 
 let settings: ApiDonationSettings;
+let envelope: ApiGovernorEnvelope;
 let models: ApiModel[];
 let idleState: ApiIdleState;
 let powerState: ApiPowerState;
 let fetchMock: ReturnType<typeof vi.fn>;
+let tauriInvoke: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetDaemonConfigCache();
   settings = { ...baseSettings };
+  envelope = defaultEnvelope();
+  tauriInvoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === 'daemon_config') return { url: '', token: '' };
+    if (cmd === 'approve_governor_envelope') {
+      const nextEnv = args?.envelope as ApiGovernorEnvelope;
+      envelope = JSON.parse(JSON.stringify(nextEnv)) as ApiGovernorEnvelope;
+      settings = settingsFromEnvelope(envelope, settings.paused);
+      return envelope;
+    }
+    throw new Error(`unknown command ${cmd}`);
+  });
+  Object.defineProperty(window, '__TAURI_INTERNALS__', {
+    value: { invoke: tauriInvoke },
+    configurable: true,
+    writable: true,
+  });
   models = sampleModels.map((model) => ({ ...model }));
   idleState = { known: true, seconds: 600, source: 'os', idle: true };
   powerState = { known: true, onBattery: false, source: 'os' };
@@ -134,9 +196,13 @@ beforeEach(() => {
     }
     if (url.endsWith('/api/catalog')) return jsonResponse(models);
     if (url.includes('/api/requests')) return jsonResponse({ requests: [] });
+    if (url.endsWith('/api/governor')) return jsonResponse(envelope);
     if (url.endsWith('/api/settings')) {
       if (init?.method === 'PUT') {
         const next = JSON.parse(String(init.body)) as ApiDonationSettings;
+        if (requiresNativeApproval(settings, next)) {
+          return jsonResponse({ error: 'native approval required' }, 403);
+        }
         if (!next.sharedMode) {
           next.seeding = false;
           next.storageCache = false;
@@ -144,10 +210,8 @@ beforeEach(() => {
           next.gpu = false;
           next.paused = false;
         }
-        if (next.uploadCapPct > settings.uploadCapPct) {
-          return jsonResponse({ error: 'caps can only be lowered through this API' }, 403);
-        }
         settings = next;
+        envelope = envelopeForSettings(envelope, next);
         return jsonResponse(settings);
       }
       return jsonResponse(settings);
@@ -159,6 +223,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  resetDaemonConfigCache();
   vi.unstubAllGlobals();
 });
 
@@ -224,6 +290,54 @@ describe('Quiltmesh app with daemon API', () => {
       expect(settings.uploadCapPct).toBe(5);
     });
     expect(fetchMock).toHaveBeenCalled();
+    const approvalCalls = tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope');
+    expect(approvalCalls.length).toBe(2);
+    expect((approvalCalls[0][1] as { envelope: ApiGovernorEnvelope }).envelope.sharedMode).toBe(true);
+    expect((approvalCalls[1][1] as { envelope: ApiGovernorEnvelope }).envelope.resources.network.enabled).toBe(true);
+  });
+
+  it('cancelling the native dialog leaves Shared mode off and unchanged', async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    await screen.findByRole('heading', { name: 'Local by default. Shared only if you choose.' });
+    tauriInvoke.mockImplementationOnce(async (cmd: string) => {
+      if (cmd === 'approve_governor_envelope') throw 'native approval cancelled';
+      return { url: '', token: '' };
+    });
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    expect(await screen.findByText(/Native approval cancelled/)).toBeTruthy();
+    expect(settings.sharedMode).toBe(false);
+    expect(envelope.sharedMode).toBe(false);
+    const settingsPuts = fetchMock.mock.calls.filter(
+      ([input, init]) => String(input).endsWith('/api/settings') && (init as RequestInit | undefined)?.method === 'PUT',
+    );
+    expect(settingsPuts.length).toBe(0);
+    expect((screen.getByRole('switch', { name: 'Enable Shared mode' }) as HTMLButtonElement).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('rejects enabling Shared mode from an injected web UI without the native shell', async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    await screen.findByRole('heading', { name: 'Local by default. Shared only if you choose.' });
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    tauriInvoke.mockClear();
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    expect(await screen.findByText(/Native confirmation is required/)).toBeTruthy();
+    expect(settings.sharedMode).toBe(false);
+    expect(envelope.sharedMode).toBe(false);
+    expect(tauriInvoke).not.toHaveBeenCalled();
+    const settingsPuts = fetchMock.mock.calls.filter(
+      ([input, init]) => String(input).endsWith('/api/settings') && (init as RequestInit | undefined)?.method === 'PUT',
+    );
+    expect(settingsPuts.length).toBe(0);
   });
 
   it('explains when seeding is waiting for power', async () => {

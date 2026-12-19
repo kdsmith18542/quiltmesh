@@ -513,9 +513,11 @@ Blocking before Phase 0 development starts:
   execution and `/api/status`; the app Model requests page is wired through a
   daemon proxy to `qm-requests`. The governor envelope is persisted in the
   store with lower-only UI validation and a separate native-token-gated
-  raise/enable endpoint. Hosted request-board deployment/maintainer console,
-  separate governor-owned storage, Tauri/OS native approval dialog, OS
-  adapters/watchdog and remaining protocol/UI wiring remain Phase 1–3 work.
+  raise/enable endpoint, and the Tauri shell now shows an OS-native
+  confirmation dialog before calling that endpoint. Hosted request-board
+  deployment/maintainer console, separate governor-owned storage, manual
+  cross-OS dialog validation, OS adapters/watchdog and remaining protocol/UI
+  wiring remain Phase 1–3 work.
   Warm-route whole-model/pipeline inference (including DeepSeek-class MoE;
   protocol in `09`), private network mode and third-party curated index policy
   are not yet in the MVP. The remaining privacy requirements and tests in

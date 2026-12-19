@@ -342,9 +342,21 @@ gate is claimed.
   `<state-dir>/native-approval.token` created 0600); the header is not exposed
   in CORS preflight allowheaders and the endpoint is 404 when unconfigured.
   `qm-daemon` passes the persisted envelope to `ApplyGovernorEnvelope` on
-  startup and after API updates. The Tauri/native dialog UI that reads the
-  token and calls this endpoint is still future work; moving envelope storage
-  into a separate governor-owned directory/watchdog is also pending.
+  startup and after API updates. **Tauri native shell:** a new
+  `approve_governor_envelope` Tauri command reads the daemon config and the
+  0600 native token file (`QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE` or
+  `<state-dir>/native-approval.token`), derives a plain-language summary from
+  the envelope, shows an OS-native confirmation dialog (zenity/kdialog/yad on
+  Linux, osascript on macOS, PowerShell MessageBox on Windows; unavailable
+  dialog fails closed), and only after approval sends
+  `PUT /api/governor/native` over loopback HTTP with the local bearer token and
+  `X-QM-Native-Approval` header. The app invokes this command via Tauri IPC
+  (`requestNativeGovernorApproval`) whenever a settings change would enable
+  Shared mode/seeding/CPU/GPU/cache or raise a cap; cancellation or missing
+  native shell fails closed and persists nothing. Lowering caps/disabling/
+  leaving Shared mode still uses the lower-only UI API directly. Moving
+  envelope storage into a separate governor-owned directory/watchdog and
+  manual testing of every OS dialog are still pending.
 - **Transfer/sidecar (`internal/transfer`):** the service owns a governor and
   derives the envelope from `DonationSettings` (`sharedMode`, seeding/network
   resource, upload percentage, guards, caps). A 500 ms guard/lease tick renews
@@ -379,7 +391,13 @@ gate is claimed.
   Shared work, fail to invoke the apply hook, persist nothing, and that only
   the token-gated `/api/governor/native` path can enable/work; main token-file
   tests cover 0600 creation/reload/fail-closed permissions; governor tests
-  cover the network gate, quantum budget check and snapshot.
+  cover the network gate, quantum budget check and snapshot. Tauri Rust tests
+  cover native approval summary validation, approval POSTing the envelope with
+  local+native tokens to a fake daemon, cancellation making no request, dialog
+  failure, and native token-file 0600 permission enforcement; app tests cover
+  native approval (Shared/seeding enabling), cancellation leaving Local mode
+  unchanged with no settings PUT, and injected web UI rejection without the
+  native shell/invoke call.
 - **Still not built:** separate watchdog process, cgroup/Job Object/
   Seatbelt/QoS/lease-kill OS adapters, GPU/VRAM metering/kill, network/disk
   enforcement and cache eviction, governor-owned storage outside the daemon

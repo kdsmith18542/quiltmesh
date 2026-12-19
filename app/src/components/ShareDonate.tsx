@@ -87,14 +87,15 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
             checked={settings.sharedMode}
             onChange={setSharedMode}
             label="Enable Shared mode"
-            description="Off: Local inference — private, no donation, no peer-to-peer traffic. On: opt in to Shared mode shared inference and/or contribution; ordinary donors can read prompts they compute, and you can lower every limit or leave anytime."
+            description="Off: Local inference — private, no donation, no peer-to-peer traffic. On: opt in to Shared mode shared inference and/or contribution; ordinary donors can read prompts they compute, and you can lower every limit or leave anytime. Enabling Shared mode or raising limits opens a native confirmation dialog."
           />
         </div>
         {settings.sharedMode && (
           <p className="fine-print">
             Shared mode warning: requests can be computed by other people's machines, which can read what they compute.
             Local inference remains the private option. Turning Shared mode off stops all Shared work, seeds, listeners
-            and port mappings immediately.
+            and port mappings immediately. Enabling Shared mode, enabling seeding or raising a cap requires native
+            confirmation on this PC; lowering limits and leaving Shared mode do not.
           </p>
         )}
       </section>

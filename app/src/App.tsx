@@ -16,6 +16,7 @@ import {
   type ApiModel,
   type ApiStatus,
 } from './lib/daemon';
+import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
 import type { ChatMessage, DownloadJob, Model, View } from './types';
 
 const STORAGE_ONBOARDED = 'qm.preview.onboarded';
@@ -237,9 +238,30 @@ export default function App() {
 
   const changeSettings = async (next: ApiDonationSettings) => {
     try {
+      if (requiresNativeApproval(settings, next)) {
+        const currentEnvelope = await daemonApi.governor();
+        const desiredEnvelope = envelopeForSettings(currentEnvelope, next);
+        await requestNativeGovernorApproval(desiredEnvelope);
+        // Native approval updated the persisted envelope. Sync the legacy
+        // settings view (e.g. local pause flag) and refresh the UI.
+        let saved: ApiDonationSettings;
+        try {
+          saved = await daemonApi.updateSettings(next);
+        } catch {
+          saved = await daemonApi.settings();
+        }
+        setSettings(saved);
+        setStatus((current) =>
+          current ? { ...current, sharing: saved, mode: saved.sharedMode ? 'shared' : 'local' } : current,
+        );
+        setNotice('Native approval granted. Shared mode settings updated.');
+        return;
+      }
       const saved = await daemonApi.updateSettings(next);
       setSettings(saved);
-      setStatus((current) => (current ? { ...current, sharing: saved } : current));
+      setStatus((current) =>
+        current ? { ...current, sharing: saved, mode: saved.sharedMode ? 'shared' : 'local' } : current,
+      );
     } catch (err) {
       showNotice(err);
       try {
