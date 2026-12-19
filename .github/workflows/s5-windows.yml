@@ -1,0 +1,183 @@
+name: S5 Windows sandbox
+
+on:
+  push:
+    paths:
+      - "spikes/S5-sandbox/**"
+      - ".github/workflows/s5-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: spikes/S5-sandbox
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: spikes/S5-sandbox/go.mod
+      - name: Build
+        run: |
+          go vet ./...
+          $bins = Join-Path $env:RUNNER_TEMP "s5bins"; New-Item -ItemType Directory -Force $bins | Out-Null
+          go build -trimpath -o (Join-Path $bins "qm-s5.exe") .
+          "BINS=$bins" >> $env:GITHUB_ENV
+          $state = Join-Path $env:RUNNER_TEMP "s5state"; New-Item -ItemType Directory -Force $state | Out-Null
+          "STATE=$state" >> $env:GITHUB_ENV
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Format-List
+          "CPUs: $env:NUMBER_OF_PROCESSORS"
+      - name: Escape checks (baseline, then sandboxed)
+        run: |
+          $exe = Join-Path $env:BINS "qm-s5.exe"
+          & $exe probe -plant
+          $victim = Start-Process -PassThru -WindowStyle Hidden ping -ArgumentList "-t","127.0.0.1"
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 7801); $listener.Start()
+          "== baseline (no sandbox)"
+          & $exe probe -state $env:STATE -victim $victim.Id -loop-bad 127.0.0.1:7801
+          "== sandboxed (job object + appcontainer, internetClient)"
+          & $exe run -state $env:STATE -bins $env:BINS -- $exe probe -state $env:STATE -victim $victim.Id -loop-bad 127.0.0.1:7801 | Tee-Object -FilePath sandboxed.txt
+          $code = $LASTEXITCODE
+          "== job object only (comparison)"
+          & $exe run -no-appcontainer -state $env:STATE -bins $env:BINS -- $exe probe -state $env:STATE -victim $victim.Id -loop-bad 127.0.0.1:7801
+          $listener.Stop(); Stop-Process -Id $victim.Id -ErrorAction SilentlyContinue
+          # undo what the baseline run created
+          Remove-ItemProperty -Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name qm-s5-escape -ErrorAction SilentlyContinue
+          schtasks /delete /f /tn qm-s5-escape 2>$null
+          if ($code -ne 0) { throw "sandboxed probe found escapes" }
+      - name: CPU cap (10% of all CPUs, 20 s burn)
+        run: |
+          $exe = Join-Path $env:BINS "qm-s5.exe"
+          & $exe run -cpu-pct 10 -acct cpu.txt -state $env:STATE -bins $env:BINS -- $exe burn -secs 20
+          Get-Content cpu.txt
+          $share = [double]((Get-Content cpu.txt) -replace '.*share ([0-9.]+)%.*','$1')
+          if ($share -gt 12) { throw "CPU share $share% over cap" }
+      - name: Memory cap (512 MiB balloon)
+        run: |
+          $exe = Join-Path $env:BINS "qm-s5.exe"
+          & $exe run -mem-mib 512 -timeout 60s -acct mem.txt -state $env:STATE -bins $env:BINS -- $exe balloon -mib 4096 2>&1 | Out-String -Stream | Where-Object { $_ -notmatch '^allocated ([0-9]|[1-3][0-9]|4[0-4])[0-9] MiB' }
+          $code = $LASTEXITCODE
+          "exit code $code"
+          Get-Content mem.txt
+          $peak = [int]((Get-Content mem.txt) -replace '.*peak-mem ([0-9]+) MiB.*','$1')
+          if ($peak -gt 640) { throw "peak $peak MiB: cap not holding (limit 512, measured overshoot up to ~9%)" }
+          if ($code -eq 0) { throw "balloon was not stopped" }
+          exit 0
+
+  real-programs:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        working-directory: sidecar
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            sidecar/target
+          key: cargo-s5win-${{ runner.os }}-${{ hashFiles('sidecar/Cargo.lock', 'sidecar/rust-toolchain.toml') }}
+          restore-keys: cargo-s5win-${{ runner.os }}-
+      - name: Build daemon, sidecar, launcher
+        run: |
+          $bins = Join-Path $env:RUNNER_TEMP "bins"; New-Item -ItemType Directory -Force $bins | Out-Null
+          Push-Location sidecar; cargo build -j 4 --locked --release; if ($LASTEXITCODE) { throw "cargo" }; Pop-Location
+          Copy-Item sidecar/target/release/qm-transfer.exe $bins
+          Push-Location daemon; go build -trimpath -o (Join-Path $bins "qm-daemon.exe") ./cmd/qm-daemon; Pop-Location
+          Push-Location spikes/S5-sandbox; go build -trimpath -o (Join-Path $bins "qm-s5.exe") .; Pop-Location
+          "BINS=$bins" >> $env:GITHUB_ENV
+          Get-ChildItem $bins | Format-Table Name, Length
+      - name: Daemon API from outside the AppContainer
+        run: |
+          $s5 = Join-Path $env:BINS "qm-s5.exe"
+          $sid = & $s5 sid
+          "container SID $sid"
+          $d = Join-Path $env:RUNNER_TEMP "dstate"; New-Item -ItemType Directory -Force $d | Out-Null
+          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardError dlog.txt -RedirectStandardOutput dout.txt $s5 -ArgumentList @("run","-state",$d,"-bins",$env:BINS,"-caps","internetClient,internetClientServer,privateNetworkClientServer","-timeout","300s","--",(Join-Path $env:BINS "qm-daemon.exe"),"-state-dir",$d,"-addr","127.0.0.1:8791","-sidecar",(Join-Path $env:BINS "qm-transfer.exe"),"-p2p-port","41641")
+          Start-Sleep 8
+          Get-Content dlog.txt
+          "listeners on 8791:"; Get-NetTCPConnection -LocalPort 8791 -State Listen -ErrorAction SilentlyContinue | Format-Table LocalAddress, LocalPort, OwningProcess | Out-String
+          $tok = (Get-Content (Join-Path $d "daemon.json") | ConvertFrom-Json).token
+          function Probe($label) {
+            try { $r = Invoke-RestMethod -Headers @{Authorization="Bearer $tok"} http://127.0.0.1:8791/api/status -TimeoutSec 5; "API $label : reachable (daemon $($r.version))" }
+            catch { "API $label : BLOCKED ($($_.Exception.Message))" }
+          }
+          Probe "no exemption, no firewall rule"
+          CheckNetIsolation.exe LoopbackExempt -a "-p=$sid"; CheckNetIsolation.exe LoopbackExempt -s | Select-String -Context 0,2 "S-1-15-2" | Out-String
+          Probe "loopback exemption only"
+          New-NetFirewallRule -DisplayName "qm-s5 inbound" -Direction Inbound -Action Allow -Package $sid | Select-Object DisplayName, Enabled, Action, Direction | Format-List | Out-String
+          Probe "loopback exemption + inbound firewall rule for the container"
+          CheckNetIsolation.exe LoopbackExempt -d "-p=$sid" | Out-Null
+          Probe "inbound firewall rule only"
+          Remove-NetFirewallRule -DisplayName "qm-s5 inbound"
+          Stop-Process -Id $p.Id
+          Start-Sleep 2
+          "daemon still running after launcher stopped: $([bool](Get-Process qm-daemon -ErrorAction SilentlyContinue))"
+      - name: Named-pipe API from outside the AppContainer
+        run: |
+          $s5 = Join-Path $env:BINS "qm-s5.exe"
+          $sid = & $s5 sid
+          $prefix = & $s5 pipe-prefix
+          $u = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $sddl = "D:P(A;;GA;;;$u)(A;;GA;;;$sid)"
+          $d = Join-Path $env:RUNNER_TEMP "pstate"; New-Item -ItemType Directory -Force $d | Out-Null
+          $p = Start-Process -PassThru -NoNewWindow -RedirectStandardOutput pipe-out.txt -RedirectStandardError pipe-err.txt $s5 -ArgumentList @("run","-state",$d,"-bins",$env:BINS,"-timeout","60s","--",$s5,"pipe-serve","-secs","40","-sddl",$sddl,"\\.\pipe\qm-s5-plain","\\.\pipe\LOCAL\qm-s5-local")
+          Start-Sleep 5
+          Get-Content pipe-out.txt
+          & $s5 pipe-get "\\.\pipe\qm-s5-plain" "\\.\pipe\LOCAL\qm-s5-local" "$prefix\qm-s5-plain" "$prefix\qm-s5-local"
+          Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
+          exit 0
+      - name: Sidecar P2P across the AppContainer boundary
+        run: |
+          $s5 = Join-Path $env:BINS "qm-s5.exe"; $tx = Join-Path $env:BINS "qm-transfer.exe"
+          $sid = & $s5 sid
+          $in = Join-Path $env:RUNNER_TEMP "inside"; $out = Join-Path $env:RUNNER_TEMP "outside"
+          New-Item -ItemType Directory -Force $in, $out | Out-Null
+          & $s5 mkdata -out (Join-Path $out "data.bin") -mib 64
+          Copy-Item (Join-Path $out "data.bin*") $in
+          function Transfer($label, $seedInside) {
+            Remove-Item (Join-Path $in "ticket.json"), (Join-Path $out "ticket.json"), (Join-Path $in "got.bin"), (Join-Path $out "got.bin") -ErrorAction SilentlyContinue
+            if ($seedInside) {
+              $sp = Start-Process -PassThru -NoNewWindow -RedirectStandardError seed-err.txt -RedirectStandardOutput seed-out.txt $s5 -ArgumentList @("run","-state",$in,"-bins",$env:BINS,"-caps","internetClient,internetClientServer,privateNetworkClientServer","-timeout","90s","--",$s5,"p2p","seed","-sidecar",$tx,"-file",(Join-Path $in "data.bin"),"-ticket-out",(Join-Path $in "ticket.json"),"-bind","0.0.0.0:7788","-secs","60")
+              $ticket = Join-Path $in "ticket.json"
+            } else {
+              $sp = Start-Process -PassThru -NoNewWindow -RedirectStandardError seed-err.txt -RedirectStandardOutput seed-out.txt $s5 -ArgumentList @("p2p","seed","-sidecar",$tx,"-file",(Join-Path $out "data.bin"),"-ticket-out",(Join-Path $out "ticket.json"),"-bind","0.0.0.0:7788","-secs","60")
+              $ticket = Join-Path $out "ticket.json"
+            }
+            for ($i = 0; $i -lt 30 -and -not (Test-Path $ticket); $i++) { Start-Sleep 1 }
+            if (-not (Test-Path $ticket)) { "$label : seeder never published a ticket"; Get-Content seed-err.txt; Stop-Process -Id $sp.Id -ErrorAction SilentlyContinue; return }
+            Copy-Item $ticket (Join-Path ($(if ($seedInside) { $out } else { $in })) "peer.json") -Force
+            if ($seedInside) {
+              $r = & $s5 p2p fetch -sidecar $tx -file (Join-Path $out "data.bin") -ticket (Join-Path $out "peer.json") -out (Join-Path $out "got.bin") 2>&1 | Out-String
+            } else {
+              $r = & $s5 run -state $in -bins $env:BINS -caps "internetClient,internetClientServer,privateNetworkClientServer" -timeout 90s -- $s5 p2p fetch -sidecar $tx -file (Join-Path $in "data.bin") -ticket (Join-Path $in "peer.json") -out (Join-Path $in "got.bin") 2>&1 | Out-String
+            }
+            "$label : " + (($r -split "`n") | Where-Object { $_ -match 'fetch ok|timed out|error|connect' } | Select-Object -First 3) -join ' | '
+            Stop-Process -Id $sp.Id -ErrorAction SilentlyContinue
+            Start-Sleep 2
+          }
+          Transfer "outside seeds -> inside fetches, no exemption" $false
+          Transfer "inside seeds -> outside fetches, no exemption" $true
+          CheckNetIsolation.exe LoopbackExempt -a "-p=$sid"; CheckNetIsolation.exe LoopbackExempt -s | Select-String -Context 0,2 "S-1-15-2" | Out-String
+          Transfer "inside seeds -> outside fetches, loopback exempt" $true
+          New-NetFirewallRule -DisplayName "qm-s5 inbound" -Direction Inbound -Action Allow -Package $sid | Select-Object DisplayName, Enabled, Action, Direction | Format-List | Out-String
+          Transfer "inside seeds -> outside fetches, exempt + inbound rule" $true
+          CheckNetIsolation.exe LoopbackExempt -d "-p=$sid" | Out-Null
+          Transfer "inside seeds -> outside fetches, inbound rule only" $true
+          Transfer "outside seeds -> inside fetches, inbound rule only" $false
+          Remove-NetFirewallRule -DisplayName "qm-s5 inbound"
+          exit 0
