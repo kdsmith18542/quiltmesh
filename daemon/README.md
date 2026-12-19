@@ -138,6 +138,12 @@ Go daemon behind the Tauri UI.
   request-board deployment (the metadata-only API/CLI below is implemented),
   private network mode and the full Phase 2 governor/privacy acceptance tests
   (08) are not implemented yet (Phase 2–3 design, 06 #33–#37).
+- v1 pairwise receipt and local reciprocity ledger primitives exist in
+  `internal/reciprocity` (deterministic CBOR receipts with dual Ed25519
+  signatures/ids, strict decode, metadata-only local ledger with decay/caps/
+  bounded dedupe; see `12-identity-reciprocity-credits.md` §10), but are not
+  yet wired into seeding/inference protocol flows, daemon API or UI. Portable
+  receipts/issuers and blind priority tokens remain Phase 3/4 unimplemented.
 - If the sidecar crashes or exits unexpectedly, the daemon clears its stale
   seed handles and re-seeds opted-in local models after a capped backoff
   (1s doubling to 32s; reset on a successful seed). Pending peer fetches
@@ -157,6 +163,28 @@ Go daemon behind the Tauri UI.
   a relay it refuses bulk transfer. Public relay deployment is still pending
   (battery/idle/metered pausing, the 50 GiB/month cap and router port mapping
   are implemented).
+
+## Reciprocity primitives (`internal/reciprocity`)
+
+`internal/reciprocity` implements the v1 local primitives from
+`12-identity-reciprocity-credits.md`:
+
+- `Receipt`/`SignedReceipt`: deterministic canonical CBOR metadata-only receipt
+  (`v=0`, kind, manifest/tile id, optional stage/lease/steps/spot_check,
+  distinct donor/requester node ids, units, start/end ms, `sha256:`/`blake3:`
+  hashes), Ed25519 signatures over a domain-separated payload, and
+  `rcpt:<sha256>` deterministic id. Strict decoding rejects unknown fields,
+  duplicate/non-canonical keys, trailing bytes, oversize input and tampered
+  signatures.
+- `Ledger`: local metadata file (`0600` in `0700`) bound to the local node key;
+  continuous exponential decay (30-day default half-life), per-peer/daily
+  caps and diminishing returns, bounded receipt-id/peer storage, receipt-age
+  and clock-skew checks, inbound credit vs outbound visibility, and `Reset`
+  that leaves local model files untouched. Tests include deterministic vector,
+  tamper/validation, cap/decay/rollover and privacy canary coverage.
+
+These are library primitives for Phase 2/3 wiring; no portable credits,
+issuer, blind tokens or UI meter are implemented.
 
 ## Signed catalogue files
 
