@@ -14,8 +14,9 @@ people only — no institutional tier or revenue.
   priority or premium-server session. Capped frequency, labelled.
   Buy speed with attention instead of money.
 - **Premium:** modest subscription; fast maintainer-run GPU-backed
-  servers, bigger models, longer context, private sessions, API, no
-  ads. Not offered at launch; planned 1–3 months after launch once
+  servers on attested confidential hardware (SPEC §10.1), bigger
+  models, longer context, provably private sessions, API, no ads.
+  Not offered at launch; planned 1–3 months after launch once
   early sponsor revenue and demand justify starting the servers. The
   tier that can actually pay bills long-term.
 
@@ -114,9 +115,11 @@ Rules:
   powers (no control plane, no admin keys, no ranking).
 - **Not premium in disguise:** boost serves the free queue only; premium
   stays separate, paid capacity. Free users can't buy boost priority.
-- **Trust label:** a boost node is a project server (no logging), shown
-  as its own tier — more private than a stranger's machine, less than
-  local.
+- **Private mode:** boost GPU nodes serving chats run on attested
+  confidential hardware with a published image (SPEC §10.1), so free
+  network chat is private by default and "no logging" is checkable,
+  not a promise. Free private capacity therefore grows with revenue;
+  community mode on donors stays available as an opt-in.
 - **Scales down cleanly:** if revenue falls, boost shrinks first; fixed
   costs and the reserve are protected.
 

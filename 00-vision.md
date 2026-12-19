@@ -39,8 +39,10 @@ or run them, or explicitly opts in to cache/share them (06 #28).
    ~1 GiB slice. Speeds: local instant; LAN/private relay; public
    swarm (whole-model routing, then pipeline, queued); BOINC-style
    batch with quorum. Slower is acceptable; that is what makes
-   heterogeneous/CPU donors and churn survivable. What a stranger's
-   machine can see is always labelled.
+   heterogeneous/CPU donors and churn survivable. A network user's chat
+   is readable only by that user: private mode (attested confidential
+   hardware) by default, community mode on ordinary donors only by
+   opt-in, and every answer labelled.
 5. **Progressive acquisition.** Relay today while the tiles you actually
    use download in the background, until the model becomes local.
    Use becomes ownership.

@@ -122,8 +122,31 @@ set them lower or disable a resource type at any time.
   re-execution), not claimed work. Signed receipts prove signing,
   not correctness — spot checks carry correctness.
 - Donor content-category opt-ins, abuse reporting, denylists.
-  Public-tier prompt-leakage warning (activations can reconstruct
-  inputs); embeddings/first/last layers local where possible.
+
+### 4. Donors reading other users' chats
+Rule (06 #32): a network user's chat is readable only by that user.
+Ordinary donor hardware can't hide data from its owner, so:
+- **Private mode (default for network chat)** runs only on attested
+  confidential hardware (confidential VMs + confidential-computing
+  GPUs) with a published image whose measurement is in the
+  transparency log; the session key is bound to the attestation
+  (SPEC §10.1). Boost nodes and premium servers run this way.
+- **Community mode** (opt-in per conversation, labelled) runs on
+  ordinary donors with the SPEC §10.2 measures: unlinkability (fresh
+  key per conversation, relay hides the IP), blind-token credits,
+  placeholder swap of names/numbers, a sensitive-content warning,
+  random donors and split exposure, local first/last layers where
+  possible, content-free donor defaults, canary audits, size/timing
+  padding. These limit what a donor learns and stop it learning who
+  wrote a chat; they do not stop a donor who modifies its client from
+  reading the text it computes, and the label says so.
+- No silent downgrade from private to community mode.
+- Rejected: banning local use (local is the only fully private
+  option, and open weights are public anyway); role-based donor
+  vetting as protection (roles are enforced by software the donor
+  controls — only hardware attestation enforces the rule);
+  homomorphic encryption / multi-party computation (seconds to minutes
+  per token today; revisit as it improves).
 
 ## Governor design
 
@@ -189,7 +212,7 @@ set them lower or disable a resource type at any time.
   local inference unrestricted. Dedicated-node mode, if ever, is a
   separate explicit choice.
 - **Plain language:** meters, the donation opt-in, trust labels and
-  the public-swarm prompt-leakage warning are written for
+  the community-mode warning are written for
   non-technical people and usability-tested (see 05).
 - **Visibility:** live meters, local activity log (what ran for whom),
   alert on sustained pinned-at-cap usage.

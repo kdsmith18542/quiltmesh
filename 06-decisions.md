@@ -112,7 +112,7 @@ only behind passed gates.
     licensed models: only manifests with `redistribute: true`, honour
     tombstones. Before Phase 3 opens public relay: legal review,
     donors serve only `general`-labelled models by default, abuse
-    report button on every public-tier answer, 18+ to donate.
+    report button on every network answer, 18+ to donate.
 11. **Telemetry:** opt-in, aggregate, published schema, never prompts
     or model names tied to a user. Ask once, in plain words, at first
     run. Gate metrics (retention, fetch times) come from opt-in users
@@ -251,7 +251,8 @@ only behind passed gates.
     stages run as a requester-coordinated pipeline. Users who run
     nothing locally can use the network for every layer; when the
     requester runs no layers, the first and last donors see the prompt
-    and answer, and the label says so. Donors hold models or stage
+    and answer, and the label says so. Which hardware may serve which
+    chats is set by #32 (private by default). Donors hold models or stage
     slices for others only under the cache opt-in (#28).
     *Why:* most models people use fit on one gaming GPU, and routing
     them to a single donor is far simpler and faster than a pipeline
@@ -272,6 +273,26 @@ only behind passed gates.
     as the charter promises ("surplus expands free capacity"), without
     making it depend on the maintainer or turning free speed into a
     paid product.
+32. **Network chat privacy: private by default, community mode opt-in**
+    (18 Dec 2026). Rule: a network user's chat is readable only by that
+    user; donors keep full privacy for their own local use. Private
+    mode, the default for network chat, runs only on attested
+    confidential hardware (confidential VM + confidential-computing GPU,
+    published image measured and logged, session key bound to the
+    attestation): boost nodes, premium servers and donors with such
+    hardware. Community mode, opt-in per conversation and labelled,
+    runs on ordinary donors with unlinkability (fresh key per
+    conversation, relay hides the IP), blind-token credits, placeholder
+    swap, a sensitive-content warning, random donors and split
+    exposure, content-free donor defaults, canary audits and size/timing
+    padding (SPEC §10.2). No silent downgrade between modes.
+    *Why:* ordinary GPUs and CPUs can't hide data from their owner, and
+    encrypted computation is far too slow for chat, so only attested
+    hardware meets the rule at chat speed. Banning local use was
+    rejected (local is the most private option; open weights are public
+    anyway); role-based donor vetting was rejected as protection (roles
+    are enforced by software the donor controls). Trade-off: free
+    private capacity grows with revenue, not with the number of donors.
 
 ## Still open
 

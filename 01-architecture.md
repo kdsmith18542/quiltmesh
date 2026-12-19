@@ -77,8 +77,8 @@ a separate process above the daemon/executors (see 03).
    first; portable signed receipts later. Credits non-transferable,
    decaying, capped per identity/device, slow accrual for new nodes.
 6. **Policy.** License-aware seeding, trust-tier labels (local /
-   household or private relay / public swarm with prompt-leakage
-   warning / premium server — see SPEC §10), content
+   household or private relay / network private mode on attested
+   hardware / network community mode with warning — see SPEC §9–10), content
    category opt-ins for donors, rate limits, data-only weight formats
    (safetensors/GGUF/ONNX external data; never pickle or code).
 7. **Identity.** Anonymous leaf by default; device keypair for donors;
