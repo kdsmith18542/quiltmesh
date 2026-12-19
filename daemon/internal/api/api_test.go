@@ -374,3 +374,36 @@ func TestIdleReport(t *testing.T) {
 		t.Fatalf("status idle = %+v", body.Idle)
 	}
 }
+
+func TestPowerReport(t *testing.T) {
+	env := setup(t)
+	h := env.srv.Handler()
+	if w := request(h, http.MethodPut, "/api/power", `{"onBattery":false}`); w.Code != http.StatusNotFound {
+		t.Fatalf("without a tracker: status = %d", w.Code)
+	}
+	env.srv.power = hardware.NewPowerTracker()
+	for _, bad := range []string{`{}`, `{"onBattery":"no"}`, `{"onBattery":false,"x":1}`, `{"onBattery":null}`} {
+		if w := request(h, http.MethodPut, "/api/power", bad); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d", bad, w.Code)
+		}
+	}
+	for _, v := range []bool{true, false} {
+		body := `{"onBattery":false}`
+		if v {
+			body = `{"onBattery":true}`
+		}
+		if w := request(h, http.MethodPut, "/api/power", body); w.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		w := request(h, http.MethodGet, "/api/status", "")
+		var st struct {
+			Power hardware.PowerState `json:"power"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.Power.OnBattery != v || st.Power.Source != hardware.PowerSourceReport {
+			t.Fatalf("status power = %+v, want onBattery %v from report", st.Power, v)
+		}
+	}
+}

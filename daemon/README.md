@@ -50,7 +50,9 @@ Go daemon behind the Tauri UI.
   tiles through the same shared sidecar endpoint/port. The stable seeding port is
   `-p2p-port` (default 41641; 0 = random), asks the router for a matching
   UDP forwarding rule (UPnP-IGD/NAT-PMP/PCP) while seeding is active, pauses
-  while the machine runs on battery power, and pauses during idle-only mode
+  while the machine runs on battery power (a supervisor report through
+  `PUT /api/power` takes precedence for 90 s; when the power source can't
+  be determined, the machine counts as on battery), and pauses during idle-only mode
   until the user has been inactive for 5 minutes (Windows/macOS; Linux via
   X11 `xprintidle` or GNOME Wayland IdleMonitor when available; a
   supervisor report through `PUT /api/idle` takes precedence for 90 s).
@@ -216,5 +218,9 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
   `{"idleSeconds": N}`; valid for 90 s. `GET /api/status` includes
   `idle: {known, seconds, source, idle}` (source: report, os, assumed,
   unknown)
+- `PUT /api/power` — supervisor reports the power source
+  `{"onBattery": true|false}`; valid for 90 s. `GET /api/status` includes
+  `power: {known, onBattery, source}` (source: report, os, unknown;
+  unknown counts as on battery)
 - `POST /api/models/{id}/chat` — SSE stream: `{"delta":"..."}` then
   `[DONE]`, or `{"error":"..."}`

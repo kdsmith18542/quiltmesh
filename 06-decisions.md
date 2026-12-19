@@ -262,13 +262,12 @@ Blocking before Phase 0 development starts:
 - **S6:** Windows socket/loopback path and lifecycle; a browser pass
   beyond Chromium. (Same-user boundary: closed on Linux by S5.)
 - **S5:** the desktop app/governor must report idle time
-  (`PUT /api/idle`) once the daemon runs sandboxed; UPnP mapping must be
+  (`PUT /api/idle`) and the power source (`PUT /api/power`) once the
+  daemon runs sandboxed; UPnP mapping must be
   done by the governor or allowed through (S5 finding 3); Windows: daemon API over a named pipe when sandboxed,
   job memory-limit watchdog in the governor, an installer firewall rule
   for the container SID (unsolicited inbound is untested), GPU inside
-  the AppContainer; macOS: battery state reported by the governor
-  (`pmset` cannot run in the sandbox and currently reads as mains
-  power), the 2 s lease (a crashed governor leaves the daemon
+  the AppContainer; macOS: the 2 s lease (a crashed governor leaves the daemon
   running), sandboxed seeding throughput and Metal on real hardware,
   App Sandbox entitlements on a signed build (S4); a tighter executor-only sandbox; UDP port limits on
   Landlock ABI 10 kernels; distributions without user cgroup

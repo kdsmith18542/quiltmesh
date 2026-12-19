@@ -15,13 +15,13 @@ type systemPowerStatus struct {
 
 var procGetSystemPowerStatus = kernel32.NewProc("GetSystemPowerStatus")
 
-// OnBattery reports whether Windows reports running on battery (and a battery
-// is present, so desktops always return false).
-func OnBattery() bool {
+// powerFor reports whether Windows reports running on battery (and a battery
+// is present, so desktops are never on battery).
+func powerFor() (onBattery, known bool) {
 	var s systemPowerStatus
 	r1, _, _ := procGetSystemPowerStatus.Call(uintptr(unsafe.Pointer(&s)))
-	if r1 == 0 {
-		return false
+	if r1 == 0 || s.ACLineStatus == 255 {
+		return false, false
 	}
-	return s.BatteryFlag&128 == 0 && s.ACLineStatus == 0
+	return s.BatteryFlag&128 == 0 && s.ACLineStatus == 0, true
 }
