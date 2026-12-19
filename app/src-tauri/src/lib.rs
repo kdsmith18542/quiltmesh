@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tauri::Manager;
@@ -98,6 +98,40 @@ fn daemon_reachable(cfg: &DaemonConfig) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
+fn daemon_args() -> Vec<String> {
+    let mut args = vec![
+        "-addr".to_string(),
+        "127.0.0.1:0".to_string(),
+        "-watch-stdin".to_string(),
+    ];
+    if cfg!(debug_assertions) {
+        args.push("-allow-origin".to_string());
+        args.push("http://127.0.0.1:1420".to_string());
+    }
+    args
+}
+
+fn stop_child(child: &mut Child, grace: Duration) {
+    // Closing stdin triggers the child's -watch-stdin shutdown path; the
+    // supervisor then stops its systemd unit / daemon gracefully before we
+    // fall back to SIGKILL.
+    drop(child.stdin.take());
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn spawn_daemon_if_needed() -> Option<Child> {
     if let Some(path) = daemon_config_path() {
         if path.exists() {
@@ -112,10 +146,7 @@ fn spawn_daemon_if_needed() -> Option<Child> {
     }
     let binary = daemon_binary()?;
     let mut command = Command::new(&binary);
-    command.arg("-addr").arg("127.0.0.1:0").arg("-watch-stdin");
-    if cfg!(debug_assertions) {
-        command.arg("-allow-origin").arg("http://127.0.0.1:1420");
-    }
+    command.args(daemon_args());
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -196,6 +227,14 @@ fn spawn_governor_if_needed() -> Option<Child> {
     let binary = governor_binary()?;
     let mut command = Command::new(&binary);
     command.arg("-addr").arg("127.0.0.1:0").arg("-watch-stdin");
+    // On Linux the governor supervisor launches the daemon under cgroup v2
+    // limits plus Landlock/seccomp (or reports degraded layers honestly).
+    if cfg!(target_os = "linux") {
+        if let Some(daemon) = daemon_binary() {
+            command.arg("-supervise-daemon").arg(&daemon).arg("--");
+            command.args(daemon_args());
+        }
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -595,9 +634,15 @@ pub fn run() {
             if spawned_governor {
                 wait_for_governor_config(Duration::from_secs(3));
             }
-            if let Some(child) = spawn_daemon_if_needed() {
-                let state = app.state::<DaemonState>();
-                *state.child.lock().expect("daemon state mutex") = Some(child);
+            // On Linux the freshly spawned governor supervises the daemon;
+            // only spawn the daemon directly on other platforms or when an
+            // external governor was already running without it.
+            let governor_supervises = spawned_governor && cfg!(target_os = "linux");
+            if !governor_supervises {
+                if let Some(child) = spawn_daemon_if_needed() {
+                    let state = app.state::<DaemonState>();
+                    *state.child.lock().expect("daemon state mutex") = Some(child);
+                }
             }
             Ok(())
         })
@@ -609,8 +654,7 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<DaemonState>() {
                 if let Ok(mut guard) = state.child.lock() {
                     if let Some(mut child) = guard.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        stop_child(&mut child, Duration::from_secs(3));
                         if let Some(path) = daemon_config_path() {
                             let _ = fs::remove_file(path);
                         }
@@ -618,8 +662,7 @@ pub fn run() {
                 }
                 if let Ok(mut guard) = state.governor.lock() {
                     if let Some(mut child) = guard.take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        stop_child(&mut child, Duration::from_secs(6));
                         if let Some(path) = governor_config_path() {
                             let _ = fs::remove_file(path);
                         }

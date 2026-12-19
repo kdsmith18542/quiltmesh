@@ -1,0 +1,123 @@
+//go:build !linux
+
+package supervisor
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+)
+
+// Config uses io.Writer fields; see command.go. On non-Linux platforms the
+// supervisor reports the OS adapter as unavailable and launches directly.
+func Start(cfg Config) (*Handle, error) {
+	if len(cfg.Command) == 0 {
+		return nil, errors.New("supervisor: empty command")
+	}
+	bin := cfg.Command[0]
+	if !filepath.IsAbs(bin) {
+		if p, err := exec.LookPath(bin); err == nil {
+			bin = p
+		}
+	}
+	rep := FinalizeReport(Report{
+		Platform:       runtime.GOOS,
+		Layers:         []Layer{{Name: "platform", Status: StatusUnavailable, Reason: "OS supervisor adapter is only implemented on Linux"}},
+		CPULimitPct:    cfg.CPUPct,
+		MemoryLimitMiB: cfg.MemoryMiB,
+		TasksMax:       cfg.TasksMax,
+		BindPort:       cfg.BindPort,
+		ConnectPorts:   append([]uint16(nil), cfg.ConnectPorts...),
+		GPU:            cfg.GPU,
+		Supervised:     true,
+	})
+	rawReport, _ := json.Marshal(rep)
+	env := cfg.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	env = append(append([]string(nil), env...), "QUILTMESH_SANDBOX_REPORT="+string(rawReport))
+	cmd := exec.Command(bin, cfg.Command[1:]...)
+	cmd.Env = env
+	cmd.Stdout = cfg.Stdout
+	if cmd.Stdout == nil {
+		cmd.Stdout = os.Stdout
+	}
+	cmd.Stderr = cfg.Stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = os.Stderr
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	h := &Handle{
+		cmd:    cmd,
+		stdin:  stdin,
+		report: rep,
+		done:   make(chan struct{}),
+	}
+	go func() {
+		err := cmd.Wait()
+		h.mu.Lock()
+		h.waitErr = err
+		h.mu.Unlock()
+		close(h.done)
+	}()
+	return h, nil
+}
+
+// Handle mirrors the Linux handle API on other platforms.
+type Handle struct {
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	stdin    interface{ Close() error }
+	report   Report
+	done     chan struct{}
+	waitErr  error
+	stopOnce sync.Once
+}
+
+func (h *Handle) Report() Report {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.report
+}
+func (h *Handle) Done() <-chan struct{} { return h.done }
+func (h *Handle) Err() error {
+	<-h.done
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.waitErr
+}
+func (h *Handle) Stop(timeout time.Duration) {
+	if h == nil {
+		return
+	}
+	h.stopOnce.Do(func() {
+		if h.stdin != nil {
+			_ = h.stdin.Close()
+		}
+		if h.cmd != nil && h.cmd.Process != nil {
+			_ = h.cmd.Process.Kill()
+		}
+		select {
+		case <-h.done:
+		case <-time.After(timeout):
+		}
+	})
+}
+
+// ExecInner is Linux-only.
+func ExecInner(args []string) int {
+	_, _ = os.Stderr.WriteString("sandbox-exec is only supported on Linux\n")
+	return 2
+}

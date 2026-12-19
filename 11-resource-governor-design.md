@@ -3,9 +3,11 @@
 Status: design specification, 18 Dec 2026; governor primitives implemented in
 `daemon/internal/governor` and wired into the daemon/transfer/executor
 Shared-mode paths (§10); separate governor watchdog process with
-governor-owned envelope persistence/lease IPC is implemented, while OS
-sandbox/limit adapters and manual cross-OS native-dialog validation remain
-pending. Companion to
+governor-owned envelope persistence/lease IPC and the Linux OS adapter
+(cgroup v2 CPU/memory/tasks limits, Landlock filesystem/TCP rules, seccomp
+MPTCP refusal, honest degraded reporting) are implemented, while Windows/
+macOS OS sandbox/limit adapters, live envelope-linked limits, and manual
+cross-OS native-dialog validation remain pending. Companion to
 [03-security-and-governor.md](03-security-and-governor.md),
 [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md) and
@@ -314,11 +316,12 @@ KV/memory overflow, policy bounds/clamping, guard fail-closed matrix, lease
 expiry/renew/revoke/TTL, admission queue/decline decisions, memory cap
 enforcement, resource toggles and preemption checks. The separate watchdog
 process/envelope-owned store/lease/admission/duty IPC is implemented in
-§10.1. **Not yet implemented:** Linux cgroup/Landlock/seccomp, Windows Job
-Object/AppContainer, macOS Seatbelt/QoS/watchdog adapters, real GPU-busy/VRAM
-metering and kill, network/disk enforcement, disk cache eviction, metadata UI
-meters/activity log, and the Phase 2 red-team/load/gate evidence (including
-cross-OS network-capture P1 in 08). No Phase 2 gate is claimed.
+§10.1. **Not yet implemented:** Windows Job Object/AppContainer, macOS
+Seatbelt/QoS/watchdog adapters, dynamic limits tied to live envelope updates
+or a separate Local-inference executor cgroup, real GPU-busy/VRAM metering and
+kill, network/disk enforcement, disk cache eviction, metadata UI activity log,
+and the Phase 2 red-team/load/gate evidence (including cross-OS
+network-capture P1 in 08). No Phase 2 gate is claimed.
 
 ### 10.1 Daemon/transfer/executor wiring (18 Dec 2026)
 
@@ -398,6 +401,42 @@ cross-OS network-capture P1 in 08). No Phase 2 gate is claimed.
   Tauri shell spawns `qm-governor` before `qm-daemon` and waits for its config
   file, cleaning up both on exit. Manual testing of every OS dialog is still
   pending.
+- **Linux OS supervisor (`internal/governor/supervisor`, `qm-governor
+  -supervise-daemon`):** the governor now launches the daemon itself on Linux.
+  It creates a transient `systemd-run --user` service with cgroup v2
+  `CPUQuota` (S5 convention: percent across all CPUs), `MemoryMax` +
+  `MemorySwapMax=0`, `TasksMax`, `NoNewPrivileges`, `PrivateTmp`, restricted
+  namespaces/address families and systemd syscall filters; then runs the
+  hidden `qm-governor sandbox-exec` helper inside that service to apply
+  Landlock filesystem + TCP bind/connect rules and the S5 seccomp MPTCP-refusal
+  filter before `exec`ing the daemon. Ephemeral daemon `-addr :0` is rewritten
+  to a pre-allocated loopback port so Landlock can allow exactly the API bind
+  port; the helper also verifies `/sys/fs/cgroup/.../{cpu.max,memory.max,
+  pids.max}` match requested values before reporting `cgroup=enforced`.
+  Defaults are S5-shaped (`10%` CPU, 2048 MiB, 256 tasks; configurable via
+  `-sandbox-cpu-pct`, `-sandbox-memory-mib`, `-sandbox-tasks`,
+  `-sandbox-tcp-connect`, `-sandbox-ro`). The helper emits a metadata-only
+  `Report` (`enforced|degraded|unavailable` per layer + reasons) on stderr and
+  in `QUILTMESH_SANDBOX_REPORT` for the daemon: `qm-governor` exposes it in
+  `/v1/status`, `qm-daemon` exposes it in `/api/status`, the app shows a
+  degraded-sandbox warning on Share & donate, and startup logs say
+  `sandbox DEGRADED: ...`. If systemd-user cgroup delegation is missing or its
+  probe/launch fails, the supervisor falls back to direct Landlock/seccomp
+  launch and honestly reports `cgroup=unavailable` with the reason; if
+  Landlock ABI <4 it would report degraded without TCP rules, and if a layer
+  fails to apply the reason is reported rather than silently claiming
+  enforcement. Tauri spawns `qm-governor` with
+  `-supervise-daemon <qm-daemon> -- <daemon args>` on Linux and closes the
+  governor's stdin gracefully on exit so the supervised daemon/unit stops.
+  Startup cgroup limits are process-wide and configured at launch; splitting
+  the Local-inference executor into its own uncapped cgroup and linking limits
+  to live envelope updates remains pending (honest limitation, especially for
+  large CPU-local models). Tests cover daemon-arg policy derivation, real
+  `systemd-run`+Landlock+seccomp enforcement with a helper (including
+  secret-file denial, allowed/forbidden TCP, bind port, MPTCP refusal and
+  cgroup file values), degraded mode when systemd is missing/probe fails, and
+  a real `qm-governor -supervise-daemon` process launching the real daemon and
+  reporting the sandbox through both status APIs.
 - **Transfer/sidecar (`internal/transfer`):** the service uses a
   `governor.Controller` (the watchdog IPC client in production, an embedded
   governor in unit tests) and derives its legacy settings view from the
@@ -461,9 +500,13 @@ cross-OS network-capture P1 in 08). No Phase 2 gate is claimed.
   reports Local and queues the 0600 pending envelope without modifying the
   dead watchdog's file. Daemon tests also cover offline lower-only queueing,
   rejected offline raises/native updates, 0600 pending permissions and
-  reconciliation (normal replay and fail-closed when remote caps changed).
-- **Still not built:** cgroup/Job Object/Seatbelt/QoS/lease-kill OS adapters
-  (oversight is still logical watchdog IPC + mirror; there are no kernel/OS
-  caps), GPU/VRAM metering/kill, network/disk enforcement and cache eviction,
-  manual cross-OS dialog validation, metadata UI meters/activity log and
-  relay-only inference.
+  reconciliation (normal replay and fail-closed when remote caps changed);
+  Linux supervisor tests cover enforced and degraded reports as described
+  above, and a `cmd/qm-governor` real-process test proves the supervised daemon
+  runs under the sandbox and reports it via `/api/status` and `/v1/status`
+  before stopping cleanly on governor stdin close.
+- **Still not built:** Windows Job Object/AppContainer and macOS
+  Seatbelt/QoS/watchdog adapters, dynamic envelope-linked cgroup limits /
+  separate Local-inference executor cgroup, GPU/VRAM metering/kill, network/
+  disk enforcement and cache eviction, manual cross-OS dialog validation,
+  metadata UI meters/activity log and relay-only inference.

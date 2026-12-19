@@ -1,0 +1,692 @@
+//go:build linux
+
+package supervisor
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/landlock-lsm/go-landlock/landlock"
+	llsyscall "github.com/landlock-lsm/go-landlock/landlock/syscall"
+)
+
+const sandboxReportPrefix = "QM_SANDBOX_REPORT "
+
+type innerConfig struct {
+	StateDir       string   `json:"stateDir"`
+	BindPort       uint16   `json:"bindPort"`
+	ConnectPorts   []uint16 `json:"connectPorts"`
+	ExtraReadOnly  []string `json:"extraReadOnly"`
+	ExtraROFiles   []string `json:"extraROFiles"`
+	GPU            bool     `json:"gpu"`
+	CPUPct         float64  `json:"cpuPct"`
+	MemoryMiB      uint64   `json:"memoryMiB"`
+	TasksMax       int      `json:"tasksMax"`
+	CgroupExpected bool     `json:"cgroupExpected"`
+	CgroupReason   string   `json:"cgroupReason,omitempty"`
+}
+
+func normalizeConfig(cfg Config) (Config, error) {
+	if len(cfg.Command) == 0 || strings.TrimSpace(cfg.Command[0]) == "" {
+		return Config{}, errors.New("supervisor: empty command")
+	}
+	if cfg.DaemonStateDir == "" {
+		return Config{}, errors.New("supervisor: missing daemon state dir")
+	}
+	abs, err := filepath.Abs(cfg.DaemonStateDir)
+	if err == nil {
+		cfg.DaemonStateDir = abs
+	}
+	if cfg.InnerBinary == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.InnerBinary = exe
+	}
+	if abs, err := filepath.Abs(cfg.InnerBinary); err == nil {
+		cfg.InnerBinary = abs
+	}
+	if !filepath.IsAbs(cfg.Command[0]) {
+		if p, err := exec.LookPath(cfg.Command[0]); err == nil {
+			cfg.Command[0] = p
+		}
+	}
+	if abs, err := filepath.Abs(cfg.Command[0]); err == nil {
+		cfg.Command[0] = abs
+	}
+	if cfg.Env == nil {
+		cfg.Env = os.Environ()
+	}
+	// Make sure binary directories and the governor config file are readable.
+	ro := map[string]bool{}
+	for _, d := range cfg.ExtraReadOnly {
+		if d = strings.TrimSpace(d); d != "" {
+			if abs, err := filepath.Abs(d); err == nil {
+				d = abs
+			}
+			ro[d] = true
+		}
+	}
+	ro[filepath.Dir(cfg.Command[0])] = true
+	ro[filepath.Dir(cfg.InnerBinary)] = true
+	cfg.ExtraReadOnly = cfg.ExtraReadOnly[:0]
+	for d := range ro {
+		cfg.ExtraReadOnly = append(cfg.ExtraReadOnly, d)
+	}
+	return cfg, nil
+}
+
+type stderrRouter struct {
+	mu       sync.Mutex
+	buf      []byte
+	out      io.Writer
+	reportCh chan Report
+}
+
+func newStderrRouter(out io.Writer) *stderrRouter {
+	if out == nil {
+		out = os.Stderr
+	}
+	return &stderrRouter{out: out, reportCh: make(chan Report, 1)}
+}
+
+func (r *stderrRouter) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf = append(r.buf, p...)
+	for {
+		i := bytes.IndexByte(r.buf, '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(r.buf[:i]), "\r")
+		r.buf = r.buf[i+1:]
+		r.handleLine(line)
+	}
+	return len(p), nil
+}
+
+func (r *stderrRouter) handleLine(line string) {
+	if strings.HasPrefix(line, sandboxReportPrefix) {
+		var rep Report
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, sandboxReportPrefix)), &rep); err == nil {
+			rep = FinalizeReport(rep)
+			select {
+			case r.reportCh <- rep:
+			default:
+			}
+			return
+		}
+	}
+	_, _ = fmt.Fprintln(r.out, line)
+}
+
+func (r *stderrRouter) Flush() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.buf) > 0 {
+		r.handleLine(string(r.buf))
+		r.buf = nil
+	}
+}
+
+// Handle is a running supervised daemon process (or systemd-run wrapper).
+type Handle struct {
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	unit       string
+	report     Report
+	done       chan struct{}
+	waitErr    error
+	stopOnce   sync.Once
+	systemdRun string
+}
+
+// Report returns the effective sandbox report for this launch.
+func (h *Handle) Report() Report {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.report
+}
+
+// Done is closed when the supervised process exits.
+func (h *Handle) Done() <-chan struct{} { return h.done }
+
+// Err returns the process exit error after Done is closed.
+func (h *Handle) Err() error {
+	<-h.done
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.waitErr
+}
+
+func randomUnitName() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return "quiltmesh-daemon-" + hex.EncodeToString(b[:])
+}
+
+func envValueWith(env []string, key, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, prefix+value)
+}
+
+func envLookup(env []string, key string) string {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, key+"=") {
+			return strings.TrimPrefix(kv, key+"=")
+		}
+	}
+	return ""
+}
+
+func cgroupProbe(lookPath func(string) (string, error), probe func(string) error) (string, string, bool) {
+	path, err := lookPathWith(lookPath, "systemd-run")
+	if err != nil || path == "" {
+		return "", "systemd-run not available", false
+	}
+	if probe != nil {
+		if err := probe(path); err != nil {
+			return path, "systemd user cgroup probe failed: " + err.Error(), false
+		}
+		return path, "", true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--user", "--scope", "--quiet", "--collect", "-p", "CPUQuota=10%", "--", "/bin/true")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		if msg != "" {
+			return path, "systemd user cgroup probe failed: " + msg, false
+		}
+		return path, "systemd user cgroup probe failed: " + err.Error(), false
+	}
+	return path, "", true
+}
+
+func underPrivateTmp(path string) bool {
+	clean := filepath.Clean(path)
+	return clean == "/tmp" || strings.HasPrefix(clean, "/tmp/") ||
+		clean == "/var/tmp" || strings.HasPrefix(clean, "/var/tmp/")
+}
+
+func daemonProperties(cfg Config) []string {
+	props := []string{}
+	// PrivateTmp=yes provides a private /tmp namespace (S5), so explicitly
+	// bind host paths under /tmp that the daemon legitimately needs (the
+	// daemon state dir and read-only binary/policy paths). Production state
+	// and install paths usually live outside /tmp; tests and dev builds often
+	// live there.
+	if underPrivateTmp(cfg.DaemonStateDir) {
+		props = append(props, "BindPaths="+cfg.DaemonStateDir)
+	}
+	for _, d := range cfg.ExtraReadOnly {
+		if underPrivateTmp(d) {
+			props = append(props, "BindReadOnlyPaths="+d)
+		}
+	}
+	for _, f := range cfg.ExtraROFiles {
+		if underPrivateTmp(f) {
+			props = append(props, "BindReadOnlyPaths="+f)
+		}
+	}
+	if cfg.CPUPct > 0 {
+		quota := cfg.CPUPct * float64(runtime.NumCPU())
+		props = append(props, fmt.Sprintf("CPUQuota=%.0f%%", quota))
+	}
+	if cfg.MemoryMiB > 0 {
+		props = append(props, fmt.Sprintf("MemoryMax=%dM", cfg.MemoryMiB), "MemorySwapMax=0")
+	}
+	if cfg.TasksMax > 0 {
+		props = append(props, fmt.Sprintf("TasksMax=%d", cfg.TasksMax))
+	}
+	props = append(props,
+		"CPUWeight=1",
+		"IOWeight=1",
+		"Nice=19",
+		"NoNewPrivileges=yes",
+		fmt.Sprintf("InaccessiblePaths=-/run/user/%d -/run/dbus -/var/run/dbus", os.Getuid()),
+		"PrivateTmp=yes",
+		"RestrictNamespaces=yes",
+		"RestrictSUIDSGID=yes",
+		"LockPersonality=yes",
+		"RestrictRealtime=yes",
+		"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+		"SystemCallFilter=@system-service landlock_create_ruleset landlock_add_rule landlock_restrict_self seccomp",
+		"SystemCallErrorNumber=EPERM",
+		"SystemCallFilter=~@privileged @mount @debug @module @raw-io @reboot @swap @cpu-emulation @obsolete",
+		"SystemCallArchitectures=native",
+		"UMask=0077",
+	)
+	return props
+}
+
+func (s *linuxSupervisor) startOne(cfg Config, useSystemd bool, systemdRunPath, cgroupReason string) (*Handle, error) {
+	innerCfg := innerConfig{
+		StateDir:       cfg.DaemonStateDir,
+		BindPort:       cfg.BindPort,
+		ConnectPorts:   append([]uint16(nil), cfg.ConnectPorts...),
+		ExtraReadOnly:  append([]string(nil), cfg.ExtraReadOnly...),
+		ExtraROFiles:   append([]string(nil), cfg.ExtraROFiles...),
+		GPU:            cfg.GPU,
+		CPUPct:         cfg.CPUPct,
+		MemoryMiB:      cfg.MemoryMiB,
+		TasksMax:       cfg.TasksMax,
+		CgroupExpected: useSystemd,
+		CgroupReason:   cgroupReason,
+	}
+	rawCfg, err := json.Marshal(innerCfg)
+	if err != nil {
+		return nil, err
+	}
+	b64cfg := base64.RawStdEncoding.EncodeToString(rawCfg)
+	innerArgs := append([]string{"sandbox-exec", "-config", b64cfg, "--"}, cfg.Command...)
+
+	env := append([]string(nil), cfg.Env...)
+	env = envValueWith(env, "TMPDIR", filepath.Join(cfg.DaemonStateDir, "tmp"))
+
+	var cmd *exec.Cmd
+	unit := ""
+	if useSystemd {
+		unit = randomUnitName()
+		args := []string{"--user", "--unit=" + unit, "--collect", "--quiet", "--wait", "--pipe"}
+		for _, prop := range daemonProperties(cfg) {
+			args = append(args, "-p", prop)
+		}
+		for _, kv := range env {
+			if strings.ContainsAny(kv, "\n\r\x00") || strings.IndexByte(kv, '=') <= 0 {
+				continue
+			}
+			args = append(args, "--setenv="+kv)
+		}
+		args = append(args, "--", cfg.InnerBinary)
+		args = append(args, innerArgs...)
+		cmd = exec.Command(systemdRunPath, args...)
+	} else {
+		cmd = exec.Command(cfg.InnerBinary, innerArgs...)
+	}
+	cmd.Env = env
+	cmd.Stdout = cfg.Stdout
+	if cmd.Stdout == nil {
+		cmd.Stdout = os.Stdout
+	}
+	router := newStderrRouter(cfg.Stderr)
+	cmd.Stderr = router
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	h := &Handle{
+		cmd:        cmd,
+		stdin:      stdin,
+		unit:       unit,
+		done:       make(chan struct{}),
+		systemdRun: systemdRunPath,
+	}
+	go func() {
+		err := cmd.Wait()
+		router.Flush()
+		h.mu.Lock()
+		h.waitErr = err
+		h.mu.Unlock()
+		close(h.done)
+	}()
+
+	select {
+	case rep := <-router.reportCh:
+		rep = FinalizeReport(rep)
+		h.mu.Lock()
+		h.report = rep
+		h.mu.Unlock()
+		return h, nil
+	case <-h.done:
+		router.Flush()
+		_ = stdin.Close()
+		return nil, fmt.Errorf("supervisor child exited before sandbox report: %v", h.Err())
+	case <-time.After(5 * time.Second):
+		rep := FinalizeReport(Report{
+			Platform:       "linux",
+			Layers:         []Layer{{Name: "report", Status: StatusDegraded, Reason: "sandbox status report timed out"}},
+			CPULimitPct:    cfg.CPUPct,
+			MemoryLimitMiB: cfg.MemoryMiB,
+			TasksMax:       cfg.TasksMax,
+			BindPort:       cfg.BindPort,
+			ConnectPorts:   append([]uint16(nil), cfg.ConnectPorts...),
+			GPU:            cfg.GPU,
+			Supervised:     true,
+		})
+		h.mu.Lock()
+		h.report = rep
+		h.mu.Unlock()
+		return h, nil
+	}
+}
+
+type linuxSupervisor struct{}
+
+// Start launches the daemon under the Linux cgroup v2 + Landlock + seccomp
+// adapter when the host supports it, falling back to the still-available
+// layers with an honest degraded report otherwise.
+func Start(cfg Config) (*Handle, error) {
+	var err error
+	cfg, err = normalizeConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(cfg.DaemonStateDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(cfg.DaemonStateDir, 0o700); err != nil {
+		return nil, err
+	}
+	tmpDir := filepath.Join(cfg.DaemonStateDir, "tmp")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(tmpDir, 0o700)
+
+	s := &linuxSupervisor{}
+	systemdRunPath, cgroupReason, cgroupOK := cgroupProbe(cfg.LookPath, cfg.SystemdProbe)
+	if cgroupOK {
+		h, err := s.startOne(cfg, true, systemdRunPath, "")
+		if err == nil {
+			return h, nil
+		}
+		// systemd-run failed before the inner launcher could report; fall
+		// back to a direct Landlock/seccomp launch and report cgroup degraded.
+		cgroupReason = "systemd-run launch failed, cgroup limits not applied: " + err.Error()
+	}
+	h, err := s.startOne(cfg, false, "", cgroupReason)
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// Stop terminates the supervised process/unit and waits up to timeout.
+func (h *Handle) Stop(timeout time.Duration) {
+	if h == nil {
+		return
+	}
+	h.stopOnce.Do(func() {
+		if h.stdin != nil {
+			_ = h.stdin.Close()
+		}
+		if h.unit != "" {
+			if path, err := exec.LookPath("systemctl"); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = exec.CommandContext(ctx, path, "--user", "stop", h.unit).Run()
+				cancel()
+			}
+		} else if h.cmd != nil && h.cmd.Process != nil {
+			_ = h.cmd.Process.Signal(syscall.SIGTERM)
+		}
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-h.done:
+			return
+		case <-timer.C:
+		}
+		if h.cmd != nil && h.cmd.Process != nil {
+			_ = h.cmd.Process.Kill()
+		}
+		select {
+		case <-h.done:
+		case <-time.After(2 * time.Second):
+		}
+	})
+}
+
+func buildRules(cfg innerConfig, daemonPath, selfPath string) ([]landlock.Rule, []landlock.Rule, error) {
+	roDirs := []string{"/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc", "/sys"}
+	roDirs = append(roDirs, cfg.ExtraReadOnly...)
+	if d := filepath.Dir(daemonPath); d != "" {
+		roDirs = append(roDirs, d)
+	}
+	if d := filepath.Dir(selfPath); d != "" {
+		roDirs = append(roDirs, d)
+	}
+	pathRules := []landlock.Rule{
+		landlock.RODirs(roDirs...).IgnoreIfMissing(),
+		landlock.RWDirs(cfg.StateDir).IgnoreIfMissing(),
+		landlock.RWFiles("/dev/null", "/dev/zero", "/dev/full").IgnoreIfMissing(),
+		landlock.ROFiles("/dev/urandom", "/dev/random").IgnoreIfMissing(),
+	}
+	if len(cfg.ExtraROFiles) > 0 {
+		pathRules = append(pathRules, landlock.ROFiles(cfg.ExtraROFiles...).IgnoreIfMissing())
+	}
+	if cfg.GPU {
+		pathRules = append(pathRules,
+			landlock.RWDirs("/dev/dri", "/dev/nvidia-caps").WithIoctlDev().IgnoreIfMissing(),
+			landlock.RODirs("/usr/share/vulkan", "/etc/vulkan").IgnoreIfMissing(),
+		)
+		if nodes, _ := filepath.Glob("/dev/nvidia*"); len(nodes) > 0 {
+			var files []string
+			for _, n := range nodes {
+				if st, err := os.Stat(n); err == nil && !st.IsDir() {
+					files = append(files, n)
+				}
+			}
+			if len(files) > 0 {
+				pathRules = append(pathRules, landlock.RWFiles(files...).WithIoctlDev().IgnoreIfMissing())
+			}
+		}
+	}
+	var netRules []landlock.Rule
+	if cfg.BindPort > 0 {
+		netRules = append(netRules, landlock.BindTCP(cfg.BindPort))
+	}
+	for _, p := range cfg.ConnectPorts {
+		if p > 0 {
+			netRules = append(netRules, landlock.ConnectTCP(p))
+		}
+	}
+	return pathRules, netRules, nil
+}
+
+func checkCgroupLimits(cfg innerConfig) (LayerStatus, string) {
+	raw, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return StatusUnavailable, "cannot read /proc/self/cgroup: " + err.Error()
+	}
+	var rel string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "0::") {
+			rel = strings.TrimSpace(strings.TrimPrefix(line, "0::"))
+			break
+		}
+	}
+	if rel == "" || rel == "/" {
+		return StatusUnavailable, "not running in a delegated cgroup v2 subtree"
+	}
+	dir := filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(rel, "/"))
+	failures := []string{}
+	checked := 0
+	if cfg.CPUPct > 0 {
+		checked++
+		want := int64(math.Round(cfg.CPUPct * float64(runtime.NumCPU()) * 1000))
+		cpuMax, err := os.ReadFile(filepath.Join(dir, "cpu.max"))
+		if err != nil {
+			failures = append(failures, "cannot read cpu.max: "+err.Error())
+		} else {
+			fields := strings.Fields(string(cpuMax))
+			if len(fields) < 2 || fields[0] != strconv.FormatInt(want, 10) {
+				failures = append(failures, fmt.Sprintf("cpu.max=%q want quota %d", strings.TrimSpace(string(cpuMax)), want))
+			}
+		}
+	}
+	if cfg.MemoryMiB > 0 {
+		checked++
+		want := strconv.FormatUint(cfg.MemoryMiB*1024*1024, 10)
+		memMax, err := os.ReadFile(filepath.Join(dir, "memory.max"))
+		if err != nil {
+			failures = append(failures, "cannot read memory.max: "+err.Error())
+		} else if strings.TrimSpace(string(memMax)) != want {
+			failures = append(failures, fmt.Sprintf("memory.max=%q want %s", strings.TrimSpace(string(memMax)), want))
+		}
+	}
+	if cfg.TasksMax > 0 {
+		checked++
+		want := strconv.Itoa(cfg.TasksMax)
+		pidsMax, err := os.ReadFile(filepath.Join(dir, "pids.max"))
+		if err != nil {
+			failures = append(failures, "cannot read pids.max: "+err.Error())
+		} else if strings.TrimSpace(string(pidsMax)) != want {
+			failures = append(failures, fmt.Sprintf("pids.max=%q want %s", strings.TrimSpace(string(pidsMax)), want))
+		}
+	}
+	if checked == 0 {
+		return StatusDegraded, "no cgroup CPU/memory/tasks limits configured"
+	}
+	if len(failures) > 0 {
+		return StatusDegraded, strings.Join(failures, "; ")
+	}
+	return StatusEnforced, ""
+}
+
+// ExecInner is the hidden `qm-governor sandbox-exec` helper invoked inside
+// the systemd transient service (or directly in fallback mode): it applies
+// Landlock + seccomp, reports what was actually enforced on stderr and in the
+// child environment, then execs the daemon.
+func ExecInner(args []string) int {
+	fs := flag.NewFlagSet("sandbox-exec", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	cfgB64 := fs.String("config", "", "base64 JSON sandbox config")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rawCfg, err := base64.RawStdEncoding.DecodeString(*cfgB64)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sandbox-exec: bad config encoding:", err)
+		return 2
+	}
+	var cfg innerConfig
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "sandbox-exec: bad config JSON:", err)
+		return 2
+	}
+	daemonArgv := fs.Args()
+	if len(daemonArgv) == 0 || strings.TrimSpace(daemonArgv[0]) == "" {
+		fmt.Fprintln(os.Stderr, "sandbox-exec: missing daemon command")
+		return 2
+	}
+	daemonPath := daemonArgv[0]
+	if !filepath.IsAbs(daemonPath) {
+		if p, err := exec.LookPath(daemonPath); err == nil {
+			daemonPath = p
+		}
+	}
+	if abs, err := filepath.Abs(daemonPath); err == nil {
+		daemonPath = abs
+	}
+	daemonArgv[0] = daemonPath
+	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "tmp"), 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, "sandbox-exec: state dir:", err)
+		return 2
+	}
+	selfPath, _ := os.Executable()
+
+	layers := make([]Layer, 0, 3)
+	// cgroup v2 limits (applied by systemd-run before this helper starts).
+	if !cfg.CgroupExpected {
+		reason := cfg.CgroupReason
+		if reason == "" {
+			reason = "cgroup v2 user delegation unavailable"
+		}
+		layers = append(layers, Layer{Name: "cgroup", Status: StatusUnavailable, Reason: reason})
+	} else {
+		status, reason := checkCgroupLimits(cfg)
+		layers = append(layers, Layer{Name: "cgroup", Status: status, Reason: reason})
+	}
+
+	// Landlock filesystem + TCP port rules.
+	abi := 0
+	if v, err := llsyscall.LandlockGetABIVersion(); err != nil {
+		layers = append(layers, Layer{Name: "landlock", Status: StatusUnavailable, Reason: "landlock unavailable: " + err.Error()})
+	} else if v <= 0 {
+		layers = append(layers, Layer{Name: "landlock", Status: StatusUnavailable, Reason: "landlock ABI is zero"})
+	} else {
+		abi = v
+		pathRules, netRules, err := buildRules(cfg, daemonPath, selfPath)
+		if err != nil {
+			layers = append(layers, Layer{Name: "landlock", Status: StatusUnavailable, Reason: err.Error()})
+		} else if abi >= 4 {
+			rules := append(append([]landlock.Rule{}, pathRules...), netRules...)
+			if err := landlock.V8.BestEffort().Restrict(rules...); err != nil {
+				layers = append(layers, Layer{Name: "landlock", Status: StatusUnavailable, Reason: "landlock restrict: " + err.Error()})
+			} else {
+				layers = append(layers, Layer{Name: "landlock", Status: StatusEnforced})
+			}
+		} else {
+			if err := landlock.V3.BestEffort().RestrictPaths(pathRules...); err != nil {
+				layers = append(layers, Layer{Name: "landlock", Status: StatusUnavailable, Reason: "landlock restrict paths: " + err.Error()})
+			} else {
+				layers = append(layers, Layer{Name: "landlock", Status: StatusDegraded, Reason: fmt.Sprintf("ABI %d < 4: TCP bind/connect rules unavailable", abi)})
+			}
+		}
+	}
+
+	// seccomp: refuse IPPROTO_MPTCP so Landlock TCP rules cannot be bypassed.
+	if err := denyMPTCP(); err != nil {
+		layers = append(layers, Layer{Name: "seccomp", Status: StatusUnavailable, Reason: err.Error()})
+	} else {
+		layers = append(layers, Layer{Name: "seccomp", Status: StatusEnforced})
+	}
+
+	rep := FinalizeReport(Report{
+		Platform:       "linux",
+		Layers:         layers,
+		LandlockABI:    abi,
+		CPULimitPct:    cfg.CPUPct,
+		MemoryLimitMiB: cfg.MemoryMiB,
+		TasksMax:       cfg.TasksMax,
+		BindPort:       cfg.BindPort,
+		ConnectPorts:   cfg.ConnectPorts,
+		GPU:            cfg.GPU,
+		Supervised:     true,
+	})
+	repJSON, _ := json.Marshal(rep)
+	_, _ = fmt.Fprintf(os.Stderr, "%s%s\n", sandboxReportPrefix, repJSON)
+
+	env := envValueWith(os.Environ(), "QUILTMESH_SANDBOX_REPORT", string(repJSON))
+	env = envValueWith(env, "TMPDIR", filepath.Join(cfg.StateDir, "tmp"))
+	if err := syscall.Exec(daemonPath, daemonArgv, env); err != nil {
+		fmt.Fprintln(os.Stderr, "sandbox-exec: exec daemon:", err)
+		return 1
+	}
+	return 0
+}

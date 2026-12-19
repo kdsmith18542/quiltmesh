@@ -398,8 +398,19 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   Shared updates locally (queued 0600 in daemon state) when the watchdog is
   unreachable, syncs transfer immediately and reconciles through watchdog
   lower-only validation on restart (or fails closed leaving Shared if remote
-  caps changed). OS sandbox/limit adapters, manual cross-OS dialog validation
-  and cross-OS/real network packet-capture evidence remain pending;
+  caps changed). **Linux OS adapter:** `qm-governor -supervise-daemon` launches
+  the daemon in a transient systemd user service with cgroup v2 CPU/memory/
+  task limits, `NoNewPrivileges`/`PrivateTmp`/syscall filters, then a
+  `sandbox-exec` helper applies Landlock filesystem + TCP rules and the S5
+  seccomp MPTCP refusal before execing the daemon. Per-layer enforcement and
+  degraded reasons are reported honestly in startup logs, `/v1/status`,
+  `/api/status` and the app's Share & donate warning; missing systemd-user
+  cgroup delegation falls back to direct Landlock/seccomp with explicit
+  degraded status. Tests cover enforced and degraded modes, secret-file/TCP
+  denial, MPTCP refusal, cgroup values and a supervised real-daemon process.
+  Windows/macOS OS adapters, dynamic limits/Local-inference executor cgroup
+  split, manual cross-OS dialog validation and cross-OS/real network
+  packet-capture evidence remain pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
@@ -435,9 +446,10 @@ above (must not be claimed as shipped):
 
 - Governor-enforced mode boundary across OSes: primitives, daemon/sidecar/
   executor wiring, separate watchdog envelope/lease process and the Linux
-  process/socket-capture P1 test are implemented and pass, but OS
-  sandbox/limit adapters and cross-OS/real-network packet-capture evidence are
-  not built yet;
+  process/socket-capture P1 test are implemented and pass; the Linux cgroup v2
+  + Landlock + seccomp supervisor adapter is implemented with enforced/
+  degraded reporting, while Windows/macOS adapters and cross-OS/real-network
+  packet-capture evidence are not built yet;
 - Shared mode relay-only inference transport, fresh-key receipts,
   padding/batching, blind-token credits, canary pipeline;
 - remaining prompt-free logging canary coverage for sidecar/relay/Shared

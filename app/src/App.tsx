@@ -512,6 +512,7 @@ export default function App() {
             upload={status ? { month: status.uploadMonth, bytes: status.uploadBytes, capBytes: status.uploadCapBytes } : null}
             idle={status?.idle}
             power={status?.power}
+            sandbox={status?.sandbox}
             onChange={(next) => void changeSettings(next)}
           />
         )}

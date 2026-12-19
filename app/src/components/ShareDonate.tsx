@@ -1,4 +1,4 @@
-import type { ApiIdleState, ApiPowerState } from '../lib/daemon';
+import type { ApiIdleState, ApiPowerState, ApiSandboxReport } from '../lib/daemon';
 import type { DonationSettings } from '../types';
 import { formatBytes } from '../lib/format';
 import { Icon } from './Icons';
@@ -15,6 +15,7 @@ interface ShareDonateProps {
   upload?: UploadMeter | null;
   idle?: ApiIdleState | null;
   power?: ApiPowerState | null;
+  sandbox?: ApiSandboxReport | null;
   onChange: (next: DonationSettings) => void;
 }
 
@@ -37,7 +38,7 @@ function waitingReason(
   return null;
 }
 
-export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDonateProps) {
+export function ShareDonate({ settings, upload, idle, power, sandbox, onChange }: ShareDonateProps) {
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const stateLabel = !settings.sharedMode
     ? 'Local inference'
@@ -69,6 +70,24 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
           {stateLabel}
         </div>
       </header>
+
+      {sandbox && sandbox.mode !== 'enforced' && (
+        <section className="card notice-card" role="status">
+          <div className="notice-icon"><Icon name="shield" size={20} /></div>
+          <div>
+            <strong>
+              OS sandbox is {sandbox.mode === 'degraded' ? 'partially available' : 'unavailable'} on this PC.
+            </strong>
+            <p>
+              {sandbox.layers
+                .filter((layer) => layer.status !== 'enforced')
+                .map((layer) => `${layer.name}: ${layer.status}${layer.reason ? ` (${layer.reason})` : ''}`)
+                .join('; ')}.
+              {' '}Local inference still works, but kernel limits and isolation may be weaker than reported by a fully enforced sandbox.
+            </p>
+          </div>
+        </section>
+      )}
 
       <section className="card notice-card">
         <div className="notice-icon"><Icon name="shield" size={20} /></div>

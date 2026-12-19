@@ -104,11 +104,13 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
 
 ## Still pending
 
-- Hosted relay deployment and governor OS/sandbox integration are pending: the
-  S5 sandbox spike passed on Linux, Windows and macOS, and the Tauri shell now
-  spawns the separate `qm-governor` watchdog before `qm-daemon` (governor-owned
-  envelope/lease IPC and native token dir; manual cross-OS dialog validation
-  pending), but cgroup/Job Object/Seatbelt adapters, reporting idle/power via
+- Hosted relay deployment and cross-OS governor sandbox integration are
+  pending: the Tauri shell now spawns `qm-governor`; on Linux it launches
+  `qm-daemon` under the governor supervisor (cgroup v2 CPU/memory/tasks limits
+  + Landlock + seccomp) and Share & donate shows a warning whenever
+  `/api/status` reports a degraded or unavailable sandbox layer. Windows/macOS
+  sandbox adapters, dynamic envelope-linked limits / a separate Local-inference
+  executor cgroup, manual cross-OS dialog validation, reporting idle/power via
   `PUT /api/idle` / `PUT /api/power` from a sandboxed supervisor and packaged
   sidecar bundling remain future work. The sidecar already accepts
   `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching, never

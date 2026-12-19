@@ -9,6 +9,7 @@ import {
   type ApiIdleState,
   type ApiModel,
   type ApiPowerState,
+  type ApiSandboxReport,
 } from './lib/daemon';
 import { envelopeForSettings, requiresNativeApproval } from './lib/governor';
 
@@ -142,6 +143,7 @@ let envelope: ApiGovernorEnvelope;
 let models: ApiModel[];
 let idleState: ApiIdleState;
 let powerState: ApiPowerState;
+let sandboxReport: ApiSandboxReport | undefined;
 let fetchMock: ReturnType<typeof vi.fn>;
 let tauriInvoke: ReturnType<typeof vi.fn>;
 
@@ -168,6 +170,7 @@ beforeEach(() => {
   models = sampleModels.map((model) => ({ ...model }));
   idleState = { known: true, seconds: 600, source: 'os', idle: true };
   powerState = { known: true, onBattery: false, source: 'os' };
+  sandboxReport = undefined;
   fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/api/status')) {
@@ -192,6 +195,7 @@ beforeEach(() => {
         uploadCapBytes: 50 * 1024 ** 3,
         idle: idleState,
         power: powerState,
+        sandbox: sandboxReport,
       });
     }
     if (url.endsWith('/api/catalog')) return jsonResponse(models);
@@ -338,6 +342,25 @@ describe('Quiltmesh app with daemon API', () => {
       ([input, init]) => String(input).endsWith('/api/settings') && (init as RequestInit | undefined)?.method === 'PUT',
     );
     expect(settingsPuts.length).toBe(0);
+  });
+
+  it('reports degraded OS sandbox status on Share & donate', async () => {
+    sandboxReport = {
+      platform: 'linux',
+      mode: 'degraded',
+      layers: [
+        { name: 'cgroup', status: 'enforced' },
+        { name: 'landlock', status: 'unavailable', reason: 'kernel without Landlock' },
+      ],
+    };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    expect(await screen.findByText(/OS sandbox is partially available/)).toBeTruthy();
+    expect(await screen.findByText(/landlock: unavailable \(kernel without Landlock\)/)).toBeTruthy();
   });
 
   it('explains when seeding is waiting for power', async () => {

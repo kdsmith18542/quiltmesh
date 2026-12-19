@@ -135,14 +135,17 @@ Go daemon behind the Tauri UI.
 - Sidecar fetches missing tiles in parallel with HTTPS (some duplicate
   fetching can occur at the tile level); piece-level scheduling and
   measurement of real uplink capacity are follow-ups.
-- No governor OS sandbox/limit adapters in the product yet (S5 passed on
-  Linux, Windows and macOS; supervisor idle/power reporting and installers are
-  still being integrated). The separate `qm-governor` watchdog owns the
-  persisted envelope/lease authority and native token; `internal/governor` is
-  wired into seeding leases/guards, the `ChatShared` donor executor path,
-  daemon mirror/status API and Tauri native approval dialog; OS limit
-  adapters, manual cross-OS dialog validation and Shared inference
-  protocol/API remain pending.
+- Linux has a governor OS supervisor adapter (`qm-governor
+  -supervise-daemon`): cgroup v2 CPU/memory/tasks limits via a transient
+  `systemd-run --user` service plus Landlock filesystem/TCP rules and seccomp
+  MPTCP refusal; degraded layers are reported honestly in logs, `/v1/status`,
+  `/api/status` and the app. Windows/macOS sandbox adapters, dynamic limits
+  tied to live envelope updates / a separate Local-inference executor cgroup,
+  manual cross-OS dialog validation and Shared inference protocol/API remain
+  pending. The separate `qm-governor` watchdog owns the persisted envelope/
+  lease authority and native token; `internal/governor` is wired into seeding
+  leases/guards, the `ChatShared` donor executor path, daemon mirror/status
+  API and Tauri native approval dialog.
   Rate limiting is the sidecar upload token bucket plus governor
   lease/preemption, and a restarted sidecar gets its last upload rate re-sent
   before it can seed again.
@@ -185,8 +188,8 @@ Go daemon behind the Tauri UI.
 `internal/governor` implements the Phase 2 primitives from
 `11-resource-governor-design.md` and they are wired into the current
 Shared-mode paths through the separate `qm-governor` watchdog process
-(`internal/governor/watchdog`) and daemon IPC client (no OS cgroup/Job Object/
-Seatbelt adapters yet):
+(`internal/governor/watchdog`) and Linux OS supervisor
+(`internal/governor/supervisor`):
 
 - `Envelope`: versioned Shared-mode policy (defaults Local/off, 10% duty,
   50 GiB monthly cap, 2 s leases, idle/battery/metered/foreground guards on),
@@ -221,6 +224,29 @@ Wiring in this build:
   invalidates all leases. The watchdog itself evaluates admission (memory/KV/
   policy), duty-bucket budget/debit and per-quantum preemption checks; IPC
   failure fails closed (`DenyGovernorUnavailable`/`ErrGovernorUnavailable`).
+- **Linux OS supervisor (`cmd/qm-governor -supervise-daemon`,
+  `internal/governor/supervisor`):** on Linux the governor launches the daemon
+  in a transient `systemd-run --user` service with cgroup v2 `CPUQuota`,
+  `MemoryMax`/`MemorySwapMax=0`, `TasksMax`, `NoNewPrivileges`, `PrivateTmp`,
+  restricted namespaces/address families and systemd syscall filters. A
+  hidden `qm-governor sandbox-exec` helper in that service applies Landlock
+  filesystem + TCP bind/connect rules and the S5 seccomp MPTCP-refusal filter,
+  verifies the actual `cpu.max`/`memory.max`/`pids.max` values and execs the
+  daemon with `QUILTMESH_SANDBOX_REPORT`. The ephemeral daemon `-addr :0` is
+  rewritten to a pre-allocated loopback port so Landlock can allow exactly the
+  API bind port; daemon flags/env are parsed to allow tracker/requests ports,
+  read-only llama/sidecar/catalog/governor-config files and optional GPU nodes.
+  Defaults are S5-shaped (`10` CPU percent across all CPUs, `2048` MiB memory,
+  `256` tasks; override with `-sandbox-cpu-pct`, `-sandbox-memory-mib`,
+  `-sandbox-tasks`, `-sandbox-tcp-connect`, `-sandbox-ro`). Each layer reports
+  `enforced|degraded|unavailable` with reasons: startup logs say
+  `sandbox DEGRADED: ...`, `GET /v1/status` and `GET /api/status` include the
+  metadata-only `sandbox` report, and the app shows a degraded-sandbox notice.
+  Missing/failed systemd-user cgroup delegation falls back to direct
+  Landlock/seccomp launch and reports `cgroup=unavailable` with the reason.
+  Startup cgroup limits are process-wide and fixed at launch; splitting the
+  Local-inference executor into an uncapped cgroup and linking limits live to
+  envelope updates remain pending.
 - `store.Store` keeps a mirror/projection of the watchdog envelope (`state.json`
   `"governor"`) for legacy settings/status compatibility and tests; the
   authoritative store is now governor-owned outside daemon writable state.
@@ -253,9 +279,10 @@ Wiring in this build:
   `GuardState` and passes the transfer service as the governor reporter;
   `GET /api/status` includes a metadata-only `governor` snapshot (envelope,
   CPU/GPU duty buckets, active lease count).
-- Still pending: OS cgroup/Job Object/Seatbelt adapters, manual cross-OS
-  validation of the native dialogs, GPU/VRAM/disk/network enforcement, disk
-  cache eviction and UI meters.
+- Still pending: Windows Job Object/AppContainer and macOS Seatbelt/QoS
+  adapters, dynamic envelope-linked limits / separate Local-inference executor
+  cgroup, manual cross-OS validation of the native dialogs, GPU/VRAM/disk/
+  network enforcement, disk cache eviction and UI meters.
 
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
@@ -263,7 +290,9 @@ transfer lease/preemption/mode-boundary integration, executor Shared
 admission/quantum/foreground/lease/mode preemption, API snapshot output,
 API governor-backend routing/forwarding/503 fail-closed behavior, watchdog
 store/token/IPC/lease/guard/admission/duty/quantum/fail-closed client tests,
-offline lower-only queue/reconcile/fail-closed tests, a real `qm-governor` process
+offline lower-only queue/reconcile/fail-closed tests, Linux supervisor policy/
+integration/degraded tests (real cgroup files, secret/TCP Landlock checks,
+MPTCP seccomp refusal), a supervised real-daemon test, a real `qm-governor` process
 persistence/restart/kill test, and a Linux daemon-process socket/network
 capture test (`cmd/qm-daemon`) with the real watchdog proving Local inference
 opens only the loopback API TCP listener (no UDP/P2P socket, no tracker
@@ -403,10 +432,19 @@ cd daemon
 go test -p 8 ./...
 go build -p 8 -o qm-governor ./cmd/qm-governor
 go build -p 8 -o qm-daemon ./cmd/qm-daemon
+# Linux supervised mode (Tauri starts this automatically):
+./qm-governor -state-dir /tmp/quiltmesh-governor -addr 127.0.0.1:0 \
+  -supervise-daemon ./qm-daemon -- -state-dir /tmp/quiltmesh-state -watch-stdin
+# Or run separately (the daemon runs Local-only if no governor config exists):
 ./qm-governor -state-dir /tmp/quiltmesh-governor -addr 127.0.0.1:0 &
 ./qm-daemon -state-dir /tmp/quiltmesh-state -addr 127.0.0.1:8791 \
   -governor-config /tmp/quiltmesh-governor/governor.json
 ```
+
+On Linux the supervisor uses `systemd-run --user` for cgroup v2 limits plus
+Landlock/seccomp inside the service; if a layer is unavailable it still starts
+with the remaining layers and reports the degraded layer/reason in logs,
+`/v1/status` and `/api/status` (`sandbox` object).
 
 `qm-governor` writes `governor.json` (URL + per-process API token, 0600) and
 creates `native-approval.token` (0600) in its own state dir; the Tauri shell
@@ -438,8 +476,10 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
 
 - `GET /api/status` — daemon version, `mode` (`local` or `shared`), device
   profile, sharing settings (`sharedMode`, contribution flags, caps),
-  active downloads and persisted monthly upload usage (`uploadMonth`,
-  `uploadBytes`, `uploadCapBytes`)
+  active downloads, persisted monthly upload usage (`uploadMonth`,
+  `uploadBytes`, `uploadCapBytes`) and the optional metadata-only `sandbox`
+  supervisor report (`mode`, per-layer `enforced|degraded|unavailable` +
+  reasons, limits) when launched by `qm-governor`
 - `GET /api/catalog` — model views with size/fit/download state/job
 - `GET /api/models/{id}`
 - `POST /api/models/{id}/download` — start/resume verified download

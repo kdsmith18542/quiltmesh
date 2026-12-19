@@ -2,8 +2,10 @@
 // authoritative Shared-mode envelope in a governor-owned state directory
 // (separate from the daemon's writable state), enforces lower-only UI raises
 // vs native-token approvals, and authorizes short-lived donor leases over
-// loopback IPC. If it dies, leases expire and the daemon fails closed for
-// Shared work while Local inference remains available.
+// loopback IPC. On Linux it can also supervise the daemon under cgroup v2
+// CPU/memory limits plus Landlock/seccomp (the S5 sandbox shape). If it dies,
+// leases expire and the daemon fails closed for Shared work while Local
+// inference remains available.
 package main
 
 import (
@@ -16,18 +18,31 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
 )
 
 const version = "0.1.0"
 
-func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchStdin bool) error {
+func setEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, prefix+value)
+}
+
+func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchStdin bool, superviseDaemon string, daemonArgs []string, sandboxOptions supervisor.LaunchOptions) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -94,23 +109,73 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchSt
 			}
 		}()
 	}
-	go func() {
-		<-ctx.Done()
-		srv.RevokeAllLeases()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(shutdownCtx)
-	}()
-	log.Printf("qm-governor %s ready at %s (state %s)", version, url, stateDir)
-	err = httpSrv.Serve(ln)
-	srv.RevokeAllLeases()
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpSrv.Serve(ln) }()
+
+	var sup *supervisor.Handle
+	if strings.TrimSpace(superviseDaemon) != "" {
+		command := append([]string{superviseDaemon}, daemonArgs...)
+		env := setEnv(os.Environ(), "QUILTMESH_GOVERNOR_CONFIG", configPath)
+		// The supervised daemon talks to this watchdog over loopback TCP, so
+		// Landlock must allow its listen port.
+		if tcpAddr != nil && tcpAddr.Port > 0 && tcpAddr.Port <= 65535 {
+			sandboxOptions.ExtraConnectPorts = append(sandboxOptions.ExtraConnectPorts, uint16(tcpAddr.Port))
+		}
+		supCfg, err := supervisor.BuildConfig(command, env, sandboxOptions)
+		if err != nil {
+			srv.RevokeAllLeases()
+			_ = httpSrv.Close()
+			return fmt.Errorf("supervise daemon: %w", err)
+		}
+		sup, err = supervisor.Start(supCfg)
+		if err != nil {
+			srv.RevokeAllLeases()
+			_ = httpSrv.Close()
+			return fmt.Errorf("supervise daemon: %w", err)
+		}
+		report := sup.Report()
+		srv.SetSandboxReport(report)
+		if report.Mode == "enforced" {
+			log.Printf("sandbox: %s", report.Summary())
+		} else {
+			log.Printf("sandbox DEGRADED: %s", report.Summary())
+		}
+		go func() {
+			<-sup.Done()
+			if err := sup.Err(); err != nil {
+				log.Printf("supervised daemon exited: %v", err)
+			} else {
+				log.Printf("supervised daemon exited")
+			}
+			stop()
+		}()
+		defer sup.Stop(5 * time.Second)
 	}
-	return nil
+
+	log.Printf("qm-governor %s ready at %s (state %s)", version, url, stateDir)
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			runErr = err
+		}
+	}
+	srv.RevokeAllLeases()
+	if sup != nil {
+		sup.Stop(5 * time.Second)
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutdownCtx)
+	return runErr
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
+		os.Exit(supervisor.ExecInner(os.Args[2:]))
+	}
 	stateDirDefault := os.Getenv("QUILTMESH_GOVERNOR_STATE_DIR")
 	if strings.TrimSpace(stateDirDefault) == "" {
 		stateDirDefault = watchdog.DefaultStateDir()
@@ -120,15 +185,40 @@ func main() {
 	nativeTokenFile := flag.String("native-approval-token-file", os.Getenv("QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE"), "0600 file holding the native approval token (created in governor state dir if empty)")
 	guardTTL := flag.Duration("guard-ttl", 5*time.Second, "how long a supervisor guard report is trusted before lease grants fail closed")
 	watchStdin := flag.Bool("watch-stdin", false, "exit when stdin closes (for the Tauri supervisor)")
+	superviseDaemon := flag.String("supervise-daemon", "", "path to daemon executable to launch under the OS supervisor/sandbox; daemon args follow --")
+	sandboxCPUPct := flag.Float64("sandbox-cpu-pct", 10, "cgroup CPU quota percent across all CPUs (0 disables CPUQuota)")
+	sandboxMemoryMiB := flag.Uint64("sandbox-memory-mib", 2048, "cgroup hard memory limit MiB (0 disables MemoryMax)")
+	sandboxTasks := flag.Int("sandbox-tasks", 256, "cgroup max tasks/threads (0 disables TasksMax)")
+	var sandboxConnect []uint16
+	flag.Func("sandbox-tcp-connect", "extra TCP port the daemon/sidecar may connect to (repeatable)", func(v string) error {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n <= 0 || n > 65535 {
+			return fmt.Errorf("invalid port %q", v)
+		}
+		sandboxConnect = append(sandboxConnect, uint16(n))
+		return nil
+	})
+	var sandboxRO []string
+	flag.Func("sandbox-ro", "extra read-only filesystem path for the sandboxed daemon (repeatable)", func(v string) error {
+		if v = strings.TrimSpace(v); v != "" {
+			sandboxRO = append(sandboxRO, v)
+		}
+		return nil
+	})
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("qm-governor", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *nativeTokenFile, *guardTTL, *watchStdin); err != nil {
+	opts := supervisor.LaunchOptions{
+		CPUPct:            *sandboxCPUPct,
+		MemoryMiB:         *sandboxMemoryMiB,
+		TasksMax:          *sandboxTasks,
+		ExtraConnectPorts: sandboxConnect,
+		ExtraReadOnly:     sandboxRO,
+	}
+	if err := run(*stateDir, *addr, *nativeTokenFile, *guardTTL, *watchStdin, *superviseDaemon, flag.Args(), opts); err != nil {
 		log.Fatal(err)
 	}
 }
-
-var _ = filepath.Separator
