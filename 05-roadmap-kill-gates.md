@@ -88,7 +88,8 @@ then run.
 ## Phase 1 — Compiler + local/progressive run
 Hardware profiler, cost model, quant choice, draft-first start. Add the
 Model requests page (submit/vote; advisory; maintainer review before
-tiling/signing; no arbitrary uploads, 06 #35).
+tiling/signing; no arbitrary uploads, 06 #35 and
+[10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
 - Gate: compiler predicts TPOT within 20% on 3 heterogeneous home
   machines (incl. a budget laptop).
 - Gate: picks a quant whose quality is ≤3pp below the full-precision
@@ -103,7 +104,8 @@ tiling/signing; no arbitrary uploads, 06 #35).
 
 ## Phase 2 — Governor + Local inference / Shared mode switch
 Watchdog, OS caps, lease-based fail-closed, GPU duty cycle, meters,
-Local inference / Shared mode switch. Local inference is private and
+Local inference / Shared mode switch (detailed spec/work packages in
+[11-resource-governor-design.md](11-resource-governor-design.md)). Local inference is private and
 never donates; Shared mode is an explicit opt-in with per-resource
 toggles and caps that are sliding-window duty ceilings with bounded
 bursts and foreground eviction (06 #33/#34). Donation in v1 = seeding
@@ -126,7 +128,9 @@ opt-ins (06 #28). No donor-served model inference in v1 (06 #29).
 
 ## Phase 3 — Shared mode inference (v2)
 Shared mode serves inference to users who don't download or run models
-locally, in two routes (06 #30/#33/#34). Legal review first (06 #10).
+locally, in two routes (06 #30/#33/#34; protocol/warm-route design
+[09-shared-inference-routing.md](09-shared-inference-routing.md)). Legal
+review first (06 #10).
 Requesters need no local model; ordinary donors run only in Shared
 mode with the donor-readable warning, while private network mode runs
 only on attested confidential hardware (boost/premium/rare donors;

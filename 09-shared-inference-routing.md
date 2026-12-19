@@ -1,0 +1,378 @@
+# Shared Inference Routing and Protocol Design
+
+Status: design specification, 18 Dec 2026. Companion to
+[SPEC.md](SPEC.md) §8–10, [03-security-and-governor.md](03-security-and-governor.md),
+[05-roadmap-kill-gates.md](05-roadmap-kill-gates.md),
+[08-privacy-and-data-protection.md](08-privacy-and-data-protection.md) and
+decisions 06 #30, #32–#34, #38.
+
+Key words MUST, SHOULD, MAY are used as in RFC 2119. This document specifies
+how a **Shared mode** request is planned, routed, metered and verified without
+requiring the requester to download or run the model locally. It does not
+claim any Phase 3 code is implemented.
+
+## 1. Scope and invariants
+
+- A **Local inference** request never uses this protocol; Shared mode is an
+  explicit user opt-in (06 #33).
+- A Shared mode requester needs **no model file** and runs no model locally.
+  It receives token outputs (and can display them) while donors hold slices.
+- Shared mode uses two routes, in order of simplicity:
+  - **3a whole-model route:** one donor holds the complete model and serves it
+    only when the model plus KV/activation headroom fits its Shared mode
+    envelope, or an operator boost/premium node serves it outside the
+    volunteer 10% envelope (06 #30/#34).
+  - **3b pipeline route:** models too large for one donor (including a
+    DeepSeek-class MoE target) are split into stages/expert slices stored on
+    multiple donors; the requester coordinates the pipeline.
+- Donors execute only **allowlisted, signed, data-only** model/stage files
+  from trusted catalogue manifests (SPEC §4–5). No message can carry code,
+  a graph, a script, custom kernels or arbitrary payloads.
+- Every requested tensor/token batch runs within the donor's duty-window
+  caps, leases and foreground eviction rules (06 #4/#34). A request that does
+  not fit memory or budget is declined/queued, never run outside caps.
+- Shared mode content is donor-readable and labelled (06 #32). When Shared
+  mode claims unlinkability, inference transport MUST be relay-only encrypted
+  per [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md)
+  §5; direct-path fallback is forbidden for inference traffic. Private
+  network mode runs only in attested sessions (SPEC §10.1) and never silently
+  falls back to Shared mode.
+- Operator boost/premium nodes are labelled project servers and follow the
+  same signed manifests, receipts and audit rules; their capacity envelopes
+  are not the volunteer 10% caps.
+
+## 2. Model variants for Shared mode
+
+### 2.1 Whole-model variant (3a)
+
+Uses the existing GGUF manifest (SPEC §2–4). The donor MUST have the complete
+verified model on local storage under explicit cache/download consent
+(06 #28). The donor MUST reject a `gen_offer` when the model + KV/activation
+headroom exceeds its current memory/VRAM allowance, when the required
+context/batch exceeds its schedule, or when its duty budget cannot grant a
+lease.
+
+### 2.2 Pipeline stage variant (3b)
+
+A tiler-produced `format: "onnx"` variant (SPEC §10.3) contains:
+
+- stage graph files (op-allowlisted ONNX, no control flow/I/O ops, no custom
+  ops outside the signed allowlist) and stage/expert weight files as ordinary
+  manifest files/tiles (hashed, signed, verified like any other file);
+- stage descriptors mapping stage IDs to graph files, weight files, input/
+  output tensor names, dtypes and fixed shapes (plus sequence axes), and
+  execution order/edges. The descriptor is part of the signed manifest
+  payload (schema bump/known version; unknown descriptor version rejected);
+- MoE metadata: for expert-parallel layers, stage IDs for attention/shared
+  layers and expert groups, the routing tensor entry point, expert count per
+  layer, group sizes and the combine/aggregate point. The manifest fixes the
+  partition; the requester never accepts an arbitrary graph from a peer;
+- tokenizer/config assets: tokenizer model/template files as small hashed
+  manifest files so a requester can tokenize/apply the chat template and
+  detokenize locally without downloading model weights (see §9).
+
+**DeepSeek-class MoE slicing.** A model is partitioned by layer ranges
+(attention/norm/shared experts) and by expert groups within MoE layers.
+Non-MoE tensors are colocated with their layer stage; expert weight tensors
+are grouped into slices. Each stage/slice MUST fit the target donor's RAM/VRAM
+cap with KV/activation headroom (start target around 1 GiB or smaller where
+caps require; calibrate in Phase 3 spikes). Every token visits the layer
+stages and only the top-k selected expert slices per MoE layer; the requester
+(or a designated combiner stage) combines expert outputs into the hidden
+state. A slice that cannot be hosted within the smallest target envelope is
+split further or marked boost/operator-only. No donor stores the whole
+DeepSeek model for 3b; a 3a owner of the whole model can serve it only if its
+envelope fits.
+
+**Duty-window execution.** A donor advertises a coarse shared-mode envelope
+(availability, memory allowance, max context, max batch, window/burst
+schedule), never a hardware fingerprint in public discovery. It schedules
+preemptible steps: per-step compute is chunked (prompt prefill batches and
+decode steps), a duty token bucket meters GPU time and CPU quota, and the
+lease heartbeat can pause/stop work immediately. Safety limits: max
+prompt/steps/tensor bytes; reject or backpressure if activation tensors or
+KV state would exceed memory cap.
+
+## 3. Warm routes and placement
+
+A **warm route** is a cached, requester-owned plan that maps a signed model's
+stages/slices to donor session endpoints (through relays) that already have
+the stage files loaded or locally cached, with live leases and pre-warmed
+connections. There is no central scheduler.
+
+1. **Catalogue:** requester verifies manifest + log proof + trust policy.
+2. **Tokenizer:** requester obtains/verifies tiny tokenizer assets from
+   allowlisted HTTPS/mirror (or uses already-cached copies) and tokenizes
+   locally; no model weights are downloaded. If tokenizer assets are
+   unavailable, a whole-model donor may tokenize text inside the Shared mode
+   session (the donor already sees content), but the pipeline route SHOULD
+   tokenize locally.
+3. **Availability:** stage availability comes from index/tracker/rendezvous
+   hints (manifest-scoped tickets with optional stage IDs/capability
+   classes), LAN/local hints (only if Shared mode enabled) and peer exchange.
+   No prompt content or request ID is placed in public tracker/index data.
+4. **Plan:** the requester selects one 3a donor (if it fits) or builds a 3b
+   pipeline in stage DAG order. Placement prefers:
+   - donor memory/context fit and live warm cache;
+   - measured low RTT/bandwidth and same-region paths;
+   - multiple independent donors (no single donor holds all slices, no donor
+     holds two neighbouring stages when avoidable in Shared mode);
+   - relay path availability that satisfies 08 §5 (fail closed if absent).
+5. **Warm-up:** issue short probes/offers with deadlines to verify leases,
+   duty budget and relay paths; cache route entries with short TTL and drop on
+   error/lease expiry. Warm routes are hints only; every request rechecks
+   consent, manifest, caps and leases.
+6. **Execution:** stream steps through the route. On churn, the requester
+   re-plans affected stages and retries within deadline; late/duplicate
+   outputs from cancelled leases MUST be ignored by lease ID/step.
+7. **Completion:** collect signed receipts, run/queue spot checks, release
+   leases and update local priority ledger. No donor activity log contains
+   prompt/answer content (08 §6).
+
+## 4. Queue and fairness
+
+- Donors publish coarse availability; requesters choose among donors without
+  a global central queue. When a chosen donor/route is saturated, the
+  requester can wait in that donor's short lease queue (`queue_join`) or try
+  another warm route.
+- `queue_pos` returns advisory position/estimate with a TTL; positions are
+  not guarantees. Queue entries expire if the requester disconnects.
+- Priority MAY use contribution receipts/credits, including blind-token
+  spending in Shared mode (08 §5). Priority MUST NOT require a stable
+  account/device key in the conversation, and missing credits never blocks a
+  free Shared mode request; it only affects queue position within fair-use
+  limits.
+- Per-node rate limits, per-conversation max tokens/deadline, and global
+  fair-use budgets are enforced at the donor/operator. Burst tolerance is
+  bounded by the duty bucket (06 #34).
+
+## 5. Wire messages
+
+All messages use SPEC §8 deterministic CBOR framing (`{v:0, t:<type>, ...}`),
+max 64 KiB control frames and ≤1 MiB tensor/token data frames plus proof or
+length framing. Every request has a random `req` ID; every accepted work
+grant has a `lease` ID signed/scoped to the donor session. Unknown `t`,
+unknown schema version, invalid sizes/hashes/shapes or missing authorization
+closes the stream with an error code. Message IDs are local to the
+connection/session; they are not stable node/account identifiers.
+
+### 5.1 Common fields
+
+- `v`: protocol version (0).
+- `man`: manifest digest (`man:<hex>`).
+- `req`: requester-generated random request ID (not a stable identity).
+- `lease`: opaque donor-granted lease ID.
+- `deadline`: remaining milliseconds (bounded, capped by donor).
+- `budget`: donor-side coarse schedule hint (`window_ms`, `max_burst_ms`;
+  no hardware fingerprint).
+- `session`: per-conversation key/session reference; in Shared mode the
+  transport is relay-only and encrypted to the session key.
+
+Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
+`not_shared`, `unsupported_model`, `unsupported_op`, `privacy_mismatch`,
+`memory_exceeded`, `context_exceeded`, `rate_limited`, `lease_expired`,
+`timeout`, `cancelled`, `bad_tensor`, `bad_proof`, `relay_required`.
+`detail_meta` MUST NOT contain prompt/answer content or tensor values.
+
+### 5.2 Whole-model generation (3a)
+
+- `gen_offer` (requester→donor): `man`, `req`, `max_tokens`, `deadline`,
+  `sampling` (temperature/top-p/top-k/seed as fixed fields), `max_context`,
+  `session`, `relay_ticket`, `input_digest` if resuming/replaying? No prompt
+  text in headers; prompt tokens/input follow after accept.
+- `gen_accept` (donor→requester): `lease`, `max_tokens`, `context_limit`,
+  `budget`, `donor_caps_class` (coarse), `expires_ms`, `sampling_echo`.
+- `gen_decline` (donor→requester): `reason` (one of the error codes; no
+  content).
+- `gen_input` (requester→donor): `lease`, `tokens` (token IDs + template
+  hash/version fixed by manifest), `sampling_seed`, optional grammar/tool
+  schema from manifest allowlist; split into `gen_input_chunk` frames with
+  total-byte cap if needed. Donor validates tokenizer/template hash and
+  context limit; rejects with content-free error.
+- `gen_output` (donor→requester): `lease`, `step_range` `[from,to)`, `tokens`
+  (IDs), optional `topk` logprobs at sampled steps for spot checks, `done`,
+  `receipt_digest`/receipt when done. Streaming chunks are bounded and
+  sequenced; gaps/duplicates detected by step range.
+- `gen_cancel` (both): `lease`, `reason` (`user_cancel`, `timeout`,
+  `foreground`, `cap`, `relay_lost`). Donor stops work promptly at next
+  preemptible boundary and emits no further tokens for the lease.
+- `gen_error` (donor→requester): `lease`, `code` from §5.1.
+
+### 5.3 Pipeline stage execution (3b)
+
+- `stage_offer` (requester→donor): `man`, `stage`, `req`, `max_steps`,
+  `deadline`, `input_spec_digest`, `output_spec_digest`, `context_len`,
+  `batch`, `session`, `relay_ticket`, optional `checkpoint_ref` for resume.
+- `stage_accept`: `lease`, `stage`, `max_batch`, `deadline`, `budget`,
+  `tensor_spec_echo`, `expires_ms`.
+- `stage_decline`: `reason` code.
+- `stage_input` / `stage_input_chunk` (requester→donor): `lease`, `step`,
+  `tensor_spec` (dtype/shape fixed by manifest), `data` (length-framed,
+  hashed; compression algorithm only if listed in manifest allowlist),
+  optional per-sequence positions/attention mask; total bytes MUST match
+  declared bounds. For MoE expert stages, includes routing metadata
+  (expert IDs/top-k indices) fixed by manifest shapes.
+- `stage_output` / `stage_output_chunk` (donor→requester): `lease`, `step`,
+  `tensor_spec`, `data`, `sha256` or tensor digest, optional top-k logprobs
+  for spot checks on logits stages, `done` for that step/range. The
+  requester verifies dtype/shape/bytes/hash before use; invalid output
+  declines lease and drops donor.
+- `stage_cancel` / `stage_error`: as `gen_cancel` / `gen_error`.
+- Sequence/KV handling: stage leases carry a per-sequence state reference
+  (or checkpoint digest). The requester keeps the prompt and generated token
+  IDs and rank-ordered checkpoint refs; on donor loss it re-plans and
+  recomputes from the last confirmed prefix/checkpoint (recompute beats KV
+  migration on WAN; migration optional only if manifest/session permits and
+  fits budget).
+
+### 5.4 Queue and discovery hints
+
+- `queue_join` (requester→donor): `man`, `req`, `stage`/whole, `deadline`,
+  optional anonymous priority proof (blind token), `max_tokens`, `session`.
+- `queue_pos` (donor→requester): `req`, `position` (advisory), `eta_ms`
+  (advisory), `expires_ms`; no chat content.
+- `queue_leave`: `req`.
+- `stage_have`/`have` announcements and tracker/index records carry only
+  public model/stage IDs, capability classes and relay tickets; no prompt,
+  request ID or user identity. No stable node ID appears in a Shared mode
+  conversation request.
+
+### 5.5 Receipts, spot checks, denylist
+
+- **Receipt:** deterministic CBOR map signed by both parties:
+  `{v, man, stage (or whole), lease, steps:[from,to], in_hash, out_hash,
+  requester (conversation key), donor (donor node key), start, end}`.
+  `in_hash`/`out_hash` are hashes of token/tensor frames/state (never raw
+  content). Receipts prove agreement, not correctness; they contain no prompt
+  text.
+- **Spot checks:** auditors re-run assigned steps/leases (2% of steps, 100%
+  of a new donor's first 20 leases) using the manifest/tokenizer and compare
+  fp16 hidden states/logits/top-k logprobs: cosine ≥0.999 for hidden states
+  (starting value) and bounded divergence for sampled logits. Requests carry
+  `{lease/steps, replay inputs by digest or withheld requester data,
+  comparison result}`; audit requests are indistinguishable at the
+  transport level (same keys, relay path, sizes/timing) per SPEC §10.2.
+- **Denylist:** auditors the user follows publish deterministic CBOR
+  `{ v, donor, lease, reason, evidence_hash, time }` signed by the auditor;
+  receipts for that lease are voided locally. No fraud proofs/slashing —
+  floating-point kernels differ across GPUs; repeated/scripted failures lead
+  to local denylist trust updates, not automatic global consensus.
+- **Canary audits:** Shared mode canary prompts carry unique fake secrets;
+  disclosure triggers denylist/deterrence per 08 §5/§6.
+
+## 6. State machines
+
+**Requester whole-model:**
+`verify manifest/tokenizer → choose donor/relay → gen_offer → accept/decline
+→ (queue_join/pos if busy) → gen_input → receive gen_output steps →
+gen_cancel if needed → collect receipt → spot-check queue → release lease`.
+
+**Requester pipeline:**
+`verify manifest/tokenizer → build stage DAG → discover warm stage slices →
+plan relay-only route → parallel offers/leases → step loop:
+  tokenize/embed input → stage_input to first/needed stages → collect/verify
+  outputs → route/combine (MoE) → next stage → stream ready tokens locally →
+  on error/cancel: preempt/stop leases, re-plan/recompute → receipts/audits`.
+
+**Donor:**
+`advertise coarse capability (if opted in) → validate offer/manifest/trust/
+privacy/envelope → grant lease/queue position → meter duty bucket & memory →
+execute preemptible frames → verify input hashes/shapes → emit outputs →
+preempt on lease/foreground/cap/cancel → sign receipts → wipe session state`.
+
+Illegal transitions (e.g., a donor emitting output for an expired/cancelled
+lease or a requester accepting a tensor with wrong shape/hash) MUST close
+the session with a content-free error and not count receipts.
+
+## 7. Performance, capacity and DeepSeek realism
+
+- **Whole-model 3a** is the fast/simple path for models that fit one donor
+  envelope (or operator node). Volunteer timing must be measured under
+  default caps (06 #34); operator boost/premium nodes carry conversational
+  targets (first token ≤10 s, ≥10 tok/s for 7–8B at p75; 05 Phase 3a).
+- **Pipeline 3b** adds per-step stage hops and activation traffic. Each hop
+  carries hidden-state/tensor frames; compression only with manifest-
+  allowlisted codecs; padding/cadence per 08 §5. Microbatching and filling
+  pipeline bubbles are required to approach usable throughput.
+- **DeepSeek-class MoE:** start with DeepSeek distills/smaller MoE to validate
+  stage protocol, routing and warm routes. Full 671B-class MoE has huge
+  active-parameter bandwidth and per-token all-to-all expert traffic; on home
+  connections with 10% caps expect low throughput/high latency. Prove it first
+  on co-located high-bandwidth boost nodes, then extend volunteer slices only
+  where measured bandwidth/latency targets are met. Stage sizes must respect
+  per-donor memory caps; no stage spills over the cap.
+- **Relay cost:** Shared mode relay-only inference traffic (08 §5) adds relay
+  bandwidth/latency and requires relay capacity separate from tile relays;
+  cap per-request tokens/rate and measure cost per 1k tokens. Operator relays
+  may be funded by boost/premium revenue (04/06 #31).
+
+## 8. Failure, abuse and privacy requirements
+
+- **Fail closed:** missing relay path, failed manifest/trust check, bad
+  tensor/hash, insufficient memory/budget, expired lease, or policy violation
+  declines/queues; never silently switch to a direct path, to Shared mode from
+  private mode, or over cap.
+- **Prompt-free:** logs/errors/receipts/queue entries/telemetry MUST obey 08
+  §6 (metadata allowlist only). Donor UI never shows content; crash/core/swap
+  and memory-wipe rules apply.
+- **No content in public discovery:** trackers/indexes see model/stage IDs,
+  tickets and coarse capabilities only; no prompts, request IDs, stable user
+  identity or inference output.
+- **Abuse:** per-node rate limits, max context/tokens/deadline, request
+  budgets, spot checks, denylist, contributor content-category opt-ins and
+  abuse-report path on every Shared answer (06 #10/#29).
+- **Operator/boost labeling:** project servers are labelled and never get
+  special ranking/control powers; free Shared mode must work with all boost
+  nodes off (06 #31).
+
+## 9. Open design items
+
+These need resolution/documentation during Phase 3 spikes or follow-up
+specs:
+
+1. **Tokenizer/config asset schema** in the manifest (`tokenizer` file list,
+   template/version hashes) and exact client flow when assets are missing.
+2. **Pipeline manifest schema version bump**: exact stage DAG/descriptor
+   fields, MoE expert-group metadata, allowed compression codecs, tensor
+   shape/dtype constraints and op allowlist list (SPEC §12).
+3. **KV/checkpoint representation** at stage boundaries, storage rules on
+   requester/donor (opaque hashes/state, memory/disk cap, zeroization),
+   recompute vs migration policy.
+4. **Warm-route discovery format** for stage availability/tickets across
+   trackers/rendezvous without exposing prompts or stable identities; relay
+   ticket rotation/expiry.
+5. **Relay-only transport performance/cost**: relay selection, multiple
+   relays, collusion assumptions, padding/batching overhead, throughput/cost
+   targets, failover behavior; whether a less-private label is ever offered.
+6. **Blind-token credit format** and queue priority issuance/spending rules
+   (Privacy Pass-style) across devices/identities.
+7. **DeepSeek MoE partition sizes, expert routing/aggregation protocol and
+   stage placement** validated against RAM/VRAM caps and measured home-link
+   bandwidth/latency; start with distills/small MoE, full 671B on co-located
+   boost nodes first.
+8. **Stage/whole-model streaming framing under relay** (chunk sizes, back-
+   pressure, timeouts/prefetch) and data-frame integrity/proof format
+   (bao/BLAKE3 vs explicit digests) consistent with SPEC §7–8.
+
+## 10. Implementation plan and evidence to collect
+
+Before Phase 3 claims Shared mode inference:
+
+1. **Phase 3 spike — stage executor:** ONNX stage executor runs one signed subgraph with
+   explicit hidden-state + KV tensors inside the sandbox; output matches
+   llama.cpp/reference within tolerance; hostile/oversize tensor tests.
+2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;
+   packet capture confirms donor sees relay, relay sees no plaintext; direct
+   path/failure refuses or queues; padding/cadence test; privacy tests P4/P5
+   in 08.
+3. **Phase 3 spike — duty scheduler:** duty-window scheduler on Linux/Windows/macOS for
+   preemptible inference chunks: verify burst bounds, preemption/lease loss,
+   foreground eviction and no cap violations; test 06 #34 semantics.
+4. **Phase 3 spike — pipeline:** small multi-stage model or synthetic stage DAG
+   across ≥4 home donors under default caps; throughput measured and pass
+   line set by spike (not full-GPU assumption); churn/resume and receipts.
+5. **Phase 3 spike — DeepSeek MoE:** DeepSeek distill/small MoE pipeline route; stage
+   placement within caps; then evaluate full 671B-class MoE on co-located
+   boost nodes and document measured limits before any home-swarm claim.
+6. **Gate wiring:** Phase 3 gates in 05 link directly to these spikes and
+   privacy tests in 08; no UI/trust label claims a guarantee before they pass.

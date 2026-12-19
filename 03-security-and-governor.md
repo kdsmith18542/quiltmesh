@@ -131,7 +131,9 @@ targets, and a user can lower or disable a resource type at any time.
   signing and publishing. Optional third-party curated indexes require
   the user to add their trust root explicitly. Local-only import of a
   user's own file may come later behind validation/sandbox/warning and
-  is never served in Shared mode.
+  is never served in Shared mode. The full request/vote, review,
+  moderation, third-party-index and acceptance workflow is specified in
+  [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md).
 
 ### 3. Farming the network
 - Credits non-transferable, decaying, priority-only; cannot be sold
@@ -175,7 +177,10 @@ unlinkability, not the donor's machine:
 - Normative privacy, retention, relay-transport and mode-boundary
   requirements and acceptance tests are in
   [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md)
-  (06 #37).
+  (06 #37); wire protocol, warm routes, duty scheduling and DeepSeek-class
+  pipeline design are in
+  [09-shared-inference-routing.md](09-shared-inference-routing.md)
+  (06 #38).
 - Rejected: banning local use (Local inference is the only fully
   private option, and open weights are public anyway); role-based donor
   vetting as protection (roles are enforced by software the donor
@@ -184,6 +189,10 @@ unlinkability, not the donor's machine:
   chat today; revisit as it improves).
 
 ## Governor design
+
+Implementable envelope, scheduler, admission, per-OS enforcement and Phase 2
+work packages are specified in
+[11-resource-governor-design.md](11-resource-governor-design.md) (06 #40).
 
 - **Separate watchdog process** above daemon/executors; owns the
   Shared mode envelope, measures actual usage, throttles/kills executor
