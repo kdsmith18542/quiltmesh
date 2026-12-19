@@ -68,6 +68,7 @@ func BuildSeatbeltProfile(p seatbeltPolicy) string {
 	}
 	w("(version 1)")
 	w("(deny default)")
+	w(`(import "system.sb")`)
 	w("(allow process-fork)")
 	for _, d := range uniqueStrings(p.ExecDirs) {
 		w("(allow process-exec (subpath %s))", sbplString(d))
