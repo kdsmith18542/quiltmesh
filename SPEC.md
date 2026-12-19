@@ -375,6 +375,12 @@ Every resource contribution toggle is off until the user enables it.
 
 ## 10. Phase 3 additions (specified before Phase 3 starts)
 
+Normative privacy and data-handling requirements (mode boundary,
+prompt-free logging, retention, padding, relay-only Shared inference
+transport, donor/relay duties and acceptance tests) are in
+[08-privacy-and-data-protection.md](08-privacy-and-data-protection.md)
+(06 #37).
+
 ### 10.1 Private network mode: attested confidential hardware
 
 - A private-network server runs a published, reproducible server image

@@ -53,6 +53,7 @@ curated model request/vote flow are still pending. Decisions are recorded in
 - [05-roadmap-kill-gates.md](05-roadmap-kill-gates.md) — phased spikes with kill gates
 - [06-decisions.md](06-decisions.md) — accepted decisions, name research, open items
 - [07-phase0-spikes.md](07-phase0-spikes.md) — the 8 pre-Phase 0 spikes (question, method, pass line, fallback, timebox), status and the Phase 0 test plan
+- [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md) — normative privacy/data-handling requirements and acceptance tests (mode boundary, logging, retention, Shared relay path, donor/relay duties)
 - [SPEC.md](SPEC.md) — protocol spec v0 draft: tiles, manifest, peer discovery, transfer (own QUIC protocol + HTTPS fallback), wire messages, receipts
 - [spikes/results/](spikes/results/) — measurement reports for completed spikes (S1, S2, S3, S5, S6, S8)
 - [infra/mirror/README.md](infra/mirror/README.md) — project HTTPS mirror deployment notes
@@ -93,5 +94,9 @@ Findings from the research that the design depends on:
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE). The Quiltmesh name is subject to
+GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later) — see
+[LICENSE](LICENSE). The code, client and protocol documentation are
+copyleft so a modified network service must offer its users the
+corresponding source (06 #36). Third-party code vendored under `spikes/`
+keeps its own license headers; the Quiltmesh name is subject to
 trademark search before public release (06 #19).
