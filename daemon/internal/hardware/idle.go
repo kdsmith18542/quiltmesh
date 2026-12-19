@@ -67,9 +67,11 @@ func (t *IdleTracker) State() IdleState {
 	t.mu.Lock()
 	reported, at := t.reported, t.reportedAt
 	t.mu.Unlock()
-	if !at.IsZero() && now.Sub(at) <= IdleReportTTL {
-		// not extrapolated: the user may have come back since the report
-		return mkState(reported, IdleSourceReport)
+	if !at.IsZero() {
+		if age := now.Sub(at); age >= 0 && age <= IdleReportTTL {
+			// not extrapolated: the user may have come back since the report
+			return mkState(reported, IdleSourceReport)
+		}
 	}
 	if d, ok := t.osIdle(); ok {
 		return mkState(d, IdleSourceOS)

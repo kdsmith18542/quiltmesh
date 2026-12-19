@@ -44,12 +44,18 @@ func TestPowerReportWinsThenExpires(t *testing.T) {
 	if !tr.OnBattery() {
 		t.Fatal("battery report ignored")
 	}
+	// A backwards clock jump must not extend a stale report's TTL.
+	*now = now.Add(-time.Hour)
+	if st := tr.State(); !st.OnBattery || st.Known || st.Source != PowerSourceUnknown {
+		t.Fatalf("stale report survived clock rollback: %+v", st)
+	}
 }
 
 func TestParsePmset(t *testing.T) {
 	cases := map[string][2]bool{
 		"Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true": {false, true},
 		"Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%; discharging":                       {true, true},
+		"Now drawing from 'UPS Power'\n -InternalBattery-0 (id=1)\t80%; discharging":                           {true, true},
 		"Now drawing from 'AC Power'\n": {false, true},
 		"":                              {false, false},
 		"something else":                {false, false},
