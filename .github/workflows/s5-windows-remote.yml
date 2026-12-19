@@ -17,6 +17,10 @@ permissions:
 
 env:
   MIB: "128"
+  # Runners have only private addresses: peers need a relay to find each
+  # other and hole-punch. iroh's public relay; the sidecar refuses to send
+  # bulk data through it.
+  QUILTMESH_RELAYS: https://use1-1.relay.n0.iroh.link
   CAPS: internetClient,internetClientServer,privateNetworkClientServer
 
 jobs:
