@@ -112,7 +112,7 @@ func (c *cfg) profile() string {
 	w("(allow file-read* (subpath %s) (subpath %s))", sbq(bins), sbq(state))
 	w("(allow file-write* (subpath %s))", sbq(state))
 	w("(allow file-read-metadata)")
-	w(`(allow file-read* (subpath "/usr/lib") (subpath "/usr/share") (subpath "/System") (subpath "/Library/Apple") (subpath "/private/etc") (subpath "/private/var/db/timezone") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/zero") (literal "/private/var/run/resolv.conf"))`)
+	w(`(allow file-read* (subpath "/usr/lib") (subpath "/usr/share") (subpath "/System") (subpath "/Library/Apple") (subpath "/Library/Preferences/SystemConfiguration") (subpath "/private/etc") (subpath "/private/var/db/timezone") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/zero") (literal "/private/var/run/resolv.conf"))`)
 	w(`(allow file-write-data (literal "/dev/null"))`)
 	w("(allow sysctl-read)")
 	w("(allow signal (target same-sandbox))")
