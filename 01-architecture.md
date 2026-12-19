@@ -11,7 +11,8 @@
 │  Compiler/Planner ── decides per request     │
 │  Tile Store ── verified files + index        │
 │  Transfer Engine ── LAN / peers / HTTPS      │
-│  Inference Engine ─ local + relay stages     │
+│  Inference Engine ─ local + network (routed  │
+│                     model or relay stages)   │
 │  Reciprocity ─────── credits, reputation     │
 │  Policy ──────────── license, trust, safety  │
 │  Executor(s) ─────── sandboxed runtime procs │
@@ -57,11 +58,16 @@ a separate process above the daemon/executors (see 03).
    experts before rare tiles), tempering rarest-first. Bulk tiles never
    go through relays. Seeding capped by governor.
 4. **Inference engine — two executors, not one** (stack verification
-   17 Dec 2026). Local/LAN whole-model: sandboxed `llama-server`
-   subprocess. Public relay stages: ONNX Runtime raw sessions, one
-   signed subgraph per stage, explicit hidden-state + KV tensors.
+   17 Dec 2026). Whole-model: sandboxed `llama-server` subprocess, for
+   local/LAN use and, in Phase 3, for whole-model routing (a donor that
+   holds the model serves a remote user's request; 06 #30). Public
+   relay stages, for models no single donor can hold: ONNX Runtime raw
+   sessions, one signed subgraph per stage, explicit hidden-state + KV
+   tensors.
    llama.cpp has no subset-layer stage API and its RPC is
-   unauthenticated — never expose it. Modes: local; stage execution
+   unauthenticated — never expose it (whole-model routing goes through
+   the daemon's own messages, never `llama-server`'s HTTP port). Modes:
+   local; whole-model routing to one donor; stage execution
    over encrypted QUIC in small preemptible units; draft+cascade;
    batch work units with quorum. Requester daemon coordinates its own pipeline — no
    central scheduler. Batch projects use federated coordinators.
@@ -96,7 +102,8 @@ billing service outside the protocol.
 
 Search index → verify manifest signature/log → compiler plan →
 fetch draft/tiles (LAN → peers, with HTTPS fallback in parallel)
-and/or recruit relay stages →
+and/or route to a donor holding the whole model, or recruit relay
+stages →
 stream tokens with trust label → background tile acquisition warms
 cache → receipts update reciprocity → seed/donate within envelope.
 

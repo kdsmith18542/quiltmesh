@@ -28,10 +28,19 @@ or run them, or explicitly opts in to cache/share them (06 #28).
    fetch tiles, relay layers, draft+verify, queue slow on the public
    swarm, or batch volunteer-style — optimizing across memory, network,
    quality (≤10% loss budget), privacy/trust tier, and speed.
-4. **Inference at every speed.** Local instant; LAN/private relay;
-   public swarm slow and queued for models too big for one box;
-   BOINC-style batch with quorum. Slower is acceptable; that is what
-   makes heterogeneous/CPU donors and churn survivable.
+4. **The network is one shared model library and inference server.**
+   Nobody needs the whole model — not to store it, not to run it. A
+   user with a weak laptop, an ARM device or no spare disk picks a
+   model and chats; the network answers. Storage is already split:
+   tiles spread across seeders and opt-in caches. Inference is split
+   the same way: a donor who can hold the whole model serves the
+   request (whole-model routing); a model too big for any donor runs
+   as a pipeline of stages, each on a different donor holding only its
+   ~1 GiB slice. Speeds: local instant; LAN/private relay; public
+   swarm (whole-model routing, then pipeline, queued); BOINC-style
+   batch with quorum. Slower is acceptable; that is what makes
+   heterogeneous/CPU donors and churn survivable. What a stranger's
+   machine can see is always labelled.
 5. **Progressive acquisition.** Relay today while the tiles you actually
    use download in the background, until the model becomes local.
    Use becomes ownership.

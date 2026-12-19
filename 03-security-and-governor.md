@@ -166,7 +166,8 @@ set them lower or disable a resource type at any time.
 - **What donated capacity serves:** v1 donation is seeding tiles the
   user already has, plus spot-check CPU later; donated CPU/GPU is not
   used to serve other users' inference in v1. In Phase 3, opted-in
-  CPU/GPU runs public-swarm stage inference within the caps, for
+  CPU/GPU runs public-swarm inference — whole-model requests or
+  pipeline stages (06 #30) — within the caps, for
   eligible models requested by the network (general content label by
   default, subject to content-category opt-ins), not arbitrary
   workloads. It is not necessarily limited to the donor's own selected

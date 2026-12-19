@@ -73,7 +73,10 @@ at the end.
   daemon over IPC where possible; any daemon TCP listener requires an
   exact `Host`, refuses foreign `Origin` and CORS preflight, and checks
   a 0600 bearer token. Never run `llama-server` on TCP without a key.
-- **Relay stage inference: ONNX Runtime raw sessions**, one signed
+- **Whole-model routing (Phase 3a)** reuses the sandboxed
+  `llama-server` executor; the remote request reaches it only through
+  the daemon's own messages.
+- **Relay stage inference (Phase 3b): ONNX Runtime raw sessions**, one signed
   subgraph per stage, explicit hidden-state + past_key_values tensors,
   external-data weights hashed/signed per tile. Go onnxruntime_go in
   executor (cgo, exact ORT version coupling; EP silent CPU fallback

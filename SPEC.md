@@ -329,7 +329,7 @@ per node id.
 | `refuse` | peer→requester | reason (busy / cap / not-shared) | |
 | `peers` | both | up to 20 node ids for a man digest | peer exchange |
 | `manifest_get` / `manifest` | req/resp | man digest / envelope + log proof | |
-| `stage_*`, `queue_*`, `receipt`, `spot_check`, `denylist` | — | Phase 3, §10 | |
+| `gen_*`, `stage_*`, `queue_*`, `receipt`, `spot_check`, `denylist` | — | Phase 3, §10 | |
 
 There is deliberately no message that carries code, a graph, a script,
 a kernel or an arbitrary payload to execute.
@@ -340,12 +340,21 @@ a kernel or an arbitrary payload to execute.
 |---|---|---|
 | Local | nobody | yes |
 | Household / private relay | machines the user paired | opt-in |
-| Public swarm (Phase 3) | stage operators can reconstruct inputs from activations; first/last layers kept local where possible | opt-in, warning shown |
+| Public swarm, whole model (Phase 3a) | the donor running the model sees prompt and answer in plain text | opt-in, warning shown |
+| Public swarm, pipeline (Phase 3b) | stage operators can reconstruct inputs from activations; first/last layers kept local where the requester can run them (otherwise those donors see prompt and answer) | opt-in, warning shown |
 | Premium server | the maintainer's servers (private session, no logging) | paid |
 
 ## 10. Phase 3 additions (specified before Phase 3 starts)
 
-- **ONNX stage variants:** a tiler-produced variant with `format:
+- **Whole-model routing (3a):** `gen_offer` (man, max tokens,
+  deadline, sampling params) → `gen_accept` (lease id) / `gen_decline`;
+  `gen_input` (lease, prompt token ids); `gen_output` (lease, token ids
+  with top-k logprobs for spot checks); `gen_cancel`. The donor runs the
+  manifest's own GGUF in its sandboxed `llama-server`, reached only
+  through the daemon. Receipts and spot checks as below, with steps =
+  output tokens; a spot check re-runs the prompt on another donor and
+  compares top-k logprobs on sampled steps.
+- **ONNX stage variants (3b):** a tiler-produced variant with `format:
   "onnx"`: one graph file per stage (no weights; op allowlist =
   standard `ai.onnx` ops without control flow or I/O ops, plus a named
   list of ONNX Runtime contrib ops for attention/quantized matmul),

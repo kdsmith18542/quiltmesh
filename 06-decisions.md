@@ -30,7 +30,8 @@ only behind passed gates.
 
 1. **What v1 is.** v1 = Phases 0–2: swarm download + one-click local
    run + progressive acquisition + capped seeding/donation. Public
-   relay inference (Phase 3) is v2. v1 must be worth installing on its
+   network inference (Phase 3: whole-model routing, then pipelines;
+   #30) is v2. v1 must be worth installing on its
    own — "the easiest way to get and run open models, downloads get
    faster the more people use it" — so the project survives even if
    public relay disappoints.
@@ -229,7 +230,8 @@ only behind passed gates.
     usage targets; users can lower or disable any resource type. v1
     donation is seeding (+ spot-check CPU later), with no donor-served
     inference. Phase 3 opted-in CPU/GPU donation serves eligible
-    public-swarm stage inference within caps, for models requested by
+    public-swarm inference (whole-model requests or pipeline stages,
+    #30) within caps, for models requested by
     the network (`general` label by default), not arbitrary workloads
     and not restricted to the donor's own selected model. Donated
     capacity is never used for premium servers; premium is
@@ -237,6 +239,25 @@ only behind passed gates.
     remains for the public swarm even if that revenue later covers
     hosting; surplus expands free capacity. Per-model donor allowlists
     remain an open policy question.
+
+30. **Network inference: whole-model routing first, then pipelines**
+    (18 Dec 2026). Goal: the network acts as one model library and
+    inference server, so a user who can't or won't run a model locally
+    still chats with the model they pick, and nobody needs the whole
+    model. Phase 3a routes each request to one opted-in donor that
+    holds the whole model (sandboxed `llama-server`, daemon messages
+    only); Phase 3b splits models too big for any donor into ~1 GiB
+    stages run as a requester-coordinated pipeline. Users who run
+    nothing locally can use the network for every layer; when the
+    requester runs no layers, the first and last donors see the prompt
+    and answer, and the label says so. Donors hold models or stage
+    slices for others only under the cache opt-in (#28).
+    *Why:* most models people use fit on one gaming GPU, and routing
+    them to a single donor is far simpler and faster than a pipeline
+    (no ONNX conversion, one hop, full GPU speed). The pipeline stays
+    for the models it is needed for. Trade-off: a whole-model donor sees
+    the prompt in plain text, worse than a stage operator; mitigated
+    only by honest labelling and local-by-default.
 
 ## Still open
 
