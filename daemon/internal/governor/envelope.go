@@ -94,6 +94,20 @@ type Guards struct {
 	ForegroundEvict  bool  `json:"foregroundEvict"`
 }
 
+// Clone returns a deep copy, including optional network override pointers.
+func (e Envelope) Clone() Envelope {
+	out := e
+	if e.Resources.Network.UpKbpsOverride != nil {
+		v := *e.Resources.Network.UpKbpsOverride
+		out.Resources.Network.UpKbpsOverride = &v
+	}
+	if e.Resources.Network.DownKbpsOverride != nil {
+		v := *e.Resources.Network.DownKbpsOverride
+		out.Resources.Network.DownKbpsOverride = &v
+	}
+	return out
+}
+
 // DefaultEnvelope returns the safe Local-inference default envelope: Shared
 // mode off, every contribution resource off, the 10%/50 GiB ceilings,
 // idle/battery/metered/foreground guards on, 2 s leases.

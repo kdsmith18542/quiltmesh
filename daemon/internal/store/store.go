@@ -8,10 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
 // LocalFile is one verified upstream file of a locally downloaded model.
@@ -75,7 +78,11 @@ type stateFile struct {
 	Version  int                   `json:"version"`
 	Models   map[string]LocalModel `json:"models"`
 	Donation DonationSettings      `json:"donation"`
-	Upload   UploadUsage           `json:"upload"`
+	// Governor is the authoritative persisted Shared-mode envelope (11 §2).
+	// DonationSettings remains a legacy view/projection for existing APIs/UI
+	// plus the local Paused overlay.
+	Governor *governor.Envelope `json:"governor,omitempty"`
+	Upload   UploadUsage        `json:"upload"`
 }
 
 type Store struct {
@@ -92,12 +99,15 @@ func Open(dir string) (*Store, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
+	donation := DefaultDonation()
+	env := EnvelopeFromDonation(donation, MonthlyUploadLimitBytes)
 	s := &Store{
 		path: filepath.Join(dir, "state.json"),
 		state: stateFile{
 			Version:  1,
 			Models:   map[string]LocalModel{},
-			Donation: DefaultDonation(),
+			Donation: donation,
+			Governor: &env,
 		},
 	}
 	raw, err := os.ReadFile(s.path)
@@ -107,6 +117,9 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Keep prepopulated defaults for missing legacy fields, but make absence
+	// of the governor envelope detectable for migration.
+	s.state.Governor = nil
 	if err := json.Unmarshal(raw, &s.state); err != nil {
 		return nil, fmt.Errorf("read state: %w", err)
 	}
@@ -116,6 +129,19 @@ func Open(dir string) (*Store, error) {
 	if s.state.Version == 0 {
 		s.state.Version = 1
 	}
+	paused := s.state.Donation.Paused
+	if s.state.Governor == nil {
+		// Migrate old state files that only had legacy donation settings.
+		derived := EnvelopeFromDonation(s.state.Donation, MonthlyUploadLimitBytes)
+		s.state.Governor = &derived
+	} else {
+		env := s.state.Governor.Normalized()
+		if err := env.Validate(); err != nil {
+			return nil, fmt.Errorf("read state governor envelope: %w", err)
+		}
+		s.state.Governor = &env
+	}
+	s.state.Donation = DonationFromEnvelope(*s.state.Governor, paused)
 	return s, nil
 }
 
@@ -132,6 +158,140 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	return os.Chmod(s.path, 0o600)
+}
+
+// EnvelopeFromDonation derives the governor envelope for a legacy donation
+// settings record (used for migration and compatibility paths). Paused is a
+// local overlay on top of approved resource toggles, not part of the envelope.
+func EnvelopeFromDonation(settings DonationSettings, uploadCapBytes uint64) governor.Envelope {
+	env := governor.DefaultEnvelope()
+	env.SharedMode = settings.SharedMode
+	pct := settings.UploadCapPct
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 10 {
+		pct = 10
+	}
+	env.Resources.Network.UpPct = float64(pct)
+	env.Resources.Network.Enabled = settings.SharedMode && settings.Seeding
+	env.Guards.IdleOnly = settings.IdleOnly
+	env.Guards.IdleThresholdSec = 300
+	env.Resources.CPU.Enabled = settings.SharedMode && settings.CPU
+	env.Resources.GPU.Enabled = settings.SharedMode && settings.GPU
+	env.Resources.RAM.Enabled = settings.SharedMode && (settings.CPU || settings.GPU)
+	env.Resources.Disk.Enabled = settings.SharedMode && settings.StorageCache
+	if settings.DiskCapGb > 0 {
+		gb := uint64(settings.DiskCapGb)
+		if gb > governor.MaxDiskBytes>>30 {
+			gb = governor.MaxDiskBytes >> 30
+		}
+		env.Resources.Disk.MaxBytes = gb << 30
+	}
+	if uploadCapBytes > 0 && uploadCapBytes <= governor.MaxMonthlyUploadBytes {
+		env.Resources.UploadBytesMonth = uploadCapBytes
+	}
+	return env.Normalized()
+}
+
+// DonationFromEnvelope projects the authoritative envelope into the legacy
+// settings view used by existing UI/API code. It floors percentages so the
+// displayed cap never exceeds the real envelope.
+func DonationFromEnvelope(env governor.Envelope, paused bool) DonationSettings {
+	shared := env.SharedMode
+	pct := int(math.Floor(env.Resources.Network.UpPct))
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 10 {
+		pct = 10
+	}
+	diskGb := int(env.Resources.Disk.MaxBytes >> 30)
+	if diskGb > 50 {
+		diskGb = 50
+	}
+	seeding := shared && env.Resources.Network.Enabled
+	storage := shared && env.Resources.Disk.Enabled
+	cpu := shared && env.Resources.CPU.Enabled
+	gpu := shared && env.Resources.GPU.Enabled
+	pausedOut := paused && shared && (seeding || storage || cpu || gpu)
+	return DonationSettings{
+		SharedMode:   shared,
+		Seeding:      seeding,
+		StorageCache: storage,
+		CPU:          cpu,
+		GPU:          gpu,
+		UploadCapPct: pct,
+		DiskCapGb:    diskGb,
+		IdleOnly:     env.Guards.IdleOnly,
+		Paused:       pausedOut,
+	}
+}
+
+// GovernorEnvelope returns a deep copy of the persisted authoritative envelope.
+func (s *Store) GovernorEnvelope() governor.Envelope {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Governor == nil {
+		env := governor.DefaultEnvelope()
+		return env
+	}
+	return s.state.Governor.Clone()
+}
+
+func (s *Store) saveEnvelopeLocked(env governor.Envelope) error {
+	prevEnv := s.state.Governor
+	prevDonation := s.state.Donation
+	paused := prevDonation.Paused
+	next := env.Clone()
+	s.state.Governor = &next
+	s.state.Donation = DonationFromEnvelope(next, paused)
+	if err := s.saveLocked(); err != nil {
+		s.state.Governor = prevEnv
+		s.state.Donation = prevDonation
+		return err
+	}
+	return nil
+}
+
+// UpdateGovernorEnvelopeUI applies a lower-only UI update to the persisted
+// envelope. Enabling Shared work/resources, raising caps or weakening guards
+// returns governor.ErrNativeApprovalRequired and persists nothing.
+func (s *Store) UpdateGovernorEnvelopeUI(next governor.Envelope) (governor.Envelope, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := governor.DefaultEnvelope()
+	if s.state.Governor != nil {
+		cur = s.state.Governor.Clone()
+	}
+	out, err := governor.ApplyUIUpdate(cur, next)
+	if err != nil {
+		return cur, err
+	}
+	if err := s.saveEnvelopeLocked(out); err != nil {
+		return cur, err
+	}
+	return out.Clone(), nil
+}
+
+// UpdateGovernorEnvelopeNative applies an update after the native approval
+// gate has been satisfied. Callers must never expose this without the
+// native approval check (API native endpoint / governor dialog path).
+func (s *Store) UpdateGovernorEnvelopeNative(next governor.Envelope) (governor.Envelope, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := governor.DefaultEnvelope()
+	if s.state.Governor != nil {
+		cur = s.state.Governor.Clone()
+	}
+	out, err := governor.ApplyNativeUpdate(cur, next)
+	if err != nil {
+		return cur, err
+	}
+	if err := s.saveEnvelopeLocked(out); err != nil {
+		return cur, err
+	}
+	return out.Clone(), nil
 }
 
 func (s *Store) LocalModel(id string) (LocalModel, bool) {
@@ -205,38 +365,57 @@ func (s *Store) Donation() DonationSettings {
 
 var ErrCapRaise = errors.New("caps can only be lowered through this API")
 
-// UpdateDonation validates and stores settings. It enforces the hard ceiling
-// and the "user can only lower" rule: this API can never raise caps or enable
-// future resource types that are not implemented in this MVP.
+// UpdateDonation applies the legacy settings view through the lower-only UI
+// envelope path. It can lower caps, disable resources, leave Shared mode and
+// toggle the local Paused overlay; enabling Shared work/resources or raising
+// caps returns an error wrapping ErrCapRaise and
+// governor.ErrNativeApprovalRequired (the native path must be used instead).
 func (s *Store) UpdateDonation(next DonationSettings) (DonationSettings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := s.state.Donation
+	curDonation := s.state.Donation
+	curEnv := governor.DefaultEnvelope()
+	if s.state.Governor != nil {
+		curEnv = s.state.Governor.Clone()
+	}
 	if next.UploadCapPct < 0 || next.UploadCapPct > 10 || next.DiskCapGb < 0 || next.DiskCapGb > 50 {
-		return cur, ErrCapRaise
+		return curDonation, ErrCapRaise
 	}
-	if next.UploadCapPct > cur.UploadCapPct || next.DiskCapGb > cur.DiskCapGb {
-		return cur, ErrCapRaise
+	req := curEnv.Clone()
+	req.V = governor.EnvelopeVersion
+	req.SharedMode = next.SharedMode
+	req.Resources.Network.Enabled = next.SharedMode && next.Seeding
+	req.Resources.Network.UpPct = float64(next.UploadCapPct)
+	req.Resources.Disk.Enabled = next.SharedMode && next.StorageCache
+	if next.DiskCapGb > 0 {
+		req.Resources.Disk.MaxBytes = uint64(next.DiskCapGb) << 30
+	} else {
+		req.Resources.Disk.MaxBytes = 1
 	}
-	if !next.SharedMode {
-		// Local inference: no contribution state survives. Re-entering
-		// Shared mode starts from all-off and requires fresh opt-ins.
-		next.Seeding = false
-		next.StorageCache = false
-		next.CPU = false
-		next.GPU = false
-		next.Paused = false
+	req.Resources.CPU.Enabled = next.SharedMode && next.CPU
+	req.Resources.GPU.Enabled = next.SharedMode && next.GPU
+	req.Resources.RAM.Enabled = next.SharedMode && (next.CPU || next.GPU)
+	req.Guards.IdleOnly = next.IdleOnly
+	out, err := governor.ApplyUIUpdate(curEnv, req)
+	if err != nil {
+		if errors.Is(err, governor.ErrNativeApprovalRequired) {
+			return curDonation, fmt.Errorf("%w: %w", ErrCapRaise, err)
+		}
+		return curDonation, fmt.Errorf("%w: %v", ErrCapRaise, err)
 	}
-	if next.StorageCache || next.CPU || next.GPU {
-		return cur, errors.New("storage cache and CPU/GPU donation are not available in this build")
+	paused := false
+	if out.SharedMode {
+		paused = next.Paused
 	}
-	if !next.IdleOnly && cur.IdleOnly {
-		// leaving idle-only would weaken the default safety envelope
-		return cur, ErrCapRaise
-	}
-	s.state.Donation = next
+	prevEnv := s.state.Governor
+	prevDonation := s.state.Donation
+	nextEnv := out.Clone()
+	s.state.Governor = &nextEnv
+	s.state.Donation = DonationFromEnvelope(nextEnv, paused)
 	if err := s.saveLocked(); err != nil {
-		return cur, err
+		s.state.Governor = prevEnv
+		s.state.Donation = prevDonation
+		return curDonation, err
 	}
-	return next, nil
+	return s.state.Donation, nil
 }

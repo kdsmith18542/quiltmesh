@@ -373,11 +373,15 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   500 ms tick and preempts on foreground/battery/unknown power/metered/Shared
   off/lease/quota; the executor `ChatShared` path enforces admission, per-delta
   quantum duty and preemption (Local `Chat` stays outside donation caps);
-  `/api/status` exposes a metadata-only governor snapshot. Tests cover
-  cap/admission/lease/guard fail-closed, preemption and prompt-free Shared
-  execution state. OS watchdog/sandbox adapters, governor-owned envelope
-  persistence/native dialog and the full P1 network-capture regression remain
-  pending;
+  `/api/status` exposes a metadata-only governor snapshot. The envelope is
+  now persisted in the store and exposed via lower-only `/api/governor` and
+  `/api/settings`; injected UI raises/enables are rejected (403, persisted
+  state unchanged, hook not invoked), while a separate 0600 native token gates
+  `/api/governor/native` raises/enables (header excluded from CORS). Tests
+  cover persistence/migration, cap/admission/lease/guard fail-closed,
+  preemption and prompt-free Shared execution state. OS watchdog/sandbox
+  adapters, separate governor-owned storage, Tauri/OS native dialog and the
+  full P1 network-capture regression remain pending;
 - **v1 pairwise receipt and local reciprocity ledger primitives
   (`daemon/internal/reciprocity`):** metadata-only deterministic CBOR receipts
   with dual Ed25519 signatures and deterministic ids; strict decode rejects
