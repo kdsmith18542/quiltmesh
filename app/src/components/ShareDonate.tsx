@@ -139,7 +139,7 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
                 checked={settings.cpu}
                 onChange={(next) => update({ cpu: next })}
                 label="Donate spare CPU time"
-                description="Small pipeline stages, draft, embedding and spot-check work during idle time, inside the 10% ceiling."
+                description="Shared mode: small pipeline stages, draft, embedding and spot-check work during idle time, inside the 10% ceiling."
                 badge="Phase 3"
                 disabled
               />
@@ -150,7 +150,7 @@ export function ShareDonate({ settings, upload, idle, power, onChange }: ShareDo
                 checked={settings.gpu}
                 onChange={(next) => update({ gpu: next })}
                 label="Donate spare GPU time"
-                description="Opt-in community-mode model requests or pipeline stages only when the GPU is otherwise idle, within the 10% ceiling. Prompts are visible to the donor in community mode."
+                description="Shared mode: opt-in model requests or pipeline stages only when the GPU is otherwise idle, within the 10% ceiling. Prompts may be readable by the donor in Shared mode."
                 badge="Phase 3"
                 disabled
               />

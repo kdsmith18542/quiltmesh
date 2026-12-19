@@ -1,11 +1,16 @@
 # Security and Resource Governor
 
-Requirement (17 Dec 2026): hackers must not hijack the network
-or clients as an AI/crypto farm. Donation is opt-in, per resource type,
-with a hard cap users can lower; when enabled, even a hijacked client
-loses at most the capped slice (~10% of each enabled resource), never
-the whole machine. The caps are ceilings, not usage targets: a user can
-set them lower or disable a resource type at any time.
+Requirement (17 Dec 2026): hackers must not hijack the network or
+clients as an AI/crypto farm. Donation exists only in **Shared mode**
+(06 #33). **Local inference** is the private default: no donation, no
+swarm traffic, no tracker announce, no listener or port mapping. In
+Shared mode donation is opt-in per resource type, with hard caps the
+user can lower; when enabled, even a hijacked client loses at most the
+capped slice (~10% of each enabled resource) over the metering window,
+never the whole machine. The caps are sliding-window duty/throughput
+ceilings with bounded bursts and foreground eviction, not an
+instantaneous per-moment claim (06 #34); they are ceilings, not usage
+targets, and a user can lower or disable a resource type at any time.
 
 ## Three hijacks, three defenses
 
@@ -61,11 +66,14 @@ set them lower or disable a resource type at any time.
   sandbox may only start binaries from the app's own directory). A
   crashed governor leaves the daemon running, so the lease below is
   required on macOS.
-- **Own inference is only unrestricted while the user is there.**
-  Uncapped local inference runs only for a request the user started in
-  the GUI with recent user input; anything else falls under the cap.
-  Otherwise a compromised daemon could run "local inference" 24/7 as
-  a free AI farm.
+- **Local inference is never donation.** Local inference runs at
+  whatever rate/settings the user chooses and is not governed by
+  donation caps; nothing is shared or served to peers. To keep a
+  compromised daemon from turning "local inference" into an uncapped
+  24/7 free AI farm, uncapped local inference runs only for a request
+  the user started in the GUI with recent user input; anything
+  background or remote runs only in Shared mode under the caps and
+  leases.
 - **Local model server not reachable from websites** (S6). A plain
   `llama-server` on loopback answers every website (it echoes any
   Origin in its CORS header and ignores the Host header), so:
@@ -113,6 +121,17 @@ set them lower or disable a resource type at any time.
 - Competing indexes, multiple log witnesses, diverse peer selection
   (eclipse resistance). Signed tombstones/denylists for poisoned
   models; takedown = delisting, not erasure (honest tradeoff).
+- **Curated catalogue, no arbitrary user uploads.** Shared mode serves
+  only manifests tiled/signed by trusted maintainers/indexes (06 #35).
+  Arbitrary user-uploaded weights are not accepted: P2P makes takedown
+  delisting rather than deletion, and illegal/copyrighted/poisoned
+  files would be hosted by unwitting donors. Users submit/vote on model
+  requests (advisory, deduplicated/rate-limited by device key);
+  maintainers review license, upstream and safety before tiling,
+  signing and publishing. Optional third-party curated indexes require
+  the user to add their trust root explicitly. Local-only import of a
+  user's own file may come later behind validation/sandbox/warning and
+  is never served in Shared mode.
 
 ### 3. Farming the network
 - Credits non-transferable, decaying, priority-only; cannot be sold
@@ -123,39 +142,49 @@ set them lower or disable a resource type at any time.
   not correctness — spot checks carry correctness.
 - Donor content-category opt-ins, abuse reporting, denylists.
 
-### 4. Donors reading other users' chats
-Rule (06 #32): by default a network user's chat is readable only by
-that user; community mode is an explicit per-conversation opt-in where
-the donor can read what it computes. Ordinary donor hardware can't hide
-data from its owner, so:
-- **Private mode (default for network chat)** runs only on attested
-  confidential hardware (confidential VMs + confidential-computing
-  GPUs) with a published image whose measurement is in the
-  transparency log; the session key is bound to the attestation
+### 4. Donors reading other users' chats (Shared mode)
+Rule (06 #32/#33): Local inference is private; Shared mode is an
+explicit opt-in where computation runs on ordinary donors that can read
+what they compute. Encryption and relays protect the path and
+unlinkability, not the donor's machine:
+- **What tunnels and relays can do:** an encrypted tunnel hides content
+  from the network and relay; a relay can hide the requester's IP from
+  the donor, and end-to-end encryption hides content from the relay.
+  The donor must decrypt the prompt/activations to compute. A host
+  owner controls the OS/hardware and can patch the client, read
+  process/GPU memory or log inputs; no client-side measure or relay
+  prevents that.
+- **Private network mode (attested hardware; later, paid/boost):** runs
+  only on attested confidential hardware (confidential VM +
+  confidential-computing GPU) with a published image whose measurement
+  is in the transparency log and a session key bound to the attestation
   (SPEC §10.1). Boost nodes and premium servers run this way; donors
-  with such hardware may join under the same rules.
-- **Community mode** (opt-in per conversation, labelled) runs on
-  ordinary donors with the SPEC §10.2 measures: unlinkability (fresh
-  key per conversation, relay hides the IP), blind-token credits,
-  placeholder swap of names/numbers, a sensitive-content warning,
-  random donors and split exposure, local first/last layers where
-  possible, content-free donor defaults, canary audits, size/timing
-  padding. These limit what a donor learns and stop it learning who
-  wrote a chat; they do not stop a donor who modifies its client from
-  reading the text it computes, and the label says so.
-- No silent downgrade from private to community mode.
-- Rejected: banning local use (local is the only fully private
-  option, and open weights are public anyway); role-based donor
+  with such hardware may join under the same rules. Hardware/vendor
+  trust and side-channel/availability limits still apply.
+- **Shared mode (explicit opt-in, labelled):** runs on ordinary donors
+  with the SPEC §10.2 measures: unlinkability (fresh conversation key,
+  relayed traffic hides IP linkage), blind-token credits, placeholder
+  swap of names/numbers, a sensitive-content warning, random donors and
+  split exposure, local first/last layers where possible, content-free
+  donor defaults (no disk/logs/swap/UI content), canary audits and
+  size/timing padding. These reduce casual exposure and linkage and can
+  detect/deter some scripted leakers after the fact; they do not
+  protect a chat from a malicious donor or modified client. The warning
+  and trust label say so plainly.
+- **No silent downgrade** from private network mode to Shared mode.
+- Rejected: banning local use (Local inference is the only fully
+  private option, and open weights are public anyway); role-based donor
   vetting as protection (roles are enforced by software the donor
-  controls — only hardware attestation enforces the rule);
-  homomorphic encryption / multi-party computation (seconds to minutes
-  per token today; revisit as it improves).
+  controls — only hardware attestation enforces isolation);
+  homomorphic encryption / multi-party computation (far too slow for
+  chat today; revisit as it improves).
 
 ## Governor design
 
 - **Separate watchdog process** above daemon/executors; owns the
-  envelope, measures actual usage, throttles/kills executor at cap.
-  Governor death ⇒ donation fails closed. Mechanism: donor executors
+  Shared mode envelope, measures actual usage, throttles/kills executor
+  at cap. Local inference is not donation and runs at the user's chosen
+  settings. Governor death ⇒ donation fails closed. Mechanism: donor executors
   run only while holding a short-lived lease (2 s) renewed by the
   governor; no renewal ⇒ executor stops itself and the daemon refuses
   new donor work. On Linux/Windows the kernel limits (cgroups / Job
@@ -170,40 +199,55 @@ data from its owner, so:
   kernel-enforced where possible, watchdog-bounded where not,
   never claimed stronger than it is.
 - **GPU by construction** (consumer GPUs lack true % caps):
-  hard VRAM allocation limit + duty-cycle token bucket on measured
-  GPU-busy time + max kernel/batch size + thermal/power ceilings.
+  preemptible work chunks + duty-cycle token bucket on measured
+  GPU-busy time + max batch/kernel size + VRAM allocation limit (kill
+  on limit) + thermal/power ceilings.
+- **Caps are duty windows, not instantaneous limits.** CPU is total CPU
+  time per window; GPU is busy duty per window. A forward pass or
+  kernel is a short burst: inference work is chunked, preempted,
+  queued and evicted on foreground/battery/metered/lease loss, and the
+  governor reports the window, burst bound and measured overshoot
+  honestly (CPU quota via cgroup/Job Object or macOS watchdog; GPU duty
+  bucket because consumer GPUs lack a hard % cap). Whole-model or stage
+  execution must fit the RAM/VRAM cap with KV/activation headroom, or
+  it is not accepted; larger models use pipeline stages, and operator
+  boost/premium nodes are outside the volunteer 10% envelope.
 - **Every resource capped:** CPU time, GPU duty, VRAM, RAM, disk,
   up/down bandwidth, data/month, hours/day. No routing around.
-  Default caps (06 #4; user can only lower): CPU ≤10% of total CPU
-  time over 10 s; GPU ≤10% busy duty over 10 s and only when the GPU
-  is otherwise idle; VRAM ≤10% (max 1 GiB); RAM ≤10% (max 2 GiB);
-  tile cache for others ≤10% of free disk (max 50 GiB, only when
-  storage/cache donation is opted in); bandwidth
-  ≤10% of measured up/down; upload 50 GiB/month, 0 on connections
-  the OS marks metered; nothing on battery; idle-only by default.
+  Default Shared mode caps (06 #4/#34; user can only lower or turn
+  off): CPU ≤10% of total CPU time over 10 s; GPU ≤10% busy duty over
+  10 s and only when the GPU is otherwise idle; VRAM ≤10% (max 1 GiB);
+  RAM ≤10% (max 2 GiB); tile cache for others ≤10% of free disk (max
+  50 GiB, only when storage/cache donation is opted in); bandwidth
+  ≤10% of measured up/down with separate upload/download speed toggles
+  (BitTorrent-style, user-lowerable); upload 50 GiB/month, 0 on
+  connections the OS marks metered; nothing on battery; idle-only by
+  default. Local inference is excluded and uses the user's own machine
+  at whatever rate/settings they choose.
 - **Storage consent:** a model or tile is stored locally only when the
   user chooses to download/run it, or explicitly opts in to cache or
   seed it. The user can see and delete local models at any time.
-  Seeding, a bounded cache for other users, CPU donation and GPU
-  donation are separate opt-ins; no background download or retention of
-  models for others happens without opt-in. Stopping sharing stops
-  seeding and removes the router mapping; it does not silently delete
-  the user's chosen local files.
+  Local inference stores/serves nothing for others. Shared mode adds
+  separate opt-ins for seeding, a bounded cache for other users, CPU
+  donation and GPU donation; no background download or retention of
+  models for others happens without opt-in. Leaving Shared mode stops
+  all seeding/cache/leases/listeners and removes the router mapping; it
+  does not silently delete the user's chosen local files.
 - **What donated capacity serves:** v1 donation is seeding tiles the
   user already has, plus spot-check CPU later; donated CPU/GPU is not
   used to serve other users' inference in v1. In Phase 3, opted-in
-  CPU/GPU runs public-swarm inference — whole-model requests or
-  pipeline stages (06 #30) — within the caps, for
-  eligible models requested by the network (general content label by
-  default, subject to content-category opt-ins), not arbitrary
-  workloads. It is not necessarily limited to the donor's own selected
-  model; whether donors get per-model allowlists is an open policy
-  question (06 #29). Donated capacity is never used for premium
-  servers: premium is maintainer-hosted and funded from
-  premium/sponsor revenue. Donation remains opt-in for the public swarm
-  even if that revenue later covers hosting; surplus expands free
-  capacity rather than removing donation (revenue-funded boost nodes,
-  04 / 06 #31, join the free queue as ordinary peers).
+  CPU/GPU runs Shared mode inference — whole-model requests where they
+  fit the donor envelope, or pipeline stage/expert slices (06 #30/#33/
+  #34) — within the caps, for eligible curated models requested by the
+  network (general content label by default, subject to content-category
+  opt-ins), not arbitrary workloads. It is not necessarily limited to
+  the donor's own selected model; whether donors get per-model allowlists
+  is an open policy question (06 #29). Donated capacity is never used
+  for premium servers: premium is maintainer-hosted and funded from
+  premium/sponsor revenue. Donation remains opt-in for Shared mode even
+  if that revenue later covers hosting; surplus expands free capacity
+  rather than removing donation (revenue-funded boost nodes, 04 / 06
+  #31, join the shared queue as ordinary peers).
 - **Nobody remote can raise the cap:** no peer/index/update path
   raises it; updates preserve or lower. The GUI web view can only
   *lower* caps; raising one goes through a native OS dialog shown by
@@ -214,15 +258,18 @@ data from its owner, so:
   remote scripts. Consumer-app ceiling ~10% background donation; user's own
   local inference unrestricted. Dedicated-node mode, if ever, is a
   separate explicit choice.
-- **Plain language:** meters, the donation opt-in, trust labels and
-  the community-mode warning are written for
-  non-technical people and usability-tested (see 05).
+- **Plain language:** meters, the Local inference / Shared mode switch,
+  the donation opt-in, trust labels and the Shared mode warning (donors
+  can read what they compute) are written for non-technical people and
+  usability-tested (see 05).
 - **Visibility:** live meters, local activity log (what ran for whom),
   alert on sustained pinned-at-cap usage.
 - **Work ranked by intrusiveness** (cheapest first): seeding tiles,
   then CPU draft/embeddings/spot-checks, then bursty GPU stages. Donation
-  is opt-in per resource type (separate storage/cache, seeding, CPU and
-  GPU toggles); all are off until the user enables them.
+  is opt-in per resource type inside Shared mode (separate storage/cache,
+  seeding, CPU and GPU toggles); all are off until the user opts into
+  Shared mode and enables them. Requesting Shared mode inference does not
+  require contributing; contribution earns priority.
 - **Foreground protection:** idle/battery/fullscreen/game detection,
   frame-time/input-latency/memory-pressure watchdog; donation drops
   to zero before the user notices.
@@ -247,3 +294,9 @@ OS:
   (DNS-rebinding test).
 - **Malicious signed model:** fuzzed GGUF headers are rejected by the
   validator; a planted parser exploit stays inside the executor sandbox.
+- **Mode boundary:** Local inference has no listener, tracker announce,
+  port mapping, seed or shared job; switching from Shared mode to Local
+  inference stops all leases, listeners and mappings before completing.
+- **Shared mode caps:** bursts stay inside the declared window/burst
+  bounds, work is preempted or queued when the budget is exhausted, and
+  foreground eviction stops donor work within the watchdog bound.

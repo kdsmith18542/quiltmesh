@@ -28,13 +28,14 @@ Guiding rule for these: ship the smallest thing ordinary people will
 actually use, with the fewest moving parts, and add the hard parts
 only behind passed gates.
 
-1. **What v1 is.** v1 = Phases 0–2: swarm download + one-click local
-   run + progressive acquisition + capped seeding/donation. Public
-   network inference (Phase 3: whole-model routing, then pipelines;
-   #30) is v2. v1 must be worth installing on its
+1. **What v1 is.** v1 = Phases 0–2: verified download + one-click
+   Local inference + progressive acquisition + opt-in Shared mode
+   seeding. Shared mode inference (Phase 3: warm whole-model routes
+   where they fit, then pipelines including DeepSeek-class MoE;
+   #30/#33) is v2. v1 must be worth installing on its
    own — "the easiest way to get and run open models, downloads get
    faster the more people use it" — so the project survives even if
-   public relay disappoints.
+   shared inference disappoints.
    *Why:* relay is the hardest, slowest and leakiest part; making it a
    launch dependency is the most likely way the project never ships.
 2. **Tile format:** data-only formats only (safetensors, GGUF, ONNX
@@ -71,6 +72,15 @@ only behind passed gates.
      mark as metered.
    - Battery: zero donation. Default hours: idle-only.
    - Governor lease: 2 s; macOS watchdog sample: 250 ms.
+   - Caps apply only in Shared mode; Local inference is private and
+     never donates (06 #33). They are sliding-window duty/throughput
+     ceilings with bounded bursts/overshoot and foreground eviction,
+     not instantaneous per-moment limits (06 #34): CPU work is quota'd,
+     GPU work is chunked/preempted/queued through a duty token bucket,
+     and whole-model/stage execution must fit the RAM/VRAM cap with
+     KV/activation headroom. Network caps have separate upload/download
+     speed toggles (BitTorrent-style, user-lowerable) plus the monthly
+     upload cap.
 5. **Code-signing and distribution:** budget for it before Phase 0
    ships to testers. Windows: a cloud code-signing service or OV
    certificate (check current individual-eligibility and price);
@@ -110,9 +120,11 @@ only behind passed gates.
 10. **Content policy:** v1 has no donor-served generation (seeding
     only), so liability is that of a downloader/seeder of permissively
     licensed models: only manifests with `redistribute: true`, honour
-    tombstones. Before Phase 3 opens public relay: legal review,
-    donors serve only `general`-labelled models by default, abuse
-    report button on every network answer, 18+ to donate.
+    tombstones. Before Phase 3 opens Shared mode inference: legal
+    review, donors serve only `general`-labelled models by default,
+    abuse report button on every Shared mode answer, 18+ to donate.
+    Shared mode serves only the curated signed catalogue; arbitrary
+    user uploads are rejected (06 #35).
 11. **Telemetry:** opt-in, aggregate, published schema, never prompts
     or model names tied to a user. Ask once, in plain words, at first
     run. Gate metrics (retention, fetch times) come from opt-in users
@@ -220,83 +232,146 @@ only behind passed gates.
     5 s is dropped and its pieces re-queued (QUIC's idle timeout alone
     took 32 s). Scale the limit with measured RTT if bufferbloat
     causes false drops.
-28. **Storage consent** (18 Dec 2026): users' machines store only
-    models/tiles they chose to download or run, or explicitly opted
-    in to seed/cache. No unsolicited background download or retention
-    of models for other users. Seeding, tile cache for others, CPU and
-    GPU donation are separate opt-ins; local models are visible and
-    deletable; stopping sharing stops seeding/router mapping but does
-    not silently delete the user's chosen files.
-29. **Donation scope** (18 Dec 2026): the ≤10% caps are ceilings, not
-    usage targets; users can lower or disable any resource type. v1
-    donation is seeding (+ spot-check CPU later), with no donor-served
-    inference. Phase 3 opted-in CPU/GPU donation serves eligible
-    public-swarm inference (whole-model requests or pipeline stages,
-    #30) within caps, for models requested by
+28. **Storage consent** (18 Dec 2026; refined by #33): users' machines
+    store only models/tiles they chose to download or run, or
+    explicitly opted in to seed/cache. No unsolicited background
+    download or retention of models for other users. Local inference
+    stores/serves nothing for others. Shared mode adds separate opt-ins
+    for seeding, tile cache for others, CPU and GPU donation; local
+    models are visible and deletable; leaving Shared mode stops
+    seeding/cache/leases/listeners/router mapping but does not silently
+    delete the user's chosen files.
+29. **Donation scope** (18 Dec 2026; refined by #33/#34): donation
+    exists only in Shared mode; Local inference never donates. The
+    ≤10% caps are windowed ceilings, not usage targets; users can
+    lower or disable any resource type. v1 donation is seeding
+    (+ spot-check CPU later), with no donor-served inference. Phase 3
+    opted-in CPU/GPU donation serves eligible Shared mode inference
+    (whole-model requests where they fit or pipeline stage/expert
+    slices, #30/#33/#34) within caps, for curated models requested by
     the network (`general` label by default), not arbitrary workloads
     and not restricted to the donor's own selected model. Donated
     capacity is never used for premium servers; premium is
     maintainer-hosted and funded from premium/sponsor revenue. Donation
-    remains for the public swarm even if that revenue later covers
-    hosting; surplus expands free capacity. Per-model donor allowlists
-    remain an open policy question.
+    remains for Shared mode even if that revenue later covers hosting;
+    surplus expands free capacity. Per-model donor allowlists remain an
+    open policy question.
 
-30. **Network inference: whole-model routing first, then pipelines**
-    (18 Dec 2026). Goal: the network acts as one model library and
-    inference server, so a user who can't or won't run a model locally
-    still chats with the model they pick, and no user needs to hold the
-    whole model. Phase 3a routes each request to one opted-in donor that
-    holds the whole model (sandboxed `llama-server`, daemon messages
-    only); Phase 3b splits models too big for any donor into ~1 GiB
-    stages run as a requester-coordinated pipeline. Users who run
-    nothing locally can use the network for every layer; in community
-    mode, when the requester runs no layers, the first and last donors
-    see the prompt and answer, and the label says so. Which hardware may
-    serve which chats is set by #32 (private by default). Donors hold
-    models or stage slices for others only under the cache opt-in (#28).
-    *Why:* most models people use fit on one gaming GPU, and routing
-    them to a single donor is far simpler and faster than a pipeline
-    (no ONNX conversion, one hop, full GPU speed). The pipeline stays
-    for the models it is needed for. Trade-off: in community mode a
-    whole-model donor sees the prompt in plain text (a pipeline operator
-    sees activations or, at the ends, prompt and answer); #32 makes
-    private mode the default and community mode an explicit opt-in.
-31. **Network boost from revenue** (18 Dec 2026): as revenue grows,
-    surplus funds maintainer-run boost nodes for the free network —
-    extra egress/seed nodes (rare tiles, new models; the mirror is
-    already fixed infrastructure), GPU nodes (free whole-model requests,
-    missing pipeline stages) and CPU nodes (audits, small models, relays,
+30. **Shared mode inference: warm whole-model where it fits, pipelines
+    for DeepSeek-class models** (18 Dec 2026; refined by #33/#34).
+    Goal: Shared mode acts as one model library and inference server,
+    so a user who can't or won't run a model locally still picks a
+    model and chats without downloading or running it locally, and no
+    user needs to hold the whole model. Phase 3a routes a request to
+    one opted-in donor that holds the whole model only when it fits
+    that donor's donation envelope (or to an operator boost/premium
+    node): sandboxed `llama-server`, daemon messages only. Phase 3b
+    splits models too big for one donor into stage/expert slices sized
+    to the donor's memory cap, run as requester-coordinated pipelines
+    with warm routes over iroh; DeepSeek-class MoE is the long-term
+    target (start with smaller models). In Shared mode, when the
+    requester runs no layers, the first and last donors see the prompt
+    and answer, and the label says so. Privacy follows #32; donors hold
+    models or slices only under opt-in (#28). *Why:* most chat models
+    fit one gaming GPU, so whole-model routing is simplest where memory
+    allows; memory caps and home-uplink latency make pipelines necessary
+    for large MoE. Trade-off: Shared mode ordinary donors can read what
+    they compute; Local inference is the private option and private
+    network mode requires attested confidential hardware.
+31. **Network boost from revenue** (18 Dec 2026; refined by #33):
+    as revenue grows, surplus funds maintainer-run boost nodes for the
+    free Shared mode — extra egress/seed nodes (rare tiles, new models;
+    the mirror is already fixed infrastructure), GPU nodes (free
+    whole-model requests where they fit and pipeline/expert capacity
+    including DeepSeek-class MoE; operator nodes are outside the
+    volunteer 10% envelope) and CPU nodes (audits, small models, relays,
     CPU stages). Funding order: fixed costs, reserve, reward pool, then
-    boost. Boost nodes are ordinary
-    peers in the same queue and rules, labelled as project servers;
-    the network must work with all of them off; boost never serves
-    premium and is never sold. Details in 04.
-    *Why:* revenue should make the free network faster for everyone,
-    as the charter promises ("surplus expands free capacity"), without
-    making it depend on the maintainer or turning free speed into a
-    paid product.
-32. **Network chat privacy: private by default, community mode opt-in**
-    (18 Dec 2026). Rule: by default a network user's chat is readable
-    only by that user; community mode is an explicit per-conversation
-    opt-in; donors keep full privacy for their own local use. Private
-    mode, the default for network chat, runs only on attested
+    boost. Boost nodes are ordinary peers in the Shared mode queue and
+    rules, labelled as project servers; the free Shared mode must work
+    with all of them off; boost never serves premium and is never sold.
+    Details in 04. *Why:* revenue should make the free network faster
+    for everyone, as the charter promises ("surplus expands free
+    capacity"), without making it depend on the maintainer or turning
+    free speed into a paid product.
+32. **Privacy: Local inference is private; Shared mode explicit opt-in;
+    private network mode requires attestation** (18 Dec 2026; refined
+    with #33). Rule: Local inference is the private default — nothing
+    leaves the machine and nothing is donated. Shared mode is an
+    explicit opt-in mode; it runs on ordinary donors and may be readable
+    by them: encrypted tunnels/relays protect transit and IP linkage but
+    cannot hide the prompt/activations from a host that computes on
+    ordinary hardware, and a malicious host can inspect or modify its
+    client. Private network mode (when offered) runs only on attested
     confidential hardware (confidential VM + confidential-computing GPU,
-    published image measured and logged, session key bound to the
-    attestation): boost nodes, premium servers and donors with such
-    hardware. Community mode, opt-in per conversation and labelled,
-    runs on ordinary donors with unlinkability (fresh key per
-    conversation, relay hides the IP), blind-token credits, placeholder
-    swap, a sensitive-content warning, random donors and split
-    exposure, content-free donor defaults, canary audits and size/timing
-    padding (SPEC §10.2). No silent downgrade between modes.
-    *Why:* ordinary GPUs and CPUs can't hide data from their owner, and
-    encrypted computation is far too slow for chat, so only attested
-    hardware meets the rule at chat speed. Banning local use was
-    rejected (local is the most private option; open weights are public
-    anyway); role-based donor vetting was rejected as protection (roles
-    are enforced by software the donor controls). Trade-off: free
-    private capacity grows mostly with revenue, not with the number of
-    ordinary donors.
+    published measured image in the transparency log, session key bound
+    to attestation; boost/premium servers and rare donors; vendor/hardware
+    trust and side-channel limits apply) (SPEC §10.1). Shared mode is
+    an explicit mode opt-in and each shared conversation is labelled,
+    with the SPEC §10.2 measures:
+    unlinkability (fresh key per conversation, relays hide IP linkage),
+    blind-token credits, placeholder swap, sensitive-content warning,
+    random donors/split exposure, local first/last layers where possible,
+    content-free donor defaults, canary audits and size/timing padding.
+    These reduce casual exposure and linkage and can detect/deter some
+    scripted leakers after the fact; they do not protect a chat from a
+    malicious donor. No silent downgrade from private network mode to
+    Shared mode. Rejected: banning Local inference (it is the only fully
+    private option; open weights are public anyway); role-based donor
+    vetting as protection (roles are enforced by software the donor
+    controls); homomorphic encryption / multi-party computation (far too
+    slow for chat today). Trade-off: Shared mode capacity/speed grows
+    with opted-in donors within caps; fast/private network capacity
+    grows with revenue-funded boost/premium nodes.
+33. **Local inference and Shared mode** (18 Dec 2026). Two user-facing
+    modes, enforced by the daemon/governor:
+    - **Local inference** (default): private; verified HTTPS/mirror
+      downloads and local execution at whatever rate/settings the user
+      chooses; no donation of any kind, no tracker announce, no peer
+      serving, no listener or router port mapping, no swarm traffic.
+      Switching back to Local inference stops all Shared work, leases,
+      listeners and mappings; chosen local files remain.
+    - **Shared mode** (explicit opt-in after a plain-language warning):
+      unlocks shared inference (request without downloading/running the
+      model locally; warm whole-model or stage/expert pipeline routes),
+      peer downloads, seeding/caching and resource contribution.
+      Contribution is opt-in per resource within caps (06 #4/#34); the
+      user can lower or disable any resource. Requesting shared inference
+      does not require contributing; contribution earns priority. Shared
+      mode includes requester and donor roles; donors serve warm routes
+      from opted-in model/stage slices under caps. Leaving Shared mode
+      cancels jobs and stops serving immediately.
+    *Why:* clean privacy story and a safe default — users who only want
+    a local AI app never open ports or serve others; users who want
+    models too big for their PC opt into Shared mode with clear
+    disclosure.
+34. **Shared mode inference caps: duty windows with bounded bursts**
+    (18 Dec 2026). The ≤10% donation caps are sliding-window duty/
+    throughput ceilings, not instantaneous maximum use. A forward pass
+    or kernel is a burst; inference work is chunked, preempted, queued
+    and evicted on foreground/battery/metered/lease loss, and the
+    governor reports the window, burst bound and measured overshoot
+    honestly (CPU quota via cgroup/Job Object or macOS watchdog; GPU
+    duty token bucket because consumer GPUs lack hard % caps). Local
+    inference is never donation and runs at the user's chosen rate.
+    Stage/expert slices in Shared mode must fit the donor's RAM/VRAM cap
+    with KV/activation headroom; whole-model inference runs only where
+    the model fits the donor envelope or on operator boost/premium
+    nodes. Phase 3 throughput gates are calibrated under default caps;
+    operator nodes carry the conversational target.
+35. **Model catalogue: curated with advisory requests/votes; no
+    arbitrary user uploads** (18 Dec 2026). Shared mode serves only
+    manifests tiled/signed by trusted maintainers/indexes (project index
+    by default; optional third-party curated indexes only if the user
+    adds their trust root). Users cannot upload arbitrary weights into
+    Shared mode: illegal/copyrighted/poisoned files, legal/moderation
+    burden, and P2P takedown is delisting, not erasure. The app offers
+    a Model requests page (submit/vote by upstream model/link/license;
+    votes advisory, deduplicated/rate-limited by device key);
+    maintainers review license, upstream and safety before tiling,
+    signing, mirroring and publishing. Local-only import of a user's own
+    model may come later behind validation/sandbox/warning and is never
+    offered to Shared mode. *Why:* retains the signed/curated trust
+    model and avoids becoming an unmoderated file host.
 
 ## Still open
 
@@ -346,7 +421,16 @@ Blocking before Phase 0 development starts:
   journal, parallel peer+HTTPS scheduling, battery/idle-only/metered pausing
   (metered where OS/tooling reports it), automatic UPnP/NAT-PMP/PCP mapping for
   the stable peer port, tracker health/stats probes and the live monthly
-  upload meter are implemented in the MVP.
+  upload meter are implemented in the MVP. The Local inference / Shared mode
+  master switch, warm-route whole-model/pipeline inference (including
+  DeepSeek-class MoE), private network mode, the model request/vote flow and
+  third-party curated index policy are design/Phase 2–3 work, not yet in the
+  MVP.
+- **Shared mode inference measurements:** set Phase 3 throughput targets
+  from spikes under default 10% duty caps; measure full DeepSeek-class MoE
+  home-swarm bandwidth/latency (start co-located/boost, then volunteers);
+  decide model-request/vote anti-abuse policy and whether optional
+  third-party curated indexes are offered in-app.
 - **Brand/legal:** trademark search and domain purchase for Quiltmesh
   before any public release (06 #19).
 

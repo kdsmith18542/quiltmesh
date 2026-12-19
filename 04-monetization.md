@@ -7,9 +7,11 @@ people only — no institutional tier or revenue.
 
 ## Tiers
 
-- **Free local:** unlimited, never metered or ad-gated.
-- **Free swarm:** slow/queued public inference + distribution,
-  fair-use queue; donation credits earn priority.
+- **Free Local inference:** unlimited, private, never metered or
+  ad-gated; no donation or swarm traffic.
+- **Free Shared mode:** slow/queued shared inference + distribution,
+  fair-use queue; contribution credits earn priority. Requesters do
+  not need to download or run a model locally.
 - **Ad-boost:** optional short ad/sponsor view → temporary queue
   priority or premium-server session. Capped frequency, labelled.
   Buy speed with attention instead of money.
@@ -81,25 +83,32 @@ protocol/manifests/receipts, funded from premium/sponsor revenue and
 never from donated user resources. Entitlement = signed capability
 token from a small billing service outside the protocol. Network runs
 without the maintainer; premium is a service on top, not a leash.
-Donation stays opt-in for the public swarm even if premium/sponsor
-revenue later covers hosting; surplus expands free capacity instead of
-removing donation (network boost, below). Revenue allocation published
-openly (seed servers, indexes, log, boost nodes, development).
+Donation exists only in Shared mode (06 #33) and stays opt-in even if
+premium/sponsor revenue later covers hosting; surplus expands free
+capacity instead of removing donation (network boost, below). Revenue
+allocation published openly (seed servers, indexes, log, boost nodes,
+development). Shared mode serves only the curated signed catalogue;
+arbitrary user uploads are not accepted (06 #35). Users submit/vote on
+model requests; maintainers review license, upstream and safety before
+tiling, signing and mirroring a model.
 
 ## Network boost: revenue-funded free capacity (06 #31)
 
 As ad, sponsor and premium revenue grows, surplus buys capacity for the
 **free** network — not for premium. Boost nodes are maintainer-run
-peers speaking the same protocol, joining the same public queue under
-the same fair-use rules as donors:
+peers speaking the same protocol, joining the same Shared mode queue
+under the same fair-use rules as donors and labelled as project servers:
 
 - **Egress / seed nodes:** well-connected seeders (the HTTPS mirror is
   already funded as fixed infrastructure; surplus adds extra seed
   capacity). They prioritise rare tiles, newly published models and
   launch-day rushes, so downloads stay fast when few people hold a model
   and less load falls on the upstream host. Can start in v1.
-- **GPU nodes:** serve free whole-model requests (Phase 3a) and fill
-  pipeline stages nobody donates (3b), cutting queue time for everyone.
+- **GPU nodes:** serve free whole-model requests where they fit
+  (Phase 3a) and provide pipeline/expert capacity for models nobody's
+  home machine can hold, including DeepSeek-class MoE (3b), cutting
+  queue time for everyone. Operator nodes are outside the volunteer
+  10% envelope, so they carry conversational speed.
 - **CPU nodes:** spot-check audits, small models, relays for
   connection setup, and pipeline stages that run acceptably on CPU.
 
@@ -115,11 +124,11 @@ Rules:
   powers (no control plane, no admin keys, no ranking).
 - **Not premium in disguise:** boost serves the free queue only; premium
   stays separate, paid capacity. Free users can't buy boost priority.
-- **Private mode:** boost GPU nodes serving chats run on attested
-  confidential hardware with a published image (SPEC §10.1), so free
-  network chat is private by default and "no logging" is checkable,
-  not a promise. Free private capacity therefore grows with revenue;
-  community mode on donors stays available as an opt-in.
+- **Private network mode:** boost GPU nodes serving private chats run
+  on attested confidential hardware with a published image (SPEC §10.1),
+  so "no logging" is checkable, not a promise. Ordinary-donor Shared
+  mode is the opt-in free path and is labelled donor-readable; free
+  private capacity grows with revenue.
 - **Scales down cleanly:** if revenue falls, boost shrinks first; fixed
   costs and the reserve are protected.
 
@@ -136,8 +145,8 @@ code-signing and development).
 
 ## Charter (bake in from start)
 
-Core stays free; no tracking ads; no paywalling local use; premium
-never intentionally degrades the free swarm; monetization changes
+Core stays free; no tracking ads; no paywalling Local inference; premium
+never intentionally degrades Shared mode; monetization changes
 announced with rationale. Prevents enshittification pressure.
 
 ## Leaderboard and contributor rewards (17 Dec 2026)

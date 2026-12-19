@@ -358,6 +358,9 @@ relay, no accounts.
 - *Hostile network:* N5 completes via HTTPS within the first gate.
 - *First token:* 7–8B 4-bit first token ≤5 s after download on M1
   with an SSD (or the file still in the OS cache).
+- *Local inference default:* fresh install makes no tracker announce,
+  opens no donor listener/port mapping and donates nothing until
+  Shared mode is explicitly enabled (06 #33).
 - *Usability:* 5 non-technical participants (not developers, mixed
   ages), fresh Windows laptop, task: "Install this app and ask a model
   to write a short birthday message." Observer doesn't help. Pass:
