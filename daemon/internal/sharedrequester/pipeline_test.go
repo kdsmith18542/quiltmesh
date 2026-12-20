@@ -1,6 +1,7 @@
 package sharedrequester
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/binary"
@@ -549,5 +550,288 @@ func TestRequestPipelineSharedBranchingMultiTensorDAGOverTLSRelay(t *testing.T) 
 	}
 	if strings.Contains(string(raw), "7,8,9") || strings.Contains(string(raw), "28,30,32") {
 		t.Fatalf("branch activity leaked tokens: %s", raw)
+	}
+}
+
+func moePipelineDescriptor() *pipeline.Descriptor {
+	seq := []pipeline.ShapeDim{{Sequence: true}}
+	u8 := func(name string) pipeline.TensorSpec {
+		return pipeline.TensorSpec{Name: name, DType: "u8", Shape: seq}
+	}
+	return &pipeline.Descriptor{
+		Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat,
+		Stages: []pipeline.Stage{
+			{ID: "router", Order: 0, GraphFile: "router.onnx",
+				Inputs:  []pipeline.TensorSpec{{Name: "input_ids", DType: "i64", Shape: seq}},
+				Outputs: []pipeline.TensorSpec{u8("routed"), {Name: "route", DType: "u32", Shape: seq}},
+				Ops:     []string{"Add", "ArgMax"}, MaxBatch: 4, ContextMax: 1024},
+			{ID: "slice-a", Order: 1, GraphFile: "slice-a.onnx",
+				Inputs: []pipeline.TensorSpec{u8("routed")}, Outputs: []pipeline.TensorSpec{u8("ea")},
+				Ops: []string{"Add"}, MaxBatch: 4, ContextMax: 1024},
+			{ID: "slice-b", Order: 2, GraphFile: "slice-b.onnx",
+				Inputs: []pipeline.TensorSpec{u8("routed")}, Outputs: []pipeline.TensorSpec{u8("eb")},
+				Ops: []string{"Add"}, MaxBatch: 4, ContextMax: 1024},
+			{ID: "slice-c", Order: 3, GraphFile: "slice-c.onnx",
+				Inputs: []pipeline.TensorSpec{u8("routed")}, Outputs: []pipeline.TensorSpec{u8("ec")},
+				Ops: []string{"Add"}, MaxBatch: 4, ContextMax: 1024},
+			{ID: "combine", Order: 4, GraphFile: "combine.onnx",
+				Inputs:  []pipeline.TensorSpec{u8("ea"), u8("eb"), u8("ec")},
+				Outputs: []pipeline.TensorSpec{{Name: "tokens", DType: "u32", Shape: seq}},
+				Ops:     []string{"Add"}, MaxBatch: 4, ContextMax: 1024},
+		},
+		Edges: []pipeline.Edge{
+			{From: "router", To: "slice-a"}, {From: "router", To: "slice-b"}, {From: "router", To: "slice-c"},
+			{From: "slice-a", To: "combine"}, {From: "slice-b", To: "combine"}, {From: "slice-c", To: "combine"},
+		},
+		Experts: []pipeline.ExpertGroup{{
+			Layer: "moe-0", RouterStage: "router", CombineStage: "combine",
+			ExpertCount: 6, GroupSize: 2, RoutingTensor: "route", TopK: 1,
+			Slices: []pipeline.ExpertSlice{
+				{StageID: "slice-a", ExpertFrom: 0, ExpertTo: 2},
+				{StageID: "slice-b", ExpertFrom: 2, ExpertTo: 4},
+				{StageID: "slice-c", ExpertFrom: 4, ExpertTo: 6},
+			},
+		}},
+	}
+}
+
+func TestRequestPipelineSharedMoEExpertSliceRouting(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+	desc := moePipelineDescriptor()
+	stageIDs := []string{"router", "slice-a", "slice-b", "slice-c", "combine"}
+	routes := make([]warmroute.RouteEntry, 0, len(stageIDs))
+	keys := make(map[string]ed25519.PrivateKey, len(stageIDs))
+	for i, id := range stageIDs {
+		_, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[id] = key
+		donorID := identity.NodeID(key.Public().(ed25519.PublicKey))
+		routes = append(routes, pipelineTestRoute(donorID, id, "session-moe-stage-000"+string(rune('1'+i)), ts.URL, now))
+	}
+	svc := testService(t)
+	svc.Now = clock
+	svc.HTTP = ts.Client()
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "moe-ledger.json"), testNodeID(testKey(1)), reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 16,
+		Weights: map[string]float64{reciprocity.KindGenSteps: 1, reciprocity.KindStageSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ledger = ledger
+	log, err := activity.Open(filepath.Join(t.TempDir(), "moe-activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Activity = log
+
+	type donorDone struct {
+		id  string
+		run bool
+		err error
+	}
+	doneCh := make(chan donorDone, 4)
+	startDonor := func(id string, inputs map[string]sharedproto.TensorSpec, fn func([]sharednode.StageTensor) ([]sharednode.StageTensor, error)) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			route := routes[0]
+			for _, r := range routes {
+				if r.Stage == id {
+					route = r
+					break
+				}
+			}
+			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
+				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
+				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+			})
+			if err != nil {
+				doneCh <- donorDone{id: id, err: err}
+				return
+			}
+			defer peer.Close()
+			var echo sharedproto.TensorSpec
+			for name, spec := range inputs {
+				echo = sharedproto.TensorSpec{Name: name, DType: spec.DType, Shape: []uint64{1}}
+				break
+			}
+			_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{
+				Manifest: manifest, Stage: id, Tensor: echo, DonorKey: keys[id], Now: clock,
+				ValidateInputs: func(got []sharednode.StageTensor) error {
+					if len(got) != len(inputs) {
+						return sharednode.ErrInvalidConfig
+					}
+					for _, tensor := range got {
+						want, ok := inputs[tensor.Tensor.Name]
+						if !ok || tensor.Tensor.DType != want.DType || len(tensor.Tensor.Shape) != 1 || tensor.Tensor.Shape[0] != 3 {
+							return sharednode.ErrInvalidConfig
+						}
+					}
+					return nil
+				},
+				ExecuteTensors: sharednode.MultiStageExecutorFunc(func(_ context.Context, _ string, got []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+					return fn(got)
+				}),
+			})
+			doneCh <- donorDone{id: id, run: true, err: err}
+		}()
+	}
+	u8Spec := func(name string) sharedproto.TensorSpec {
+		return sharedproto.TensorSpec{Name: name, DType: "u8", Shape: []uint64{3}}
+	}
+	startDonor("router", map[string]sharedproto.TensorSpec{
+		"input_ids": {Name: "input_ids", DType: "i64", Shape: []uint64{3}},
+	}, func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		if len(in[0].Data) != 24 {
+			return nil, errors.New("bad router input")
+		}
+		routeData := make([]byte, 12)
+		binary.LittleEndian.PutUint32(routeData[0:4], 0)
+		binary.LittleEndian.PutUint32(routeData[4:8], 2)
+		binary.LittleEndian.PutUint32(routeData[8:12], 1)
+		return []sharednode.StageTensor{
+			{Tensor: u8Spec("routed"), Data: []byte{10, 20, 30}},
+			{Tensor: sharedproto.TensorSpec{Name: "route", DType: "u32", Shape: []uint64{3}}, Data: routeData},
+		}, nil
+	})
+	startDonor("slice-a", map[string]sharedproto.TensorSpec{"routed": u8Spec("routed")}, func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		if !bytes.Equal(in[0].Data, []byte{10, 20, 30}) {
+			return nil, errors.New("unexpected slice-a input")
+		}
+		out := make([]byte, 3)
+		for i, b := range in[0].Data {
+			out[i] = b + 1
+		}
+		return []sharednode.StageTensor{{Tensor: u8Spec("ea"), Data: out}}, nil
+	})
+	startDonor("slice-b", map[string]sharedproto.TensorSpec{"routed": u8Spec("routed")}, func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		if !bytes.Equal(in[0].Data, []byte{10, 20, 30}) {
+			return nil, errors.New("unexpected slice-b input")
+		}
+		out := make([]byte, 3)
+		for i, b := range in[0].Data {
+			out[i] = b + 2
+		}
+		return []sharednode.StageTensor{{Tensor: u8Spec("eb"), Data: out}}, nil
+	})
+	startDonor("combine", map[string]sharedproto.TensorSpec{
+		"ea": u8Spec("ea"), "eb": u8Spec("eb"), "ec": u8Spec("ec"),
+	}, func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		byName := map[string][]byte{}
+		for _, tensor := range in {
+			byName[tensor.Tensor.Name] = tensor.Data
+		}
+		if !bytes.Equal(byName["ea"], []byte{11, 21, 31}) ||
+			!bytes.Equal(byName["eb"], []byte{12, 22, 32}) ||
+			!bytes.Equal(byName["ec"], []byte{0, 0, 0}) {
+			return nil, errors.New("unexpected combine inputs")
+		}
+		out := make([]byte, 12)
+		for i := 0; i < 3; i++ {
+			v := uint32(byName["ea"][i]) + uint32(byName["eb"][i]) + uint32(byName["ec"][i])
+			binary.LittleEndian.PutUint32(out[i*4:], v)
+		}
+		return []sharednode.StageTensor{{
+			Tensor: sharedproto.TensorSpec{Name: "tokens", DType: "u32", Shape: []uint64{3}}, Data: out,
+		}}, nil
+	})
+
+	resp, err := svc.RequestPipelineShared(context.Background(), PipelineRequest{
+		Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{7, 8, 9},
+		Descriptor: desc, MaxContext: 1024, DeadlineMs: 5000,
+		StageMemory: map[string]uint64{"router": 8, "slice-a": 8, "slice-b": 8, "slice-c": 8, "combine": 8},
+		Routes:      routes,
+	})
+	if err != nil {
+		t.Fatalf("MoE pipeline request: %v", err)
+	}
+	wantTokens := []uint64{23, 43, 63}
+	if len(resp.OutputTokens) != 3 || resp.OutputTokens[0] != 23 || resp.OutputTokens[1] != 43 || resp.OutputTokens[2] != 63 {
+		t.Fatalf("MoE output tokens = %v, want %v", resp.OutputTokens, wantTokens)
+	}
+	if len(resp.Stages) != 4 {
+		t.Fatalf("MoE executed stages = %+v, want router/slice-a/slice-b/combine", resp.Stages)
+	}
+	stageSet := map[string]bool{}
+	donorSet := map[string]bool{}
+	for _, sr := range resp.Stages {
+		stageSet[sr.Stage] = true
+		if sr.Receipt == nil || sr.Receipt.Direction != "peer_served_us" || sr.LeaseID == "" {
+			t.Fatalf("MoE stage result missing receipt: %+v", sr)
+		}
+		if donorSet[sr.DonorID] {
+			t.Fatalf("MoE stage reused donor %s", sr.DonorID)
+		}
+		donorSet[sr.DonorID] = true
+	}
+	if !stageSet["router"] || !stageSet["slice-a"] || !stageSet["slice-b"] || !stageSet["combine"] || stageSet["slice-c"] {
+		t.Fatalf("MoE stage selection = %+v", resp.Stages)
+	}
+	seenDonors := map[string]int{}
+	for i := 0; i < 4; i++ {
+		select {
+		case d := <-doneCh:
+			if d.err != nil {
+				t.Fatalf("MoE donor %s: %v", d.id, d.err)
+			}
+			seenDonors[d.id]++
+		case <-time.After(2 * time.Second):
+			t.Fatal("MoE donor did not finish")
+		}
+	}
+	if seenDonors["router"] != 1 || seenDonors["slice-a"] != 1 || seenDonors["slice-b"] != 1 || seenDonors["combine"] != 1 || seenDonors["slice-c"] != 0 {
+		t.Fatalf("MoE donor execution counts = %+v", seenDonors)
+	}
+	events := log.List(5)
+	if len(events) != 1 || events[0].Outcome != "completed" || events[0].Tokens != 3 {
+		t.Fatalf("MoE activity = %+v", events)
+	}
+}
+
+func TestMoESelectionRejectsInvalidRoutingTensors(t *testing.T) {
+	group := moePipelineDescriptor().Experts[0]
+	actual := sharedproto.TensorSpec{Name: "route", DType: "u32", Shape: []uint64{3}}
+	makeRouting := func(vals ...uint32) []byte {
+		out := make([]byte, 4*len(vals))
+		for i, v := range vals {
+			binary.LittleEndian.PutUint32(out[i*4:], v)
+		}
+		return out
+	}
+	sel, err := selectExpertSlices(actual, makeRouting(0, 2, 1), group)
+	if err != nil || !sel["slice-a"] || !sel["slice-b"] || sel["slice-c"] {
+		t.Fatalf("valid selection = %+v err=%v", sel, err)
+	}
+	for name, data := range map[string][]byte{
+		"expert out of range": makeRouting(0, 6, 1),
+		"empty routing data":  nil,
+		"short data":          {1, 2, 3},
+	} {
+		if _, err := selectExpertSlices(actual, data, group); !errors.Is(err, ErrUnsupportedOutput) {
+			t.Fatalf("%s error = %v, want ErrUnsupportedOutput", name, err)
+		}
+	}
+	// Duplicate expert IDs within one token's top-k fail closed.
+	top2 := group
+	top2.TopK = 2
+	if _, err := selectExpertSlices(actual, makeRouting(1, 1, 2, 3, 4, 5), top2); !errors.Is(err, ErrUnsupportedOutput) {
+		t.Fatalf("duplicate top-k error = %v", err)
+	}
+	// Non-integer routing tensor fails closed.
+	badSpec := sharedproto.TensorSpec{Name: "route", DType: "f32", Shape: []uint64{3}}
+	if _, err := selectExpertSlices(badSpec, makeRouting(0, 1, 2), group); !errors.Is(err, ErrUnsupportedOutput) {
+		t.Fatalf("float routing error = %v", err)
 	}
 }

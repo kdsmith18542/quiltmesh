@@ -43,9 +43,14 @@ orchestrates descriptor-driven branching DAGs (single prompt-token root,
 single token-output sink, multi-output stages and fan-in joins) over
 relay-only stage sessions with per-stage receipts/credit; named tensors use
 `tensor_index`/`tensor_count` and chunked frames up to 16 MiB total per side.
-Real relay/iroh rendezvous deployment, advanced route/operator requester UI,
-stage logits sampling, >16 MiB streaming, GPU-provider fail-closed checks and
-MoE expert-group routing remain pending.
+Descriptor `experts` groups execute MoE routing: the router stage's signed
+integer `routing_tensor` (`top_k` IDs per token) selects covering expert-slice
+stages, only selected slices fan out to their distinct donors, unselected
+slices are zero-filled for the multi-input combine stage, and malformed/
+out-of-range routing fails closed. Real relay/iroh rendezvous deployment,
+advanced route/operator requester UI, stage logits sampling, >16 MiB
+streaming, GPU-provider fail-closed checks and real DeepSeek-class MoE
+scale/placement remain pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -117,12 +122,13 @@ so later receipts fail closed.
 Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, real-model KV/checkpoint stage execution,
->16 MiB and GPU-provider stage runtime, MoE expert-group pipeline runtime and
-the Phase 3 spikes/gates (including DeepSeek-class MoE pipeline). The
-multi-tensor/branching-DAG CPU ONNX stage boundary (`internal/onnx`,
-`internal/stageexec`, `cmd/qm-stage-exec`, `sharednode`, `sharedrequester`
-and governed `-shared-donor-config` stage mode) is implemented and
-loopback-tested with real-daemon branch-stage execution.
+>16 MiB and GPU-provider stage runtime, real-model DeepSeek-class MoE
+scale/placement and the Phase 3 spikes/gates. The
+multi-tensor/branching-DAG/MoE-expert-group CPU ONNX stage boundary
+(`internal/onnx`, `internal/stageexec`, `cmd/qm-stage-exec`, `sharednode`,
+`sharedrequester` and governed `-shared-donor-config` stage mode) is
+implemented and relay/loopback-tested with synthetic MoE routing and
+real-daemon branch-stage execution.
 Production transport/executor/requester wiring now exists at the
 loopback-tested level: `internal/sharednet` TLS relay transport,
 `internal/sharednode` requester/donor drivers with over-wire signed receipt
@@ -198,9 +204,14 @@ A tiler-produced `format: "onnx"` variant (SPEC §10.3) contains:
   execution order/edges. The descriptor is part of the signed manifest
   payload (schema bump/known version; unknown descriptor version rejected);
 - MoE metadata: for expert-parallel layers, stage IDs for attention/shared
-  layers and expert groups, the routing tensor entry point, expert count per
-  layer, group sizes and the combine/aggregate point. The manifest fixes the
-  partition; the requester never accepts an arbitrary graph from a peer;
+  layers and expert groups, the routing tensor entry point
+  (`routing_tensor`, an integer router-stage output), optional `top_k`
+  expert IDs per token (default 1), expert count per layer, group sizes and
+  the combine/aggregate point. The requester selects covering slices from
+  the router output, fans out selected slices to their distinct donors and
+  supplies zero tensors for unselected slice outputs to the combine stage.
+  The manifest fixes the partition; the requester never accepts an arbitrary
+  graph from a peer;
 - tokenizer/config assets: tokenizer model/template files as small hashed
   manifest files so a requester can tokenize/apply the chat template and
   detokenize locally without downloading model weights (see §9).
@@ -552,11 +563,12 @@ specs:
    shape/dtype constraints and op allowlist list (SPEC §12). The current
    implementation adds an optional validated `pipeline` descriptor to schema-0
    manifests for linear and branching single-root/single-sink DAGs; multi-
-   tensor stage messages, chunked frames up to 16 MiB total per side and
-   descriptor-driven branching orchestration are implemented with real CPU
-   ONNX Runtime and real-daemon branch-stage tests. A formal schema bump,
-   >16 MiB streaming, GPU execution-provider enforcement and MoE expert-group
-   routing remain open.
+   tensor stage messages, chunked frames up to 16 MiB total per side,
+   descriptor-driven branching and MoE expert-group routing/fan-out/combine
+   orchestration are implemented with real CPU ONNX Runtime, TLS relay MoE
+   tests and real-daemon branch-stage tests. A formal schema bump, >16 MiB
+   streaming, GPU execution-provider enforcement and real DeepSeek-class MoE
+   scale/placement remain open.
 3. **KV/checkpoint representation** at stage boundaries, storage rules on
    requester/donor (opaque hashes/state, memory/disk cap, zeroization),
    recompute vs migration policy.
@@ -572,10 +584,12 @@ specs:
 6. **Blind-token credit crypto/parameters** and queue priority issuance/
    spending rules (Privacy Pass-style) across devices/identities (design and
    open items: [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md) §8).
-7. **DeepSeek MoE partition sizes, expert routing/aggregation protocol and
+7. **DeepSeek MoE partition sizes, router/combine model architecture and
    stage placement** validated against RAM/VRAM caps and measured home-link
-   bandwidth/latency; start with distills/small MoE, full 671B on co-located
-   boost nodes first.
+   bandwidth/latency; descriptor-driven top-k slice routing/fan-out/combine
+   is implemented and relay-tested on synthetic stages, while real
+   DeepSeek distill/small-MoE graphs and full 671B co-located/boost-node
+   measurements remain open.
 8. **Stage/whole-model streaming framing under relay** (chunk sizes, back-
    pressure, timeouts/prefetch) and data-frame integrity/proof format
    (bao/BLAKE3 vs explicit digests) consistent with SPEC §7–8. Multi-tensor
@@ -609,8 +623,12 @@ Before Phase 3 claims Shared mode inference:
 4. **Phase 3 spike — pipeline:** small multi-stage model or synthetic stage DAG
    across ≥4 home donors under default caps; throughput measured and pass
    line set by spike (not full-GPU assumption); churn/resume and receipts.
-5. **Phase 3 spike — DeepSeek MoE:** DeepSeek distill/small MoE pipeline route; stage
-   placement within caps; then evaluate full 671B-class MoE on co-located
-   boost nodes and document measured limits before any home-swarm claim.
+5. **Phase 3 spike — DeepSeek MoE (routing runtime partially implemented):**
+   descriptor-driven top-k expert-slice selection, distinct-donor fan-out,
+   zero-filled unselected slices, combine aggregation and executed-stage
+   receipts pass synthetic TLS relay tests. Still required: real DeepSeek
+   distill/small-MoE model graphs, stage placement within caps, then full
+   671B-class MoE evaluation on co-located boost nodes with documented
+   measured limits before any home-swarm claim.
 6. **Gate wiring:** Phase 3 gates in 05 link directly to these spikes and
    privacy tests in 08; no UI/trust label claims a guarantee before they pass.

@@ -175,18 +175,19 @@ Field notes:
   chat template locally (Qwen3/ChatML subset), tokenizes and detokenizes.
 - `pipeline` optionally carries a validated stage descriptor for pipeline
   manifests (`variant.format: "onnx"` and tokenizer assets required). The
-  current requester path supports sequential single-input/single-output
-  stages with an `i64` token-ID input tensor and integer token-ID final
-  output; the daemon can serve one signed single-input/single-output stage
-  through the governed `qm-stage-exec` ONNX Runtime helper boundary
-  (`-shared-donor-config` optional `stage` field, CPU runtime, multi-input/
-  multi-output named stage tensors with chunked `stage_input_chunk`/
+  requester supports an `i64` token-ID root input and integer token-ID sink
+  output over linear or branching multi-input/multi-output DAGs; the daemon
+  can serve signed stages through the governed `qm-stage-exec` ONNX Runtime
+  helper boundary (`-shared-donor-config` optional `stage` field, CPU
+  runtime, named tensors with chunked `stage_input_chunk`/
   `stage_output_chunk` frames up to 16 MiB total per side and ≤1 MiB wire
-  frames). Descriptor-driven branching DAGs with one prompt-token root, one
-  token-output sink, multi-output stages and multi-input fan-in stages are
-  supported; multi-sink/multi-root DAGs, MoE expert-group routing, >16 MiB
-  payloads, GPU provider fail-closed validation and warm session reuse fail
-  closed/pending.
+  frames). Descriptor `experts` groups drive MoE execution: a router stage's
+  signed integer `routing_tensor` (`top_k` expert IDs per token) selects the
+  expert slice stages to fan out to distinct donors, unselected slices are
+  zero-filled for the combine stage, and combine aggregation/executed-stage
+  receipts are recorded. Multi-sink/multi-root DAGs, >16 MiB payloads, GPU
+  provider fail-closed validation, warm session reuse and real-model
+  DeepSeek-class MoE scale/feasibility fail closed/pending.
 
 ### 4.1 Signatures
 
@@ -552,9 +553,14 @@ the Phase 3 spike plan are in
   reassembled over bounded `stage_input_chunk`/`stage_output_chunk` messages
   (16 MiB total side cap). Descriptor-driven branching DAG orchestration
   supports multi-output stages and fan-in joins with a single root prompt
-  input and single sink token output. >16 MiB streaming, KV/checkpoint state,
-  GPU execution-provider enforcement and MoE expert-group routing remain
-  open.
+  input and single sink token output. MoE `experts` groups execute the router
+  stage, decode its signed integer routing tensor (`routing_tensor`/`top_k`),
+  select and fan out only the covering expert-slice stages to distinct
+  donors, zero-fill unselected slice outputs for the multi-input combine
+  stage and apply per-executed-stage receipts; malformed/out-of-range
+  routing selections fail closed. >16 MiB streaming, KV/checkpoint state,
+  GPU execution-provider enforcement and real-model DeepSeek-class MoE
+  scale/placement remain open.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
   deadline) → `stage_accept` (lease id) / `stage_decline`;
   `stage_input` / `stage_output` (lease, step, tensor whose dtype and

@@ -121,6 +121,22 @@ type ExpertGroup struct {
 	ExpertCount  uint32        `json:"expert_count"`
 	GroupSize    uint32        `json:"group_size"`
 	Slices       []ExpertSlice `json:"slices"`
+	// RoutingTensor optionally names the router-stage output integer tensor
+	// carrying selected expert IDs. When empty, a unique integer router output
+	// is inferred at requester runtime.
+	RoutingTensor string `json:"routing_tensor,omitempty"`
+	// TopK is the number of expert IDs per token in RoutingTensor (default 1).
+	TopK uint32 `json:"top_k,omitempty"`
+}
+
+// IsIntegerDType reports whether dtype is an integer stage tensor dtype.
+func IsIntegerDType(dtype string) bool {
+	switch dtype {
+	case "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64":
+		return true
+	default:
+		return false
+	}
 }
 
 type Descriptor struct {
@@ -352,11 +368,23 @@ func Validate(d *Descriptor, opts ValidateOptions) error {
 	// router/combine stages distinct, slices reference existing stages.
 	for _, eg := range d.Experts {
 		if !stageRE.MatchString(eg.Layer) || eg.ExpertCount == 0 || eg.ExpertCount > 1<<20 ||
-			eg.GroupSize == 0 || eg.GroupSize > eg.ExpertCount {
+			eg.GroupSize == 0 || eg.GroupSize > eg.ExpertCount || eg.TopK > eg.ExpertCount {
 			return ErrInvalidExpert
 		}
 		if byStage[eg.RouterStage] == nil || byStage[eg.CombineStage] == nil || eg.RouterStage == eg.CombineStage {
 			return ErrInvalidExpert
+		}
+		if eg.RoutingTensor != "" {
+			var rt *TensorSpec
+			for i := range byStage[eg.RouterStage].Outputs {
+				if byStage[eg.RouterStage].Outputs[i].Name == eg.RoutingTensor {
+					rt = &byStage[eg.RouterStage].Outputs[i]
+					break
+				}
+			}
+			if rt == nil || !IsIntegerDType(rt.DType) {
+				return ErrInvalidExpert
+			}
 		}
 		if len(eg.Slices) == 0 {
 			return ErrInvalidExpert

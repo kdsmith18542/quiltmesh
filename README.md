@@ -108,8 +108,8 @@ session-bound possession verification on Shared warm-route hints with
 per-route labels and on daemon seeding tracker announces verified by pinned
 tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host
 packet-capture P4/P5 evidence, advanced route/operator requester UI and
-MoE-expert/>16 MiB and GPU-provider ONNX pipeline runtime remain pending),
-runtime private network mode/vendor
+>16 MiB and GPU-provider ONNX pipeline runtime and real-model MoE scale
+remain pending), runtime private network mode/vendor
 attestation quote parsers, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are

@@ -616,7 +616,8 @@ Blocking before Phase 0 development starts:
   pipeline descriptors drive a sequential token-ID pipeline-stage requester
   over relay-only `stage_*` sessions (separate-host packet capture, iroh
   relay/rendezvous deployment, advanced route/operator requester UI, and
-  MoE-expert/>16 MiB stage tensors/GPU provider enforcement remain pending);
+  >16 MiB stage tensors/GPU provider enforcement/real-model MoE scale remain
+  pending);
   cache-backed seeding (StorageCache consent required, immediate stop, and
   verified donor-slice subsets seeded from populated slice entries) +
   automatic donor-slice cache population after successful Shared execution
@@ -683,16 +684,22 @@ Blocking before Phase 0 development starts:
   per-chunk hashes, sequence checks and full-tensor validation. Descriptor-
   driven branching DAG orchestration (single prompt root, single token sink,
   multi-output stages, fan-in joins) is implemented with relay tests and a
-  real-daemon multi-input ONNX join stage in a branching pipeline. Remaining:
-  real-model accuracy vs llama.cpp, explicit KV/checkpoint tensors across
-  steps, >16 MiB streaming, GPU execution-provider fail-closed enforcement,
-  warm session reuse and MoE expert-group routing (Phase 3 gates in 05 still
-  unpassed).
+  real-daemon multi-input ONNX join stage in a branching pipeline.
+  Descriptor-driven MoE expert-group execution is implemented: optional
+  `routing_tensor`/`top_k` metadata on `experts`, router-output integer
+  selection (fail closed on out-of-range/duplicate/invalid routing), selected
+  expert-slice fan-out to distinct donors, zero-fill synthesis for unselected
+  slices, combine-stage aggregation and per-executed-stage receipts, covered
+  by a TLS relay MoE routing test. Remaining: real-model accuracy vs
+  llama.cpp, explicit KV/checkpoint tensors across steps, >16 MiB streaming,
+  GPU execution-provider fail-closed enforcement, warm session reuse and
+  real DeepSeek-class MoE scale/placement measurements (Phase 3 gates in 05
+  still unpassed).
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);
   resolve `09-shared-inference-routing.md` §9 (arbitrary tokenizer formats,
-  formal pipeline manifest version/general DAG and MoE fields,
+  formal pipeline manifest version/full DAG and MoE scale fields,
   KV/checkpoint rules, warm-route ticket format, relay cost/performance,
   blind-token credits, DeepSeek partition sizes, relayed streaming framing).
 - **Catalogue/request operations:** the metadata-only request-board service
@@ -704,11 +711,11 @@ Blocking before Phase 0 development starts:
   before any public release (06 #19).
 
 Non-blocking for development: credit-ledger format, compiler cost-model
-calibration and real-model/MoE ONNX pipeline runtime remain scheduled for
-Phase 1/3 per 05; the baseline compiler cost model and plan generator exist in
-`internal/compiler` / `qm-plan`, and the single-stage CPU ONNX Runtime helper
-boundary exists in `internal/onnx`, `internal/stageexec` and
-`cmd/qm-stage-exec`.
+calibration and real-model/MoE scale ONNX pipeline runtime remain scheduled
+for Phase 1/3 per 05; the baseline compiler cost model and plan generator
+exist in `internal/compiler` / `qm-plan`, and the multi-tensor/branching/MoE
+CPU ONNX Runtime helper boundary exists in `internal/onnx`,
+`internal/stageexec`, `cmd/qm-stage-exec` and `internal/sharedrequester`.
 
 ## Name research
 

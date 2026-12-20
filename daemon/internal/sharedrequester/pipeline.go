@@ -109,14 +109,21 @@ type stageInputBinding struct {
 }
 
 type plannedStage struct {
-	Stage  pipeline.Stage
-	Inputs []stageInputBinding
-	Root   bool
-	Sink   bool
+	Stage      pipeline.Stage
+	Inputs     []stageInputBinding
+	Root       bool
+	Sink       bool
+	SliceGroup int
+}
+
+type plannedExpertGroup struct {
+	Group         pipeline.ExpertGroup
+	RoutingTensor string
 }
 
 type pipelineExecution struct {
 	Stages []plannedStage
+	Groups []plannedExpertGroup
 }
 
 // buildPipelineExecution validates a descriptor DAG for requester
@@ -134,9 +141,6 @@ func buildPipelineExecution(d *pipeline.Descriptor) (*pipelineExecution, error) 
 			errors.Is(err, pipeline.ErrInvalidTensor) || errors.Is(err, pipeline.ErrInvalidDescriptor) {
 			return nil, fmt.Errorf("%w: %v", ErrUnsupportedPipeline, err)
 		}
-		return nil, ErrUnsupportedPipeline
-	}
-	if len(d.Experts) > 0 {
 		return nil, ErrUnsupportedPipeline
 	}
 	byID := make(map[string]*pipeline.Stage, len(d.Stages))
@@ -217,7 +221,7 @@ func buildPipelineExecution(d *pipeline.Descriptor) (*pipelineExecution, error) 
 	planned := make(map[string]*plannedStage, len(d.Stages))
 	for i := range d.Stages {
 		st := &d.Stages[i]
-		ps := &plannedStage{Stage: *st, Root: st.ID == rootID, Sink: st.ID == sinkID}
+		ps := &plannedStage{Stage: *st, Root: st.ID == rootID, Sink: st.ID == sinkID, SliceGroup: -1}
 		ps.Inputs = make([]stageInputBinding, len(st.Inputs))
 		for j := range st.Inputs {
 			ps.Inputs[j].Pattern = st.Inputs[j]
@@ -263,11 +267,84 @@ func buildPipelineExecution(d *pipeline.Descriptor) (*pipelineExecution, error) 
 			}
 		}
 	}
+	// MoE expert groups: each slice stage is conditional on the router stage's
+	// routing tensor and fans out only to selected slices; the combine stage
+	// receives all slice outputs (zero-filled for unselected slices).
+	execGroups := make([]plannedExpertGroup, len(d.Experts))
+	sliceGroup := make(map[string]int)
+	groupSpecial := make(map[string]bool)
+	for gi := range d.Experts {
+		groupSpecial[d.Experts[gi].RouterStage] = true
+		groupSpecial[d.Experts[gi].CombineStage] = true
+	}
+	for gi := range d.Experts {
+		eg := d.Experts[gi]
+		router := byID[eg.RouterStage]
+		routingName := eg.RoutingTensor
+		if routingName == "" {
+			matches := 0
+			for _, out := range router.Outputs {
+				if pipeline.IsIntegerDType(out.DType) {
+					routingName = out.Name
+					matches++
+				}
+			}
+			if matches != 1 {
+				return nil, ErrUnsupportedPipeline
+			}
+		}
+		foundRouting := false
+		for _, out := range router.Outputs {
+			if out.Name == routingName && pipeline.IsIntegerDType(out.DType) {
+				foundRouting = true
+				break
+			}
+		}
+		if !foundRouting {
+			return nil, ErrUnsupportedPipeline
+		}
+		execGroups[gi] = plannedExpertGroup{Group: eg, RoutingTensor: routingName}
+		for _, sl := range eg.Slices {
+			if groupSpecial[sl.StageID] {
+				return nil, ErrUnsupportedPipeline
+			}
+			if _, dup := sliceGroup[sl.StageID]; dup {
+				return nil, ErrUnsupportedPipeline
+			}
+			sliceGroup[sl.StageID] = gi
+			ps := planned[sl.StageID]
+			if ps == nil || len(ps.Inputs) == 0 {
+				return nil, ErrUnsupportedPipeline
+			}
+			for j := range ps.Inputs {
+				b := ps.Inputs[j]
+				if b.External || b.FromStage != eg.RouterStage {
+					return nil, ErrUnsupportedPipeline
+				}
+			}
+			hasToCombine := false
+			for _, e := range d.Edges {
+				if e.From != sl.StageID {
+					continue
+				}
+				if e.To != eg.CombineStage {
+					return nil, ErrUnsupportedPipeline
+				}
+				hasToCombine = true
+			}
+			if !hasToCombine {
+				return nil, ErrUnsupportedPipeline
+			}
+		}
+	}
+	for id, gi := range sliceGroup {
+		planned[id].SliceGroup = gi
+	}
 	ordered := make([]plannedStage, 0, len(orderIDs))
 	for _, id := range orderIDs {
 		ordered = append(ordered, *planned[id])
 	}
-	return &pipelineExecution{Stages: ordered}, nil
+	return &pipelineExecution{Stages: ordered, Groups: execGroups}, nil
 }
 
 func pipelineTensorCompatible(a, b pipeline.TensorSpec) bool {
@@ -455,6 +532,168 @@ func decodeTokenOutput(actual sharedproto.TensorSpec, data []byte, want pipeline
 	return tokens, nil
 }
 
+func decodeIntegerTensor(actual sharedproto.TensorSpec, data []byte) ([]uint64, error) {
+	if !pipeline.IsIntegerDType(actual.DType) {
+		return nil, ErrUnsupportedOutput
+	}
+	esize, ok := pipelineDTypeSize(actual.DType)
+	if !ok || esize == 0 || len(data) == 0 || uint64(len(data))%esize != 0 {
+		return nil, ErrUnsupportedOutput
+	}
+	count := len(data) / int(esize)
+	values := make([]uint64, 0, count)
+	for off := 0; off < len(data); off += int(esize) {
+		var v uint64
+		switch actual.DType {
+		case "i8":
+			x := int8(data[off])
+			if x < 0 {
+				return nil, ErrUnsupportedOutput
+			}
+			v = uint64(x)
+		case "u8":
+			v = uint64(data[off])
+		case "i16":
+			x := int16(binary.LittleEndian.Uint16(data[off:]))
+			if x < 0 {
+				return nil, ErrUnsupportedOutput
+			}
+			v = uint64(x)
+		case "u16":
+			v = uint64(binary.LittleEndian.Uint16(data[off:]))
+		case "i32":
+			x := int32(binary.LittleEndian.Uint32(data[off:]))
+			if x < 0 {
+				return nil, ErrUnsupportedOutput
+			}
+			v = uint64(x)
+		case "u32":
+			v = uint64(binary.LittleEndian.Uint32(data[off:]))
+		case "i64":
+			x := int64(binary.LittleEndian.Uint64(data[off:]))
+			if x < 0 {
+				return nil, ErrUnsupportedOutput
+			}
+			v = uint64(x)
+		case "u64":
+			v = binary.LittleEndian.Uint64(data[off:])
+		default:
+			return nil, ErrUnsupportedOutput
+		}
+		values = append(values, v)
+	}
+	if len(values) == 0 {
+		return nil, ErrUnsupportedOutput
+	}
+	return values, nil
+}
+
+func selectExpertSlices(actual sharedproto.TensorSpec, data []byte, group pipeline.ExpertGroup) (map[string]bool, error) {
+	values, err := decodeIntegerTensor(actual, data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid MoE routing tensor", ErrUnsupportedOutput)
+	}
+	topK := int(group.TopK)
+	if topK == 0 {
+		topK = 1
+	}
+	if topK > int(group.ExpertCount) || len(values)%topK != 0 {
+		return nil, fmt.Errorf("%w: invalid MoE top-k routing", ErrUnsupportedOutput)
+	}
+	selectedExperts := map[uint32]bool{}
+	for i := 0; i < len(values); i += topK {
+		seen := map[uint64]bool{}
+		for j := 0; j < topK; j++ {
+			v := values[i+j]
+			if v >= uint64(group.ExpertCount) || seen[v] {
+				return nil, fmt.Errorf("%w: invalid MoE expert selection", ErrUnsupportedOutput)
+			}
+			seen[v] = true
+			selectedExperts[uint32(v)] = true
+		}
+	}
+	if len(selectedExperts) == 0 {
+		return nil, fmt.Errorf("%w: empty MoE expert selection", ErrUnsupportedOutput)
+	}
+	selectedSlices := map[string]bool{}
+	for _, slice := range group.Slices {
+		for expert := range selectedExperts {
+			if expert >= slice.ExpertFrom && expert < slice.ExpertTo {
+				selectedSlices[slice.StageID] = true
+				break
+			}
+		}
+	}
+	if len(selectedSlices) == 0 {
+		return nil, fmt.Errorf("%w: no MoE slice selected", ErrUnsupportedOutput)
+	}
+	return selectedSlices, nil
+}
+
+func synthesizeZeroSliceOutputs(planned plannedStage, stageOutputs map[string]map[string]sharedproto.StageTensor) (map[string]sharedproto.StageTensor, error) {
+	var template sharedproto.TensorSpec
+	for _, binding := range planned.Inputs {
+		if binding.FromStage == "" {
+			continue
+		}
+		producer, ok := stageOutputs[binding.FromStage]
+		if !ok {
+			continue
+		}
+		out, ok := producer[binding.FromTensor]
+		if !ok {
+			continue
+		}
+		template = out.Tensor
+		break
+	}
+	if template.Name == "" {
+		return nil, ErrUnsupportedPipeline
+	}
+	outputs := make(map[string]sharedproto.StageTensor, len(planned.Stage.Outputs))
+	total := uint64(0)
+	for _, pattern := range planned.Stage.Outputs {
+		if len(pattern.Shape) != len(template.Shape) {
+			return nil, ErrUnsupportedPipeline
+		}
+		shape := make([]uint64, len(pattern.Shape))
+		elems := uint64(1)
+		for i, dim := range pattern.Shape {
+			if dim.Sequence {
+				if template.Shape[i] == 0 {
+					return nil, ErrUnsupportedPipeline
+				}
+				shape[i] = template.Shape[i]
+			} else {
+				shape[i] = dim.Fixed
+			}
+			if shape[i] == 0 || elems > (uint64(1)<<40)/shape[i] {
+				return nil, ErrUnsupportedPipeline
+			}
+			elems *= shape[i]
+		}
+		esize, ok := pipelineDTypeSize(pattern.DType)
+		if !ok || esize == 0 || elems > (sharedproto.MaxStageTensorBytes-total)/esize {
+			return nil, ErrUnsupportedPipeline
+		}
+		bytes := elems * esize
+		total += bytes
+		spec := sharedproto.TensorSpec{Name: pattern.Name, DType: pattern.DType, Shape: shape}
+		if _, err := sharedproto.ValidateTensorSpec(spec); err != nil {
+			return nil, ErrUnsupportedPipeline
+		}
+		data := make([]byte, bytes)
+		if err := sharedproto.ValidateStageTensorData(spec, data); err != nil {
+			return nil, ErrUnsupportedPipeline
+		}
+		outputs[pattern.Name] = sharedproto.StageTensor{Tensor: spec, Data: data}
+	}
+	if len(outputs) != len(planned.Stage.Outputs) {
+		return nil, ErrUnsupportedPipeline
+	}
+	return outputs, nil
+}
+
 func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest) (*PipelineResponse, error) {
 	if s == nil || s.Ledger == nil {
 		return nil, ErrInvalidRequest
@@ -581,10 +820,25 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	}
 	requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
 	stageOutputs := make(map[string]map[string]sharedproto.StageTensor, len(order))
+	groupSelected := make([]map[string]bool, len(execPlan.Groups))
 	resp := &PipelineResponse{Manifest: req.Manifest, Stages: make([]PipelineStageResult, 0, len(order))}
 	for i, planned := range order {
 		st := planned.Stage
 		route := plan.Routes[i].Entry
+		if planned.SliceGroup >= 0 {
+			selected := groupSelected[planned.SliceGroup]
+			if selected == nil {
+				return nil, ErrUnsupportedPipeline
+			}
+			if !selected[st.ID] {
+				zeros, zerr := synthesizeZeroSliceOutputs(planned, stageOutputs)
+				if zerr != nil {
+					return nil, zerr
+				}
+				stageOutputs[st.ID] = zeros
+				continue
+			}
+		}
 		sessionID := route.SessionID
 		if sessionID == "" {
 			sessionID, err = randomSessionID()
@@ -701,6 +955,21 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 			ReceiptID: applied.ReceiptID, Receipt: &applied, Labels: s.routeLabelsFor(labelReq, route, now),
 		})
 		stageOutputs[st.ID] = stageOut
+		for gi := range execPlan.Groups {
+			group := execPlan.Groups[gi]
+			if group.Group.RouterStage != st.ID {
+				continue
+			}
+			routing, ok := stageOut[group.RoutingTensor]
+			if !ok {
+				return nil, fmt.Errorf("%w: MoE routing tensor missing", ErrUnsupportedOutput)
+			}
+			selected, serr := selectExpertSlices(routing.Tensor, routing.Data, group.Group)
+			if serr != nil {
+				return nil, serr
+			}
+			groupSelected[gi] = selected
+		}
 		if planned.Sink {
 			final := stageOut[st.Outputs[0].Name]
 			tokens, err := decodeTokenOutput(final.Tensor, final.Data, st.Outputs[0])

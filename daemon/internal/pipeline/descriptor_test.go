@@ -195,13 +195,27 @@ func TestPipelineExpertGroupValidation(t *testing.T) {
 	if err := Validate(moe, opts); err != nil {
 		t.Fatalf("valid MoE descriptor rejected: %v", err)
 	}
+	// Optional routing_tensor/top_k metadata validates integer router outputs.
+	routed := *moe
+	routed.Stages = append([]Stage(nil), moe.Stages...)
+	routed.Stages[0].Outputs = append(append([]TensorSpec(nil), moe.Stages[0].Outputs...),
+		TensorSpec{Name: "route", DType: "u32", Shape: hidden})
+	routed.Experts = append([]ExpertGroup(nil), moe.Experts...)
+	routed.Experts[0].RoutingTensor = "route"
+	routed.Experts[0].TopK = 2
+	if err := Validate(&routed, opts); err != nil {
+		t.Fatalf("valid MoE routing tensor rejected: %v", err)
+	}
 	for name, mutate := range map[string]func(*Descriptor){
-		"gap":             func(d *Descriptor) { d.Experts[0].Slices[1].ExpertFrom = 3 },
-		"overlap":         func(d *Descriptor) { d.Experts[0].Slices[1].ExpertFrom = 1 },
-		"undercovered":    func(d *Descriptor) { d.Experts[0].Slices = d.Experts[0].Slices[:1] },
-		"router missing":  func(d *Descriptor) { d.Experts[0].RouterStage = "nope" },
-		"group too big":   func(d *Descriptor) { d.Experts[0].GroupSize = 5 },
-		"duplicate slice": func(d *Descriptor) { d.Experts[0].Slices[1].StageID = "expert-a" },
+		"missing routing tensor": func(d *Descriptor) { d.Experts[0].RoutingTensor = "missing" },
+		"float routing tensor":   func(d *Descriptor) { d.Experts[0].RoutingTensor = "routed" },
+		"topk out of range":      func(d *Descriptor) { d.Experts[0].TopK = 5 },
+		"gap":                    func(d *Descriptor) { d.Experts[0].Slices[1].ExpertFrom = 3 },
+		"overlap":                func(d *Descriptor) { d.Experts[0].Slices[1].ExpertFrom = 1 },
+		"undercovered":           func(d *Descriptor) { d.Experts[0].Slices = d.Experts[0].Slices[:1] },
+		"router missing":         func(d *Descriptor) { d.Experts[0].RouterStage = "nope" },
+		"group too big":          func(d *Descriptor) { d.Experts[0].GroupSize = 5 },
+		"duplicate slice":        func(d *Descriptor) { d.Experts[0].Slices[1].StageID = "expert-a" },
 	} {
 		d := *moe
 		d.Experts = append([]ExpertGroup(nil), moe.Experts...)

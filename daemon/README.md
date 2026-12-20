@@ -292,9 +292,10 @@ Go daemon behind the Tauri UI.
   tracker warm-route discovery is wired into donor announcing and requester
   selection, and the app has a Shared requester chat path (signed tokenizer
   assets tokenize/detokenize locally, with in-memory placeholder masking).
-  Advanced route/operator UI, MoE-expert/>16 MiB/GPU ONNX pipeline runtime,
-  hosted request-board deployment, private-network runtime and
-  separate-host/real-OS Phase 2/3 gate evidence (08) remain pending
+  Advanced route/operator UI, >16 MiB/GPU ONNX pipeline runtime and
+  real-model MoE scale, hosted request-board deployment, private-network
+  runtime and separate-host/real-OS Phase 2/3 gate evidence (08) remain
+  pending
   (06 #33–#37). The `qm-requests`
   maintainer console is implemented (`/admin` when an admin token is
   configured); hosted request-board deployment remains pending.
@@ -373,9 +374,9 @@ Go daemon behind the Tauri UI.
   stage mode and `qm-stage-exec` with receipt verification and tensor-canary
   scans. Separate-host packet-capture evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI,
-  MoE-expert/>16 MiB/GPU ONNX pipeline runtime, real vendor quote
-  parsers/private-network runtime and update installer/key custody still do
-  not exist.
+  >16 MiB/GPU ONNX pipeline runtime and real-model MoE scale, real vendor
+  quote parsers/private-network runtime and update installer/key custody
+  still do not exist.
 - Catalogue/operations tooling added in `internal/catalog` and `cmd`:
   verified atomic `catalog.PublishSignedDir`, project/third-party
   `catalog.IndexPolicy` with explicit acknowledgement/Shared opt-in/warning,
@@ -891,8 +892,11 @@ multi-input/multi-output stage slice as a governed donor via
 `-shared-donor-config` with a `"stage"` field and
 `-stage-executor`/`-stage-onnxruntime`. Descriptor-driven branching DAGs with
 a single prompt root, single token sink, multi-output stages and fan-in joins
-are supported. MoE expert groups, logits sampling, >16 MiB streaming, GPU
-execution-provider enforcement and warm session reuse remain pending.
+are supported, and descriptor `experts` groups drive MoE router-stage
+selection, selected slice fan-out to distinct donors, zero-filled unselected
+slices, combine aggregation and executed-stage receipts. Logits sampling,
+>16 MiB streaming, GPU execution-provider enforcement, warm session reuse
+and real-model DeepSeek-class MoE scale remain pending.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
@@ -946,7 +950,7 @@ receipts; each stage execution runs in the separate `qm-stage-exec` process
 error codes and best-effort buffer zeroization). `-relay-config`/
 `-operator-roots` relay validation applies to both donor and requester paths.
 Warm session reuse, >16 MiB streaming, GPU execution-provider enforcement
-and MoE expert-group routing remain open. Prompt/answer/tensor content is never logged or
+and real-model DeepSeek-class MoE scale remain open. Prompt/answer/tensor content is never logged or
 persisted; errors are content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local
