@@ -23,37 +23,39 @@ import (
 type tensorMap map[string]*gguf.Tensor
 
 type report struct {
-	Model        string           `json:"model"`
-	Arch         string           `json:"arch"`
-	Layers       int              `json:"layers"`
-	Dim          int              `json:"dim"`
-	Heads        int              `json:"heads"`
-	KVHeads      int              `json:"kv_heads"`
-	HeadDim      int              `json:"head_dim"`
-	Token        int              `json:"token"`
-	Top1Ref      int              `json:"top1_ref"`
-	Top1LLama    int              `json:"top1_llama,omitempty"`
-	Agree        bool             `json:"agree"`
-	Compare      *logitCompare    `json:"llama_compare,omitempty"`
-	Note         string           `json:"note"`
+	Model     string        `json:"model"`
+	Arch      string        `json:"arch"`
+	Layers    int           `json:"layers"`
+	Dim       int           `json:"dim"`
+	Heads     int           `json:"heads"`
+	KVHeads   int           `json:"kv_heads"`
+	HeadDim   int           `json:"head_dim"`
+	Token     int           `json:"token"`
+	Top1Ref   int           `json:"top1_ref"`
+	Top1LLama int           `json:"top1_llama,omitempty"`
+	Agree     bool          `json:"agree"`
+	Compare   *logitCompare `json:"llama_compare,omitempty"`
+	Note      string        `json:"note"`
 }
 
 type logitCompare struct {
-	PromptToken    int                `json:"prompt_token"`
-	LlamaTop1      int                `json:"llama_top1"`
-	OursTop1       int                `json:"ours_top1"`
-	Top1Match      bool               `json:"top1_match"`
-	N              int                `json:"n_compared"`
-	MeanAbsΔ       float64            `json:"mean_abs_logprob_delta"`
-	MaxAbsΔ        float64            `json:"max_abs_logprob_delta"`
-	SpearmanTopK   float64            `json:"spearman_topk"`
-	LlamaTop       []map[string]any   `json:"llama_top"`
-	OursTop        []map[string]any   `json:"ours_top"`
+	PromptToken  int              `json:"prompt_token"`
+	LlamaTop1    int              `json:"llama_top1"`
+	OursTop1     int              `json:"ours_top1"`
+	Top1Match    bool             `json:"top1_match"`
+	N            int              `json:"n_compared"`
+	MeanAbsΔ     float64          `json:"mean_abs_logprob_delta"`
+	MaxAbsΔ      float64          `json:"max_abs_logprob_delta"`
+	SpearmanTopK float64          `json:"spearman_topk"`
+	LlamaTop     []map[string]any `json:"llama_top"`
+	OursTop      []map[string]any `json:"ours_top"`
 }
 
 func main() {
 	model := flag.String("model", "", "GGUF model path")
 	token := flag.Int("token", 9707, "prompt token id (single-token forward)")
+	tokens := flag.String("tokens", "", "comma-separated token ids (multi-token forward; with -dump-layers writes NORM@i per token)")
+	ropeTheta := flag.Float64("rope-theta", 1e6, "RoPE theta (Qwen3 default 1e6)")
 	llama := flag.String("llama-logprobs", "", "optional JSON file with llama-server top_logprobs")
 	dump := flag.String("dump-layers", "", "write per-layer hidden (L0..Ln) to this file and exit")
 	eps := flag.Float64("rms-eps", 1e-6, "RMSNorm epsilon")
@@ -70,34 +72,53 @@ func main() {
 	q8InputRoundTrip = *q8in
 	if *blk >= 0 {
 		f, err := os.Open(*model)
-		if err != nil { panic(err) }
+		if err != nil {
+			panic(err)
+		}
 		defer f.Close()
 		st, _ := f.Stat()
 		g, err := gguf.Parse(f, uint64(st.Size()))
-		if err != nil { panic(err) }
+		if err != nil {
+			panic(err)
+		}
 		tensors := tensorMap{}
-		for i := range g.Tensors { tensors[g.Tensors[i].Name] = &g.Tensors[i] }
+		for i := range g.Tensors {
+			tensors[g.Tensors[i].Name] = &g.Tensors[i]
+		}
 		embT := tensors["token_embd.weight"]
 		dim := int(embT.Dims[0])
 		emb, err := readF32(f, g, embT)
-		if err != nil { panic(err) }
-		qT := tensors["blk.0.attn_q.weight"]; kT := tensors["blk.0.attn_k.weight"]; qN := tensors["blk.0.attn_q_norm.weight"]
-		headDim := int(qN.Dims[0]); nHead := int(qT.Dims[1])/headDim; nKV := int(kT.Dims[1])/headDim
+		if err != nil {
+			panic(err)
+		}
+		qT := tensors["blk.0.attn_q.weight"]
+		kT := tensors["blk.0.attn_k.weight"]
+		qN := tensors["blk.0.attn_q_norm.weight"]
+		headDim := int(qN.Dims[0])
+		nHead := int(qT.Dims[1]) / headDim
+		nKV := int(kT.Dims[1]) / headDim
 		h := make([]float32, dim)
 		copy(h, emb[*token*dim:(*token+1)*dim])
 		for layer := 0; layer < *blk; layer++ {
 			h, err = forwardBlock(f, g, tensors, layer, h, dim, nHead, nKV, headDim)
-			if err != nil { panic(err) }
+			if err != nil {
+				panic(err)
+			}
 		}
 		// intermediates of block *blk
 		get := func(name string) []float32 {
-			v, err := readF32(f, g, tensors[name]); if err != nil { panic(err) }
+			v, err := readF32(f, g, tensors[name])
+			if err != nil {
+				panic(err)
+			}
 			return v
 		}
 		ln := rmsNorm(h, get(fmt.Sprintf("blk.%d.attn_norm.weight", *blk)))
 		writeLine := func(name string, v []float32) {
 			fmt.Printf("%s", name)
-			for _, x := range v { fmt.Printf(" %.6f", x) }
+			for _, x := range v {
+				fmt.Printf(" %.6f", x)
+			}
 			fmt.Println()
 		}
 		writeLine("IN", h)
@@ -131,7 +152,9 @@ func main() {
 		attnOut := matVec(ctx, wo2, nHead*headDim, dim)
 		writeLine("attn_out", attnOut)
 		sa := make([]float32, dim)
-		for i := range sa { sa[i] = h[i] + attnOut[i] }
+		for i := range sa {
+			sa[i] = h[i] + attnOut[i]
+		}
 		writeLine("ffn_inp", sa)
 		wg := get(fmt.Sprintf("blk.%d.ffn_gate.weight", *blk))
 		wu := get(fmt.Sprintf("blk.%d.ffn_up.weight", *blk))
@@ -143,11 +166,15 @@ func main() {
 		up := matVec(fn, wu, dim, hidden)
 		writeLine("ffn_gate", gate)
 		writeLine("ffn_up", up)
-		for i := range gate { gate[i] = silu(gate[i]) * up[i] }
+		for i := range gate {
+			gate[i] = silu(gate[i]) * up[i]
+		}
 		writeLine("ffn_swiglu", gate)
 		down := matVec(gate, wd, hidden, dim)
 		writeLine("ffn_out", down)
-		for i := range sa { sa[i] += down[i] }
+		for i := range sa {
+			sa[i] += down[i]
+		}
 		writeLine("l_out", sa)
 		return
 	}
@@ -208,7 +235,27 @@ func main() {
 		return
 	}
 	if *dump != "" {
-		if err := dumpLayers(*model, *token, *dump); err != nil {
+		toks := []int{*token}
+		if *tokens != "" {
+			toks = parseIntList(*tokens)
+			if len(toks) == 0 {
+				fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref: empty -tokens")
+				os.Exit(1)
+			}
+		}
+		if err := dumpLayers(*model, toks, *dump, float32(*ropeTheta)); err != nil {
+			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *tokens != "" {
+		toks := parseIntList(*tokens)
+		if len(toks) == 0 {
+			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref: empty -tokens")
+			os.Exit(1)
+		}
+		if err := runSeq(*model, toks, *llama, float32(*ropeTheta)); err != nil {
 			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
 			os.Exit(1)
 		}
@@ -218,6 +265,22 @@ func main() {
 		fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
 		os.Exit(1)
 	}
+}
+
+func parseIntList(s string) []int {
+	var out []int
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		id, err := strconv.Atoi(part)
+		if err != nil {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
 }
 
 func run(path string, token int, llamaPath string) error {
@@ -738,7 +801,8 @@ func compareLlama(path string, logProb []float64, oursTop []scored) (*logitCompa
 
 // dumpLayers is used when -dump-layers is set: print our per-layer hidden
 // (after each block) and the embedding, one line per vector.
-func dumpLayers(path string, token int, outFile string) error {
+// Single-token: L0..Ln, NORM (llama FINAL tap). Multi-token: NORM@i per token.
+func dumpLayers(path string, tokens []int, outFile string, ropeTheta float32) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -759,8 +823,10 @@ func dumpLayers(path string, token int, outFile string) error {
 	embT := tensors["token_embd.weight"]
 	dim := int(embT.Dims[0])
 	vocab := int(embT.Dims[1])
-	if token < 0 || token >= vocab {
-		return fmt.Errorf("token %d out of range %d", token, vocab)
+	for _, token := range tokens {
+		if token < 0 || token >= vocab {
+			return fmt.Errorf("token %d out of range %d", token, vocab)
+		}
 	}
 	emb, err := readF32(f, g, embT)
 	if err != nil {
@@ -778,8 +844,6 @@ func dumpLayers(path string, token int, outFile string) error {
 			nLayers++
 		}
 	}
-	h := make([]float32, dim)
-	copy(h, emb[token*dim:(token+1)*dim])
 	var buf []byte
 	writeLine := func(name string, v []float32) {
 		buf = append(buf, name...)
@@ -788,6 +852,40 @@ func dumpLayers(path string, token int, outFile string) error {
 		}
 		buf = append(buf, '\n')
 	}
+
+	// Multi-token sequence: causal attention + RoPE, dump NORM@i per token.
+	if len(tokens) > 1 {
+		xs := make([][]float32, len(tokens))
+		for t, tok := range tokens {
+			xs[t] = make([]float32, dim)
+			copy(xs[t], emb[tok*dim:(tok+1)*dim])
+		}
+		for layer := 0; layer < nLayers; layer++ {
+			if err := forwardBlockSeq(f, g, tensors, layer, xs, dim, nHead, nKV, headDim, ropeTheta); err != nil {
+				return err
+			}
+		}
+		outNormT := tensors["output_norm.weight"]
+		if outNormT == nil {
+			return fmt.Errorf("missing output_norm.weight")
+		}
+		on, err := readF32(f, g, outNormT)
+		if err != nil {
+			return err
+		}
+		for t := range xs {
+			writeLine(fmt.Sprintf("NORM@%d", t), rmsNorm(xs[t], on))
+		}
+		if outFile != "" {
+			return os.WriteFile(outFile, buf, 0o600)
+		}
+		os.Stdout.Write(buf)
+		return nil
+	}
+
+	token := tokens[0]
+	h := make([]float32, dim)
+	copy(h, emb[token*dim:(token+1)*dim])
 	writeLine("L0", h) // embedding = llama layer-0 input
 	for layer := 0; layer < nLayers; layer++ {
 		h, err = forwardBlock(f, g, tensors, layer, h, dim, nHead, nKV, headDim)
@@ -808,5 +906,286 @@ func dumpLayers(path string, token int, outFile string) error {
 		return os.WriteFile(outFile, buf, 0o600)
 	}
 	os.Stdout.Write(buf)
+	return nil
+}
+
+// runSeq runs a multi-token forward and prints per-token NORM hidden states
+// as JSON (used by the embedding eval harness).
+func runSeq(path string, tokens []int, llamaPath string, ropeTheta float32) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	g, err := gguf.Parse(f, uint64(st.Size()))
+	if err != nil {
+		return err
+	}
+	tensors := tensorMap{}
+	for i := range g.Tensors {
+		tensors[g.Tensors[i].Name] = &g.Tensors[i]
+	}
+	embT := tensors["token_embd.weight"]
+	if embT == nil {
+		return fmt.Errorf("missing token_embd.weight")
+	}
+	dim := int(embT.Dims[0])
+	vocab := int(embT.Dims[1])
+	for _, token := range tokens {
+		if token < 0 || token >= vocab {
+			return fmt.Errorf("token %d out of range %d", token, vocab)
+		}
+	}
+	qT := tensors["blk.0.attn_q.weight"]
+	kT := tensors["blk.0.attn_k.weight"]
+	qNorm := tensors["blk.0.attn_q_norm.weight"]
+	if qT == nil || kT == nil || qNorm == nil {
+		return fmt.Errorf("missing blk.0 attention tensors")
+	}
+	headDim := int(qNorm.Dims[0])
+	nHead := int(qT.Dims[1]) / headDim
+	nKV := int(kT.Dims[1]) / headDim
+	nLayers := 0
+	for name := range tensors {
+		if strings.HasPrefix(name, "blk.") && strings.HasSuffix(name, ".attn_norm.weight") {
+			nLayers++
+		}
+	}
+	emb, err := readF32(f, g, embT)
+	if err != nil {
+		return err
+	}
+	outNormT := tensors["output_norm.weight"]
+	if outNormT == nil {
+		return fmt.Errorf("missing output_norm.weight")
+	}
+	outNorm, err := readF32(f, g, outNormT)
+	if err != nil {
+		return err
+	}
+	xs := make([][]float32, len(tokens))
+	for t, tok := range tokens {
+		xs[t] = make([]float32, dim)
+		copy(xs[t], emb[tok*dim:(tok+1)*dim])
+	}
+	for layer := 0; layer < nLayers; layer++ {
+		if err := forwardBlockSeq(f, g, tensors, layer, xs, dim, nHead, nKV, headDim, ropeTheta); err != nil {
+			return fmt.Errorf("blk.%d: %w", layer, err)
+		}
+	}
+	norms := make([][]float32, len(xs))
+	for t := range xs {
+		norms[t] = rmsNorm(xs[t], outNorm)
+	}
+	rep := struct {
+		Model  string      `json:"model"`
+		Arch   string      `json:"arch"`
+		Layers int         `json:"layers"`
+		Dim    int         `json:"dim"`
+		Tokens []int       `json:"tokens"`
+		NORM   [][]float32 `json:"norm"`
+		Note   string      `json:"note"`
+	}{
+		Model:  path,
+		Arch:   g.Architecture,
+		Layers: nLayers,
+		Dim:    dim,
+		Tokens: tokens,
+		NORM:   norms,
+		Note:   fmt.Sprintf("multi-token causal forward (RoPE theta=%g), %d layers", ropeTheta, nLayers),
+	}
+	raw, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(raw))
+	_ = llamaPath
+	return nil
+}
+
+// ropeNeoX applies NeoX-style RoPE to one head slice in place.
+// Pair i with i+n/2; angle = pos * theta^(-2i/n).
+func ropeNeoX(x []float32, pos int, theta float32) {
+	n := len(x)
+	if n < 2 {
+		return
+	}
+	half := n / 2
+	for i := 0; i < half; i++ {
+		invFreq := 1 / float32(math.Pow(float64(theta), float64(2*i)/float64(n)))
+		angle := float64(pos) * float64(invFreq)
+		c := float32(math.Cos(angle))
+		s := float32(math.Sin(angle))
+		x0, x1 := x[i], x[i+half]
+		x[i] = x0*c - x1*s
+		x[i+half] = x1*c + x0*s
+	}
+}
+
+// forwardBlockSeq is the multi-token analogue of forwardBlock: causal
+// attention over positions 0..t with NeoX RoPE at each token's position.
+func forwardBlockSeq(f *os.File, g *gguf.File, ts tensorMap, layer int, xs [][]float32, dim, nHead, nKV, headDim int, ropeTheta float32) error {
+	nTok := len(xs)
+	if nTok == 0 {
+		return nil
+	}
+	get := func(name string) ([]float32, error) {
+		t := ts[name]
+		if t == nil {
+			return nil, fmt.Errorf("missing tensor %s", name)
+		}
+		return readF32(f, g, t)
+	}
+	getQ8 := func(name string) []byte {
+		t := ts[name]
+		if t == nil || t.Type != 8 {
+			return nil
+		}
+		raw, err := readQ8Raw(f, g, t)
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	mv := func(x, w []float32, raw []byte, nIn, nOut int) []float32 {
+		if raw != nil {
+			return matVecQ8Int(x, raw, nIn, nOut)
+		}
+		return matVec(x, w, nIn, nOut)
+	}
+	attnNorm, err := get(fmt.Sprintf("blk.%d.attn_norm.weight", layer))
+	if err != nil {
+		return err
+	}
+	wq, err := get(fmt.Sprintf("blk.%d.attn_q.weight", layer))
+	if err != nil {
+		return err
+	}
+	wk, err := get(fmt.Sprintf("blk.%d.attn_k.weight", layer))
+	if err != nil {
+		return err
+	}
+	wv, err := get(fmt.Sprintf("blk.%d.attn_v.weight", layer))
+	if err != nil {
+		return err
+	}
+	wo, err := get(fmt.Sprintf("blk.%d.attn_output.weight", layer))
+	if err != nil {
+		return err
+	}
+	qNorm, err := get(fmt.Sprintf("blk.%d.attn_q_norm.weight", layer))
+	if err != nil {
+		return err
+	}
+	kNorm, err := get(fmt.Sprintf("blk.%d.attn_k_norm.weight", layer))
+	if err != nil {
+		return err
+	}
+	q8wq := getQ8(fmt.Sprintf("blk.%d.attn_q.weight", layer))
+	q8wk := getQ8(fmt.Sprintf("blk.%d.attn_k.weight", layer))
+	q8wv := getQ8(fmt.Sprintf("blk.%d.attn_v.weight", layer))
+	q8wo := getQ8(fmt.Sprintf("blk.%d.attn_output.weight", layer))
+
+	qs := make([][]float32, nTok)
+	ks := make([][]float32, nTok)
+	vs := make([][]float32, nTok)
+	for t := 0; t < nTok; t++ {
+		n := rmsNorm(xs[t], attnNorm)
+		qs[t] = mv(n, wq, q8wq, dim, nHead*headDim)
+		ks[t] = mv(n, wk, q8wk, dim, nKV*headDim)
+		vs[t] = mv(n, wv, q8wv, dim, nKV*headDim)
+		for h := 0; h < nHead; h++ {
+			off := h * headDim
+			copy(qs[t][off:off+headDim], rmsNorm(qs[t][off:off+headDim], qNorm))
+			ropeNeoX(qs[t][off:off+headDim], t, ropeTheta)
+		}
+		for h := 0; h < nKV; h++ {
+			off := h * headDim
+			copy(ks[t][off:off+headDim], rmsNorm(ks[t][off:off+headDim], kNorm))
+			ropeNeoX(ks[t][off:off+headDim], t, ropeTheta)
+		}
+	}
+
+	scale := float32(1.0 / math.Sqrt(float64(headDim)))
+	ctx := make([]float32, nHead*headDim)
+	for t := 0; t < nTok; t++ {
+		for h := 0; h < nHead; h++ {
+			kvh := h * nKV / nHead
+			scores := make([]float64, t+1)
+			maxS := math.Inf(-1)
+			for j := 0; j <= t; j++ {
+				var s float64
+				qoff := h * headDim
+				koff := kvh * headDim
+				for d := 0; d < headDim; d++ {
+					s += float64(qs[t][qoff+d]) * float64(ks[j][koff+d])
+				}
+				s *= float64(scale)
+				scores[j] = s
+				if s > maxS {
+					maxS = s
+				}
+			}
+			var sum float64
+			for j := range scores {
+				scores[j] = math.Exp(scores[j] - maxS)
+				sum += scores[j]
+			}
+			for d := 0; d < headDim; d++ {
+				ctx[h*headDim+d] = 0
+			}
+			for j := 0; j <= t; j++ {
+				w := float32(scores[j] / sum)
+				voff := kvh * headDim
+				for d := 0; d < headDim; d++ {
+					ctx[h*headDim+d] += w * vs[j][voff+d]
+				}
+			}
+		}
+		attnOut := mv(ctx, wo, q8wo, nHead*headDim, dim)
+		for i := range xs[t] {
+			xs[t][i] += attnOut[i]
+		}
+	}
+
+	ffnNorm, err := get(fmt.Sprintf("blk.%d.ffn_norm.weight", layer))
+	if err != nil {
+		return err
+	}
+	wg, err := get(fmt.Sprintf("blk.%d.ffn_gate.weight", layer))
+	if err != nil {
+		return err
+	}
+	wu, err := get(fmt.Sprintf("blk.%d.ffn_up.weight", layer))
+	if err != nil {
+		return err
+	}
+	wd, err := get(fmt.Sprintf("blk.%d.ffn_down.weight", layer))
+	if err != nil {
+		return err
+	}
+	q8wg := getQ8(fmt.Sprintf("blk.%d.ffn_gate.weight", layer))
+	q8wu := getQ8(fmt.Sprintf("blk.%d.ffn_up.weight", layer))
+	q8wd := getQ8(fmt.Sprintf("blk.%d.ffn_down.weight", layer))
+	hidden := 0
+	if t := ts[fmt.Sprintf("blk.%d.ffn_gate.weight", layer)]; t != nil {
+		hidden = int(t.Dims[1])
+	}
+	for t := 0; t < nTok; t++ {
+		n2 := rmsNorm(xs[t], ffnNorm)
+		gate := mv(n2, wg, q8wg, dim, hidden)
+		up := mv(n2, wu, q8wu, dim, hidden)
+		for i := range gate {
+			gate[i] = silu(gate[i]) * up[i]
+		}
+		down := mv(gate, wd, q8wd, hidden, dim)
+		for i := range xs[t] {
+			xs[t][i] += down[i]
+		}
+	}
 	return nil
 }
