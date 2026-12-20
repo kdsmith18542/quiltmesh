@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/onnx"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
@@ -268,6 +269,7 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 		t.Fatalf("stage donor contacted relay %d times while Local", count)
 	}
 	waitNativeEnabled(t, client, cfg, govState, true)
+	enableNativeDisk(t, client, cfg, govState, 1<<30)
 
 	trackerClient := tracker.NewClient(trackerSrv.URL, trackerSrv.Client())
 	var hint tracker.RouteHint
@@ -340,6 +342,37 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 	if bytes.Contains([]byte(output.String()), []byte("QM-STAGE-TENSOR-CANARY")) {
 		t.Fatalf("daemon output leaked tensor canary: %s", output.String())
 	}
+	// Successful stage completion automatically populates only the verified
+	// signed stage slice into the opted-in donor cache.
+	cacheID := cache.SliceEntryID(digest, "embed")
+	cacheDeadline := time.Now().Add(5 * time.Second)
+	for {
+		respCache := daemonRequest(t, client, cfg, http.MethodGet, "/api/cache", "", nil)
+		var cacheResp struct {
+			Entries []cache.Entry `json:"entries"`
+		}
+		rawCache, _ := io.ReadAll(respCache.Body)
+		respCache.Body.Close()
+		if respCache.StatusCode == http.StatusOK {
+			if err := json.Unmarshal(rawCache, &cacheResp); err != nil {
+				t.Fatalf("decode cache: %v body=%s", err, rawCache)
+			}
+			for _, ce := range cacheResp.Entries {
+				if ce.ID == cacheID {
+					if ce.Manifest != digest || len(ce.Files) != 1 || ce.Files[0].Name != "stage.onnx" ||
+						ce.Size != uint64(len(graph)) || ce.Files[0].SHA256 != graphSHAHex {
+						t.Fatalf("cached stage slice = %+v", ce)
+					}
+					goto cachePopulated
+				}
+			}
+		}
+		if time.Now().After(cacheDeadline) {
+			t.Fatalf("stage slice %s was not populated in donor cache: %s", cacheID, rawCache)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+cachePopulated:
 	// Activity log and persisted state contain no tensor canary.
 	respHTTP := daemonRequest(t, client, cfg, http.MethodGet, "/api/activity?limit=50", "", nil)
 	rawActivity, _ := io.ReadAll(respHTTP.Body)

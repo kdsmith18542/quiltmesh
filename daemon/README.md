@@ -124,11 +124,11 @@ Go daemon behind the Tauri UI.
   `DELETE /api/cache/{id}` removes by validated ID, envelope updates push disk
   limits and evict excess, and `/api/status` + Share & donate show cached
   bytes/disk cap. Successful Shared executor runs (`ChatShared`/
-  `ChatSharedTokens`) populate verified whole-model slices into this cache
-  when Shared mode and Disk/StorageCache are enabled;
-  `cache.Manager.PopulateSlice` supports pipeline-stage graph/weight subsets
-  and transfer seeds verified cached slices (manifest-file subsets) alongside
-  full entries. Population failures are metadata-only `cache` activity events
+  `ChatSharedTokens`) and pipeline-stage donor executions populate verified
+  whole-model or stage graph/weight slices into this cache when Shared mode
+  and Disk/StorageCache are enabled; `cache.Manager.PopulateSlice` supports
+  pipeline-stage graph/weight subsets and transfer seeds verified cached
+  slices (manifest-file subsets) alongside full entries. Population failures are metadata-only `cache` activity events
   (`populated`/`failed`, fixed reasons such as `quota`, `free_space`,
   `verify_failed`, `not_local`) and never affect inference. The `qm-cache`
   CLI/API remain available for explicit add/list/stats/remove/enforce/prune
@@ -592,9 +592,10 @@ Wiring in this build:
   counts/durations and no content.
 - Shared execution (`ChatShared`/`ChatSharedTokens`) stays in the daemon's
   capped scope and never uses the Local executor helper/cgroup (tested).
-  Successful Shared execution populates the opted-in donor cache with verified
-  manifest slices (metadata-only cache activity, StorageCache/Disk gated), and
-  partial donor-slice cache entries seed only their verified manifest files.
+  Successful Shared whole-model or pipeline-stage execution populates the
+  opted-in donor cache with verified manifest/stage slices (metadata-only
+  cache activity, StorageCache/Disk gated), and partial donor-slice cache
+  entries seed only their verified manifest files.
   Still pending: manual cross-OS validation of the native dialogs,
   real-device/cross-vendor GPU sampling and Phase 2 GPU gate evidence.
 

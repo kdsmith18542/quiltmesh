@@ -377,9 +377,11 @@ attribution).
   `not_local`), and inference results are never affected. Transfer cache
   seeding accepts verified manifest-file subsets (donor slices) as well as
   full-manifest cache entries; every cached file still has to match the signed
-  manifest's path/size/SHA-256. Pipeline-stage executors can call
-  `PopulateSlice` with a stage ID through the same path; automatic
-  stage-completion cache population remains a follow-up.
+  manifest's path/size/SHA-256. Successful pipeline-stage executions also
+  trigger bounded background `PopulateSlice` population for their stage ID
+  through the same policy/verification/activity path (whole-model and stage
+  completion hooks share the deduplicated inflight guard and Disk/Shared-mode
+  consent gate).
 - **Pipeline stage executor boundary (19 Dec 2026):** `qm-daemon
   -shared-donor-config` with an optional `stage` field serves one signed
   pipeline stage over the relay-only peer and runs each admitted stage in a
@@ -402,8 +404,7 @@ attribution).
   wiped after use, metadata-only results/API, lease voiding on mismatch), and
   receipts/canary scans of logs/activity/state. Explicit hidden/KV state,
   >16 MiB streaming, GPU-provider verification, stage hidden-state spot checks,
-  blind-token proof issuance/redemption and automated stage-slice cache
-  population remain open.
+  blind-token proof issuance/redemption remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst

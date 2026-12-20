@@ -16,6 +16,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
 
@@ -189,5 +190,117 @@ func TestLocalManifestPathsMapsMultiFileModels(t *testing.T) {
 	}
 	if _, err := localManifestPaths(m, store.LocalModel{Path: a, Files: []store.LocalFile{{Path: a}}}); !errors.Is(err, cache.ErrSliceUnavailable) {
 		t.Fatalf("missing file paths error = %v", err)
+	}
+}
+
+func TestDonorSliceCachePopulatorStageSlice(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	st, err := store.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := cache.Open(cache.Config{Root: filepath.Join(stateDir, "cache"), MaxBytes: 1 << 20, MaxFreePct: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := activity.Open(filepath.Join(stateDir, "activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	env := governor.DefaultEnvelope()
+	env.SharedMode = true
+	env.Resources.Disk.Enabled = true
+	gov, err := governor.New(env, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := []byte("verified-stage-graph")
+	sum := sha256.Sum256(graph)
+	graphSHA := hex.EncodeToString(sum[:])
+	m := manifest.Manifest{
+		Schema: 0, Tiler: manifest.TilerVersion,
+		Model:   manifest.ModelInfo{ID: "example/stage-cache", Family: "Test", Arch: "stage", Params: 1, ContextMax: 64},
+		Variant: manifest.VariantInfo{Format: "onnx", Name: "onnx-stage", Quality: manifest.Quality{Suite: "qm-eval-0"}},
+		Files: []manifest.File{{
+			Path: "stage.onnx", Size: uint64(len(graph)), SHA256: graphSHA,
+			Sources: []string{"https://huggingface.co/example/stage-cache/stage.onnx"},
+		}},
+		Tiles: []manifest.Tile{{
+			Role: "stage", File: 0, Offset: 0, Length: uint64(len(graph)), ID: "tile:" + strings.Repeat("e", 64),
+		}},
+		License: manifest.LicenseInfo{SPDX: "Apache-2.0", Redistribute: true}, ContentLabels: []string{"general"},
+		Tokenizer: &manifest.TokenizerSpec{
+			Format: manifest.TokenizerFormatHFBPE, TokenizerPath: "tokenizer.json", TemplatePath: "tokenizer_config.json",
+			TemplateHash: manifest.TemplateHashForChatTemplate("{{ messages }}"),
+			Files: []manifest.File{
+				{Path: "tokenizer.json", Size: 10, SHA256: strings.Repeat("1", 64), Sources: []string{"https://huggingface.co/example/tokenizer.json"}},
+				{Path: "tokenizer_config.json", Size: 20, SHA256: strings.Repeat("2", 64), Sources: []string{"https://huggingface.co/example/tokenizer_config.json"}},
+			},
+		},
+		Pipeline: &pipeline.Descriptor{
+			Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat, AllowedCompression: []string{"none"},
+			Stages: []pipeline.Stage{{
+				ID: "embed", GraphFile: "stage.onnx",
+				Inputs:  []pipeline.TensorSpec{{Name: "x", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}}},
+				Outputs: []pipeline.TensorSpec{{Name: "y", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}}},
+				Ops:     []string{"Add"}, MaxBatch: 4, ContextMax: 64,
+			}},
+		},
+	}
+	if err := manifest.Validate(&m); err != nil {
+		t.Fatalf("stage cache manifest invalid: %v", err)
+	}
+	digest, err := manifest.Digest(&m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := catalog.Entry{ID: "stage-cache", Manifest: m}
+	graphPath := filepath.Join(dir, "stage.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: graphPath, Size: uint64(len(graph)), SHA256: graphSHA}); err != nil {
+		t.Fatal(err)
+	}
+	p := newDonorSliceCachePopulator([]catalog.Entry{entry}, st, mgr, gov, log)
+	if err := p.populateSlice(context.Background(), entry.ID, "embed"); err != nil {
+		t.Fatalf("populate stage slice: %v", err)
+	}
+	stageID := cache.SliceEntryID(digest, "embed")
+	cached, ok := mgr.Lookup(stageID)
+	if !ok || cached.Manifest != digest || len(cached.Files) != 1 || cached.Files[0].Name != "stage.onnx" ||
+		cached.Files[0].SHA256 != graphSHA || cached.Size != uint64(len(graph)) {
+		t.Fatalf("cached stage slice = %+v ok=%v", cached, ok)
+	}
+	events := log.List(10)
+	if len(events) != 1 || events[0].Kind != "cache" || events[0].Outcome != "populated" ||
+		events[0].Manifest != digest || events[0].Bytes != uint64(len(graph)) {
+		t.Fatalf("stage cache events = %+v", events)
+	}
+	// Unknown stage fails closed and records metadata-only failure.
+	if err := p.populateSlice(context.Background(), entry.ID, "missing"); !errors.Is(err, cache.ErrSliceUnavailable) {
+		t.Fatalf("missing stage error = %v", err)
+	}
+	events = log.List(10)
+	if len(events) != 2 || events[0].Outcome != "failed" || events[0].Reason != "verify_failed" ||
+		events[0].Manifest != digest {
+		t.Fatalf("missing stage events = %+v", events)
+	}
+	// The asynchronous stage completion hook uses the same slice path.
+	if _, err := mgr.Remove(stageID); err != nil {
+		t.Fatal(err)
+	}
+	p.onStageComplete(context.Background(), entry.ID, "embed")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, ok := mgr.Lookup(stageID); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("onStageComplete did not populate stage slice")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

@@ -145,6 +145,9 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			if execErr != nil {
 				return nil, execErr
 			}
+			if plan.Cache != nil {
+				plan.Cache.onStageComplete(execCtx, plan.ModelID, plan.Stage)
+			}
 			return outputs, nil
 		}),
 		OnReceipt: func(sr reciprocity.SignedReceipt) {

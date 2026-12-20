@@ -106,6 +106,7 @@ type sharedDonorPlan struct {
 	Stage                string
 	StageRunner          *stageexec.Stage
 	Queue                *sharednode.QueueController
+	Cache                *donorSliceCachePopulator
 }
 
 func (p *sharedDonorPlan) routeStage() string {

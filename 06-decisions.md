@@ -620,8 +620,9 @@ Blocking before Phase 0 development starts:
   pending);
   cache-backed seeding (StorageCache consent required, immediate stop, and
   verified donor-slice subsets seeded from populated slice entries) +
-  automatic donor-slice cache population after successful Shared execution
-  under the Disk opt-in + `qm-cache` CLI (including `prune` retention),
+  automatic donor-slice cache population after successful Shared whole-model
+  or pipeline-stage execution under the Disk opt-in + `qm-cache` CLI
+  (including `prune` retention),
   recipient receipt collection at `POST /api/reciprocity/receipts`, pinned-
   auditor daemon denylist store (`-auditor-keys`/`-denylist-state`,
   `GET/POST /api/denylist`) with startup reconciliation + `OnRevoke` lease

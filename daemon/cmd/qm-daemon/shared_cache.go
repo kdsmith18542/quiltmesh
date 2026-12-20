@@ -47,25 +47,39 @@ func newDonorSliceCachePopulator(entries []catalog.Entry, st *store.Store, cache
 // completed Shared execution. Errors are metadata-only and never affect the
 // already-completed donor response.
 func (p *donorSliceCachePopulator) onSharedComplete(_ context.Context, modelID string) {
+	p.enqueue(modelID, "")
+}
+
+// onStageComplete schedules cache population for one completed pipeline stage
+// slice using the same policy/verification path as whole-model population.
+func (p *donorSliceCachePopulator) onStageComplete(_ context.Context, modelID, stageID string) {
+	if stageID == "" {
+		return
+	}
+	p.enqueue(modelID, stageID)
+}
+
+func (p *donorSliceCachePopulator) enqueue(modelID, stageID string) {
 	if p == nil || modelID == "" {
 		return
 	}
+	key := modelID + "\x00" + stageID
 	p.mu.Lock()
-	if p.inflight[modelID] {
+	if p.inflight[key] {
 		p.mu.Unlock()
 		return
 	}
-	p.inflight[modelID] = true
+	p.inflight[key] = true
 	p.mu.Unlock()
 	go func() {
 		defer func() {
 			p.mu.Lock()
-			delete(p.inflight, modelID)
+			delete(p.inflight, key)
 			p.mu.Unlock()
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		_ = p.populate(ctx, modelID)
+		_ = p.populateSlice(ctx, modelID, stageID)
 	}()
 }
 
@@ -91,9 +105,14 @@ func (p *donorSliceCachePopulator) record(outcome, reason string, manifestRef st
 }
 
 // populate copies verified local files for modelID into the donor cache as a
-// whole-model slice. Future pipeline-stage executors can call cache.PopulateSlice
-// with a stage id through the same helper.
+// whole-model slice.
 func (p *donorSliceCachePopulator) populate(ctx context.Context, modelID string) error {
+	return p.populateSlice(ctx, modelID, "")
+}
+
+// populateSlice copies verified local files for modelID's whole manifest
+// (stageID == "") or one signed pipeline stage slice into the donor cache.
+func (p *donorSliceCachePopulator) populateSlice(ctx context.Context, modelID, stageID string) error {
 	if p == nil || p.entries == nil || p.store == nil || p.cache == nil || p.gov == nil {
 		return errCachePopulationSkipped
 	}
@@ -117,12 +136,17 @@ func (p *donorSliceCachePopulator) populate(ctx context.Context, modelID string)
 		p.record("failed", "not_local", digest, 0)
 		return errCachePopulationSkipped
 	}
-	paths, err := localManifestPaths(&entry.Manifest, local)
+	files, err := cache.ManifestSliceFiles(&entry.Manifest, stageID)
 	if err != nil {
 		p.record("failed", "verify_failed", digest, 0)
 		return err
 	}
-	cached, _, err := p.cache.PopulateSlice(&entry.Manifest, "", paths)
+	paths, err := localFilesPaths(files, local)
+	if err != nil {
+		p.record("failed", "verify_failed", digest, 0)
+		return err
+	}
+	cached, _, err := p.cache.PopulateSlice(&entry.Manifest, stageID, paths)
 	if err != nil {
 		p.record("failed", cachePopulationReason(err), digest, 0)
 		return err
@@ -135,8 +159,15 @@ func localManifestPaths(m *manifest.Manifest, local store.LocalModel) (map[strin
 	if m == nil || len(m.Files) == 0 {
 		return nil, cache.ErrSliceUnavailable
 	}
-	paths := make(map[string]string, len(m.Files))
-	if len(m.Files) == 1 {
+	return localFilesPaths(m.Files, local)
+}
+
+func localFilesPaths(files []manifest.File, local store.LocalModel) (map[string]string, error) {
+	if len(files) == 0 {
+		return nil, cache.ErrSliceUnavailable
+	}
+	paths := make(map[string]string, len(files))
+	if len(files) == 1 {
 		path := ""
 		if len(local.Files) > 0 && local.Files[0].Path != "" {
 			path = local.Files[0].Path
@@ -146,7 +177,7 @@ func localManifestPaths(m *manifest.Manifest, local store.LocalModel) (map[strin
 		if path == "" {
 			return nil, cache.ErrSliceUnavailable
 		}
-		paths[m.Files[0].Path] = path
+		paths[files[0].Path] = path
 		return paths, nil
 	}
 	byBase := make(map[string]string, len(local.Files))
@@ -155,8 +186,8 @@ func localManifestPaths(m *manifest.Manifest, local store.LocalModel) (map[strin
 			byBase[filepath.Base(f.Path)] = f.Path
 		}
 	}
-	for _, mf := range m.Files {
-		path := byBase[mf.Path]
+	for _, mf := range files {
+		path := byBase[filepath.Base(mf.Path)]
 		if path == "" {
 			return nil, cache.ErrSliceUnavailable
 		}

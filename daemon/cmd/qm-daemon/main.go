@@ -834,6 +834,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		if err != nil {
 			return fmt.Errorf("shared donor config: %w", err)
 		}
+		sharedDonor.Cache = donorCache
 	}
 	device := hardware.Detect(stateDir)
 
