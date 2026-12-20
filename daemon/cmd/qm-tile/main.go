@@ -119,6 +119,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 	expertsGroupSize := fs.Int("experts-group-size", 0, "MoE expert tensors per experts/<i>/<g> tile group (0 = one tile per contiguous expert run)")
 	tokenizerJSON := fs.String("tokenizer-json", "", "optional HuggingFace tokenizer.json asset for Shared-mode requesters")
 	tokenizerConfig := fs.String("tokenizer-config", "", "optional HuggingFace tokenizer_config.json asset (chat template) for Shared-mode requesters")
+	modelClass := fs.String("class", "", "model class: chat (default) or embedding")
+	pooling := fs.String("pooling", "", "embedding pooling: mean|cls|last|max (required for -class embedding)")
+	outputDim := fs.Uint("output-dim", 0, "embedding output dimension (required for -class embedding)")
+	maxSeqLen := fs.Uint("max-seq-len", 0, "embedding max sequence length (required for -class embedding)")
+	normalize := fs.Bool("normalize", false, "L2-normalize embedding vectors (signed manifest bit)")
 	var sources, labels, trackers, tokenizerJSONSources, tokenizerConfigSources stringList
 	fs.Var(&sources, "source", "HTTPS source URL for the file (repeatable, required)")
 	fs.Var(&labels, "content-label", "content label (repeatable; default general)")
@@ -187,6 +192,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		Redistribute:    *redistribute,
 		ContentLabels:   labels,
 		Trackers:        trackers,
+		Class:           strings.TrimSpace(*modelClass),
+		Pooling:         strings.TrimSpace(*pooling),
+		OutputDim:       uint32(*outputDim),
+		MaxSeqLen:       uint32(*maxSeqLen),
+		Normalize:       *normalize,
 	}
 	if *base != "" {
 		opts.Base = base

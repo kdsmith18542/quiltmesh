@@ -31,6 +31,13 @@ type ManifestOptions struct {
 	Draft           *string
 	Experts         *manifest.ExpertSpec
 	Tokenizer       *manifest.TokenizerSpec
+	// Class/Pooling/OutputDim/MaxSeqLen/Normalize populate the signed
+	// embedding model fields (06 #44). Class empty means chat.
+	Class     string
+	Pooling   string
+	OutputDim uint32
+	MaxSeqLen uint32
+	Normalize bool
 }
 
 // BuildManifest constructs and validates a v0 GGUF manifest from a parsed
@@ -99,6 +106,11 @@ func BuildManifest(f *File, fileSHA string, tiles []Tile, opts ManifestOptions) 
 			Arch:       arch,
 			Params:     opts.Params,
 			ContextMax: opts.ContextMax,
+			Class:      opts.Class,
+			Pooling:    opts.Pooling,
+			OutputDim:  opts.OutputDim,
+			MaxSeqLen:  opts.MaxSeqLen,
+			Normalize:  opts.Normalize,
 		},
 		Variant: manifest.VariantInfo{
 			Format: "gguf",

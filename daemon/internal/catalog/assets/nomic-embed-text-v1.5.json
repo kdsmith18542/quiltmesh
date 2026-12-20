@@ -1,0 +1,168 @@
+{
+  "id": "nomic-embed-text-v1.5-q4km",
+  "name": "nomic-embed-text v1.5",
+  "family": "NomicBert",
+  "variant": "Q4_K_M \u00b7 84 MB",
+  "description": "Small embedding model for semantic search, clustering and RAG on this PC. Vectors come from the input text and can reveal topic and similarity \u2014 treat them like the text they come from.",
+  "vramGb": 1,
+  "ramGb": 1,
+  "context": "512 tokens max",
+  "license": "Apache-2.0",
+  "source": "nomic-ai official GGUF \u00b7 pinned commit 0188c9bf",
+  "trust": "Built-in preview catalog",
+  "tags": [
+    "Embeddings",
+    "Small & fast",
+    "Fits this PC"
+  ],
+  "manifest": {
+    "schema": 0,
+    "tiler": "qm-tile/0.3.0",
+    "model": {
+      "id": "nomic-ai/nomic-embed-text-v1.5",
+      "family": "NomicBert",
+      "arch": "nomic-bert",
+      "params": 137000000,
+      "context_max": 512,
+      "class": "embedding",
+      "pooling": "mean",
+      "output_dim": 768,
+      "max_seq_len": 512,
+      "normalize": true
+    },
+    "variant": {
+      "format": "gguf",
+      "name": "Q4_K_M",
+      "quality": {
+        "suite": "qm-eval-0",
+        "score": 0,
+        "ref_score": 0
+      }
+    },
+    "files": [
+      {
+        "path": "nomic-embed-text-v1.5.Q4_K_M.gguf",
+        "size": 84106624,
+        "sha256": "d4e388894e09cf3816e8b0896d81d265b55e7a9fff9ab03fe8bf4ef5e11295ac",
+        "sources": [
+          "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/0188c9bf409793f810680a5a431e7b899c46104c/nomic-embed-text-v1.5.Q4_K_M.gguf"
+        ]
+      }
+    ],
+    "tiles": [
+      {
+        "role": "header",
+        "file": 0,
+        "offset": 0,
+        "length": 756640,
+        "id": "tile:20050b7e857d6af44a79b239b2f9f0f0a080c7e2f6048b13359bba91eae4b5ba"
+      },
+      {
+        "role": "other/0",
+        "file": 0,
+        "offset": 756640,
+        "length": 12288,
+        "id": "tile:0613e831248b268b07b547471ca43bb3570d5b2c6c00dba32317f90c0924ced5"
+      },
+      {
+        "role": "embed",
+        "file": 0,
+        "offset": 768928,
+        "length": 13185504,
+        "id": "tile:a879215a311d4d929faef19af1f2d3645605303b07cec2ede3011980662c160a"
+      },
+      {
+        "role": "layer/0",
+        "file": 0,
+        "offset": 13954432,
+        "length": 6150144,
+        "id": "tile:1cd969bb23471eca4e6c04fc3b1c21be458c2ed2fc7267bd5dad31e63cf3e64a"
+      },
+      {
+        "role": "layer/1",
+        "file": 0,
+        "offset": 20104576,
+        "length": 5541888,
+        "id": "tile:184849926d322d72ef6a45e64a773750abcaa2168921bf264370e09e3163de62"
+      },
+      {
+        "role": "layer/10",
+        "file": 0,
+        "offset": 25646464,
+        "length": 5541888,
+        "id": "tile:0ff7dc532ad6ed280fe3eac56e89a60f8cfbb931bea359aceba1544d9df74c40"
+      },
+      {
+        "role": "layer/11",
+        "file": 0,
+        "offset": 31188352,
+        "length": 6150144,
+        "id": "tile:bb2557dc6cccf3d2a81ae22c3b291906aa7beda441b372862f8e1da9f6ff84d5"
+      },
+      {
+        "role": "layer/2",
+        "file": 0,
+        "offset": 37338496,
+        "length": 5541888,
+        "id": "tile:bad7737dab37cedcbdaac80a9f6919007cd0c7c4ac92371c82100af4d866a2dc"
+      },
+      {
+        "role": "layer/3",
+        "file": 0,
+        "offset": 42880384,
+        "length": 5541888,
+        "id": "tile:e12af538eb039ff0b6fa6e49e13f94faf1904debcfee762c94fddc4302b21589"
+      },
+      {
+        "role": "layer/4",
+        "file": 0,
+        "offset": 48422272,
+        "length": 6150144,
+        "id": "tile:bcd5038b5aa7c722907690ed115b6a7395a732c7b8af284e78776ff830e743c6"
+      },
+      {
+        "role": "layer/5",
+        "file": 0,
+        "offset": 54572416,
+        "length": 5541888,
+        "id": "tile:d20e1788325e03257fcbf2c56f8bea9862d695b981f2b170d3ae58192637492c"
+      },
+      {
+        "role": "layer/6",
+        "file": 0,
+        "offset": 60114304,
+        "length": 5541888,
+        "id": "tile:d7afe9c82e9463c72986d76c90fc871dfe77a76a060d157c27bfab77a5ed63ed"
+      },
+      {
+        "role": "layer/7",
+        "file": 0,
+        "offset": 65656192,
+        "length": 6150144,
+        "id": "tile:56db47041d67199eeb7c60e4ee04cea6d29ebbc6e60d215b379687d2c7b8dcd0"
+      },
+      {
+        "role": "layer/8",
+        "file": 0,
+        "offset": 71806336,
+        "length": 6150144,
+        "id": "tile:84f708a683d3598eb74d04abd65fbb7e0329e6076eb779c77f643ab64b2bd661"
+      },
+      {
+        "role": "layer/9",
+        "file": 0,
+        "offset": 77956480,
+        "length": 6150144,
+        "id": "tile:c3b0c0761e21e0e527ce428ddfd3ed91c67e646278669e028ede45a1cbf929bb"
+      }
+    ],
+    "experts": null,
+    "license": {
+      "spdx": "apache-2.0",
+      "redistribute": true
+    },
+    "content_labels": [
+      "general"
+    ]
+  }
+}

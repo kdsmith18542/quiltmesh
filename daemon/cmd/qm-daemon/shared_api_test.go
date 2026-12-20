@@ -225,7 +225,7 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := entries[0]
+	entry := chatCatalogEntry(t, entries)
 	digest, err := manifest.Digest(&entry.Manifest)
 	if err != nil {
 		t.Fatal(err)

@@ -31,12 +31,25 @@ func writeSharedDonorTestConfig(t *testing.T, path string, body map[string]any) 
 	}
 }
 
+// chatCatalogEntry returns a class=chat catalogue entry (the built-in list
+// may also carry class=embedding models).
+func chatCatalogEntry(t *testing.T, entries []catalog.Entry) catalog.Entry {
+	t.Helper()
+	for _, e := range entries {
+		if e.Manifest.Model.Class != manifest.ClassEmbedding {
+			return e
+		}
+	}
+	t.Fatal("no class=chat catalogue entry")
+	return catalog.Entry{}
+}
+
 func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := entries[0]
+	entry := chatCatalogEntry(t, entries)
 	digest, err := manifest.Digest(&entry.Manifest)
 	if err != nil {
 		t.Fatal(err)

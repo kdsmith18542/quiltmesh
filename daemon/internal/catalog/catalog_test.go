@@ -12,8 +12,8 @@ func TestLoadBuiltInCatalogue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 2 {
-		t.Fatalf("got %d catalogue entries, want 2", len(entries))
+	if len(entries) != 3 {
+		t.Fatalf("got %d catalogue entries, want 3", len(entries))
 	}
 	ids := map[string]bool{}
 	for _, e := range entries {
@@ -28,8 +28,17 @@ func TestLoadBuiltInCatalogue(t *testing.T) {
 			t.Errorf("%s: unexpected file/source layout", e.ID)
 		}
 	}
-	if !ids["qwen3-0.6b-q8"] || !ids["qwen3-8b-q4km"] {
+	if !ids["qwen3-0.6b-q8"] || !ids["qwen3-8b-q4km"] || !ids["nomic-embed-text-v1.5-q4km"] {
 		t.Fatalf("missing expected models: %v", ids)
+	}
+	embed, ok := Get("nomic-embed-text-v1.5-q4km")
+	if !ok {
+		t.Fatal("nomic-embed-text-v1.5-q4km not found")
+	}
+	m := embed.Manifest.Model
+	if m.Class != manifest.ClassEmbedding || m.Pooling != manifest.PoolingMean ||
+		m.OutputDim != 768 || m.MaxSeqLen != 512 || !m.Normalize {
+		t.Fatalf("nomic-embed class fields = %+v", m)
 	}
 }
 
@@ -52,6 +61,11 @@ func TestBuiltInCatalogueHasSignedTokenizerAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
+		// Embedding models serve Local embeddings without Shared tokenizer
+		// assets; Shared text-level embed stays unavailable until assets ship.
+		if e.Manifest.Model.Class == manifest.ClassEmbedding {
+			continue
+		}
 		tok := e.Manifest.Tokenizer
 		if tok == nil || tok.Format != manifest.TokenizerFormatHFBPE || len(tok.Files) != 2 ||
 			tok.TemplateHash != "sha256:a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8" {

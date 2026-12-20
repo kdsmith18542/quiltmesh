@@ -190,8 +190,9 @@ Decisions are recorded in [06-decisions.md](06-decisions.md).
 Manifest `class=embedding` with signed pooling, local `POST /api/embeddings`
 + `qm-embed`, Shared `embed_*` donor/requester runtime, daemon donor
 `mode: "embedding"`, `POST /api/shared/embeddings` and
-`POST /api/models/{id}/shared-embeddings`. Eval gate cosine ≥ 0.999 passes
-on single-token and multi-token mean/cls/last/max vs llama.cpp (see
+`POST /api/models/{id}/shared-embeddings`. First `class=embedding` catalogue
+entry is nomic-embed-text v1.5 Q4_K_M (84 MB). Eval gate cosine ≥ 0.999
+passes on single-token and multi-token mean/cls/last/max vs llama.cpp (see
 `spikes/results/E1.md`); the donor-readable warning covers embedding work.
 The user-facing Shared embeddings gate stays with the rest of post-v2 (05).
 
