@@ -314,12 +314,15 @@ Go daemon behind the Tauri UI.
   requester API (`POST /api/shared/chat` applies inbound credit via
   `Ledger.ApplyAsRequester`); RFC 9474 blind-token issuance/redemption is
   implemented in `internal/blindtoken` and `-shared-priority-issuers` wires
-  donor queue verification (public issuer deployment/persistent caps remain
-  pending); `internal/reciprocity` implements portable receipt deterministic-
-  CBOR bundles and an in-memory issuer with a TLS-only `/v1/receipts/redeem`
-  handler (atomic signed redemption, manifest/lease/spot-check policy hooks,
-  bounded spent/device tables, metadata-only responses); public issuer
-  deployment/collection UX and persistent state remain pending.
+  donor queue verification (public issuer deployment/multi-instance state
+  remain pending; optional strict private 0600 `StatePath` persistence keeps
+  issuer caps and verifier spent digests across restarts with atomic
+  rollback); `internal/reciprocity` implements portable receipt deterministic-
+  CBOR bundles and an issuer with a TLS-only `/v1/receipts/redeem` handler
+  (atomic signed redemption, manifest/lease/spot-check policy hooks, bounded
+  spent/device tables, metadata-only responses and optional strict private
+  0600 `StatePath` persistence across restarts); public issuer
+  deployment/collection UX and multi-instance/HA state remain pending.
 - Operator role-certificate and revocation primitives exist in
   `internal/rolecert` and `qm-sign` (`role-cert`, `role-revoke`,
   `verify-role-cert`; see `12-identity-reciprocity-credits.md` §2.1/§10) with
@@ -681,8 +684,11 @@ Portable receipt bundles/issuer primitives live in `internal/reciprocity`
 (`ReceiptBundle`, `PortableIssuer`, TLS-only `POST /v1/receipts/redeem` handler
 with metadata-only results); blind-token issuance/redemption lives in
 `internal/blindtoken` and daemon donor queue verification is wired through
-`-shared-priority-issuers`. Public issuer deployments, persistent issuer
-state/caps and collection/earning UX remain pending.
+`-shared-priority-issuers`. Optional strict private 0600 `StatePath`
+persistence (blind-token issuer caps/verifier spent digests and portable
+issuer receipt/device counters) is implemented with atomic rollback; public
+issuer deployments, multi-instance/HA state and collection/earning UX remain
+pending.
 
 ## Signed catalogue files
 
@@ -956,7 +962,8 @@ integer token tensors or float f16/bf16/f32 logits decoded requester-side with
 deterministic temperature/top-k/top-p/seed sampling (zero temperature =
 argmax); >64 MiB continuation/preemption-safe streaming, real GPU
 execution-provider support, real-model transformer hidden/KV validation, public
-blind-token issuer deployment/persistent caps, real-model stage hidden-state
+blind-token issuer deployment/multi-instance state (optional private 0600
+persistence across restarts is implemented), real-model stage hidden-state
 tolerance calibration/signed denylist publication and real-model
 DeepSeek-class MoE scale remain pending.
 `qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX

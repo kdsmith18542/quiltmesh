@@ -24,6 +24,7 @@ var (
 	ErrPortableExpired    = errors.New("reciprocity: portable receipt expired or future-dated")
 	ErrPortableSpentFull  = errors.New("reciprocity: portable issuer spent set full")
 	ErrPortableIssuerBusy = errors.New("reciprocity: portable issuer device table full")
+	ErrPortableState      = errors.New("reciprocity: portable issuer state unavailable")
 )
 
 // ReceiptBundle is a bounded portable collection of dual-signed metadata-only

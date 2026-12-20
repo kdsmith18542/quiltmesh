@@ -490,8 +490,9 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   RFC 9474 blind-token runtime (`internal/blindtoken`) and portable receipt
   bundle/issuer primitives (`internal/reciprocity`, TLS-only metadata-only
   redemption) are also implemented; advanced route/operator UI, public
-  issuer deployment/persistent state, full I2–I7 and the Phase 4 farming
-  gate remain pending (requester tokenizer/chat-template/pipeline-stage path
+  issuer deployment/multi-instance state (optional private 0600 persistence
+  across restarts is implemented), full I2–I7 and the Phase 4 farming gate
+  remain pending (requester tokenizer/chat-template/pipeline-stage path
   and placeholder restore are wired);
 - **Local inference / Shared mode master switch (daemon/store/API + UI):**
   Local inference default (`sharedMode:false`), explicit UI opt-in warning,
@@ -645,7 +646,8 @@ above (must not be claimed as shipped):
   packet-capture evidence is not built yet;
 - Shared mode relay-only inference deployment (iroh relay and separate-host
   traffic), >64 MiB/GPU/real-model-MoE ONNX stage runtime, public
-  blind-token issuer deployment/persistent caps, and full cross-host P4/P5
+  blind-token issuer deployment/multi-instance state (optional private 0600
+  persistence across restarts is implemented), and full cross-host P4/P5
   acceptance evidence
   (loopback TLS transport/requester/donor drivers, over-wire receipt
   exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
@@ -663,7 +665,7 @@ above (must not be claimed as shipped):
 - Model requests hosted deployment and third-party index workflow (the
   metadata-only request/vote backend, app page, `qm-requests /admin` embedded
   maintainer console and P8 API/UI tests are implemented);
-- Public issuer deployment/persistent caps and the remaining full I2–I7
+- Public issuer deployment/multi-instance state and the remaining full I2–I7
   acceptance suite (local receipt collection API, over-wire signed receipt
   exchange in whole/stage sessions, inbound `ApplyAsRequester` credit,
   denylist lease voiding, RFC 9474 `internal/blindtoken` issue/redeem/

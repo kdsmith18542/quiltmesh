@@ -297,7 +297,8 @@ Test matrix:
   (`internal/blindtoken` + `-shared-priority-issuers`) and how receipts/spot
   checks affect priority without leaking identity
   ([12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md));
-  public issuer deployment/persistent caps remain open.
+  optional private 0600 state persistence across restarts is implemented;
+  public issuer deployment/multi-instance state remain open.
 - Phase 2 target-device list, installer/signing interactions, and whether
   Linux cgroup delegation requirements need a degraded-mode UI path.
 
@@ -418,7 +419,8 @@ attribution).
   implemented); real-model KV validation, >64 MiB continuation/preemption-safe
   streaming, real GPU-provider execution (non-CPU provider requests fail
   closed), real-model stage hidden-state calibration and public issuer
-  deployment/persistent caps remain open.
+  deployment/multi-instance state remain open (optional private 0600
+  persistence across restarts is implemented).
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst

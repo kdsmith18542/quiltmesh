@@ -444,7 +444,8 @@ only behind passed gates.
     acceptance tests I1–I7. Pairwise receipt/ledger, portable receipt
     bundle/issuer primitives (`internal/reciprocity`) and RFC 9474
     blind-token runtime (`internal/blindtoken`) are shipped as local
-    primitives with no cash/transfer; public issuer deployment/persistent
+    primitives with no cash/transfer; optional private 0600 persistence across
+    restarts is implemented, while public issuer deployment/multi-instance
     state and premium conversion remain gated on the Phase 4 farming test.
 42. **Relay and operator runbook** (18 Dec 2026). Adopt
     `13-relay-operator-runbook.md`: relays carry connection setup and
@@ -714,8 +715,10 @@ Blocking before Phase 0 development starts:
   per-device caps, pinned-key/epoch/denomination/expiry verification, bounded
   local spent set, <=512-byte proofs and queue `PriorityVerifier` adapter),
   and daemon `-shared-priority-issuers FILE` wires pinned token verifiers
-  into donor `queue_join`; public issuer service deployment/governance and
-  persistent caps remain pending. Runtime whole-model
+  into donor `queue_join`; optional strict private 0600 `StatePath`
+  persistence keeps issuer caps and verifier spent digests across restarts
+  with atomic rollback, while public issuer service deployment/governance and
+  multi-instance/HA state remain pending. Runtime whole-model
   spot checks are also implemented: whole-model donor top-k logprobs from
   llama-server (`ChatSharedTokensLogprobs`, bounded frames, fail-closed to
   tokens-only if mapping is not exact), bounded in-memory scheduling/replay

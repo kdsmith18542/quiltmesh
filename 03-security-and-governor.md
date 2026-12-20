@@ -159,7 +159,8 @@ targets, and a user can lower or disable a resource type at any time.
   `internal/blindtoken` + daemon queue verification), issuer governance and
   anti-Sybil/acceptance rules are specified in
   [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)
-  (06 #41); public issuer deployment/persistent caps remain open.
+  (06 #41); optional private 0600 state persistence across restarts is
+  implemented; public issuer deployment/multi-instance state remain open.
 
 ### 4. Donors reading other users' chats (Shared mode)
 Rule (06 #32/#33): Local inference is private; Shared mode is an

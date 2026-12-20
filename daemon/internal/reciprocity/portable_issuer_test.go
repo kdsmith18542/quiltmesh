@@ -10,6 +10,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -601,5 +603,137 @@ func TestPortableIssuerConcurrentReplayAndDailyCap(t *testing.T) {
 	}
 	if !closeFloat(total, 50) || p.SpentCount() != 1+receipts || p.DeviceCount() != 2 {
 		t.Fatalf("concurrent daily cap total=%v spent=%d devices=%d", total, p.SpentCount(), p.DeviceCount())
+	}
+}
+
+func TestPortableIssuerPersistentStateRestartTamperAndRollback(t *testing.T) {
+	f := newPortableFixture(t)
+	now := f.now
+	root := t.TempDir()
+	statePath := filepath.Join(root, "portable", "state.json")
+	cfg := portableUnitConfig(&now, f.manifest)
+	cfg.StatePath = statePath
+	p1, err := NewPortableIssuer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req1 := f.submission(f.device1, []SignedReceipt{f.receipt(40, "persist-1")})
+	res1, err := p1.Redeem(req1)
+	if err != nil || !closeFloat(res1.Credited, 40) {
+		t.Fatalf("persistent redeem 1 = %+v err=%v", res1, err)
+	}
+	info, err := os.Stat(statePath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("portable state file mode = %v err=%v", info, err)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(statePath))
+	if err != nil || dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("portable state dir mode = %v err=%v", dirInfo, err)
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devicePub := f.device1.Public().(ed25519.PublicKey)
+	if strings.Contains(string(raw), string(devicePub)) || strings.Contains(string(raw), base64.StdEncoding.EncodeToString(devicePub)) {
+		t.Fatalf("portable issuer state leaked raw device key: %s", raw)
+	}
+	if !strings.Contains(string(raw), "rcpt:") {
+		t.Fatalf("portable issuer state missing receipt metadata: %s", raw)
+	}
+	// Restart refuses replay and preserves the diminished daily credit total.
+	p2, err := NewPortableIssuer(cfg)
+	if err != nil {
+		t.Fatalf("restart portable issuer: %v", err)
+	}
+	if _, err := p2.Redeem(req1); !errors.Is(err, ErrBundleSpent) {
+		t.Fatalf("persisted replay error = %v", err)
+	}
+	req2 := f.submission(f.device1, []SignedReceipt{f.receipt(20, "persist-2")})
+	res2, err := p2.Redeem(req2)
+	if err != nil || !closeFloat(res2.Credited, 15) {
+		t.Fatalf("persistent diminishing redeem = %+v err=%v", res2, err)
+	}
+	if p2.SpentCount() != 2 || p2.DeviceCount() != 1 {
+		t.Fatalf("portable persisted counts spent=%d devices=%d", p2.SpentCount(), p2.DeviceCount())
+	}
+	// The next UTC day drops persisted daily device counters and expired spent
+	// IDs, allowing a fresh daily cap.
+	f.now = f.now.Add(25 * time.Hour)
+	now = f.now
+	p3, err := NewPortableIssuer(cfg)
+	if err != nil {
+		t.Fatalf("next-day portable issuer: %v", err)
+	}
+	if p3.SpentCount() != 0 || p3.DeviceCount() != 0 {
+		t.Fatalf("next-day loaded state spent=%d devices=%d", p3.SpentCount(), p3.DeviceCount())
+	}
+	req3 := f.submission(f.device2, []SignedReceipt{f.receipt(40, "persist-3")})
+	res3, err := p3.Redeem(req3)
+	if err != nil || !closeFloat(res3.Credited, 40) {
+		t.Fatalf("next-day redeem = %+v err=%v", res3, err)
+	}
+	// Malformed, unknown-field and insecure state files fail closed.
+	for name, mutate := range map[string]func() error{
+		"bad json": func() error { return os.WriteFile(statePath, []byte("{bad"), 0o600) },
+		"unknown": func() error {
+			return os.WriteFile(statePath, []byte(`{"v":0,"spent":[],"devices":[],"prompt":"x"}`), 0o600)
+		},
+		"mode": func() error { return os.Chmod(statePath, 0o644) },
+	} {
+		backup, _ := os.ReadFile(statePath)
+		_ = os.Chmod(statePath, 0o600)
+		if err := mutate(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewPortableIssuer(cfg); !errors.Is(err, ErrPortableState) {
+			t.Fatalf("%s portable state error = %v", name, err)
+		}
+		_ = os.WriteFile(statePath, backup, 0o600)
+		_ = os.Chmod(statePath, 0o600)
+	}
+	// Failed persistence rolls back spent/device mutations atomically.
+	rollbackPath := filepath.Join(root, "rollback", "state.json")
+	cfg2 := portableUnitConfig(&now, f.manifest)
+	cfg2.StatePath = rollbackPath
+	p4, err := NewPortableIssuer(cfg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req4 := f.submission(f.device3, []SignedReceipt{f.receipt(10, "persist-4")})
+	if err := os.Remove(rollbackPath); err == nil {
+		// No state file exists before first successful redemption.
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	// Create a state file via a successful redemption, then break the path.
+	if _, err := p4.Redeem(f.submission(f.device3, []SignedReceipt{f.receipt(10, "persist-seed")})); err != nil {
+		t.Fatalf("seed redeem: %v", err)
+	}
+	if _, err := p4.Redeem(req4); err != nil {
+		t.Fatalf("redeem before save failure: %v", err)
+	}
+	if err := os.Remove(rollbackPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(rollbackPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req5 := f.submission(f.device3, []SignedReceipt{f.receipt(20, "persist-5")})
+	if _, err := p4.Redeem(req5); !errors.Is(err, ErrPortableState) {
+		t.Fatalf("portable save failure error = %v", err)
+	}
+	if err := os.Remove(rollbackPath); err != nil {
+		t.Fatal(err)
+	}
+	res5, err := p4.Redeem(req5)
+	if err != nil {
+		t.Fatalf("redeem after restored state path: %v", err)
+	}
+	if !closeFloat(res5.Credited, 20) {
+		t.Fatalf("rollback credited = %v want 20", res5.Credited)
+	}
+	if _, err := p4.Redeem(req5); !errors.Is(err, ErrBundleSpent) {
+		t.Fatalf("replay after restored path error = %v", err)
 	}
 }

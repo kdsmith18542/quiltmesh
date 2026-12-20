@@ -15,8 +15,8 @@ gate free access. This document specifies identity, reciprocity, receipt
 accounting, optional privacy-preserving priority tokens and their acceptance
 tests. Portable receipt bundles/issuer primitives and RFC 9474 blind priority
 token runtime are implemented as local library primitives; public issuer
-service deployment, persistent issuer state, collection/earning UX and
-premium conversion (Phase 3/4) remain open.
+service deployment, multi-instance/HA issuer state, collection/earning UX
+and premium conversion (Phase 3/4) remain open.
 
 ## 1. Goals and honest limits
 
@@ -242,13 +242,17 @@ no state mutation on failure. It keeps only receipt IDs/digest hashes and
 per-device-key-hash daily credit counters in bounded memory (default 65536
 spent IDs / 4096 device keys, hard caps 1M/65536), applies the same
 diminishing/daily-cap credit curve per device and prunes spent entries only
-after the full `End+MaxReceiptAge` replay window. `PortableIssuer.Handler()`
+after the full `End+MaxReceiptAge` replay window. Optional `StatePath`
+persists only receipt IDs/expiry and hashed device-key/day-credit counters in
+a strict private 0600 atomic JSON file; malformed/unknown-field/insecure
+files fail closed, old-day device rows and expired spent IDs are pruned on
+load, and failed writes roll back the in-memory spent/device mutation. `PortableIssuer.Handler()`
 serves TLS-only strict JSON `POST /v1/receipts/redeem` (426 plain HTTP, 415
 wrong content type, 409 spent/replay, 403 policy/signature/voided lease, 400
 malformed/expired, 503 spent/device capacity) with generic content-free errors
-and metadata-only responses. Public issuer deployment, persistent
-spent/device storage across restarts, bundle collection/earning UX and
-distinct-requester Sybil heuristics remain open.
+and metadata-only responses. Public issuer deployment, multi-instance/HA
+state coordination, bundle collection/earning UX and distinct-requester
+Sybil heuristics remain open.
 
 ### 4.2 Blind priority tokens (Privacy Pass-style)
 
@@ -256,17 +260,20 @@ Runtime implementation: `internal/blindtoken` uses RFC 9474 RSABSSA-SHA384-
 PSS-Randomized blind signatures with issuer keys pinned by id/epoch/fixed
 denomination/expiry. Issuance requests are signed by an ephemeral/device
 Ed25519 key, optionally gated by a pluggable `IssueAuthorizer` (for
-credited-receipt policy), and bounded by in-memory per-device caps; the
+credited-receipt policy), and bounded by per-device caps (in memory or in an
+optional strict private 0600 metadata-only state file via `StatePath`); the
 issuer sees only the blinded message and never the token nonce/prefix/
 signature or any verifier destination. Redemption parses strict <=512-byte
 proofs, checks key metadata/expiry, verifies the blind signature, and records
-only token digests in a bounded local spent set (duplicate spend fails closed).
+only token digests in a bounded local spent set (duplicate spend fails closed;
+optional `StatePath` persists only digests/expiry atomically in 0600 JSON,
+rolls back on write failure and fails closed on invalid/insecure files).
 `Verifier.VerifyProof` is the queue `PriorityVerifier` adapter returning the
 fixed denomination rank; `qm-daemon -shared-priority-issuers FILE` loads the
 strict issuer-key JSON and wires it into donor `queue_join`. Issuer HTTP
 endpoint (`/v1/tokens/issue`) is TLS-only, strict JSON, bounded and
-content-free on errors. Public issuer service deployment, persistent caps/
-spent sets across restarts, and client earning UX remain open.
+content-free on errors. Public issuer service deployment/governance,
+multi-instance/HA state coordination and client earning UX remain open.
 
 Priority tokens MUST satisfy:
 
@@ -496,10 +503,11 @@ non-canonical rejection and privacy canaries.
   `Ledger.ApplyAsRequester` inbound credit are implemented over encrypted
   Shared sessions.
   **Not yet implemented:** permanent global replay prevention, public
-  portable receipt issuer deployment/collection UX and persistent issuer
-  state, public blind-token issuer deployment/governance, leaderboards (I6),
-  Phase 4 farming gate (I7). `internal/reciprocity` implements portable
-  receipt bundles and an in-memory TLS redemption issuer primitive
+  portable receipt issuer deployment/collection UX and multi-instance/HA
+  issuer state, public blind-token issuer deployment/governance, leaderboards
+  (I6), Phase 4 farming gate (I7). `internal/reciprocity` implements portable
+  receipt bundles and a TLS redemption issuer primitive with optional
+  0600 state persistence
   (§4.1 above); `internal/blindtoken`
   implements the RFC 9474 RSA blind-token runtime primitive with
   device-authenticated issuance requests, pluggable `IssueAuthorizer`,
@@ -549,14 +557,16 @@ non-canonical rejection and privacy canaries.
   cosine/exact replay comparison, metadata-only `stageStats`/`stageResults`
   and failure lease voiding; `internal/blindtoken` implements blind-token
   issuance/redemption and queue priority proofs with device-authenticated,
-  receipt-policy-gated issuance (in-memory caps/spent set) and unlinkable
-  redemption. Portable receipt bundle/issuer primitives (`ReceiptBundle`,
-  `PortableIssuer`, TLS-only `/v1/receipts/redeem` handler with signed
-  atomic redemption, policies, bounded in-memory spent/device tables and
-  privacy canary tests) are implemented; public issuer deployment/collection
-  UX, persistent issuer state/caps, signed denylist publication by auditors
-  and real-model stage hidden-state/logit tolerance calibration remain
-  pending.
+  receipt-policy-gated issuance and unlinkable redemption; issuer caps and
+  verifier spent sets support optional strict private 0600 metadata-only
+  `StatePath` persistence across restarts with atomic rollback. Portable
+  receipt bundle/issuer primitives (`ReceiptBundle`, `PortableIssuer`,
+  TLS-only `/v1/receipts/redeem` handler with signed atomic redemption,
+  policies, bounded spent/device tables, optional 0600 `StatePath`
+  persistence and privacy canary tests) are implemented; public issuer
+  deployment/collection UX, multi-instance/HA issuer state, signed denylist
+  publication by auditors and real-model stage hidden-state/logit tolerance
+  calibration remain pending.
 - **Reciprocity meter API/UI (19 Dec 2026):** `qm-daemon` passes the local
   ledger to the API; `GET /api/reciprocity?limit=1..100` returns sorted
   metadata-only peer stats (node id, decayed balance, verified/served units,
@@ -567,8 +577,9 @@ non-canonical rejection and privacy canaries.
   `sharednode` proposals and `Ledger.ApplyAsRequester`; blind-token
   issuance/redemption and donor queue verification are implemented in
   `internal/blindtoken` + `qm-daemon -shared-priority-issuers` (public issuer
-  deployment/governance and persistent issuer caps remain pending); portable
+  deployment/governance and multi-instance/HA issuer state remain pending;
+  optional private state persistence across restarts is implemented); portable
   receipt bundle/issuer primitives are implemented in `internal/reciprocity`
-  (public issuer deployment/collection UX and persistent state remain
+  (public issuer deployment/collection UX and multi-instance/HA state remain
   pending); the Phase 4 farming gate remains pending.
 Credits still have no monetary value or transfer API.

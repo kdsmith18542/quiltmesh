@@ -599,8 +599,10 @@ the Phase 3 spike plan are in
   issuance requests, pluggable `IssueAuthorizer`, per-device caps, pinned
   key/epoch/denomination/expiry verification, bounded local spent set, <=512
   byte proofs) and `qm-daemon -shared-priority-issuers FILE` wires the
-  verifier into donor `queue_join`; public issuer service deployment,
-  persistent issuer caps/governance and earning UX remain open. Local inference is not
+  verifier into donor `queue_join`; optional strict private 0600 `StatePath`
+  persistence keeps issuer caps and verifier spent digests across restarts
+  with atomic rollback, while public issuer service deployment/governance,
+  multi-instance/HA state and earning UX remain open. Local inference is not
   donation and runs at the user's chosen rate/settings. Memory must fit
   caps; Shared mode throughput is not full-GPU speed, while operator
   boost/premium nodes are outside the volunteer 10% envelope.
@@ -612,7 +614,9 @@ the Phase 3 spike plan are in
   (`internal/reciprocity` deterministic-CBOR bundle + TLS-only
   `/v1/receipts/redeem`) and blind-token runtime rules are in
   [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md);
-  public issuer deployment/persistent state remain pending.
+  optional strict private 0600 `StatePath` persistence is implemented for
+  both issuer primitives; public issuer deployment and multi-instance/HA
+  state remain pending.
 - **Spot checks:** auditors re-run 2% of steps, and 100% of a new
   donor's first 20 leases. Pass = cosine similarity ≥0.999 for fp16
   hidden states (starting value; tune in Phase 3). A failure voids the
@@ -912,7 +916,9 @@ close or a value to re-decide in 06 with evidence.
   streaming, real ONNX GPU-provider execution (CPU-only provider policy is
   enforced fail-closed), real vendor quote parsers/private-network daemon
   route wiring and attested image deployment, public blind-token issuer
-  deployment/persistent caps and installer/production key custody remain pending.
+  deployment/multi-instance issuer state and installer/production key
+  custody remain pending (optional private 0600 persistence across restarts
+  is implemented).
 - **Publication/operations tooling:** `internal/transparency.LocalLog` +
   `qm-sign log-append`/`log-proof` produce append-only local log checkpoints
   and inclusion-proof bundles verifiable by `verify-inclusion` (public Rekor

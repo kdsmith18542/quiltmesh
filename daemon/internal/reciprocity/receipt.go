@@ -4,8 +4,9 @@
 // Receipts are deterministic CBOR metadata signed by both parties (no
 // prompts, answers, tokens, activations, IPs or model-use history), and the
 // ledger is a bounded local metadata store keyed by peer node key. This
-// package also provides portable receipt bundles and an in-memory receipt
-// issuer with a TLS-only redemption handler (bundle.go, portable_issuer.go);
+// package also provides portable receipt bundles and a receipt issuer (bounded
+// in-memory state with optional metadata-only 0600 persistence) with a
+// TLS-only redemption handler (bundle.go, portable_issuer.go);
 // blind priority tokens live in internal/blindtoken.
 package reciprocity
 

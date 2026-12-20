@@ -124,7 +124,8 @@ policy), real-model transformer hidden/KV validation and real-model MoE
 scale remain pending (metadata checkpoint refs, stage retry/recompute on
 churn and explicit fixed-shape hidden/KV state bindings across
 requester-driven decode steps are implemented); public blind-token issuer
-deployment/persistent caps remain pending; signed denylist publication by
+deployment/multi-instance state remain pending (optional private 0600
+persistence across restarts is implemented); signed denylist publication by
 auditors and real-model stage hidden-state tolerance calibration also remain
 pending),
 vendor attestation quote parsers/daemon

@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -75,8 +76,12 @@ type IssuerConfig struct {
 	Keys         []IssuerKey
 	MaxPerDevice int
 	MaxDevices   int
-	Now          func() time.Time
-	Authorize    IssueAuthorizer
+	// StatePath optionally persists only hashed device keys with per-key
+	// device counts/expiry metadata in a strict private 0600 JSON file across
+	// restarts.
+	StatePath string
+	Now       func() time.Time
+	Authorize IssueAuthorizer
 }
 
 type deviceUsage struct {
@@ -86,13 +91,15 @@ type deviceUsage struct {
 
 // Issuer signs blinded tokens after authenticating device-key requests and
 // enforcing bounded per-device/per-key caps. It never sees the unblinded token
-// and retains only hashed device-key counters in memory (bounded, expired).
+// and retains only hashed device-key counters (bounded, expired; optionally
+// persisted as metadata-only 0600 JSON via StatePath).
 type Issuer struct {
 	keys         *KeySet
 	priv         map[string]*rsa.PrivateKey
 	now          func() time.Time
 	maxPerDevice int
 	maxDevices   int
+	statePath    string
 	authorize    IssueAuthorizer
 	mu           sync.Mutex
 	devices      map[string]deviceUsage
@@ -149,10 +156,109 @@ func NewIssuer(cfg IssuerConfig) (*Issuer, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Issuer{
+	i := &Issuer{
 		keys: ks, priv: privs, now: now, maxPerDevice: maxPerDevice, maxDevices: maxDevices,
 		authorize: cfg.Authorize, devices: make(map[string]deviceUsage),
-	}, nil
+	}
+	if cfg.StatePath != "" {
+		if err := ensureStateDir(cfg.StatePath); err != nil {
+			return nil, ErrIssuerState
+		}
+		i.statePath = cfg.StatePath
+		if err := i.loadStateLocked(); err != nil {
+			return nil, err
+		}
+	}
+	return i, nil
+}
+
+type issuerDeviceState struct {
+	DeviceHash string `json:"device_hash"`
+	KeyID      string `json:"key_id"`
+	Count      int    `json:"count"`
+	ExpiresMs  int64  `json:"expires_ms"`
+}
+
+type issuerStateFile struct {
+	V       int                 `json:"v"`
+	Devices []issuerDeviceState `json:"devices"`
+}
+
+func (i *Issuer) loadStateLocked() error {
+	raw, exists, err := readPrivateState(i.statePath)
+	if err != nil || !exists {
+		if err != nil {
+			return ErrIssuerState
+		}
+		return nil
+	}
+	var f issuerStateFile
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
+		return ErrIssuerState
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return ErrIssuerState
+	}
+	if f.V != stateVersion || len(f.Devices) > MaxDevices {
+		return ErrIssuerState
+	}
+	nowMs := i.now().UTC().UnixMilli()
+	for _, row := range f.Devices {
+		digest, derr := decodeStateDigest(row.DeviceHash)
+		if derr != nil || !keyIDRE.MatchString(row.KeyID) || row.Count < 1 || row.Count > MaxIssuePerDevice ||
+			row.ExpiresMs <= 0 {
+			return ErrIssuerState
+		}
+		key, ok := i.keys.Key(row.KeyID)
+		if !ok {
+			// Rotated-out issuer keys no longer issue tokens.
+			continue
+		}
+		if row.ExpiresMs != key.ExpiresMs {
+			return ErrIssuerState
+		}
+		if row.ExpiresMs <= nowMs || nowMs < key.NotBeforeMs {
+			continue
+		}
+		usageKey := string(digest[:]) + "\x00" + row.KeyID
+		if _, dup := i.devices[usageKey]; dup {
+			return ErrIssuerState
+		}
+		i.devices[usageKey] = deviceUsage{count: row.Count, expires: key.ExpiresMs}
+	}
+	if len(i.devices) > i.maxDevices {
+		return ErrIssuerState
+	}
+	return nil
+}
+
+func (i *Issuer) saveStateLocked() error {
+	if i.statePath == "" {
+		return nil
+	}
+	rows := make([]issuerDeviceState, 0, len(i.devices))
+	for key, usage := range i.devices {
+		parts := strings.SplitN(key, "\x00", 2)
+		if len(parts) != 2 || len(parts[0]) != 32 {
+			return errors.New("blindtoken: invalid issuer state key")
+		}
+		var digest [32]byte
+		copy(digest[:], []byte(parts[0]))
+		rows = append(rows, issuerDeviceState{
+			DeviceHash: encodeStateDigest(digest), KeyID: parts[1],
+			Count: usage.count, ExpiresMs: usage.expires,
+		})
+	}
+	sort.Slice(rows, func(a, b int) bool {
+		if rows[a].DeviceHash != rows[b].DeviceHash {
+			return rows[a].DeviceHash < rows[b].DeviceHash
+		}
+		return rows[a].KeyID < rows[b].KeyID
+	})
+	return writePrivateState(i.statePath, issuerStateFile{V: stateVersion, Devices: rows})
 }
 
 // Keys exposes the issuer's public metadata keys.
@@ -258,9 +364,18 @@ func (i *Issuer) Issue(ctx context.Context, req IssueRequest) (IssueResponse, er
 	if err != nil || len(blindSig) != priv.Size() {
 		return IssueResponse{}, ErrInvalidRequest
 	}
+	prev, existed := i.devices[usageKey]
 	usage.count++
 	usage.expires = key.ExpiresMs
 	i.devices[usageKey] = usage
+	if err := i.saveStateLocked(); err != nil {
+		if existed {
+			i.devices[usageKey] = prev
+		} else {
+			delete(i.devices, usageKey)
+		}
+		return IssueResponse{}, ErrIssuerState
+	}
 	return IssueResponse{V: Version, KeyID: req.KeyID, BlindSignature: blindSig}, nil
 }
 
@@ -277,7 +392,7 @@ func issueErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, ErrIssuanceCap):
 		return http.StatusTooManyRequests
-	case errors.Is(err, ErrIssuerBusy):
+	case errors.Is(err, ErrIssuerBusy), errors.Is(err, ErrIssuerState):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, ErrUnknownKey), errors.Is(err, ErrKeyUnavailable):
 		return http.StatusForbidden

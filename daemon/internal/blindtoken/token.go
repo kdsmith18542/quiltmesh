@@ -62,6 +62,8 @@ var (
 	ErrIssuerUnavailable = errors.New("blindtoken: issuer unavailable")
 	ErrNotAuthorized     = errors.New("blindtoken: device issuance not authorized")
 	ErrInvalidConfig     = errors.New("blindtoken: invalid config")
+	ErrIssuerState       = errors.New("blindtoken: issuer state unavailable")
+	ErrVerifierState     = errors.New("blindtoken: verifier state unavailable")
 )
 
 var keyIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
@@ -366,16 +368,21 @@ func parseToken(raw []byte, ks *KeySet) (Token, Key, error) {
 type VerifierConfig struct {
 	Keys     *KeySet
 	MaxSpent int
-	Now      func() time.Time
+	// StatePath optionally persists only spent token digests/expiry metadata
+	// in a strict private 0600 JSON file across restarts.
+	StatePath string
+	Now       func() time.Time
 }
 
 // Verifier validates unblinded token proofs and rejects local double spends
-// until the token/key expiry. It stores only token digests in memory and never
+// until the token/key expiry. It stores only token digests (in bounded memory,
+// optionally persisted as metadata-only 0600 JSON via StatePath) and never
 // logs token bytes or a stable spender identity.
 type Verifier struct {
 	keys      *KeySet
 	now       func() time.Time
 	maxSpent  int
+	statePath string
 	mu        sync.Mutex
 	spent     map[[32]byte]int64
 	nextPrune int64
@@ -396,10 +403,86 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Verifier{
+	v := &Verifier{
 		keys: cfg.Keys, now: now, maxSpent: maxSpent,
 		spent: make(map[[32]byte]int64),
-	}, nil
+	}
+	if cfg.StatePath != "" {
+		if err := ensureStateDir(cfg.StatePath); err != nil {
+			return nil, ErrVerifierState
+		}
+		v.statePath = cfg.StatePath
+		if err := v.loadStateLocked(); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
+}
+
+type verifierSpentState struct {
+	Digest    string `json:"digest"`
+	ExpiresMs int64  `json:"expires_ms"`
+}
+
+type verifierStateFile struct {
+	V     int                  `json:"v"`
+	Spent []verifierSpentState `json:"spent"`
+}
+
+func (v *Verifier) loadStateLocked() error {
+	raw, exists, err := readPrivateState(v.statePath)
+	if err != nil || !exists {
+		if err != nil {
+			return ErrVerifierState
+		}
+		return nil
+	}
+	var f verifierStateFile
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
+		return ErrVerifierState
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return ErrVerifierState
+	}
+	if f.V != stateVersion || len(f.Spent) > 1<<20 {
+		return ErrVerifierState
+	}
+	nowMs := v.now().UTC().UnixMilli()
+	loaded := make(map[[32]byte]int64, len(f.Spent))
+	for _, row := range f.Spent {
+		digest, derr := decodeStateDigest(row.Digest)
+		if derr != nil || row.ExpiresMs <= 0 {
+			return ErrVerifierState
+		}
+		if _, dup := loaded[digest]; dup {
+			return ErrVerifierState
+		}
+		if row.ExpiresMs <= nowMs {
+			continue
+		}
+		loaded[digest] = row.ExpiresMs
+	}
+	if len(loaded) > v.maxSpent {
+		return ErrVerifierState
+	}
+	v.spent = loaded
+	v.nextPrune = nowMs + 60_000
+	return nil
+}
+
+func (v *Verifier) saveStateLocked() error {
+	if v.statePath == "" {
+		return nil
+	}
+	rows := make([]verifierSpentState, 0, len(v.spent))
+	for digest, exp := range v.spent {
+		rows = append(rows, verifierSpentState{Digest: encodeStateDigest(digest), ExpiresMs: exp})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Digest < rows[j].Digest })
+	return writePrivateState(v.statePath, verifierStateFile{V: stateVersion, Spent: rows})
 }
 
 func (v *Verifier) pruneLocked(nowMs int64) {
@@ -454,6 +537,10 @@ func (v *Verifier) Redeem(proof []byte) (Token, uint64, error) {
 		return Token{}, 0, ErrSpentSetFull
 	}
 	v.spent[id] = key.ExpiresMs
+	if err := v.saveStateLocked(); err != nil {
+		delete(v.spent, id)
+		return Token{}, 0, ErrVerifierState
+	}
 	return tok, tok.Denomination, nil
 }
 

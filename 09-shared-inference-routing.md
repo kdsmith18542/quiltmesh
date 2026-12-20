@@ -715,8 +715,10 @@ specs:
    pluggable `IssueAuthorizer`, per-device caps) and redemption (pinned issuer
    keys, strict token proof parsing, local spent set, expiry/epoch checks),
    and `qm-daemon -shared-priority-issuers FILE` wires the verifier into
-   donor `queue_join` priority. Public issuer service deployment/governance,
-   persistent issuer caps and requester token-earning UI remain open.
+   donor `queue_join` priority. Optional strict private 0600 `StatePath`
+   persistence keeps issuer caps and verifier spent digests across restarts
+   with atomic rollback; public issuer service deployment/governance,
+   multi-instance/HA state and requester token-earning UI remain open.
 7. **DeepSeek MoE partition sizes, router/combine model architecture and
    stage placement** validated against RAM/VRAM caps and measured home-link
    bandwidth/latency; descriptor-driven top-k slice routing/fan-out/combine

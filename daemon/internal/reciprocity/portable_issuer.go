@@ -58,6 +58,10 @@ type PortableIssuerConfig struct {
 	DailyDiminishThreshold float64
 	DiminishFactor         float64
 	Weights                map[string]float64
+	// StatePath optionally persists only receipt IDs/expiry and hashed device
+	// keys/daily credit counters in a strict private 0600 JSON file across
+	// restarts.
+	StatePath string
 	// AllowManifest optionally restricts manifests/tombstones accepted by this
 	// issuer; nil accepts all structurally valid receipts.
 	AllowManifest func(manifest string) bool
@@ -80,15 +84,17 @@ type portableDeviceState struct {
 // PortableIssuer verifies portable receipt bundles, enforces receipt
 // time/manifest/lease/policy checks and a bounded per-issuer spent-receipt set,
 // and grants bounded decaying/daily-capped credit per device-key hash. It
-// stores only receipt IDs and hashed device keys in memory, never raw receipt
-// bytes or prompt content.
+// stores only receipt IDs and hashed device keys (bounded memory, optionally
+// persisted as metadata-only 0600 JSON), never raw receipt bytes or prompt
+// content.
 type PortableIssuer struct {
-	cfg     PortableIssuerConfig
-	now     func() time.Time
-	weights map[string]float64
-	mu      sync.Mutex
-	spent   map[string]int64 // receipt id -> replay-expiry unix ms
-	devices map[string]*portableDeviceState
+	cfg       PortableIssuerConfig
+	now       func() time.Time
+	weights   map[string]float64
+	statePath string
+	mu        sync.Mutex
+	spent     map[string]int64 // receipt id -> replay-expiry unix ms
+	devices   map[string]*portableDeviceState
 }
 
 func portableWeights(overrides map[string]float64) (map[string]float64, error) {
@@ -111,7 +117,8 @@ func portableWeights(overrides map[string]float64) (map[string]float64, error) {
 
 var ErrInvalidBundleConfig = errors.New("reciprocity: invalid portable issuer config")
 
-// NewPortableIssuer validates config and returns an in-memory issuer.
+// NewPortableIssuer validates config and returns a bounded issuer, optionally
+// loading/persisting metadata-only 0600 state when StatePath is set.
 func NewPortableIssuer(cfg PortableIssuerConfig) (*PortableIssuer, error) {
 	def := DefaultConfig()
 	if cfg.MaxReceiptAge <= 0 {
@@ -160,10 +167,20 @@ func NewPortableIssuer(cfg PortableIssuerConfig) (*PortableIssuer, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &PortableIssuer{
+	p := &PortableIssuer{
 		cfg: cfg, now: now, weights: weights,
 		spent: map[string]int64{}, devices: map[string]*portableDeviceState{},
-	}, nil
+	}
+	if cfg.StatePath != "" {
+		if err := ensurePortableStateDir(cfg.StatePath); err != nil {
+			return nil, ErrPortableState
+		}
+		p.statePath = cfg.StatePath
+		if err := p.loadStateLocked(); err != nil {
+			return nil, ErrPortableState
+		}
+	}
+	return p, nil
 }
 
 func receiptRedeemMessage(bundle []byte) []byte {
@@ -309,7 +326,11 @@ func (p *PortableIssuer) Redeem(req ReceiptRedeemRequest) (ReceiptRedeemResult, 
 		}
 	}
 	st := p.devices[deviceID]
-	if st == nil {
+	existedDevice := st != nil
+	var prevDevice portableDeviceState
+	if existedDevice {
+		prevDevice = *st
+	} else {
 		if len(p.devices) >= p.cfg.MaxDevices {
 			return ReceiptRedeemResult{}, ErrPortableIssuerBusy
 		}
@@ -326,6 +347,17 @@ func (p *PortableIssuer) Redeem(req ReceiptRedeemRequest) (ReceiptRedeemResult, 
 	}
 	for _, id := range ids {
 		p.spent[id] = expiry
+	}
+	if err := p.saveStateLocked(); err != nil {
+		for _, id := range ids {
+			delete(p.spent, id)
+		}
+		if existedDevice {
+			*st = prevDevice
+		} else {
+			delete(p.devices, deviceID)
+		}
+		return ReceiptRedeemResult{}, ErrPortableState
 	}
 	return ReceiptRedeemResult{
 		ReceiptIDs: ids, ReceiptCount: len(ids), UnitsByKind: unitsByKind,
@@ -361,6 +393,8 @@ func portableErrorStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrPortableSpentFull), errors.Is(err, ErrPortableIssuerBusy):
 		return http.StatusServiceUnavailable
+	case errors.Is(err, ErrPortableState):
+		return http.StatusInternalServerError
 	default:
 		return http.StatusBadRequest
 	}
