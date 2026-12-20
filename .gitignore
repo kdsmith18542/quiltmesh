@@ -11,3 +11,4 @@
 # local scratch
 *.local.md
 .DS_Store
+__pycache__/
