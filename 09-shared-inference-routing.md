@@ -458,8 +458,9 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   size and whether top-k is sent. The donor does not stream: it sends the
   first frame only after the whole generation, so the time from `gen_input`
   to the first frame still reflects prompt length, output length and donor
-  load. Top-k entries cover only steps below `out_len`. During the paced
-  send the donor reads from the requester and stops on `gen_cancel`; a
+  load. Top-k entries cover only steps below `out_len`. After each paced
+  frame but the last, the donor checks the relay once without waiting, on
+  the same connection as the uploads, and stops on `gen_cancel`; a
   requester that gives up sends `gen_cancel`, and a donor cancelled mid-send
   sends `gen_error` `cancelled`. `out_len` above the granted `max_tokens`
   is a protocol error. Streaming chunks are bounded and

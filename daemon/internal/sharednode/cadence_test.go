@@ -589,3 +589,76 @@ func TestDonorLeavesNoReadRunningAfterReturn(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// Test wrappers forward PollMessage so the donor still sees a Poller.
+func (l *timedLink) PollMessage(ctx context.Context) (*sharedproto.Message, error) {
+	return l.Link.(Poller).PollMessage(ctx)
+}
+
+func (l *padLink) PollMessage(ctx context.Context) (*sharedproto.Message, error) {
+	return l.Link.(Poller).PollMessage(ctx)
+}
+
+func (l *inflightLink) PollMessage(ctx context.Context) (*sharedproto.Message, error) {
+	return l.Link.(Poller).PollMessage(ctx)
+}
+
+// overlapLink records gen_output sends made while a RecvMessage is running.
+type overlapLink struct {
+	inflightLink
+	overlaps int
+}
+
+func (l *overlapLink) SendMessage(ctx context.Context, msg *sharedproto.Message) error {
+	if msg.Type == sharedproto.TypeGenOutput {
+		l.mu.Lock()
+		if l.inflight > 0 {
+			l.overlaps++
+		}
+		l.mu.Unlock()
+	}
+	return l.Link.SendMessage(ctx, msg)
+}
+
+func TestPacedSendNeverOverlapsAReceive(t *testing.T) {
+	// A read running alongside the uploads needs a second relay
+	// connection, which opens new TLS handshakes inside the paced window.
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-cad11", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	_, reqKey, _ := ed25519.GenerateKey(nil)
+	_, donorKey, _ := ed25519.GenerateKey(nil)
+	link := &overlapLink{inflightLink: inflightLink{Link: donorPeer}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(ctx, link, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
+				return seqTokens(48), nil
+			}),
+			MaxBatchTokens: 8, Cadence: 20 * time.Millisecond, DonorKey: donorKey,
+		})
+		done <- err
+	}()
+	res, err := RequestWhole(ctx, reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-cad11", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024, RequesterKey: reqKey,
+		DonorID: identity.NodeID(donorKey.Public().(ed25519.PublicKey)),
+	})
+	if derr := <-done; err != nil || derr != nil || res.Receipt == nil {
+		t.Fatalf("requester=%v donor=%v receipt=%v", err, derr, res != nil && res.Receipt != nil)
+	}
+	if link.overlaps != 0 {
+		t.Fatalf("%d output frame(s) sent while a receive was running", link.overlaps)
+	}
+}
+
+func (l *overlapLink) PollMessage(ctx context.Context) (*sharedproto.Message, error) {
+	return l.Link.(Poller).PollMessage(ctx)
+}

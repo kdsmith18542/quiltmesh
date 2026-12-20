@@ -513,38 +513,55 @@ func (e *Endpoint) Recv(ctx context.Context) ([]byte, error) {
 	}
 	waitMS := strconv.FormatInt(e.wait.Milliseconds(), 10)
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		raw, err := e.recvOnce(ctx, waitMS)
+		if err != nil || raw != nil {
+			return raw, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.frameURL, nil)
-		if err != nil {
-			return nil, ErrInvalidConfig
-		}
-		e.setHeaders(req)
-		req.Header.Set(HeaderWaitMs, waitMS)
-		resp, err := e.http.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrRelayRejected, err)
-		}
-		if resp.StatusCode == http.StatusNoContent {
-			resp.Body.Close()
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			return nil, fmt.Errorf("%w: HTTP %d", ErrRelayRejected, resp.StatusCode)
-		}
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, relaywire.MaxFrameBytes+1))
-		resp.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("%w: read frame", ErrRelayRejected)
-		}
-		if len(raw) == 0 || len(raw) > relaywire.MaxFrameBytes {
-			return nil, ErrInvalidFrame
-		}
-		return raw, nil
 	}
+}
+
+// TryRecv asks the relay for one frame without waiting: nil, nil means the
+// mailbox is empty.
+func (e *Endpoint) TryRecv(ctx context.Context) ([]byte, error) {
+	if e == nil {
+		return nil, ErrInvalidConfig
+	}
+	return e.recvOnce(ctx, "0")
+}
+
+// recvOnce makes one GET; a 204 (no frame before the wait ends) is nil, nil.
+func (e *Endpoint) recvOnce(ctx context.Context, waitMS string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.frameURL, nil)
+	if err != nil {
+		return nil, ErrInvalidConfig
+	}
+	e.setHeaders(req)
+	req.Header.Set(HeaderWaitMs, waitMS)
+	resp, err := e.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRelayRejected, err)
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		resp.Body.Close()
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: HTTP %d", ErrRelayRejected, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, relaywire.MaxFrameBytes+1))
+	resp.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("%w: read frame", ErrRelayRejected)
+	}
+	if len(raw) == 0 || len(raw) > relaywire.MaxFrameBytes {
+		return nil, ErrInvalidFrame
+	}
+	return raw, nil
 }
 
 // PeerConfig configures a production relay-only Shared protocol peer.
@@ -686,6 +703,19 @@ func (p *Peer) SendMessage(ctx context.Context, msg *sharedproto.Message) error 
 		return err
 	}
 	return p.endpoint.Send(ctx, frame)
+}
+
+// PollMessage returns the peer's next message if the relay already holds
+// one, or nil, nil without waiting.
+func (p *Peer) PollMessage(ctx context.Context) (*sharedproto.Message, error) {
+	if p == nil || p.session == nil {
+		return nil, ErrInvalidConfig
+	}
+	frame, err := p.endpoint.TryRecv(ctx)
+	if err != nil || frame == nil {
+		return nil, err
+	}
+	return p.session.Receive(frame)
 }
 
 // RecvMessage polls the relay, authenticates/decrypts one frame and applies

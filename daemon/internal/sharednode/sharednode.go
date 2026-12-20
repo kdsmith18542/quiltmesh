@@ -59,6 +59,13 @@ type Link interface {
 	RecvMessage(ctx context.Context) (*sharedproto.Message, error)
 }
 
+// Poller is implemented by links that can check for a waiting message
+// without blocking (sharednet.Peer). The donor uses it between paced
+// output frames to notice a gen_cancel.
+type Poller interface {
+	PollMessage(ctx context.Context) (*sharedproto.Message, error)
+}
+
 // TokenExecutor executes one admitted token-generation request. The daemon
 // wires this to infer.Manager.ChatSharedTokens so admission/lease/duty/
 // preemption remain enforced inside the Shared executor.
@@ -578,37 +585,16 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
-	// Read from the requester while pacing, so a gen_cancel stops the send.
-	// With a receipt exchange, the read is never abandoned mid-flight:
-	// whatever it returns after the last frame (the receipt proposal) is
-	// handed to the exchange.
-	// When no receipt follows, the read is stopped on return.
-	watchCtx, stopWatch := context.WithCancel(ctx)
-	defer stopWatch()
-	watch := make(chan recvResult, 1)
-	go func() {
-		m, err := link.RecvMessage(watchCtx)
-		watch <- recvResult{msg: m, err: err}
-	}()
+	// Between frames, check for a requester message without waiting, on
+	// the same relay connection as the uploads: a gen_cancel stops the
+	// send. Nothing reads while a frame is in flight, and the last frame is
+	// not followed by a check, so the receipt is left for the exchange.
+	poller, _ := link.(Poller)
 	for i, msg := range msgs {
-		r, err := waitForFrame(ctx, sendAt[i], watch)
-		if ctx.Err() != nil {
-			// The read fails as soon as ctx ends; report the cancellation.
-			err = ctx.Err()
-		}
-		if err != nil {
+		if err := waitUntil(ctx, sendAt[i]); err != nil {
 			sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID,
 				Code: sharedproto.ErrCodeCancelled})
 			return nil, err
-		}
-		if r != nil {
-			if r.err != nil {
-				return nil, fmt.Errorf("%w: receive during output: %v", ErrProtocol, r.err)
-			}
-			if r.msg.Type == sharedproto.TypeGenCancel {
-				return nil, fmt.Errorf("%w: requester cancelled", ErrProtocol)
-			}
-			return nil, fmt.Errorf("%w: unexpected %s during output", ErrProtocol, r.msg.Type)
 		}
 		msg.PadTo = padTo
 		// A frame send is never cut off by cancellation: a sealed frame that
@@ -617,6 +603,21 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		// checked between frames instead.
 		if err := sendDetached(ctx, link, msg); err != nil {
 			return nil, fmt.Errorf("%w: send gen_output: %v", ErrProtocol, err)
+		}
+		if poller == nil || i == len(msgs)-1 {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		got, err := poller.PollMessage(pctx)
+		cancel()
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("%w: check during output: %v", ErrProtocol, err)
+		case got == nil:
+		case got.Type == sharedproto.TypeGenCancel:
+			return nil, fmt.Errorf("%w: requester cancelled", ErrProtocol)
+		default:
+			return nil, fmt.Errorf("%w: unexpected %s during output", ErrProtocol, got.Type)
 		}
 	}
 	var receipt *reciprocity.SignedReceipt
@@ -634,11 +635,7 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 			return validateReceiptFields(r, reciprocity.KindGenSteps, offer.Man, "", grant.LeaseID, donorID,
 				uint64(len(output)), &steps, inHash, outHash, now)
 		}
-		r := <-watch
-		if r.err != nil {
-			return nil, fmt.Errorf("%w: receive receipt: %v", ErrProtocol, r.err)
-		}
-		receipt, err = donorReceiveAndCountersign(ctx, &pushbackLink{Link: link, first: r.msg}, cfg.DonorKey, validate, cfg.OnReceipt)
+		receipt, err = donorReceiveAndCountersign(ctx, link, cfg.DonorKey, validate, cfg.OnReceipt)
 		if err != nil {
 			return nil, err
 		}
@@ -1491,23 +1488,15 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 
 // StageDonorResult is metadata and output for one donor-side stage session.
 
-type recvResult struct {
-	msg *sharedproto.Message
-	err error
-}
-
-// waitForFrame waits until t. It returns early with the peer's message if
-// one arrives on watch, or with ctx's error if ctx ends.
-func waitForFrame(ctx context.Context, t time.Time, watch <-chan recvResult) (*recvResult, error) {
+// waitUntil waits until t, or returns ctx's error if ctx ends first.
+func waitUntil(ctx context.Context, t time.Time) error {
 	timer := time.NewTimer(max(time.Until(t), 0))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
-	case r := <-watch:
-		return &r, nil
+		return ctx.Err()
 	case <-timer.C:
-		return nil, nil
+		return ctx.Err()
 	}
 }
 
@@ -1523,20 +1512,6 @@ func sendDetached(ctx context.Context, link Link, msg *sharedproto.Message) erro
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	return link.SendMessage(sctx, msg)
-}
-
-// pushbackLink returns first from its first RecvMessage, then reads link.
-type pushbackLink struct {
-	Link
-	first *sharedproto.Message
-}
-
-func (l *pushbackLink) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
-	if m := l.first; m != nil {
-		l.first = nil
-		return m, nil
-	}
-	return l.Link.RecvMessage(ctx)
 }
 
 // pacedBatchSize widens the output batch so a padded output of total tokens
