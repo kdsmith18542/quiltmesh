@@ -227,7 +227,7 @@ func TestRequestPipelineSharedExecutesSequentialStagesOverTLSRelay(t *testing.T)
 			defer peer.Close()
 			_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{
 				Manifest: manifest, Stage: route.Stage, Tensor: inSpec, OutputTensor: &outSpec,
-				DonorKey: key, Now: clock, Transform: transform,
+				DonorKey: key, Now: clock, Transform: transform, Compression: "zstd",
 			})
 			ch <- err
 		}()
@@ -256,9 +256,13 @@ func TestRequestPipelineSharedExecutesSequentialStagesOverTLSRelay(t *testing.T)
 		return out, nil
 	})
 
+	compressedDesc := testPipelineDescriptor()
+	compressedDesc.AllowedCompression = []string{"none", "zstd"}
+	compressedDesc.Stages[0].Compression = "zstd"
+	compressedDesc.Stages[1].Compression = "zstd"
 	resp, err := svc.RequestPipelineShared(context.Background(), PipelineRequest{
 		Manifest: manifest, TemplateHash: templateHash, PromptTokens: promptTokens,
-		Descriptor: testPipelineDescriptor(), MaxContext: 1024, DeadlineMs: 5000,
+		Descriptor: compressedDesc, MaxContext: 1024, DeadlineMs: 5000,
 		StageMemory: map[string]uint64{"embed": 8, "head": 16},
 		Routes:      []warmroute.RouteEntry{route1, route2},
 	})

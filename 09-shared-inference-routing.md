@@ -46,6 +46,10 @@ single token-output sink, multi-output stages and fan-in joins) over
 relay-only stage sessions with per-stage receipts/credit; named tensors use
 `tensor_index`/`tensor_count` and chunked frames up to 256 MiB total per side
 (including >16 MiB real-daemon and >64 MiB resumable relay payloads).
+Per-tensor wire compression uses descriptor-allowlisted `zstd` or `lz4`
+frames when smaller and falls back to raw frames otherwise; decompression is
+bounded to the exact declared tensor size and receipts always bind raw
+uncompressed tensor digests.
 Descriptor `experts` groups execute MoE routing: the router stage's signed
 integer `routing_tensor` (`top_k` IDs per token) selects covering expert-slice
 stages, only selected slices fan out to their distinct donors, unselected
@@ -446,17 +450,21 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
 
 - `stage_offer` (requester→donor): `man`, `stage`, `req`, `max_steps`,
   `deadline`, `input_spec_digest`, `output_spec_digest`, `context_len`,
-  `batch`, `session`, `relay_ticket`, optional `checkpoint_ref` and optional
+  `batch`, `session`, `relay_ticket`, optional `checkpoint_ref`, optional
   `resume_tensor`/`resume_offset` for continuing a preempted output stream at
-  a tensor/chunk boundary.
+  a tensor/chunk boundary, and optional `compression` (`none`/`zstd`/`lz4`)
+  negotiated from the signed descriptor allowlist.
 - `stage_accept`: `lease`, `stage`, `max_batch`, `deadline`, `budget`,
   `tensor_spec_echo`, `expires_ms`.
 - `stage_decline`: `reason` code.
 - `stage_input` / `stage_input_chunk` (requester→donor): `lease`, `step`,
   `tensor_spec` (dtype/shape fixed by manifest), `data` (length-framed,
-  hashed; compression algorithm only if listed in manifest allowlist),
-  optional per-sequence positions/attention mask; total bytes MUST match
-  declared bounds. For MoE expert stages, includes routing metadata
+  hashed; compression algorithm only if listed in manifest allowlist and
+  matching the offer), optional per-sequence positions/attention mask; total
+  raw bytes MUST match declared bounds. Senders compress a tensor only when
+  the compressed frame is strictly smaller, otherwise they emit raw frames;
+  receivers expand with an exact expected-size bound and reject oversized,
+  tampered, malformed or mismatched-codec compressed data. For MoE expert stages, includes routing metadata
   (expert IDs/top-k indices) fixed by manifest shapes.
 - `stage_output` / `stage_output_chunk` (donor→requester): `lease`, `step`,
   `tensor_spec`, `data`, `sha256` or tensor digest, optional top-k logprobs
@@ -619,8 +627,9 @@ the session with a content-free error and not count receipts.
   default caps (06 #34); operator boost/premium nodes carry conversational
   targets (first token ≤10 s, ≥10 tok/s for 7–8B at p75; 05 Phase 3a).
 - **Pipeline 3b** adds per-step stage hops and activation traffic. Each hop
-  carries hidden-state/tensor frames; compression only with manifest-
-  allowlisted codecs; padding/cadence per 08 §5. Microbatching and filling
+  carries hidden-state/tensor frames; per-tensor `zstd`/`lz4` wire compression
+  is implemented for manifest-allowlisted codecs with raw fallback when not
+  smaller; padding/cadence per 08 §5. Microbatching and filling
   pipeline bubbles are required to approach usable throughput.
 - **DeepSeek-class MoE:** start with DeepSeek distills/smaller MoE to validate
   stage protocol, routing and warm routes. Full 671B-class MoE has huge
@@ -699,7 +708,8 @@ specs:
    real-daemon >16 MiB execution),
    descriptor-driven branching and MoE expert-group routing/fan-out/combine
    orchestration are implemented with real CPU ONNX Runtime, TLS relay MoE
-   tests and real-daemon branch-stage tests, including resumable >64 MiB
+   tests and real-daemon branch-stage tests, including per-tensor zstd/lz4
+   wire compression with bounded decompression/raw fallback and resumable >64 MiB
    relay streaming with merged-output receipt validation and relay
    back-pressure. A formal schema bump, real GPU execution-provider
    support (non-CPU provider requests are rejected fail closed) and real

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/compression"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
@@ -107,6 +108,7 @@ type sharedDonorPlan struct {
 	RuntimeOverheadBytes uint64
 	MaxBatchOutputTokens int
 	Stage                string
+	Compression          string
 	StageRunner          *stageexec.Stage
 	Queue                *sharednode.QueueController
 	Cache                *donorSliceCachePopulator
@@ -227,6 +229,7 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		return nil, errors.New("invalid shared donor KV config")
 	}
 	var stageRunner *stageexec.Stage
+	var stageCompression string
 	var stageFiles []manifest.File
 	if cfg.Stage != "" {
 		if entry.Manifest.Pipeline == nil {
@@ -244,6 +247,11 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 			uint64(cfg.MaxBatchTokens) > uint64(stage.MaxBatch) {
 			return nil, errors.New("shared stage donor stage or bounds do not match signed manifest")
 		}
+		normalizedCompression, cok := compression.Normalize(stage.Compression)
+		if !cok {
+			return nil, errors.New("shared stage donor unsupported stage compression")
+		}
+		stageCompression = normalizedCompression
 		byPath := make(map[string]manifest.File, len(entry.Manifest.Files))
 		for _, f := range entry.Manifest.Files {
 			byPath[f.Path] = f
@@ -342,7 +350,8 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		FirstQuantum:    time.Duration(cfg.FirstQuantumMs) * time.Millisecond,
 		WaitDeadline:    time.Duration(cfg.WaitDeadlineMs) * time.Millisecond,
 		WeightsBytes:    weights, KV: kv, ActivationPeakBytes: activation, RuntimeOverheadBytes: runtime,
-		MaxBatchOutputTokens: batchOut, Stage: cfg.Stage, StageRunner: stageRunner, Queue: queueController,
+		MaxBatchOutputTokens: batchOut, Stage: cfg.Stage, Compression: stageCompression,
+		StageRunner: stageRunner, Queue: queueController,
 	}, nil
 }
 

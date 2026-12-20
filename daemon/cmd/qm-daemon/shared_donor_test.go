@@ -239,11 +239,11 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 			},
 		},
 		Pipeline: &pipeline.Descriptor{
-			Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat, AllowedCompression: []string{"none"},
+			Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat, AllowedCompression: []string{"none", "zstd"},
 			Stages: []pipeline.Stage{{ID: "embed", GraphFile: "stage.onnx",
 				Inputs:  []pipeline.TensorSpec{{Name: "x", DType: "i64", Shape: shape}},
 				Outputs: []pipeline.TensorSpec{{Name: "y", DType: "i64", Shape: shape}},
-				Ops:     []string{"Add"}, MaxBatch: 4, ContextMax: 64}},
+				Ops:     []string{"Add"}, Compression: "zstd", MaxBatch: 4, ContextMax: 64}},
 		},
 	}
 	if err := manifest.Validate(&m); err != nil {
@@ -268,7 +268,7 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid stage config rejected: %v", err)
 	}
-	if plan.Stage != "embed" || plan.StageRunner == nil || plan.routeStage() != "embed" ||
+	if plan.Stage != "embed" || plan.Compression != "zstd" || plan.StageRunner == nil || plan.routeStage() != "embed" ||
 		plan.WeightsBytes != uint64(len(graph)) || plan.StageRunner.ID() != "embed" ||
 		plan.StageRunner.EchoInput().Name != "x" {
 		t.Fatalf("stage plan = %+v", plan)

@@ -285,14 +285,31 @@ func TestStageChunkValidationAndCompleteTensorBounds(t *testing.T) {
 			t.Fatalf("accepted resume offer %s", name)
 		}
 	}
-	resumeOffer := &Message{Type: TypeStageOffer, Man: testMan, Stage: "layer-0", Req: "req-00000001", MaxSteps: 1, DeadlineMs: 1000, InputSpecDigest: testHash, OutputSpecDigest: testHash, ContextLen: 16, Batch: 1, Session: testSession, RelayTicket: "relay-ticket-000001", ResumeTensor: 2, ResumeOffset: 2 * MaxStageChunkBytes}
+	resumeOffer := &Message{Type: TypeStageOffer, Man: testMan, Stage: "layer-0", Req: "req-00000001", MaxSteps: 1, DeadlineMs: 1000, InputSpecDigest: testHash, OutputSpecDigest: testHash, ContextLen: 16, Batch: 1, Session: testSession, RelayTicket: "relay-ticket-000001", ResumeTensor: 2, ResumeOffset: 2 * MaxStageChunkBytes, Compression: "zstd"}
 	rawResume, err := Encode(resumeOffer)
 	if err != nil {
 		t.Fatalf("encode resume offer: %v", err)
 	}
 	decodedResume, err := Decode(rawResume)
-	if err != nil || decodedResume.ResumeTensor != 2 || decodedResume.ResumeOffset != 2*MaxStageChunkBytes {
+	if err != nil || decodedResume.ResumeTensor != 2 || decodedResume.ResumeOffset != 2*MaxStageChunkBytes || decodedResume.Compression != "zstd" {
 		t.Fatalf("resume offer round trip = %+v err=%v", decodedResume, err)
+	}
+	badComp := *resumeOffer
+	badComp.Compression = "gzip"
+	if err := Validate(&badComp); err == nil {
+		t.Fatal("accepted unsupported stage_offer compression")
+	}
+	// Compressed single-frame payloads may be smaller than the declared tensor
+	// but never larger.
+	compSpec := TensorSpec{Name: "comp.state", DType: "u8", Shape: []uint64{16}}
+	compMsg := &Message{Type: TypeStageOutput, Lease: testLease, Step: 0, Tensor: compSpec, Compression: "zstd", Data: []byte{1, 2, 3}, SHA256: HashBytes([]byte{1, 2, 3})}
+	if err := Validate(compMsg); err != nil {
+		t.Fatalf("valid compressed frame rejected: %v", err)
+	}
+	compMsg.Data = make([]byte, 17)
+	compMsg.SHA256 = HashBytes(compMsg.Data)
+	if err := Validate(compMsg); err == nil {
+		t.Fatal("accepted compressed frame larger than declared tensor")
 	}
 	// Single frames still require exact full tensor data length.
 	singleSpec, singleData, singleHash := sampleTensor()

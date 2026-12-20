@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/compression"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 )
 
@@ -25,30 +26,44 @@ func setStageTensorPos(msg *sharedproto.Message, index, count uint64) {
 	}
 }
 
-func sendStageInput(ctx context.Context, link Link, lease string, tensor sharedproto.TensorSpec, data []byte, index, count uint64) error {
-	if len(data) <= sharedproto.MaxStageChunkBytes {
+func sendStageInput(ctx context.Context, link Link, lease string, tensor sharedproto.TensorSpec, data []byte, index, count uint64, codec string) error {
+	wireCodec, ok := compression.Normalize(codec)
+	if !ok {
+		return ErrInvalidConfig
+	}
+	wireData := data
+	used := ""
+	if wireCodec != "" {
+		var err error
+		wireData, used, err = compression.Compress(wireCodec, data)
+		if err != nil {
+			return ErrInvalidConfig
+		}
+	}
+	if len(wireData) <= sharedproto.MaxStageChunkBytes {
 		msg := &sharedproto.Message{
 			Type: sharedproto.TypeStageInput, Lease: lease, Step: 0, Tensor: tensor,
-			Data: append([]byte(nil), data...), SHA256: sharedproto.HashBytes(data),
+			Data: append([]byte(nil), wireData...), SHA256: sharedproto.HashBytes(wireData),
+			Compression: used,
 		}
 		setStageTensorPos(msg, index, count)
 		return link.SendMessage(ctx, msg)
 	}
-	chunks := (len(data) + sharedproto.MaxStageChunkBytes - 1) / sharedproto.MaxStageChunkBytes
+	chunks := (len(wireData) + sharedproto.MaxStageChunkBytes - 1) / sharedproto.MaxStageChunkBytes
 	if chunks <= 0 || chunks > sharedproto.MaxStageChunks {
 		return ErrInvalidConfig
 	}
 	for i := 0; i < chunks; i++ {
 		start := i * sharedproto.MaxStageChunkBytes
 		end := start + sharedproto.MaxStageChunkBytes
-		if end > len(data) {
-			end = len(data)
+		if end > len(wireData) {
+			end = len(wireData)
 		}
-		chunk := data[start:end]
+		chunk := wireData[start:end]
 		msg := &sharedproto.Message{
 			Type: sharedproto.TypeStageInputChunk, Lease: lease, Step: 0, Tensor: tensor,
 			Data: append([]byte(nil), chunk...), SHA256: sharedproto.HashBytes(chunk),
-			ChunkIndex: uint64(i), Final: i == chunks-1,
+			ChunkIndex: uint64(i), Final: i == chunks-1, Compression: used,
 		}
 		setStageTensorPos(msg, index, count)
 		if err := link.SendMessage(ctx, msg); err != nil {
@@ -59,20 +74,32 @@ func sendStageInput(ctx context.Context, link Link, lease string, tensor sharedp
 }
 
 func stageInputMsgCommon(msg *sharedproto.Message, lease string, index, count uint64) bool {
-	if msg.Lease != lease || msg.Step != 0 || (msg.Compression != "" && msg.Compression != "none") ||
-		msg.SHA256 != sharedproto.HashBytes(msg.Data) {
+	if msg.Lease != lease || msg.Step != 0 || msg.SHA256 != sharedproto.HashBytes(msg.Data) {
 		return false
 	}
 	msgIdx, msgCount := sharedproto.StageTensorPosition(msg)
 	return msgIdx == index && msgCount == count
 }
 
+func inputCompressionAllowed(msgCompression, allowed string) bool {
+	if msgCompression == "" {
+		return true
+	}
+	return allowed != "" && msgCompression == allowed
+}
+
 // receiveStageInputs accepts one or more named tensor inputs, each delivered
 // as one complete frame or a bounded chunk stream. The count is carried on the
 // wire and every tensor is bounded by MaxStageTensorBytes with a total step
-// payload cap of the same value.
+// payload cap of the same value. Manfest-allowlisted zstd/lz4 compression is
+// expanded with an exact expected-size bound before validation/execution.
 func receiveStageInputs(ctx context.Context, link Link, lease string, expected sharedproto.TensorSpec,
-	validateInput func(sharedproto.TensorSpec) bool, validateInputs func([]StageTensor) error) ([]StageTensor, error) {
+	validateInput func(sharedproto.TensorSpec) bool, validateInputs func([]StageTensor) error,
+	allowedCompression string) ([]StageTensor, error) {
+	allowedCodec, ok := compression.Normalize(allowedCompression)
+	if !ok {
+		return nil, ErrInvalidConfig
+	}
 	first, err := link.RecvMessage(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: receive stage_input: %v", ErrProtocol, err)
@@ -83,7 +110,7 @@ func receiveStageInputs(ctx context.Context, link Link, lease string, expected s
 	}
 	inputs := make([]StageTensor, 0, count)
 	seenNames := map[string]bool{}
-	totalBytes := 0
+	totalWireBytes, totalRawBytes := 0, 0
 	nextMsg := first
 	for idx := uint64(0); idx < count; idx++ {
 		msg := nextMsg
@@ -91,12 +118,32 @@ func receiveStageInputs(ctx context.Context, link Link, lease string, expected s
 		if !stageInputMsgCommon(msg, lease, idx, count) {
 			return stageInputFail(ctx, link, lease, "invalid stage_input fields")
 		}
+		msgComp, ok := compression.Normalize(msg.Compression)
+		if !ok || !inputCompressionAllowed(msgComp, allowedCodec) {
+			return stageInputFail(ctx, link, lease, "invalid stage_input compression")
+		}
 		var tensor sharedproto.TensorSpec
 		var data []byte
+		wireBytes := 0
 		switch msg.Type {
 		case sharedproto.TypeStageInput:
 			tensor = msg.Tensor
-			data = append([]byte(nil), msg.Data...)
+			expectedBytes, verr := sharedproto.ValidateTensorSpec(tensor)
+			if verr != nil || expectedBytes == 0 || expectedBytes > sharedproto.MaxStageTensorBytes {
+				return stageInputFail(ctx, link, lease, "invalid stage_input tensor")
+			}
+			wireBytes = len(msg.Data)
+			if msgComp != "" {
+				if uint64(wireBytes) > expectedBytes {
+					return stageInputFail(ctx, link, lease, "stage_input compressed data too large")
+				}
+				data, err = compression.Decompress(msgComp, msg.Data, expectedBytes)
+				if err != nil {
+					return stageInputFail(ctx, link, lease, "invalid compressed stage_input")
+				}
+			} else {
+				data = append([]byte(nil), msg.Data...)
+			}
 		case sharedproto.TypeStageInputChunk:
 			tensor = msg.Tensor
 			expectedBytes, verr := sharedproto.ValidateTensorSpec(tensor)
@@ -109,6 +156,7 @@ func receiveStageInputs(ctx context.Context, link Link, lease string, expected s
 			}
 			chunkIndex := uint64(0)
 			chunks := 0
+			tensorComp := msgComp
 			for {
 				if !stageInputMsgCommon(msg, lease, idx, count) ||
 					msg.Type != sharedproto.TypeStageInputChunk ||
@@ -116,7 +164,12 @@ func receiveStageInputs(ctx context.Context, link Link, lease string, expected s
 					len(msg.Data) == 0 || len(msg.Data) > sharedproto.MaxStageChunkBytes {
 					return stageInputFail(ctx, link, lease, "invalid stage_input chunk")
 				}
-				if uint64(buf.Len())+uint64(len(msg.Data)) > sharedproto.MaxStageTensorBytes {
+				chunkComp, cok := compression.Normalize(msg.Compression)
+				if !cok || chunkComp != tensorComp {
+					return stageInputFail(ctx, link, lease, "invalid stage_input chunk compression")
+				}
+				if uint64(buf.Len())+uint64(len(msg.Data)) > sharedproto.MaxStageTensorBytes ||
+					(tensorComp != "" && uint64(buf.Len())+uint64(len(msg.Data)) > expectedBytes) {
 					return stageInputFail(ctx, link, lease, "stage_input tensor too large")
 				}
 				_, _ = buf.Write(msg.Data)
@@ -133,7 +186,15 @@ func receiveStageInputs(ctx context.Context, link Link, lease string, expected s
 					return nil, fmt.Errorf("%w: receive stage_input chunk: %v", ErrProtocol, err)
 				}
 			}
-			data = buf.Bytes()
+			wireBytes = buf.Len()
+			if tensorComp != "" {
+				data, err = compression.Decompress(tensorComp, buf.Bytes(), expectedBytes)
+				if err != nil {
+					return stageInputFail(ctx, link, lease, "invalid compressed stage_input")
+				}
+			} else {
+				data = buf.Bytes()
+			}
 		default:
 			return stageInputFail(ctx, link, lease, "unexpected stage_input type")
 		}
@@ -149,8 +210,9 @@ func receiveStageInputs(ctx context.Context, link Link, lease string, expected s
 			return stageInputFail(ctx, link, lease, "duplicate stage_input tensor")
 		}
 		seenNames[tensor.Name] = true
-		totalBytes += len(data)
-		if totalBytes > sharedproto.MaxStageTensorBytes {
+		totalWireBytes += wireBytes
+		totalRawBytes += len(data)
+		if totalWireBytes > sharedproto.MaxStageTensorBytes || totalRawBytes > sharedproto.MaxStageTensorBytes {
 			return stageInputFail(ctx, link, lease, "stage_input payload too large")
 		}
 		inputs = append(inputs, StageTensor{Tensor: tensor, Data: data})
@@ -175,6 +237,14 @@ func buildStageOutputFrames(lease string, outputs []StageTensor) ([]*sharedproto
 }
 
 func buildStageOutputFramesResume(lease string, outputs []StageTensor, resumeTensor, resumeOffset uint64) ([]*sharedproto.Message, error) {
+	return buildStageOutputFramesResumeCodec(lease, outputs, resumeTensor, resumeOffset, "")
+}
+
+func buildStageOutputFramesResumeCodec(lease string, outputs []StageTensor, resumeTensor, resumeOffset uint64, compressionName string) ([]*sharedproto.Message, error) {
+	codec, ok := compression.Normalize(compressionName)
+	if !ok {
+		return nil, ErrInvalidConfig
+	}
 	if len(outputs) == 0 || len(outputs) > sharedproto.MaxStageTensors {
 		return nil, ErrInvalidConfig
 	}
@@ -196,22 +266,25 @@ func buildStageOutputFramesResume(lease string, outputs []StageTensor, resumeTen
 		return nil, ErrInvalidConfig
 	}
 	startIdx := int(resumeTensor)
-	if resumeOffset > 0 {
-		first := outputs[startIdx]
-		if len(first.Data) <= sharedproto.MaxStageChunkBytes || resumeOffset >= uint64(len(first.Data)) ||
-			resumeOffset%sharedproto.MaxStageChunkBytes != 0 {
-			return nil, ErrInvalidConfig
-		}
-		if uint64(startIdx) == 0 && resumeOffset == 0 {
-			return nil, ErrInvalidConfig
-		}
-	}
 	var out []*sharedproto.Message
 	for idx := startIdx; idx < len(outputs); idx++ {
 		st := outputs[idx]
 		done := idx == len(outputs)-1
+		wireData := st.Data
+		usedCodec := ""
+		if codec != "" {
+			var err error
+			wireData, usedCodec, err = compression.Compress(codec, st.Data)
+			if err != nil {
+				return nil, ErrInvalidConfig
+			}
+		}
 		if idx == startIdx && resumeOffset > 0 {
-			chunks := (len(st.Data) + sharedproto.MaxStageChunkBytes - 1) / sharedproto.MaxStageChunkBytes
+			if len(wireData) <= sharedproto.MaxStageChunkBytes || resumeOffset >= uint64(len(wireData)) ||
+				resumeOffset%sharedproto.MaxStageChunkBytes != 0 {
+				return nil, ErrInvalidConfig
+			}
+			chunks := (len(wireData) + sharedproto.MaxStageChunkBytes - 1) / sharedproto.MaxStageChunkBytes
 			if chunks <= 0 || chunks > sharedproto.MaxStageChunks {
 				return nil, ErrInvalidConfig
 			}
@@ -222,46 +295,49 @@ func buildStageOutputFramesResume(lease string, outputs []StageTensor, resumeTen
 			for ci := firstChunk; ci < chunks; ci++ {
 				start := ci * sharedproto.MaxStageChunkBytes
 				end := start + sharedproto.MaxStageChunkBytes
-				if end > len(st.Data) {
-					end = len(st.Data)
+				if end > len(wireData) {
+					end = len(wireData)
 				}
-				chunk := st.Data[start:end]
+				chunk := wireData[start:end]
 				final := ci == chunks-1
 				msg := &sharedproto.Message{
 					Type: sharedproto.TypeStageOutputChunk, Lease: lease, Step: 0, Tensor: st.Tensor,
 					Data: append([]byte(nil), chunk...), SHA256: sharedproto.HashBytes(chunk),
 					ChunkIndex: uint64(ci - firstChunk), Final: final, Done: final && done,
+					Compression: usedCodec,
 				}
 				setStageTensorPos(msg, uint64(idx), uint64(len(outputs)))
 				out = append(out, msg)
 			}
 			continue
 		}
-		if len(st.Data) <= sharedproto.MaxStageChunkBytes {
+		if len(wireData) <= sharedproto.MaxStageChunkBytes {
 			msg := &sharedproto.Message{
 				Type: sharedproto.TypeStageOutput, Lease: lease, Step: 0, Tensor: st.Tensor,
-				Data: append([]byte(nil), st.Data...), SHA256: sharedproto.HashBytes(st.Data), Done: done,
+				Data: append([]byte(nil), wireData...), SHA256: sharedproto.HashBytes(wireData), Done: done,
+				Compression: usedCodec,
 			}
 			setStageTensorPos(msg, uint64(idx), uint64(len(outputs)))
 			out = append(out, msg)
 			continue
 		}
-		chunks := (len(st.Data) + sharedproto.MaxStageChunkBytes - 1) / sharedproto.MaxStageChunkBytes
+		chunks := (len(wireData) + sharedproto.MaxStageChunkBytes - 1) / sharedproto.MaxStageChunkBytes
 		if chunks <= 0 || chunks > sharedproto.MaxStageChunks {
 			return nil, ErrInvalidConfig
 		}
 		for ci := 0; ci < chunks; ci++ {
 			start := ci * sharedproto.MaxStageChunkBytes
 			end := start + sharedproto.MaxStageChunkBytes
-			if end > len(st.Data) {
-				end = len(st.Data)
+			if end > len(wireData) {
+				end = len(wireData)
 			}
-			chunk := st.Data[start:end]
+			chunk := wireData[start:end]
 			final := ci == chunks-1
 			msg := &sharedproto.Message{
 				Type: sharedproto.TypeStageOutputChunk, Lease: lease, Step: 0, Tensor: st.Tensor,
 				Data: append([]byte(nil), chunk...), SHA256: sharedproto.HashBytes(chunk),
 				ChunkIndex: uint64(ci), Final: final, Done: final && done,
+				Compression: usedCodec,
 			}
 			setStageTensorPos(msg, uint64(idx), uint64(len(outputs)))
 			out = append(out, msg)
@@ -274,11 +350,15 @@ func buildStageOutputFramesResume(lease string, outputs []StageTensor, resumeTen
 }
 
 func sendStageOutputs(ctx context.Context, link Link, lease string, outputs []StageTensor) error {
-	return sendStageOutputsResume(ctx, link, lease, outputs, 0, 0)
+	return sendStageOutputsResumeCodec(ctx, link, lease, outputs, 0, 0, "")
 }
 
 func sendStageOutputsResume(ctx context.Context, link Link, lease string, outputs []StageTensor, resumeTensor, resumeOffset uint64) error {
-	frames, err := buildStageOutputFramesResume(lease, outputs, resumeTensor, resumeOffset)
+	return sendStageOutputsResumeCodec(ctx, link, lease, outputs, resumeTensor, resumeOffset, "")
+}
+
+func sendStageOutputsResumeCodec(ctx context.Context, link Link, lease string, outputs []StageTensor, resumeTensor, resumeOffset uint64, codec string) error {
+	frames, err := buildStageOutputFramesResumeCodec(lease, outputs, resumeTensor, resumeOffset, codec)
 	if err != nil {
 		return err
 	}

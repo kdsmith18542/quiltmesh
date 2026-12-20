@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/compression"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
@@ -576,7 +577,10 @@ type StageRequest struct {
 	// CheckpointRef optionally carries a metadata-only checkpoint/state
 	// digest for recompute/resume semantics in stage_offer.
 	CheckpointRef string
-	Now           func() time.Time
+	// Compression optionally names the manifest-allowlisted wire codec
+	// (""/"none", "zstd" or "lz4") for stage tensor frames.
+	Compression string
+	Now         func() time.Time
 }
 
 // StageResponse is the requester-visible stage result. Output/OutputData are
@@ -600,9 +604,10 @@ type StageResponse struct {
 // tensor/byte boundary instead of resending completed output. It is transient
 // in-memory tensor state and must be zeroed with Zero when abandoned.
 type StageResume struct {
-	Complete    []StageTensor
-	PartialSpec sharedproto.TensorSpec
-	PartialData []byte
+	Complete           []StageTensor
+	PartialSpec        sharedproto.TensorSpec
+	PartialCompression string
+	PartialData        []byte
 }
 
 // Empty reports whether no output bytes have been retained.
@@ -612,7 +617,7 @@ func (r StageResume) Empty() bool { return len(r.Complete) == 0 && len(r.Partial
 func (r StageResume) Clone() StageResume {
 	return StageResume{
 		Complete: cloneStageTensors(r.Complete), PartialSpec: r.PartialSpec,
-		PartialData: append([]byte(nil), r.PartialData...),
+		PartialCompression: r.PartialCompression, PartialData: append([]byte(nil), r.PartialData...),
 	}
 }
 
@@ -625,6 +630,7 @@ func (r *StageResume) Zero() {
 	zeroBytes(r.PartialData)
 	r.Complete = nil
 	r.PartialSpec = sharedproto.TensorSpec{}
+	r.PartialCompression = ""
 	r.PartialData = nil
 }
 
@@ -652,6 +658,10 @@ func RequestStageResuming(ctx context.Context, link Link, req StageRequest, resu
 func requestStage(ctx context.Context, link Link, req StageRequest, resume *StageResume) (resp *StageResponse, err error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	reqCompression, compressionOK := compression.Normalize(req.Compression)
+	if !compressionOK {
+		return nil, ErrInvalidConfig
 	}
 	if link == nil || !manRE.MatchString(req.Manifest) || req.Stage == "" ||
 		!validSafeHash(req.InputSpecDigest) || !validSafeHash(req.OutputSpecDigest) ||
@@ -716,6 +726,7 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 	outputs := work.Complete
 	current := work.PartialSpec
 	currentData := work.PartialData
+	currentCompression, partialCompOK := compression.Normalize(work.PartialCompression)
 	done := false
 	defer func() {
 		if resume == nil {
@@ -724,7 +735,10 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 			return
 		}
 		if err != nil && !done {
-			*resume = StageResume{Complete: outputs, PartialSpec: current, PartialData: currentData}
+			*resume = StageResume{
+				Complete: outputs, PartialSpec: current, PartialCompression: currentCompression,
+				PartialData: currentData,
+			}
 			outputs = nil
 			currentData = nil
 			return
@@ -733,6 +747,10 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 		zeroBytes(currentData)
 		*resume = StageResume{}
 	}()
+	if !compressionOK || !partialCompOK ||
+		(currentCompression != "" && (reqCompression == "" || currentCompression != reqCompression)) {
+		return nil, ErrInvalidConfig
+	}
 	expectedCount := uint64(0)
 	currentChunk := uint64(0)
 	inChunks := len(currentData) > 0
@@ -741,10 +759,15 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 		return nil, ErrInvalidConfig
 	}
 	seenResumeNames := map[string]bool{}
+	rawBytes := 0
 	for i := range outputs {
 		if _, verr := sharedproto.ValidateTensorSpec(outputs[i].Tensor); verr != nil ||
 			sharedproto.ValidateStageTensorData(outputs[i].Tensor, outputs[i].Data) != nil ||
 			seenResumeNames[outputs[i].Tensor.Name] {
+			return nil, ErrInvalidConfig
+		}
+		rawBytes += len(outputs[i].Data)
+		if rawBytes > sharedproto.MaxStageTensorBytes {
 			return nil, ErrInvalidConfig
 		}
 		seenResumeNames[outputs[i].Tensor.Name] = true
@@ -756,7 +779,7 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 			uint64(len(currentData))%sharedproto.MaxStageChunkBytes != 0 {
 			return nil, ErrInvalidConfig
 		}
-	} else if current.Name != "" {
+	} else if current.Name != "" || currentCompression != "" {
 		return nil, ErrInvalidConfig
 	}
 	offer := &sharedproto.Message{
@@ -765,6 +788,7 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 		OutputSpecDigest: req.OutputSpecDigest, ContextLen: contextLen, Batch: batch,
 		Session: req.SessionID, RelayTicket: req.RelayTicket, CheckpointRef: req.CheckpointRef,
 		ResumeTensor: uint64(len(outputs)), ResumeOffset: uint64(len(currentData)),
+		Compression: reqCompression,
 	}
 	if err := link.SendMessage(ctx, offer); err != nil {
 		return nil, fmt.Errorf("%w: send stage_offer: %v", ErrProtocol, err)
@@ -786,7 +810,7 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 		return nil, fmt.Errorf("%w: invalid stage accept", ErrProtocol)
 	}
 	for i := range inputs {
-		if err := sendStageInput(ctx, link, got.Lease, inputs[i].Tensor, inputs[i].Data, uint64(i), uint64(len(inputs))); err != nil {
+		if err := sendStageInput(ctx, link, got.Lease, inputs[i].Tensor, inputs[i].Data, uint64(i), uint64(len(inputs)), reqCompression); err != nil {
 			return nil, fmt.Errorf("%w: send stage_input: %v", ErrProtocol, err)
 		}
 	}
@@ -807,8 +831,9 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 		if msg.Type != sharedproto.TypeStageOutput && msg.Type != sharedproto.TypeStageOutputChunk {
 			return nil, fmt.Errorf("%w: unexpected stage output %s", ErrProtocol, msg.Type)
 		}
-		if msg.Lease != got.Lease || msg.Step != 0 ||
-			(msg.Compression != "" && msg.Compression != "none") ||
+		msgCompression, msgCompOK := compression.Normalize(msg.Compression)
+		if msg.Lease != got.Lease || msg.Step != 0 || !msgCompOK ||
+			(msgCompression != "" && (reqCompression == "" || msgCompression != reqCompression)) ||
 			msg.SHA256 != sharedproto.HashBytes(msg.Data) {
 			return nil, fmt.Errorf("%w: invalid stage output", ErrProtocol)
 		}
@@ -839,8 +864,9 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 			if !inChunks {
 				current = msg.Tensor
 				currentData = nil
+				currentCompression = msgCompression
 				inChunks = true
-			} else if !sameTensor(current, msg.Tensor) {
+			} else if !sameTensor(current, msg.Tensor) || currentCompression != msgCompression {
 				return nil, fmt.Errorf("%w: stage tensor changed", ErrProtocol)
 			}
 			if len(msg.Data) == 0 || len(msg.Data) > sharedproto.MaxStageChunkBytes {
@@ -853,12 +879,28 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 			totalBytes += len(msg.Data)
 			currentChunk++
 			if msg.Final {
-				if _, verr := sharedproto.ValidateTensorSpec(current); verr != nil ||
-					sharedproto.ValidateStageTensorData(current, currentData) != nil {
+				expectedBytes, verr := sharedproto.ValidateTensorSpec(current)
+				if verr != nil {
+					done = true
+					return nil, fmt.Errorf("%w: invalid stage output tensor spec", ErrProtocol)
+				}
+				finalData := currentData
+				if currentCompression != "" {
+					finalData, verr = compression.Decompress(currentCompression, currentData, expectedBytes)
+					if verr != nil {
+						done = true
+						return nil, fmt.Errorf("%w: invalid compressed stage output", ErrProtocol)
+					}
+				}
+				if sharedproto.ValidateStageTensorData(current, finalData) != nil ||
+					rawBytes+len(finalData) > sharedproto.MaxStageTensorBytes {
+					done = true
 					return nil, fmt.Errorf("%w: invalid stage output tensor length", ErrProtocol)
 				}
-				outputs = append(outputs, StageTensor{Tensor: current, Data: currentData})
+				rawBytes += len(finalData)
+				outputs = append(outputs, StageTensor{Tensor: current, Data: finalData})
 				current = sharedproto.TensorSpec{}
+				currentCompression = ""
 				currentData = nil
 				inChunks = false
 				currentChunk = 0
@@ -881,11 +923,24 @@ func requestStage(ctx context.Context, link Link, req StageRequest, resume *Stag
 			if totalBytes+len(msg.Data) > sharedproto.MaxStageTensorBytes {
 				return nil, fmt.Errorf("%w: stage output payload too large", ErrProtocol)
 			}
-			if _, verr := sharedproto.ValidateTensorSpec(msg.Tensor); verr != nil ||
-				sharedproto.ValidateStageTensorData(msg.Tensor, msg.Data) != nil {
+			expectedBytes, verr := sharedproto.ValidateTensorSpec(msg.Tensor)
+			if verr != nil {
+				return nil, fmt.Errorf("%w: invalid stage output tensor spec", ErrProtocol)
+			}
+			finalData := msg.Data
+			if msgCompression != "" {
+				finalData, verr = compression.Decompress(msgCompression, msg.Data, expectedBytes)
+				if verr != nil {
+					done = true
+					return nil, fmt.Errorf("%w: invalid compressed stage output", ErrProtocol)
+				}
+			}
+			if sharedproto.ValidateStageTensorData(msg.Tensor, finalData) != nil ||
+				rawBytes+len(finalData) > sharedproto.MaxStageTensorBytes {
 				return nil, fmt.Errorf("%w: invalid stage output tensor length", ErrProtocol)
 			}
-			outputs = append(outputs, StageTensor{Tensor: msg.Tensor, Data: append([]byte(nil), msg.Data...)})
+			rawBytes += len(finalData)
+			outputs = append(outputs, StageTensor{Tensor: msg.Tensor, Data: append([]byte(nil), finalData...)})
 			totalBytes += len(msg.Data)
 			if uint64(len(outputs)) == expectedCount {
 				if !msg.Done {
@@ -1078,7 +1133,10 @@ type StageDonor struct {
 	// ValidateInputs optionally validates the complete named input set for a
 	// multi-tensor stage (names/count/patterns).
 	ValidateInputs func([]StageTensor) error
-	ErrorCode      func(err error) sharedproto.ErrorCode
+	// Compression is the signed-descriptor wire codec for this stage
+	// (""/"none", "zstd" or "lz4"); offers must match it.
+	Compression string
+	ErrorCode   func(err error) sharedproto.ErrorCode
 	// Queue optionally enables bounded queue_join/queue_pos/queue_leave and
 	// per-donor rate/fairness admission before the offer.
 	Queue      *QueueController
@@ -1127,6 +1185,10 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	configuredCompression, compressionOK := compression.Normalize(cfg.Compression)
+	if !compressionOK {
+		return nil, ErrInvalidConfig
+	}
 	if len(cfg.DonorKey) > 0 && len(cfg.DonorKey) != ed25519.PrivateKeySize {
 		return nil, ErrInvalidConfig
 	}
@@ -1150,6 +1212,12 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	}
 	if offer.Man != cfg.Manifest || offer.Stage != cfg.Stage {
 		code := sharedproto.ErrCodeUnsupportedModel
+		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageDecline, Reason: string(code)})
+		return nil, fmt.Errorf("%w: %s", ErrDeclined, code)
+	}
+	offerCompression, offerCompOK := compression.Normalize(offer.Compression)
+	if !offerCompOK || offerCompression != configuredCompression {
+		code := sharedproto.ErrCodeUnsupportedOp
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageDecline, Reason: string(code)})
 		return nil, fmt.Errorf("%w: %s", ErrDeclined, code)
 	}
@@ -1218,7 +1286,7 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	} else {
 		perTensor = func(sharedproto.TensorSpec) bool { return true }
 	}
-	inputs, err := receiveStageInputs(ctx, link, grant.LeaseID, cfg.Tensor, perTensor, cfg.ValidateInputs)
+	inputs, err := receiveStageInputs(ctx, link, grant.LeaseID, cfg.Tensor, perTensor, cfg.ValidateInputs, offerCompression)
 	if err != nil {
 		return nil, err
 	}
@@ -1278,7 +1346,7 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 		}
 		outputs = []StageTensor{{Tensor: outTensor, Data: outData}}
 	}
-	if err := sendStageOutputsResume(ctx, link, grant.LeaseID, outputs, offer.ResumeTensor, offer.ResumeOffset); err != nil {
+	if err := sendStageOutputsResumeCodec(ctx, link, grant.LeaseID, outputs, offer.ResumeTensor, offer.ResumeOffset, offerCompression); err != nil {
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: sharedproto.ErrCodeBadTensor})
 		zeroStageTensorsData(outputs)
 		return nil, fmt.Errorf("%w: send stage_output: %v", ErrProtocol, err)

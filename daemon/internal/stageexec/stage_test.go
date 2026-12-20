@@ -270,10 +270,10 @@ func TestStageFileTamperAndGraphPolicyRejected(t *testing.T) {
 		Ops:     []string{"Add"}, MaxBatch: 1, ContextMax: 16,
 	}
 	for name, mutate := range map[string]func(*pipeline.Stage){
-		"bad op":      func(s *pipeline.Stage) { s.Ops = []string{"Mul"} },
-		"compression": func(s *pipeline.Stage) { s.Compression = "zstd" },
-		"bad output":  func(s *pipeline.Stage) { s.Outputs[0].Shape = []pipeline.ShapeDim{{Fixed: 4}} },
-		"multi input": func(s *pipeline.Stage) { s.Inputs = append(s.Inputs, s.Inputs[0]) },
+		"bad op":          func(s *pipeline.Stage) { s.Ops = []string{"Mul"} },
+		"bad compression": func(s *pipeline.Stage) { s.Compression = "gzip" },
+		"bad output":      func(s *pipeline.Stage) { s.Outputs[0].Shape = []pipeline.ShapeDim{{Fixed: 4}} },
+		"multi input":     func(s *pipeline.Stage) { s.Inputs = append(s.Inputs, s.Inputs[0]) },
 		"bad state": func(s *pipeline.Stage) {
 			s.States = []pipeline.StateBinding{{Key: "s", Kind: pipeline.StateKindHidden, Input: "missing", Output: "y"}}
 		},
@@ -285,6 +285,17 @@ func TestStageFileTamperAndGraphPolicyRejected(t *testing.T) {
 		if _, err := New(Config{ExecutorPath: os.Args[0], Timeout: time.Second}, "man:"+hex.EncodeToString(make([]byte, 32)), st, files); err == nil {
 			t.Fatalf("accepted invalid stage %s", name)
 		}
+	}
+	// Declared manifest codecs are accepted; the raw-tensor executor remains
+	// codec-agnostic and sharednode handles wire compression.
+	for _, codec := range []string{"none", "zstd", "lz4"} {
+		comp := base
+		comp.Compression = codec
+		st, err := New(Config{ExecutorPath: os.Args[0], Timeout: time.Second}, "man:"+hex.EncodeToString(make([]byte, 32)), comp, files)
+		if err != nil {
+			t.Fatalf("declared stage compression %q rejected: %v", codec, err)
+		}
+		st.Close()
 	}
 }
 

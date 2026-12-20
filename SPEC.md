@@ -559,7 +559,10 @@ the Phase 3 spike plan are in
   input/output tensors per stage step are carried with `tensor_index`/
   `tensor_count` and stage tensors larger than one data frame are split/
   reassembled over bounded `stage_input_chunk`/`stage_output_chunk` messages
-  (256 MiB total side cap). Interrupted chunk streams resume on another donor
+  (256 MiB total side cap). Descriptor-allowlisted per-tensor `zstd`/`lz4`
+  wire compression applies only when smaller (raw fallback otherwise),
+  decompression is bounded to the exact declared tensor size, and receipts
+  always bind raw uncompressed tensor digests. Interrupted chunk streams resume on another donor
   via optional `resume_tensor`/`resume_offset` offer boundaries while the
   merged full output is bound by receipt validation, relay 429 back-pressure
   retries with bounded backoff, and partial/in-memory tensor buffers are

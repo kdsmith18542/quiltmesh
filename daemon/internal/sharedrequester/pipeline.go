@@ -1096,7 +1096,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 						Inputs: inputs, InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
 						MaxSteps: 1, DeadlineMs: deadlineMs, ContextLen: uint64(ctxLen), Batch: 1,
 						RequesterKey: reqKey, DonorID: route.DonorID, Queue: s.Queue,
-						CheckpointRef: inputCheckpoint, Now: nowFn,
+						CheckpointRef: inputCheckpoint, Compression: st.Compression, Now: nowFn,
 					}, resume)
 					peer.Close()
 					resume = nextResume

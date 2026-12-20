@@ -64,6 +64,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 		Tensor:         plan.StageRunner.EchoInput(),
 		ValidateInput:  plan.StageRunner.ValidateInput,
 		ValidateInputs: plan.StageRunner.ValidateInputs,
+		Compression:    plan.Compression,
 		MaxBatch:       maxBatch,
 		Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
 		Now:            nowFn,

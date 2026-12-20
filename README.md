@@ -122,8 +122,9 @@ real GPU-provider ONNX pipeline runtime (stage config/helper requests enforce
 CPU-only fail-closed provider
 policy), real-model transformer hidden/KV validation and real-model MoE
 scale remain pending (metadata checkpoint refs, stage retry/recompute on
-churn and explicit fixed-shape hidden/KV state bindings across
-requester-driven decode steps are implemented); public blind-token issuer
+churn, explicit fixed-shape hidden/KV state bindings across
+requester-driven decode steps and bounded per-tensor zstd/lz4 stage wire
+compression with raw fallback are implemented); public blind-token issuer
 deployment/multi-instance state remain pending (optional private 0600
 persistence across restarts is implemented); signed denylist publication by
 auditors and real-model stage hidden-state tolerance calibration also remain

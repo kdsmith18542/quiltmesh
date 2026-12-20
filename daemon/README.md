@@ -958,7 +958,12 @@ deadline and only successful attempts apply receipts. Optional descriptor
 `states` bindings carry explicit fixed-shape hidden/KV tensors across
 `DecodeSteps` (zero-initialized, transported over stage input/output frames
 with digests, wiped from memory on return; no donor-side persistence/migration
-and MoE expert-group stages with state bindings are rejected). Stage
+and MoE expert-group stages with state bindings are rejected). Descriptor
+`compression` values `none`/`zstd`/`lz4` are validated against
+`allowed_compression`; stage tensors are compressed per tensor on the wire
+only when the frame shrinks, raw frames are the fallback, decompression is
+bounded to the exact declared tensor size, and signed receipts bind raw
+uncompressed tensor digests. Stage
 config/helper requests enforce an explicit CPU-only execution-provider policy
 and reject non-CPU/GPU providers before graph/runtime use. Sink outputs may be
 integer token tensors or float f16/bf16/f32 logits decoded requester-side with
@@ -1048,8 +1053,10 @@ receipts; each stage execution runs in the separate `qm-stage-exec` process
 `tensor_index`/`tensor_count`, stage data chunked over
 `stage_input_chunk`/`stage_output_chunk` up to 256 MiB total per side
 (including >16 MiB real-daemon and resumable >64 MiB preempted output
-streaming with relay 429 back-pressure and receipt-bound merged outputs) with
-≤1 MiB wire frames, output/timeout bounds, stderr discarded, content-free
+streaming with relay 429 back-pressure and receipt-bound merged outputs),
+descriptor-allowlisted per-tensor zstd/lz4 wire compression with raw fallback
+and exact-size bounded decompression, with ≤1 MiB wire frames,
+output/timeout bounds, stderr discarded, content-free
 error codes and best-effort buffer zeroization). `-relay-config`/
 `-operator-roots` relay validation applies to both donor and requester paths.
 Warm helper process/session reuse (up to 4 cached CPU ONNX Runtime sessions,

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/compression"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/onnx"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
@@ -164,8 +165,12 @@ func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]Fil
 	if st.ID == "" || st.GraphFile == "" {
 		return nil, ErrInvalidConfig
 	}
-	if st.Compression != "" && st.Compression != "none" {
-		return nil, fmt.Errorf("%w: compressed stage graph/weights not implemented", ErrUnsupportedStage)
+	// Stage descriptor compression declares the manifest-allowlisted wire
+	// tensor codec; the executor consumes/writes raw tensors while sharednode
+	// compresses/decompresses stage frames. Validate the codec name here even
+	// when stageexec is called without a full descriptor.
+	if _, ok := compression.Normalize(st.Compression); !ok {
+		return nil, fmt.Errorf("%w: unsupported compression codec", ErrUnsupportedStage)
 	}
 	allNames := map[string]bool{}
 	for _, ts := range append(append([]pipeline.TensorSpec(nil), st.Inputs...), st.Outputs...) {

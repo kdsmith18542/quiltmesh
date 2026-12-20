@@ -373,6 +373,10 @@ func validTensorDataBound(data []byte, compression string, spec TensorSpec, maxB
 		if uint64(len(data)) != expected {
 			return errors.New("tensor data length mismatch")
 		}
+	} else if uint64(len(data)) > expected {
+		// Compressed payloads must stay bounded by the declared uncompressed
+		// tensor size; senders fall back to raw frames if compression grows.
+		return errors.New("compressed tensor data exceeds declared size")
 	}
 	return nil
 }
@@ -521,6 +525,9 @@ func Validate(m *Message) error {
 		}
 		if m.CheckpointRef != "" && (!refRE.MatchString(m.CheckpointRef) || strings.Contains(m.CheckpointRef, "..")) {
 			return errors.New("invalid stage_offer checkpoint_ref")
+		}
+		if !validCompression[m.Compression] {
+			return errors.New("invalid stage_offer compression")
 		}
 		if m.ResumeTensor >= MaxStageTensors || m.ResumeOffset > MaxStageTensorBytes ||
 			(m.ResumeOffset > 0 && m.ResumeOffset%MaxStageChunkBytes != 0) {
@@ -756,6 +763,9 @@ func (m *Message) toMap() map[string]any {
 		}
 		if m.ResumeOffset > 0 {
 			out["resume_offset"] = m.ResumeOffset
+		}
+		if m.Compression != "" {
+			out["compression"] = m.Compression
 		}
 	case TypeStageAccept:
 		out["lease"], out["stage"], out["max_batch"] = m.Lease, m.Stage, m.MaxBatch
@@ -1325,7 +1335,7 @@ func Decode(raw []byte) (*Message, error) {
 			}
 		}
 	case TypeStageOffer:
-		if err := checkKeys(top, "man", "stage", "req", "max_steps", "deadline", "input_spec_digest", "output_spec_digest", "context_len", "batch", "session", "relay_ticket", "checkpoint_ref", "resume_tensor", "resume_offset"); err != nil {
+		if err := checkKeys(top, "man", "stage", "req", "max_steps", "deadline", "input_spec_digest", "output_spec_digest", "context_len", "batch", "session", "relay_ticket", "checkpoint_ref", "resume_tensor", "resume_offset", "compression"); err != nil {
 			return fail()
 		}
 		if m.Man, err = getText(top, "man", false); err != nil {
@@ -1368,6 +1378,9 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 		if m.ResumeOffset, err = getUint(top, "resume_offset", true); err != nil {
+			return fail()
+		}
+		if m.Compression, err = getText(top, "compression", true); err != nil {
 			return fail()
 		}
 	case TypeStageAccept:
