@@ -235,7 +235,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 	}
 	defer peer.Close()
 	_, err = sharednode.ServeWholeDonor(ctx, peer, sharednode.WholeDonor{
-		Manifest: plan.Manifest,
+		Manifest: plan.Manifest, TemplateHash: plan.TemplateHash,
 		Admit: func(offer *sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
 			if offer.MaxTokens == 0 {
 				return nil, sharedproto.ErrCodeCap

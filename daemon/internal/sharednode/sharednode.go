@@ -268,7 +268,10 @@ type DonorGrant struct {
 // WholeDonor configures the donor side of one whole-model session.
 type WholeDonor struct {
 	// Manifest, if set, rejects offers for other manifest digests.
-	Manifest       string
+	Manifest string
+	// TemplateHash, if set, rejects gen_input requests whose prompt template
+	// hash/version differs from the donor's configured model template.
+	TemplateHash   string
 	Admit          func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode)
 	Execute        TokenExecutor
 	ErrorCode      func(err error) sharedproto.ErrorCode
@@ -325,6 +328,9 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		return nil, ErrInvalidConfig
 	}
 	if len(cfg.DonorKey) > 0 && len(cfg.DonorKey) != ed25519.PrivateKeySize {
+		return nil, ErrInvalidConfig
+	}
+	if cfg.TemplateHash != "" && !validSafeHash(cfg.TemplateHash) {
 		return nil, ErrInvalidConfig
 	}
 	offer, err := link.RecvMessage(ctx)
@@ -395,7 +401,8 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	if err != nil {
 		return nil, fmt.Errorf("%w: receive gen_input: %v", ErrProtocol, err)
 	}
-	if input.Type != sharedproto.TypeGenInput || input.Lease != grant.LeaseID {
+	if input.Type != sharedproto.TypeGenInput || input.Lease != grant.LeaseID ||
+		(cfg.TemplateHash != "" && input.TemplateHash != cfg.TemplateHash) {
 		code := sharedproto.ErrCodeBadTensor
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: invalid gen_input", ErrProtocol)

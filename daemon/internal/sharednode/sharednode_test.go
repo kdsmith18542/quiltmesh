@@ -327,3 +327,43 @@ func TestProductionReceiptMismatchRejected(t *testing.T) {
 		t.Fatalf("mismatched receipt donor error = %v", derr)
 	}
 }
+
+func TestWholeDonorRejectsTemplateHashMismatch(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-0006", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	donorErrCh := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(ctx, donorPeer, WholeDonor{
+			Manifest: nodeManifest, TemplateHash: nodeHash,
+			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
+				t.Error("executor ran despite template hash mismatch")
+				return []uint64{1}, nil
+			}),
+		})
+		donorErrCh <- err
+	}()
+	wrongHash := "sha256:" + strings.Repeat("ef", 32)
+	_, err := RequestWhole(ctx, reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: wrongHash, SessionID: "session-node-0006", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1},
+	})
+	if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "bad_tensor") {
+		t.Fatalf("template mismatch requester error = %v", err)
+	}
+	if derr := <-donorErrCh; !errors.Is(derr, ErrProtocol) || !strings.Contains(derr.Error(), "invalid gen_input") {
+		t.Fatalf("template mismatch donor error = %v", derr)
+	}
+	if _, err := ServeWholeDonor(ctx, donorPeer, WholeDonor{
+		Manifest: nodeManifest, TemplateHash: "bad",
+		Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) { return []uint64{1}, nil }),
+	}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("bad donor template hash error = %v", err)
+	}
+}
