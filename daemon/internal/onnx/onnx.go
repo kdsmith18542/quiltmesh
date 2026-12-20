@@ -9,6 +9,7 @@ package onnx
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"errors"
 	"regexp"
 	"sort"
@@ -1544,4 +1545,111 @@ func SyntheticAddGraphModel(inputs []SyntheticTensorDesc, outputs []SyntheticTen
 	graph := concat(graphParts...)
 	opset := varintField(2, 13)
 	return concat(varintField(1, 7), msgFieldBytes(7, graph), msgFieldBytes(8, opset)), nil
+}
+
+// SyntheticOp is one node in a generalized synthetic test graph. Op is a
+// standard ai.onnx operator name currently limited to Add and MatMul.
+type SyntheticOp struct {
+	Op      string
+	Inputs  []string
+	Outputs []string
+}
+
+// SyntheticWeight is one initializer. Data is little-endian raw tensor bytes
+// of the dtype; nil means all-zero (same length as the shape requires).
+type SyntheticWeight struct {
+	Name  string
+	DType string
+	Shape []int64
+	Data  []byte
+}
+
+// SyntheticGraphModel builds a valid ONNX test graph with Add and MatMul
+// nodes, fixed-shape numeric inputs/outputs and embedded initializers. Used
+// for transformer-block composition and hidden/KV equivalence tests.
+func SyntheticGraphModel(inputs, outputs []SyntheticTensorDesc, nodes []SyntheticOp, inits []SyntheticWeight) ([]byte, error) {
+	if len(inputs) == 0 || len(outputs) == 0 || len(nodes) == 0 {
+		return nil, ErrInvalidGraph
+	}
+	var graphParts [][]byte
+	for _, n := range nodes {
+		if len(n.Inputs) == 0 || len(n.Outputs) == 0 {
+			return nil, ErrInvalidGraph
+		}
+		switch n.Op {
+		case "Add", "MatMul":
+		default:
+			return nil, ErrDisallowedOp
+		}
+		var node []byte
+		for _, in := range n.Inputs {
+			if !opNameRE.MatchString(in) {
+				return nil, ErrInvalidGraph
+			}
+			node = append(node, msgFieldBytes(1, []byte(in))...)
+		}
+		for _, out := range n.Outputs {
+			if !opNameRE.MatchString(out) {
+				return nil, ErrInvalidGraph
+			}
+			node = append(node, msgFieldBytes(2, []byte(out))...)
+		}
+		node = append(node, msgFieldBytes(4, []byte(n.Op))...)
+		graphParts = append(graphParts, msgFieldBytes(1, node))
+	}
+	graphParts = append(graphParts, msgFieldBytes(2, []byte("stage")))
+	for _, init := range inits {
+		elem, ok := syntheticElemType(init.DType)
+		if !ok || !opNameRE.MatchString(init.Name) || len(init.Shape) == 0 {
+			return nil, ErrUnsupportedTensor
+		}
+		esize, _ := syntheticElemSize(init.DType)
+		var elems uint64 = 1
+		for _, d := range init.Shape {
+			if d <= 0 {
+				return nil, ErrUnsupportedTensor
+			}
+			elems *= uint64(d)
+		}
+		want := int(elems * esize)
+		raw := init.Data
+		if raw == nil {
+			raw = make([]byte, want)
+		}
+		if len(raw) != want {
+			return nil, ErrUnsupportedTensor
+		}
+		var dims []byte
+		for _, d := range init.Shape {
+			dims = append(dims, varintField(1, uint64(d))...)
+		}
+		tensor := concat(dims, varintField(2, elem), msgFieldBytes(8, []byte(init.Name)), msgFieldBytes(9, raw))
+		graphParts = append(graphParts, msgFieldBytes(5, tensor))
+	}
+	for _, in := range inputs {
+		vi, err := syntheticValueInfo(in)
+		if err != nil {
+			return nil, err
+		}
+		graphParts = append(graphParts, msgFieldBytes(11, vi))
+	}
+	for _, out := range outputs {
+		vi, err := syntheticValueInfo(out)
+		if err != nil {
+			return nil, err
+		}
+		graphParts = append(graphParts, msgFieldBytes(12, vi))
+	}
+	graph := concat(graphParts...)
+	opset := varintField(2, 13)
+	return concat(varintField(1, 7), msgFieldBytes(7, graph), msgFieldBytes(8, opset)), nil
+}
+
+// F32LE encodes float32 values little-endian for SyntheticWeight.Data.
+func F32LE(vals ...float32) []byte {
+	out := make([]byte, 4*len(vals))
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(out[i*4:], math.Float32bits(v))
+	}
+	return out
 }
