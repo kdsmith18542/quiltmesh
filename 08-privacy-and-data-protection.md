@@ -483,9 +483,12 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   unknown/non-canonical fields so content cannot be smuggled in; local ledger
   stores only peer node ids, units, balances/timestamps and bounded receipt ids
   in a 0600 file (canary tests scan receipts/ledger for prompt content).
-  Advanced route/operator UI, full I2–I7 and portable/blind credits remain
-  pending (requester tokenizer/chat-template/pipeline-stage path and
-  placeholder restore are wired);
+  RFC 9474 blind-token runtime (`internal/blindtoken`) and portable receipt
+  bundle/issuer primitives (`internal/reciprocity`, TLS-only metadata-only
+  redemption) are also implemented; advanced route/operator UI, public
+  issuer deployment/persistent state, full I2–I7 and the Phase 4 farming
+  gate remain pending (requester tokenizer/chat-template/pipeline-stage path
+  and placeholder restore are wired);
 - **Local inference / Shared mode master switch (daemon/store/API + UI):**
   Local inference default (`sharedMode:false`), explicit UI opt-in warning,
   leaving Shared mode clears contribution flags and stops seeds/sidecar
@@ -654,12 +657,13 @@ above (must not be claimed as shipped):
 - Model requests hosted deployment and third-party index workflow (the
   metadata-only request/vote backend, app page, `qm-requests /admin` embedded
   maintainer console and P8 API/UI tests are implemented);
-- Wiring v1 receipts/ledger into portable receipts/issuers, public
-  blind-token issuer deployment/persistent caps and the full I2–I7 acceptance
-  suite (local receipt collection API, over-wire signed receipt exchange in
-  whole/stage sessions, inbound `ApplyAsRequester` credit, denylist lease
-  voiding and the RFC 9474 `internal/blindtoken` issue/redeem/queue-proof
-  runtime are implemented); permanent replay protection remains pending;
+- Public issuer deployment/persistent caps and the remaining full I2–I7
+  acceptance suite (local receipt collection API, over-wire signed receipt
+  exchange in whole/stage sessions, inbound `ApplyAsRequester` credit,
+  denylist lease voiding, RFC 9474 `internal/blindtoken` issue/redeem/
+  queue-proof runtime and portable receipt bundle/issuer primitives with
+  TLS-only redemption are implemented); permanent replay protection and
+  public portable receipt issuer collection UX remain pending;
 - private network mode runtime/deployment: vendor attestation quote parsers,
   attested image build/transparency publication and private-route daemon/UI
   wiring (the policy/image-record verifier, CLI primitives and

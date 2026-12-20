@@ -1,11 +1,12 @@
 // Package reciprocity implements v1 pairwise receipts and the local
 // reciprocity ledger from 12-identity-reciprocity-credits.md.
 //
-// Scope is deliberately v1/Phase 2/local-first: receipts are deterministic
-// CBOR metadata signed by both parties (no prompts, answers, tokens,
-// activations, IPs or model-use history), and the ledger is a bounded local
-// metadata store keyed by peer node key. Portable credits and blind priority
-// tokens (Phase 3/4) are not implemented here.
+// Receipts are deterministic CBOR metadata signed by both parties (no
+// prompts, answers, tokens, activations, IPs or model-use history), and the
+// ledger is a bounded local metadata store keyed by peer node key. This
+// package also provides portable receipt bundles and an in-memory receipt
+// issuer with a TLS-only redemption handler (bundle.go, portable_issuer.go);
+// blind priority tokens live in internal/blindtoken.
 package reciprocity
 
 import (

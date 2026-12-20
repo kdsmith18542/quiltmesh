@@ -315,7 +315,11 @@ Go daemon behind the Tauri UI.
   `Ledger.ApplyAsRequester`); RFC 9474 blind-token issuance/redemption is
   implemented in `internal/blindtoken` and `-shared-priority-issuers` wires
   donor queue verification (public issuer deployment/persistent caps remain
-  pending); portable receipt issuers/collection remain pending.
+  pending); `internal/reciprocity` implements portable receipt deterministic-
+  CBOR bundles and an in-memory issuer with a TLS-only `/v1/receipts/redeem`
+  handler (atomic signed redemption, manifest/lease/spot-check policy hooks,
+  bounded spent/device tables, metadata-only responses); public issuer
+  deployment/collection UX and persistent state remain pending.
 - Operator role-certificate and revocation primitives exist in
   `internal/rolecert` and `qm-sign` (`role-cert`, `role-revoke`,
   `verify-role-cert`; see `12-identity-reciprocity-credits.md` §2.1/§10) with
@@ -670,8 +674,15 @@ returning metadata only. With `-auditor-keys FILE` (and optional
 `-denylist-state FILE`, default `<state-dir>/denylist.json`), `qm-daemon`
 opens the strict denylist store, reconciles voided leases on startup, exposes
 `GET/POST /api/denylist`, and wires `OnRevoke` into `Ledger.VoidLease`.
-Receipt generation from inference protocol flows and portable/blind credits are
-not implemented.
+Receipt generation from inference protocol flows is wired into whole-model
+and pipeline-stage Shared sessions and exposed through requester APIs; inbound
+credit uses `Ledger.ApplyAsRequester` with the ephemeral conversation key.
+Portable receipt bundles/issuer primitives live in `internal/reciprocity`
+(`ReceiptBundle`, `PortableIssuer`, TLS-only `POST /v1/receipts/redeem` handler
+with metadata-only results); blind-token issuance/redemption lives in
+`internal/blindtoken` and daemon donor queue verification is wired through
+`-shared-priority-issuers`. Public issuer deployments, persistent issuer
+state/caps and collection/earning UX remain pending.
 
 ## Signed catalogue files
 

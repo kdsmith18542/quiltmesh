@@ -599,8 +599,11 @@ the Phase 3 spike plan are in
   `{ v, man, stage, lease, steps: [from, to], in_hash, out_hash,
   requester, donor, start, end }`, where `requester` is the
   conversation key (§10.2). Proves agreement, not correctness. Receipt
-  weighting, pairwise ledger and portable/blind-credit rules are in
-  [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md).
+  weighting, pairwise ledger, portable receipt bundles/in-memory issuer
+  (`internal/reciprocity` deterministic-CBOR bundle + TLS-only
+  `/v1/receipts/redeem`) and blind-token runtime rules are in
+  [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md);
+  public issuer deployment/persistent state remain pending.
 - **Spot checks:** auditors re-run 2% of steps, and 100% of a new
   donor's first 20 leases. Pass = cosine similarity ≥0.999 for fp16
   hidden states (starting value; tune in Phase 3). A failure voids the

@@ -441,8 +441,11 @@ only behind passed gates.
     denominations, verifier/epoch scoped, unlinkable issuance/spending,
     never access-gating, no cash/transfer/premium conversion), issuer
     governance without central control, privacy/anti-Sybil controls and
-    acceptance tests I1–I7. No credit/token code or premium conversion is
-    shipped; premium conversion remains gated on the Phase 4 farming test.
+    acceptance tests I1–I7. Pairwise receipt/ledger, portable receipt
+    bundle/issuer primitives (`internal/reciprocity`) and RFC 9474
+    blind-token runtime (`internal/blindtoken`) are shipped as local
+    primitives with no cash/transfer; public issuer deployment/persistent
+    state and premium conversion remain gated on the Phase 4 farming test.
 42. **Relay and operator runbook** (18 Dec 2026). Adopt
     `13-relay-operator-runbook.md`: relays carry connection setup and
     Phase 3 Shared mode inference/control traffic only, never bulk tiles

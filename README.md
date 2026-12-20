@@ -120,16 +120,19 @@ packet-capture P4/P5 evidence, advanced route/operator requester UI and
 >64 MiB continuation/preemption-safe and real GPU-provider ONNX pipeline
 runtime (stage config/helper requests enforce CPU-only fail-closed provider
 policy), explicit hidden/KV tensor stage state and real-model MoE scale remain
-pending
-(metadata checkpoint refs and stage retry/recompute on churn are implemented); public blind-token issuer deployment/persistent caps remain pending; signed
-denylist publication by auditors and real-model stage hidden-state spot
-checks also remain pending), vendor attestation quote parsers/daemon
+pending (metadata checkpoint refs and stage retry/recompute on churn are
+implemented); public blind-token issuer deployment/persistent caps remain
+pending; signed denylist publication by auditors and real-model stage
+hidden-state spot checks also remain pending), vendor attestation quote
+parsers/daemon
 private-route wiring and attested image deployment, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are
-implemented), portable receipt issuers/collection and blind priority credits
-(whole-model/stage signed receipt exchange, daemon receipt collection/denylist
-lease voiding and local ledger primitives are implemented and tested), manual cross-OS native-dialog
+implemented), portable receipt issuer deployment/collection UX and blind
+priority credits (whole-model/stage signed receipt exchange, daemon receipt
+collection/denylist lease voiding, local ledger, RFC 9474 blind-token runtime
+and portable receipt bundle/issuer primitives with TLS-only redemption are
+implemented and tested), manual cross-OS native-dialog
 validation (persisted governor-owned envelope, lower-only UI updates, Tauri
 OS-native approval dialog and token-gated native raise/enable path are wired
 into seeding, donor `ChatShared` execution and status metadata),
