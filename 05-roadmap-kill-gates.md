@@ -35,7 +35,7 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
   straight into the store (if painful, switch to all-Rust daemon, 06 #3).
   **S3: pass** on Linux, macOS, Windows ([results](spikes/results/S3.md)).
 - Spike: Tauri v2 + sidecars signed/notarized on Windows and macOS;
-  SmartScreen behaviour for a new publisher. **S4: not started.**
+  SmartScreen behaviour for a new publisher. **S4: not started** (code-signing certificates must be ordered first; lead time is outside the spike).
 - Spike: governor launches the daemon inside a Job Object +
   AppContainer (Windows) / cgroup + Landlock (Linux) / App Sandbox
   (macOS) and iroh, the tile store and GPU access still work.
@@ -50,8 +50,10 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
   **S6: pass on Linux**; Windows, other browsers, lifecycle handling
   open; same-user boundary closed on Linux by S5 ([results](spikes/results/S6.md)).
 - Spike: public Sigstore Rekor accepts our manifest/release entries
-  (else run a small own log). **S7: not started** (requires
-  maintainer approval: public, permanent entries).
+  (else run a small own log). **S7: pass on the Ed25519-in-log path**
+  (Rekor accepts a DSSE entry with a PEM PKIX Ed25519 verifier; the hybrid
+  ML-DSA-65 signature stays local and is verified offline;
+  [results](spikes/results/S7.md)).
 - Spike: tiler cuts real GGUF files deterministically; strict GGUF
   validator survives fuzzing. **S8: pass with carry-overs** (24h fuzz,
   wider real-file sample incl. MoE/split, expert grouping, hostile files
