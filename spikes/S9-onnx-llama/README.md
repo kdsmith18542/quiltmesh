@@ -1,43 +1,66 @@
-# S9 — Real GGUF tensors vs ONNX-style forward
+# S9 — Real GGUF forward vs llama.cpp
 
-Status: **partial (20 Dec 2026).** `qm-onnx-llama-ref` reads a real Qwen3
-GGUF (`token_embd.weight`, Q8_0), dequantizes the embedding, and runs the
-tied embed+lm_head forward with two numeric paths (f64 reference and f32
-“ONNX MatMul” loop). They agree to ~1e-6.
+Status: **partial pass (20 Dec 2026).** A single-token Qwen3 (0.6B, Q8_0)
+forward through all 28 blocks — RMSNorm, GQA QKV with per-head QK-norm,
+pos-0 RoPE (identity), single-token attention (= V), SwiGLU MLP, tied
+lm_head — **matches llama-server’s first token** on prompt `Hello`
+(token 9707).
 
-```
-qm-onnx-llama-ref -model qwen06.gguf -token 1
-→ arch=qwen3 tensors=310 embedding=token_embd.weight output=token_embd.weight
-  top1_ref=1 top1_matmul=1 agree=true max_logit_delta=9.3e-7
-```
+## Result
 
-## What this proves
+| Check | Result |
+|---|---|
+| Top-1 next token vs llama-server | **pass**: both `1479` (`ED`) |
+| 28-layer single-token forward | pass: blk.0…blk.27, dim 1024, 16/8 GQA, head_dim 128 |
+| Top-15 overlap with llama top-15 | 5/15 (33%) |
+| Mean \|Δ logprob\| on llama’s top-15 | 0.41 |
+| Max \|Δ logprob\| | 1.26 (top token −5.03 llama vs −3.85 ours) |
 
-- Real GGUF tensor inventory and Q8_0 dequantization work.
-- A minimal ONNX-shaped MatMul path matches an independent reference on real
-  weights.
+Our top-5: `1479, 477, 21806, 64418, 198` — llama’s top-5:
+`1479, 198, 9, 477, 271`. Top-1 is stable; the tail reorders.
 
-## Still open (the real-model gate)
+## What is implemented
 
-1. **Full transformer export** — one or more `blk.N.*` attention/MLP layers
-   as an ONNX graph (or a Go forward that mirrors them) using the real Q8_0
-   weights, with the same RMSNorm / RoPE / QKV shapes the GGUF declares.
-2. **llama.cpp logit compare** — run `llama-cli` (env
-   `local-inference-llama`) with a fixed seed and capture the first-token
-   distribution or top-k logits; compare against the Go/ONNX forward within
-   a stated tolerance (expect Q8_0 noise, start at a few percent top-1
-   agreement rather than bitwise).
-3. **Hidden/KV tolerance** — feed the same prompt through both stacks and
-   compare layer outputs / KV caches, which is the 05 Phase 3b
-   “real-model hidden/KV state validation” gate.
+`daemon/cmd/qm-onnx-llama-ref`:
+- GGUF parse + Q8_0 dequant (block = f16 scale + 32×i8)
+- ggml layout (`dim0` contiguous; weights `[n_in, n_out]`)
+- Full single-token block stack (28 layers)
+- Top-k log-softmax and a side-by-side compare against
+  llama-server `completion_probabilities.top_logprobs`
 
 ## How to run
 
 ```bash
+# llama-server (S6 CPU build)
+export LD_LIBRARY_PATH=spikes/S6-lockdown/work/bin-cpu
+spikes/S6-lockdown/work/bin-cpu/llama-server \
+  -m spikes/S2-https/work/qwen06.gguf --port 18080 -c 512 -np 1 &
+
+curl -sS localhost:18080/completion -H 'Content-Type: application/json' \
+  -d '{"prompt":"Hello","n_predict":1,"temperature":0,"top_k":0,"n_probs":15}' \
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); json.dump({"top_logprobs":d["completion_probabilities"][0]["top_logprobs"]}, open("/tmp/s9-llama-top.json","w"), indent=2)'
+
 (cd daemon && go build -o /tmp/qm-onnx-llama-ref ./cmd/qm-onnx-llama-ref)
-/tmp/qm-onnx-llama-ref -model spikes/S2-https/work/qwen06.gguf -token 1
+/tmp/qm-onnx-llama-ref -model spikes/S2-https/work/qwen06.gguf -token 9707 \
+  -llama-logprobs /tmp/s9-llama-top.json
 ```
 
-llama-cli is at
-`~/.kilo-desktop/conda/envs/local-inference-llama/bin/llama-cli`
-(not checked in).
+## Open (05 Phase 3b real-model hidden/KV gate)
+
+1. **Logprob calibration** — mean 0.41 Δ on the top-15. Likely RMSNorm eps,
+   Q8_0 dequant rounding, or the exact final-norm/tied-head order. The
+   05 gate wants a stated tolerance; this is the number to drive down.
+2. **Hidden/KV per-layer compare** — capture llama.cpp’s layer outputs or
+   KV cache (debug build / `llama-imatrix` / slot save) and compare to our
+   block stack, which is the actual hidden/KV tolerance measurement.
+3. **Multi-token / RoPE** — pos > 0 needs the real RoPE (cos/sin tables,
+   theta, possibly partial rotary). Only pos 0 is covered.
+4. **ONNX export** — the same block as an ONNX graph (MatMul/RMSNorm ops
+   need a relaxed allowlist) so the stage executor can run it.
+
+## Limits
+
+- One prompt, one token, one model (Qwen3 0.6B Q8_0).
+- Single-token attention trivialises softmax (weights = 1).
+- llama-server binary from `spikes/S6-lockdown/work/bin-cpu` (b13465-class),
+  not the conda `local-inference-llama` build (that one aborted on load).
