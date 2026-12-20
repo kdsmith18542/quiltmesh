@@ -214,6 +214,13 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 	for {
 		msg, err := link.RecvMessage(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				reason := "user_cancel"
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					reason = "timeout"
+				}
+				sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenCancel, Lease: got.Lease, Reason: reason})
+			}
 			return nil, fmt.Errorf("%w: receive output: %v", ErrProtocol, err)
 		}
 		switch msg.Type {
@@ -253,7 +260,7 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 			// The donor pads output to its bucket with zero tokens; out_len
 			// is the real length. Check the padding, then drop it.
 			bucket, err := sharedflow.PadOutputTokens(msg.OutLen)
-			if msg.OutLen == 0 || err != nil || uint64(len(out)) != bucket {
+			if msg.OutLen == 0 || msg.OutLen > got.MaxTokens || err != nil || uint64(len(out)) != bucket {
 				return nil, fmt.Errorf("%w: output not padded to its bucket", ErrProtocol)
 			}
 			for _, tok := range out[msg.OutLen:] {
@@ -469,7 +476,7 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	if input.Type != sharedproto.TypeGenInput || input.Lease != grant.LeaseID ||
 		(cfg.TemplateHash != "" && input.TemplateHash != cfg.TemplateHash) {
 		code := sharedproto.ErrCodeBadTensor
-		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
+		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: invalid gen_input", ErrProtocol)
 	}
 	var output []uint64
@@ -489,18 +496,18 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		if code == "" {
 			code = sharedproto.ErrCodeCap
 		}
-		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
+		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: executor: %s", ErrProtocol, code)
 	}
 	if len(output) == 0 {
 		code := sharedproto.ErrCodeBadTensor
-		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
+		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: empty output", ErrProtocol)
 	}
 	topk, err = normalizeExecutorTopK(topk, uint64(len(output)))
 	if err != nil {
 		code := sharedproto.ErrCodeBadTensor
-		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
+		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: invalid executor topk", ErrProtocol)
 	}
 	batchSize := cfg.MaxBatchTokens
@@ -515,7 +522,7 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	padded, err := sharedflow.PadTokenPayload(output)
 	if err != nil {
 		code := sharedproto.ErrCodeBadTensor
-		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
+		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: pad output: %v", ErrProtocol, err)
 	}
 	batchSize = pacedBatchSize(batchSize, len(padded), len(topk) > 0)
@@ -571,14 +578,44 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
+	// Read from the requester while pacing, so a gen_cancel stops the send.
+	// With a receipt exchange, the read is never abandoned mid-flight:
+	// whatever it returns after the last frame (the receipt proposal) is
+	// handed to the exchange.
+	// When no receipt follows, the read is stopped on return.
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	watch := make(chan recvResult, 1)
+	go func() {
+		m, err := link.RecvMessage(watchCtx)
+		watch <- recvResult{msg: m, err: err}
+	}()
 	for i, msg := range msgs {
-		if i > 0 {
-			if err := sleepUntil(ctx, sendAt[i]); err != nil {
-				return nil, err
+		r, err := waitForFrame(ctx, sendAt[i], watch)
+		if ctx.Err() != nil {
+			// The read fails as soon as ctx ends; report the cancellation.
+			err = ctx.Err()
+		}
+		if err != nil {
+			sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID,
+				Code: sharedproto.ErrCodeCancelled})
+			return nil, err
+		}
+		if r != nil {
+			if r.err != nil {
+				return nil, fmt.Errorf("%w: receive during output: %v", ErrProtocol, r.err)
 			}
+			if r.msg.Type == sharedproto.TypeGenCancel {
+				return nil, fmt.Errorf("%w: requester cancelled", ErrProtocol)
+			}
+			return nil, fmt.Errorf("%w: unexpected %s during output", ErrProtocol, r.msg.Type)
 		}
 		msg.PadTo = padTo
-		if err := link.SendMessage(ctx, msg); err != nil {
+		// A frame send is never cut off by cancellation: a sealed frame that
+		// is not delivered breaks the encrypted stream's sequence, and the
+		// requester could then not even read the gen_error. Cancellation is
+		// checked between frames instead.
+		if err := sendDetached(ctx, link, msg); err != nil {
 			return nil, fmt.Errorf("%w: send gen_output: %v", ErrProtocol, err)
 		}
 	}
@@ -597,7 +634,11 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 			return validateReceiptFields(r, reciprocity.KindGenSteps, offer.Man, "", grant.LeaseID, donorID,
 				uint64(len(output)), &steps, inHash, outHash, now)
 		}
-		receipt, err = donorReceiveAndCountersign(ctx, link, cfg.DonorKey, validate, cfg.OnReceipt)
+		r := <-watch
+		if r.err != nil {
+			return nil, fmt.Errorf("%w: receive receipt: %v", ErrProtocol, r.err)
+		}
+		receipt, err = donorReceiveAndCountersign(ctx, &pushbackLink{Link: link, first: r.msg}, cfg.DonorKey, validate, cfg.OnReceipt)
 		if err != nil {
 			return nil, err
 		}
@@ -1450,20 +1491,52 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 
 // StageDonorResult is metadata and output for one donor-side stage session.
 
-// sleepUntil waits until t or until ctx ends, whichever comes first.
-func sleepUntil(ctx context.Context, t time.Time) error {
-	d := time.Until(t)
-	if d <= 0 {
-		return ctx.Err()
-	}
-	timer := time.NewTimer(d)
+type recvResult struct {
+	msg *sharedproto.Message
+	err error
+}
+
+// waitForFrame waits until t. It returns early with the peer's message if
+// one arrives on watch, or with ctx's error if ctx ends.
+func waitForFrame(ctx context.Context, t time.Time, watch <-chan recvResult) (*recvResult, error) {
+	timer := time.NewTimer(max(time.Until(t), 0))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
+	case r := <-watch:
+		return &r, nil
 	case <-timer.C:
-		return nil
+		return nil, nil
 	}
+}
+
+// sendBestEffort sends msg even if ctx has ended, waiting at most two
+// seconds, and ignores the result: used to tell the peer why we stop.
+func sendBestEffort(ctx context.Context, link Link, msg *sharedproto.Message) {
+	_ = sendDetached(ctx, link, msg)
+}
+
+// sendDetached sends msg without letting ctx's cancellation interrupt it,
+// waiting at most two seconds.
+func sendDetached(ctx context.Context, link Link, msg *sharedproto.Message) error {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return link.SendMessage(sctx, msg)
+}
+
+// pushbackLink returns first from its first RecvMessage, then reads link.
+type pushbackLink struct {
+	Link
+	first *sharedproto.Message
+}
+
+func (l *pushbackLink) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
+	if m := l.first; m != nil {
+		l.first = nil
+		return m, nil
+	}
+	return l.Link.RecvMessage(ctx)
 }
 
 // pacedBatchSize widens the output batch so a padded output of total tokens

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -401,5 +402,190 @@ func TestOutputFrameCountBoundedForSmallBatch(t *testing.T) {
 	}
 	if len(pads) > maxPacedFrames {
 		t.Fatalf("sent %d output frames, want at most %d", len(pads), maxPacedFrames)
+	}
+}
+
+func TestDonorCancelTellsRequester(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-cad8", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	donorCtx, cancelDonor := context.WithCancel(context.Background())
+	defer cancelDonor()
+	link := &timedLink{Link: donorPeer}
+	go func() {
+		_, _ = ServeWholeDonor(donorCtx, link, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
+				return seqTokens(48), nil
+			}),
+			MaxBatchTokens: 8, Cadence: time.Second,
+		})
+	}()
+	go func() {
+		for {
+			link.mu.Lock()
+			n := len(link.times)
+			link.mu.Unlock()
+			if n > 0 {
+				cancelDonor()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := RequestWhole(ctx, reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-cad8", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
+	})
+	if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), string(sharedproto.ErrCodeCancelled)) {
+		t.Fatalf("requester error = %v, want a cancelled gen_error", err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("requester learned of the cancel after %v", took)
+	}
+}
+
+func TestRequesterCancelStopsPacedDonor(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-cad9", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	link := &timedLink{Link: donorPeer}
+	donorDone := make(chan error, 1)
+	go func() {
+		// 48 tokens pad to 64: 64 frames of 1 at 200 ms is about 12.6 s.
+		_, err := ServeWholeDonor(context.Background(), link, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
+				return seqTokens(48), nil
+			}),
+			MaxBatchTokens: 1, Cadence: 200 * time.Millisecond,
+		})
+		donorDone <- err
+	}()
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	go func() {
+		for {
+			link.mu.Lock()
+			n := len(link.times)
+			link.mu.Unlock()
+			if n > 0 {
+				cancelReq()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	_, err := RequestWhole(reqCtx, reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-cad9", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
+	})
+	if err == nil {
+		t.Fatal("cancelled requester returned output")
+	}
+	select {
+	case derr := <-donorDone:
+		if derr == nil {
+			t.Fatal("donor finished normally after the requester cancelled")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("donor kept sending after the requester cancelled")
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	if len(link.times) > 10 {
+		t.Fatalf("donor sent %d frames after the cancel", len(link.times))
+	}
+}
+
+func TestRequesterRejectsOutLenAboveGrant(t *testing.T) {
+	// The scripted accept grants 64 tokens; 65 real tokens pad to 128.
+	tokens := make([]uint64, 128)
+	for i := 0; i < 65; i++ {
+		tokens[i] = uint64(100 + i)
+	}
+	res, err := RequestWhole(context.Background(), &scriptLink{frames: []*sharedproto.Message{
+		outFrame(0, tokens, true, 65, nil)}}, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-pad2", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 512, MaxContext: 1024,
+	})
+	if !errors.Is(err, ErrProtocol) || res != nil {
+		t.Fatalf("res=%v err=%v, want ErrProtocol for out_len above the granted 64", res, err)
+	}
+}
+
+// inflightLink counts RecvMessage calls still running.
+type inflightLink struct {
+	Link
+	mu       sync.Mutex
+	inflight int
+}
+
+func (l *inflightLink) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
+	l.mu.Lock()
+	l.inflight++
+	l.mu.Unlock()
+	defer func() {
+		l.mu.Lock()
+		l.inflight--
+		l.mu.Unlock()
+	}()
+	return l.Link.RecvMessage(ctx)
+}
+
+func TestDonorLeavesNoReadRunningAfterReturn(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-cad10", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	// A long-lived context, like the daemon's, and no receipt exchange.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	link := &inflightLink{Link: donorPeer}
+	done := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(ctx, link, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
+				return seqTokens(5), nil
+			}),
+			MaxBatchTokens: 2, Cadence: time.Millisecond,
+		})
+		done <- err
+	}()
+	if _, err := RequestWhole(ctx, reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-cad10", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		link.mu.Lock()
+		n := link.inflight
+		link.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d receive(s) still running after ServeWholeDonor returned", n)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

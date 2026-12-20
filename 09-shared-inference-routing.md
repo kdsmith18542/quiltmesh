@@ -455,8 +455,14 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   does not depend on how much of it is real. The batch is widened when
   needed so one output takes at most 128 frames (about 6.4 s of sending).
   Frame count, size and spacing reveal only the output bucket, the batch
-  size and whether top-k is sent; top-k entries
-  cover only steps below `out_len`. Streaming chunks are bounded and
+  size and whether top-k is sent. The donor does not stream: it sends the
+  first frame only after the whole generation, so the time from `gen_input`
+  to the first frame still reflects prompt length, output length and donor
+  load. Top-k entries cover only steps below `out_len`. During the paced
+  send the donor reads from the requester and stops on `gen_cancel`; a
+  requester that gives up sends `gen_cancel`, and a donor cancelled mid-send
+  sends `gen_error` `cancelled`. `out_len` above the granted `max_tokens`
+  is a protocol error. Streaming chunks are bounded and
   sequenced; gaps/duplicates detected by step range.
 - `gen_cancel` (both): `lease`, `reason` (`user_cancel`, `timeout`,
   `foreground`, `cap`, `relay_lost`). Donor stops work promptly at next
