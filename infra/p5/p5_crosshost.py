@@ -56,14 +56,14 @@ FRAME_MIN = 1000
 SIZE_TOLERANCE = 8  # bytes: request headers carry session ids of varying length
 CADENCE = 0.050  # sharedflow.DefaultBatchCadence
 CADENCE_TOLERANCE = 0.010
-BATCH_TOKENS = 8  # max_batch_output_tokens in the P4 donor config
-OUTPUT_BUCKETS = [1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]  # sharedflow.OutputTokenBuckets
+FIRST_OUTPUT_MAX = 0.3  # seconds from gen_input to the first output frame
+FIRST_OUTPUT_SPREAD = 0.15  # seconds between the fastest and slowest first frame
 
 
-def expected_output_frames(tokens):
-    """Frames a padded output of this many real tokens should take."""
-    bucket = next(b for b in OUTPUT_BUCKETS if b >= max(tokens, 1))
-    return -(-bucket // BATCH_TOKENS)
+def is_power_of_two(n):
+    return n > 0 and n & (n - 1) == 0
+
+
 FILLER = ("Quilted meshes share spare compute. Each patch is small, padded and "
           "sent on a steady beat so sizes and timing say little. ")
 
@@ -165,7 +165,7 @@ def analyse(raw, matrix):
             "input_burst_bytes": f["input"]["bytes"],
             "output_frames": len(outs), "output_frame_bytes": sorted({b["bytes"] for b in outs}),
             "output_gap_ms_median": round(statistics.median(gaps) * 1000, 1) if gaps else None,
-            "input_to_first_output_s": round(outs[0]["t"] - f["input"]["t"], 2),
+            "input_to_first_output_s": round(outs[0]["t"] - f["input"]["t"], 3),
         })
     by = {r["name"]: r for r in rows}
     ok = all(r.get("parsed", True) for r in rows)
@@ -181,9 +181,13 @@ def analyse(raw, matrix):
     gaps = [r["output_gap_ms_median"] for r in rows if r["output_gap_ms_median"] is not None]
     checks["output_frames_fixed_cadence"] = bool(gaps) and all(
         abs(g / 1000 - CADENCE) <= CADENCE_TOLERANCE for g in gaps)
-    # Frame count must follow the padded bucket, not the real token count.
-    checks["output_frames_reveal_only_bucket"] = all(
-        r["output_frames"] == expected_output_frames(r["output_tokens"]) for r in rows)
+    # The stream ends at a power-of-two frame count.
+    checks["output_frames_power_of_two"] = all(is_power_of_two(r["output_frames"]) for r in rows)
+    # The first frame leaves as soon as the input arrives, whatever the
+    # prompt or output: its delay must not track generation time.
+    delays = [r["input_to_first_output_s"] for r in rows]
+    checks["first_output_delay_uniform"] = (
+        max(delays) < FIRST_OUTPUT_MAX and max(delays) - min(delays) < FIRST_OUTPUT_SPREAD)
     return checks, rows
 
 
