@@ -15,6 +15,12 @@ weight uploads; this document specifies the curated catalogue, the advisory
 Model requests/vote flow, review workflow, third-party indexes and privacy/
 abuse requirements.
 
+**Planned model class (post-v2):** `embedding` models (signed `pooling`,
+Local `POST /api/embeddings`) enter the same curated catalogue and request
+flow with a `class=embedding` bucket. Design:
+[docs/superpowers/specs/2026-12-20-embedding-models-design.md](docs/superpowers/specs/2026-12-20-embedding-models-design.md);
+decision 06 #44. Not in v1/v2.
+
 ## 1. Goals and non-goals
 
 Goals:

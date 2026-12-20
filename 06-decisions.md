@@ -480,6 +480,16 @@ only behind passed gates.
     verification is exposed via `qm-sign verify-relay-config`, and daemon
     `-relay-config` pinning rejects unlisted/expired/revoked relay endpoints
     at Shared request time.
+44. **Embedding models (20 Dec 2026).** Plan first-class embedding models
+    after v2: signed `class=embedding` + `pooling` (`mean`/`cls`/`last`/`max`)
+    on the manifest; Local `POST /api/embeddings` + `qm-embed` first; Shared
+    mode later with dedicated `embed_*` messages, P5-sealed vector frames and
+    donor warnings that cover embedding work. Vectors never appear in
+    activity logs or receipts. Gate: cosine ≥ 0.999 vs a reference on a fixed
+    sentence set (Q8_0 tolerance from S9, not bitwise). Tiler `embed`/`head`
+    roles already exist (SPEC §2.1). Full design
+    `docs/superpowers/specs/2026-12-20-embedding-models-design.md`; plan
+    `docs/superpowers/plans/2026-12-20-embedding-models.md`. Not in v1/v2.
 ## Still open
 
 Blocking before Phase 0 development starts:

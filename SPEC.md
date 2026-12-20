@@ -649,6 +649,29 @@ the Phase 3 spike plan are in
   signed bundle CLI `qm-sign denylist-bundle`/`verify-denylist-bundle` and
   atomic daemon `POST /api/denylist/bundle` import are implemented).
 
+### 10.4 Embedding models (post-v2, specified now)
+
+Full design: [docs/superpowers/specs/2026-12-20-embedding-models-design.md](docs/superpowers/specs/2026-12-20-embedding-models-design.md).
+Not in v1/v2; specified so catalogue and wire choices stay compatible.
+
+- **Manifest class:** `class: "embedding"` (default `chat`) with signed
+  `pooling` (`mean` | `cls` | `last` | `max`), optional `output_dim`,
+  `max_seq_len`, `normalize`. Embedding manifests without `pooling` are
+  invalid. Tokenizer assets unchanged (§2.2).
+- **Tiles:** unchanged §2.1 roles (`header`, `layer/<i>`, `embed`, `head`,
+  `other/<k>`). Encoder-only models may omit `head`.
+- **Local API:** `POST /api/embeddings` — `{ model, input: [string],
+  truncate }` → `{ dim, pooling, vectors }`. Loopback, token/Host/Origin
+  checks, metadata-only activity (model id, token count, dim; never text or
+  vectors). Overlong input without `truncate` is 400.
+- **Shared mode (later):** dedicated `embed_offer` / `embed_input` /
+  `embed_output` messages (not `gen_*` sampling fields). One forward, one
+  sealed vector frame (P5 padding rules). Donor-readable warning must cover
+  embedding work. Spot check = alternate-donor re-embed, cosine ≥ 0.999
+  (Q8_0 tolerance; not bitwise). Receipts stay metadata-only — no vectors.
+- **Gate (05):** cosine(Ours, Reference) ≥ 0.999 mean on a fixed sentence
+  set; local API never leaks vectors; Shared donor warning covers embeddings.
+
 ## 11. Versioning
 
 - `schema` (manifest), `v` (wire, receipts), `tiler` and tracker API

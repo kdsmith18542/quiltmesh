@@ -246,6 +246,26 @@ maintainer-hosted; donated capacity serves Shared mode only.
   switched off; published boost report shows queue-time and
   availability gains per dollar.
 
+## Post-v2 — Embedding models (planned, not a v1/v2 gate)
+
+Local + Shared **vector embeddings** for RAG/search/clustering. Catalogue
+class `embedding` with signed pooling; Local API first; Shared `embed_*`
+messages later. Design:
+[docs/superpowers/specs/2026-12-20-embedding-models-design.md](docs/superpowers/specs/2026-12-20-embedding-models-design.md);
+plan:
+[docs/superpowers/plans/2026-12-20-embedding-models.md](docs/superpowers/plans/2026-12-20-embedding-models.md);
+decision 06 #44. SPEC §10.4.
+
+- Gate: cosine(Ours, Reference) ≥ 0.999 mean on a fixed sentence set
+  (Q8_0 tolerance; see S9).
+- Gate: Local embeddings API never logs or exports vectors without an
+  explicit user action; activity is model id / token count / dim only.
+- Gate (when Shared ships): donor-readable warning covers embedding work;
+  spot check = alternate-donor re-embed, cosine ≥ 0.999; receipts hold no
+  vectors; P5 padding on the sealed vector frame.
+- Not started. Depends on nothing in v1/v2 except keeping manifest
+  `class` backward compatible (`chat` default).
+
 ## Standing risks
 HF/Ollama/LM Studio absorb P2P/LAN features; upstream host changes
 terms or rate limits for HTTPS fallback (mirror mitigates); seed
