@@ -69,7 +69,7 @@ func TestSharedGrantExpiresCoversGenerationNotGovernorLease(t *testing.T) {
 	// Prompt processing plus generation on CPU outlasts the governor lease.
 	clock = now.Add(5 * time.Second)
 	out := &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: lease.ID,
-		StepRange: sharedproto.StepRange{From: 0, To: 1}, Tokens: []uint64{10}, Done: true}
+		StepRange: sharedproto.StepRange{From: 0, To: 1}, Tokens: []uint64{10}, Done: true, OutLen: 1}
 	for _, m := range []*sharedflow.Machine{donor, requester} {
 		if err := m.Handle(out); err != nil {
 			t.Fatalf("output after 5s of generation: %v", err)

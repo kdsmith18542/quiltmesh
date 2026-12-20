@@ -145,7 +145,7 @@ func TestP4P5LoopbackTLSDaemonInferExecutorNetworkSession(t *testing.T) {
 	if reply := decodeFakeTokens(t, res.OutputTokens); reply != "Hello from fake llama" {
 		t.Fatalf("network shared reply tokens decoded = %q", reply)
 	}
-	if res.LeaseID != f.lease.ID || res.Batches != 3 {
+	if res.LeaseID != f.lease.ID || res.Batches != 4 { // 21 tokens padded to 32
 		t.Fatalf("network shared result = %+v", res)
 	}
 	if snap := f.gov.Snapshot(time.Now()); snap.GPU.WindowSpent <= 0 {

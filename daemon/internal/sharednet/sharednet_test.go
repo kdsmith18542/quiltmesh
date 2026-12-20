@@ -151,7 +151,7 @@ func TestP4P5LoopbackTLSRelayOnlyEncryptedPeersAndCanary(t *testing.T) {
 	}
 	out := &sharedproto.Message{
 		Type: sharedproto.TypeGenOutput, Lease: netLease,
-		StepRange: sharedproto.StepRange{From: 0, To: 2}, Tokens: []uint64{10, 11}, Done: true,
+		StepRange: sharedproto.StepRange{From: 0, To: 2}, Tokens: []uint64{10, 11}, Done: true, OutLen: 2,
 	}
 	if err := donor.SendMessage(context.Background(), out); err != nil {
 		t.Fatal(err)

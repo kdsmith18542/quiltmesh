@@ -131,7 +131,7 @@ func TestP4P5LoopbackTLSProductionWholeSessionWithInferStyleExecutor(t *testing.
 	if dres.err != nil {
 		t.Fatalf("ServeWholeDonor: %v", dres.err)
 	}
-	if len(res.OutputTokens) != len(outputTokens) || res.Batches != 3 || res.LeaseID != "lease-node-0001" ||
+	if len(res.OutputTokens) != len(outputTokens) || res.Batches != 4 || res.LeaseID != "lease-node-0001" ||
 		dres.res.LeaseID != "lease-node-0001" || dres.res.RequestID != res.RequestID || executedLease != res.LeaseID {
 		t.Fatalf("requester=%+v donor=%+v", res, dres.res)
 	}

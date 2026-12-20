@@ -246,6 +246,21 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 		out = append(out, msg.Tokens...)
 		expectedStep = msg.StepRange.To
 		if msg.Done {
+			// The donor pads output to its bucket with zero tokens; out_len
+			// is the real length. Check the padding, then drop it.
+			bucket, err := sharedflow.PadOutputTokens(msg.OutLen)
+			if msg.OutLen == 0 || err != nil || uint64(len(out)) != bucket {
+				return nil, fmt.Errorf("%w: output not padded to its bucket", ErrProtocol)
+			}
+			for _, tok := range out[msg.OutLen:] {
+				if tok != 0 {
+					return nil, fmt.Errorf("%w: non-zero output padding", ErrProtocol)
+				}
+			}
+			if haveTopK && lastTopKStep >= msg.OutLen {
+				return nil, fmt.Errorf("%w: output topk past out_len", ErrProtocol)
+			}
+			out = out[:msg.OutLen:msg.OutLen]
 			var receipt *reciprocity.SignedReceipt
 			if len(req.RequesterKey) > 0 {
 				end := nowFn().UTC()
@@ -302,6 +317,9 @@ type WholeDonor struct {
 	Execute        TokenExecutor
 	ErrorCode      func(err error) sharedproto.ErrorCode
 	MaxBatchTokens int
+	// Cadence is the fixed interval between gen_output frames. Zero means
+	// sharedflow.DefaultBatchCadence. The first frame is sent immediately.
+	Cadence time.Duration
 	// DonorKey enables over-wire receipt exchange; the donor verifies the
 	// requester's signed receipt proposal, countersigns it and returns the
 	// dual-signed receipt. OnReceipt is invoked after successful verification.
@@ -488,18 +506,42 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	if len(topk) > 0 && batchSize > maxFrameTopKEntries {
 		batchSize = maxFrameTopKEntries
 	}
-	batches, err := sharedflow.SplitTokenBatches(output, batchSize)
+	// Pad the real output to its token bucket and send it on a fixed
+	// cadence, so frame count and timing reveal only the bucket.
+	padded, err := sharedflow.PadTokenPayload(output)
+	if err != nil {
+		code := sharedproto.ErrCodeBadTensor
+		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
+		return nil, fmt.Errorf("%w: pad output: %v", ErrProtocol, err)
+	}
+	batches, err := sharedflow.SplitTokenBatches(padded, batchSize)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	cadence := cfg.Cadence
+	if cadence <= 0 {
+		cadence = sharedflow.DefaultBatchCadence
+	}
+	sendAt, err := sharedflow.CadenceTimes(time.Now(), len(batches), cadence)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
 	var step uint64
 	for i, batch := range batches {
+		if i > 0 {
+			if err := sleepUntil(ctx, sendAt[i]); err != nil {
+				return nil, err
+			}
+		}
 		done := i == len(batches)-1
 		toStep := step + uint64(len(batch))
 		msg := &sharedproto.Message{
 			Type: sharedproto.TypeGenOutput, Lease: grant.LeaseID,
 			StepRange: sharedproto.StepRange{From: step, To: toStep},
 			Tokens:    batch, Done: done,
+		}
+		if done {
+			msg.OutLen = uint64(len(output))
 		}
 		if len(topk) > 0 {
 			var frameTopK []sharedproto.TopKEntry
@@ -1384,3 +1426,19 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 }
 
 // StageDonorResult is metadata and output for one donor-side stage session.
+
+// sleepUntil waits until t or until ctx ends, whichever comes first.
+func sleepUntil(ctx context.Context, t time.Time) error {
+	d := time.Until(t)
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}

@@ -114,7 +114,7 @@ func TestP4P5EncryptedWholeSessionFlowAndCanaryPrivacy(t *testing.T) {
 	}
 	out0 := &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: sLease, StepRange: sharedproto.StepRange{From: 0, To: 2}, Tokens: []uint64{10, 11}}
 	exchange(t, p.donor, p.req, out0)
-	outDone := &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: sLease, StepRange: sharedproto.StepRange{From: 2, To: 3}, Tokens: []uint64{12}, Done: true}
+	outDone := &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: sLease, StepRange: sharedproto.StepRange{From: 2, To: 3}, Tokens: []uint64{12}, Done: true, OutLen: 3}
 	exchange(t, p.donor, p.req, outDone)
 	if p.req.State().Phase != sharedflow.PhaseCompleted || p.donor.State().Phase != sharedflow.PhaseCompleted {
 		t.Fatalf("states = %+v / %+v", p.req.State(), p.donor.State())
