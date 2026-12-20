@@ -58,29 +58,42 @@ func (a *sharedRouteAnnouncer) routeTTL() time.Duration {
 	return sharedRouteTTL
 }
 
-func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (tracker.RouteHint, bool) {
-	if a == nil || a.plan == nil || !env.SharedMode {
-		return tracker.RouteHint{}, false
+func sharedDonorMemoryAllowance(env governor.Envelope, resource governor.ResourceKind) (uint64, bool) {
+	if !env.SharedMode {
+		return 0, false
 	}
-	var memoryCap uint64
-	capsClass := "cpu-small"
-	switch a.plan.Resource {
+	switch resource {
 	case governor.ResourceCPU:
-		if !env.Resources.CPU.Enabled || !env.Resources.RAM.Enabled {
-			return tracker.RouteHint{}, false
+		if !env.Resources.CPU.Enabled || !env.Resources.RAM.Enabled || env.Resources.RAM.MaxBytes == 0 {
+			return 0, false
 		}
-		memoryCap = env.Resources.RAM.MaxBytes
+		return env.Resources.RAM.MaxBytes, true
 	case governor.ResourceGPU:
-		if !env.Resources.GPU.Enabled {
-			return tracker.RouteHint{}, false
+		if !env.Resources.GPU.Enabled || env.Resources.GPU.VRAMBytes == 0 {
+			return 0, false
 		}
-		memoryCap = env.Resources.GPU.VRAMBytes
-		capsClass = "gpu-small"
+		return env.Resources.GPU.VRAMBytes, true
 	default:
+		return 0, false
+	}
+}
+
+func sharedDonorActive(env governor.Envelope, resource governor.ResourceKind) bool {
+	_, ok := sharedDonorMemoryAllowance(env, resource)
+	return ok
+}
+
+func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (tracker.RouteHint, bool) {
+	if a == nil || a.plan == nil {
 		return tracker.RouteHint{}, false
 	}
-	if memoryCap == 0 || a.plan.MaxContextTokens == 0 || a.plan.MaxBatchTokens == 0 {
+	memoryCap, ok := sharedDonorMemoryAllowance(env, a.plan.Resource)
+	if !ok || a.plan.MaxContextTokens == 0 || a.plan.MaxBatchTokens == 0 {
 		return tracker.RouteHint{}, false
+	}
+	capsClass := "cpu-small"
+	if a.plan.Resource == governor.ResourceGPU {
+		capsClass = "gpu-small"
 	}
 	ctxMax := a.plan.MaxContextTokens
 	if ctxMax > math.MaxUint32 {

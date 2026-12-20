@@ -337,6 +337,12 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	defer client.CloseIdleConnections()
+	// Local-mode daemons with a configured donor session open no relay
+	// connection and advertise no warm route before native Shared approval.
+	time.Sleep(300 * time.Millisecond)
+	if _, count := recorder.snapshot(); count != 0 {
+		t.Fatalf("relay saw %d requests while both daemons were Local", count)
+	}
 	waitNativeEnabled(t, client, donorDaemon.cfg, donorGovState, true)
 	waitNativeEnabled(t, client, reqDaemon.cfg, reqGovState, false)
 
@@ -514,6 +520,33 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	decodeJSON(t, resp, &reqMeter)
 	if reqMeter.VoidedLeaseCount != 1 {
 		t.Fatalf("voided lease count after denylist = %+v", reqMeter)
+	}
+
+	// Leaving Shared mode on the donor withdraws its advertised route and
+	// stops the next relay session without stopping the daemon.
+	var donorSettings map[string]any
+	resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/settings", "", nil)
+	decodeJSONToMap(t, resp, &donorSettings)
+	donorSettings["sharedMode"] = false
+	settingsBody, _ := json.Marshal(donorSettings)
+	resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodPut, "/api/settings", string(settingsBody), nil)
+	rawSettings, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("donor leave Shared status=%d body=%s", resp.StatusCode, rawSettings)
+	}
+	leaveDeadline := time.Now().Add(5 * time.Second)
+	for {
+		lookupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		listed, err := trackerClient.Routes(lookupCtx, digest, "model")
+		cancel()
+		if err == nil && len(listed.Routes) == 0 {
+			break
+		}
+		if time.Now().After(leaveDeadline) {
+			t.Fatalf("donor route hint remained after leaving Shared (err=%v routes=%+v)", err, listed.Routes)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	// Relay only saw TLS ciphertext/introduces; no plaintext protocol/content

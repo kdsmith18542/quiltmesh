@@ -324,9 +324,26 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				break
 			}
 		}
+		waitActive := func() bool {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				if sharedDonorActive(gov.Envelope(), plan.Resource) {
+					return true
+				}
+				select {
+				case <-ctx.Done():
+					return false
+				case <-ticker.C:
+				}
+			}
+		}
 		first := true
 		backoff := time.Second
 		for ctx.Err() == nil {
+			if !waitActive() {
+				return
+			}
 			current := plan
 			if !first && trackerEnabled {
 				sessionID, err := randomDonorSessionID()
@@ -348,6 +365,24 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			}
 			first = false
 			sessionCtx, cancel := context.WithCancel(ctx)
+			var watcher sync.WaitGroup
+			watcher.Add(1)
+			go func() {
+				defer watcher.Done()
+				ticker := time.NewTicker(250 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-sessionCtx.Done():
+						return
+					case <-ticker.C:
+						if !sharedDonorActive(gov.Envelope(), current.Resource) {
+							cancel()
+							return
+						}
+					}
+				}
+			}()
 			var announcer sync.WaitGroup
 			announcer.Add(1)
 			go func() {
@@ -359,23 +394,37 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			}()
 			log.Printf("shared donor session starting for model %s", current.ModelID)
 			err := runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, httpClient)
+			activeAfter := sharedDonorActive(gov.Envelope(), current.Resource)
 			cancel()
+			watcher.Wait()
 			announcer.Wait()
-			if err != nil {
-				// Errors are metadata/code-only from sharednode/infer; never prompt text.
-				log.Printf("shared donor session ended: %v", err)
-			} else {
-				log.Printf("shared donor session completed")
-			}
 			if ctx.Err() != nil {
 				return
 			}
+			// Shared mode/resource was disabled while the session was waiting
+			// or serving; the watcher canceled the relay peer. Keep the donor
+			// dormant until Shared mode is explicitly enabled again.
+			deactivated := !activeAfter
+			if err != nil && !deactivated {
+				// Errors are metadata/code-only from sharednode/infer; never prompt text.
+				log.Printf("shared donor session ended: %v", err)
+			} else if err == nil && !deactivated {
+				log.Printf("shared donor session completed")
+			}
 			// Without tracker discovery there is no way to publish a rotated
 			// session id, so configured non-tracker sessions remain
-			// single-session. With trackers, serve sequential sessions with a
-			// fresh session id advertised before each one.
+			// single-session after a completed request; a session stopped by
+			// leaving Shared mode is reopened if Shared mode returns.
 			if !trackerEnabled {
-				return
+				if err == nil || !deactivated {
+					return
+				}
+				backoff = time.Second
+				continue
+			}
+			if deactivated {
+				backoff = time.Second
+				continue
 			}
 			if err != nil && !errors.Is(err, sharednode.ErrDeclined) {
 				wait := backoff

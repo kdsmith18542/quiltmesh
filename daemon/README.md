@@ -173,10 +173,11 @@ Go daemon behind the Tauri UI.
   coarse capability class, admission bounds, optional telemetry and short
   expiry; announcements/withdrawals are Ed25519-signed and timestamped and
   clients re-verify signatures/expiry independently of the tracker. A daemon
-  with `-shared-donor-config` and configured `-tracker` URLs publishes signed
-  hints only while Shared mode and its CPU/RAM or GPU resource are enabled and
-  withdraws them promptly when the donor session ends or Shared mode is
-  left. With trackers configured the donor serves sequential sessions,
+  with `-shared-donor-config` and configured `-tracker` URLs keeps no relay
+  connection or hint while Local, publishes signed hints only while Shared
+  mode and its CPU/RAM or GPU resource are enabled, cancels the relay session
+  and withdraws hints when Shared mode is left, and withdraws the hint when a
+  session ends. With trackers configured the donor serves sequential sessions,
   rotating its relay session id and publishing a fresh signed hint after each
   completed session (without tracker discovery it stays single-session).
   `POST /api/shared/chat` accepts explicit `routes` or, when omitted,
@@ -859,12 +860,13 @@ content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local
 ledger, and the daemon requester API applies inbound credit via
-`Ledger.ApplyAsRequester`; denylist `OnRevoke` voids leases. With configured
-`-tracker` URLs the donor serves sequential sessions, rotates its session id,
-and publishes/withdraws signed warm-route hints per session; the requester API
-discovers those hints when explicit `routes` are omitted. iroh rendezvous
-deployment, concurrent/operator multi-session scheduling and requester UI
-remain pending.
+`Ledger.ApplyAsRequester`; denylist `OnRevoke` voids leases. The donor
+session remains dormant with no relay connection while Local; with configured
+`-tracker` URLs it serves sequential sessions, rotates its session id,
+publishes/withdraws signed warm-route hints per session, and cancels the relay
+session when Shared mode/resources are disabled. The requester API discovers
+those hints when explicit `routes` are omitted. iroh rendezvous deployment,
+concurrent/operator multi-session scheduling and requester UI remain pending.
 
 Inputs are raw JSON payloads; outputs are DSSE envelopes ready for
 `-signed-catalog` (or operator role-certificate consumers). `keygen` writes
