@@ -720,45 +720,37 @@ func (p *modelParser) parseAttribute(raw []byte) error {
 		if err != nil {
 			return err
 		}
+		// onnx.proto3 AttributeProto field numbers.
 		switch num {
-		case 1, 3: // name, doc_string
+		case 1: // name
 			if err := expectWire(2, wire); err != nil {
 				return err
 			}
 			if _, err := r.bytes(); err != nil {
 				return err
 			}
-		case 2: // ref_attr_name (function attribute reference)
-			return ErrDisallowedNode
-		case 4: // type
-			if err := expectWire(0, wire); err != nil {
-				return err
-			}
-			if _, err := r.varint(); err != nil {
-				return err
-			}
-		case 5: // f
+		case 2: // f
 			if err := expectWire(5, wire); err != nil {
 				return err
 			}
 			if _, err := r.fixed(4); err != nil {
 				return err
 			}
-		case 6: // i
+		case 3: // i
 			if err := expectWire(0, wire); err != nil {
 				return err
 			}
 			if _, err := r.varint(); err != nil {
 				return err
 			}
-		case 7, 12: // s, strings
+		case 4: // s
 			if err := expectWire(2, wire); err != nil {
 				return err
 			}
 			if _, err := r.bytes(); err != nil {
 				return err
 			}
-		case 8, 13: // t, tensors
+		case 5, 22: // t, sparse_tensor
 			if err := expectWire(2, wire); err != nil {
 				return err
 			}
@@ -772,7 +764,7 @@ func (p *modelParser) parseAttribute(raw []byte) error {
 			if _, err := p.parseTensor(b); err != nil {
 				return err
 			}
-		case 10: // floats
+		case 7: // floats
 			if err := expectWire(2, wire); err != nil {
 				if wire == 5 {
 					if _, err := r.fixed(4); err != nil {
@@ -786,7 +778,7 @@ func (p *modelParser) parseAttribute(raw []byte) error {
 			if err != nil || len(b)%4 != 0 {
 				return ErrInvalidGraph
 			}
-		case 11: // ints
+		case 8: // ints
 			if wire == 0 {
 				if _, err := r.varint(); err != nil {
 					return err
@@ -806,9 +798,30 @@ func (p *modelParser) parseAttribute(raw []byte) error {
 					return err
 				}
 			}
-		case 9, 14, 15, 16, 21: // graph/graphs/sparse tensors, type protos
+		case 9: // strings
+			if err := expectWire(2, wire); err != nil {
+				return err
+			}
+			if _, err := r.bytes(); err != nil {
+				return err
+			}
+		case 20: // type (AttributeType enum)
+			if err := expectWire(0, wire); err != nil {
+				return err
+			}
+			if _, err := r.varint(); err != nil {
+				return err
+			}
+		case 6, 10, 11, 23: // graphs/tensors/strings lists, sparse_tensors
 			return ErrDisallowedNode
-		case 20: // type proto (attribute type); reject opaque/sequence types
+		case 13: // doc_string
+			if err := expectWire(2, wire); err != nil {
+				return err
+			}
+			if _, err := r.bytes(); err != nil {
+				return err
+			}
+		case 14, 15, 21: // type_proto, type_protos, ref_attr_name
 			return ErrDisallowedNode
 		default:
 			return ErrInvalidGraph
@@ -1548,11 +1561,39 @@ func SyntheticAddGraphModel(inputs []SyntheticTensorDesc, outputs []SyntheticTen
 }
 
 // SyntheticOp is one node in a generalized synthetic test graph. Op is a
-// standard ai.onnx operator name currently limited to Add and MatMul.
+// standard ai.onnx operator name limited to Add, MatMul, Transpose, Softmax
+// and Mul. Transpose takes Perm; Softmax takes Axis (default -1/last).
 type SyntheticOp struct {
 	Op      string
 	Inputs  []string
 	Outputs []string
+	Perm    []int64 // Transpose
+	Axis    int64   // Softmax
+}
+
+// AttributeProto field numbers: name=1, doc_string=3, type=4, f=5, i=6,
+// s=7, t=8, floats=10, ints=11. Type enum: INT=2, INTS=7.
+// onnx.proto3 AttributeProto field numbers: name=1, f=2, i=3, s=4, t=5,
+// g=6, floats=7, ints=8, strings=9, tensors=10, graphs=11, doc_string=13,
+// type=20. AttributeType: INT=2, INTS=7.
+func attrInts(name string, vals []int64) []byte {
+	var inner []byte
+	for _, v := range vals {
+		inner = append(inner, varintField(8, uint64(v))...)
+	}
+	return msgFieldBytes(5, concat(
+		msgFieldBytes(1, []byte(name)),
+		varintField(20, 7), // type = INTS
+		inner,
+	))
+}
+
+func attrInt(name string, v int64) []byte {
+	return msgFieldBytes(5, concat(
+		msgFieldBytes(1, []byte(name)),
+		varintField(20, 2), // type = INT
+		varintField(3, uint64(v)),
+	))
 }
 
 // SyntheticWeight is one initializer. Data is little-endian raw tensor bytes
@@ -1564,9 +1605,10 @@ type SyntheticWeight struct {
 	Data  []byte
 }
 
-// SyntheticGraphModel builds a valid ONNX test graph with Add and MatMul
-// nodes, fixed-shape numeric inputs/outputs and embedded initializers. Used
-// for transformer-block composition and hidden/KV equivalence tests.
+// SyntheticGraphModel builds a valid ONNX test graph with Add/MatMul/
+// Transpose/Softmax/Mul nodes, fixed-shape numeric inputs/outputs and
+// embedded initializers. Used for transformer-block composition and
+// hidden/KV equivalence tests.
 func SyntheticGraphModel(inputs, outputs []SyntheticTensorDesc, nodes []SyntheticOp, inits []SyntheticWeight) ([]byte, error) {
 	if len(inputs) == 0 || len(outputs) == 0 || len(nodes) == 0 {
 		return nil, ErrInvalidGraph
@@ -1577,7 +1619,7 @@ func SyntheticGraphModel(inputs, outputs []SyntheticTensorDesc, nodes []Syntheti
 			return nil, ErrInvalidGraph
 		}
 		switch n.Op {
-		case "Add", "MatMul":
+		case "Add", "MatMul", "Transpose", "Softmax", "Mul":
 		default:
 			return nil, ErrDisallowedOp
 		}
@@ -1595,6 +1637,18 @@ func SyntheticGraphModel(inputs, outputs []SyntheticTensorDesc, nodes []Syntheti
 			node = append(node, msgFieldBytes(2, []byte(out))...)
 		}
 		node = append(node, msgFieldBytes(4, []byte(n.Op))...)
+		switch n.Op {
+		case "Transpose":
+			if len(n.Perm) == 0 {
+				return nil, ErrInvalidGraph
+			}
+			node = append(node, attrInts("perm", n.Perm)...)
+		case "Softmax":
+			// axis is optional (opset 13 default is -1 / last axis).
+			if n.Axis != 0 {
+				node = append(node, attrInt("axis", n.Axis)...)
+			}
+		}
 		graphParts = append(graphParts, msgFieldBytes(1, node))
 	}
 	graphParts = append(graphParts, msgFieldBytes(2, []byte("stage")))

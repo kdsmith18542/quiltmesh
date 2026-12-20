@@ -97,15 +97,15 @@ func nodeWithOp(op, domain string) []byte {
 
 func TestValidateModelRejectsSubgraphsSparseAndEmbeddedWeights(t *testing.T) {
 	// A graph-valued attribute (control flow/subgraph) is rejected even if the
-	// op name were somehow allowlisted.
-	attr := concat(msgFieldBytes(1, []byte("body")), msgFieldBytes(9, []byte{0x0a, 0x00}))
+	// op name were somehow allowlisted. onnx.proto3: g = 6, ref_attr_name = 21.
+	attr := concat(msgFieldBytes(1, []byte("body")), msgFieldBytes(6, []byte{0x0a, 0x00}))
 	nodeWithAttr := concat(nodeWithOp("Add", ""), msgFieldBytes(5, attr))
 	raw := syntheticModelWithNode(nodeWithAttr, nil)
 	if _, err := ValidateModel(raw, addOpts()); !errors.Is(err, ErrDisallowedNode) {
 		t.Fatalf("graph attribute error = %v", err)
 	}
 	// Reference attributes (function bodies) are rejected.
-	refAttr := concat(msgFieldBytes(1, []byte("a")), msgFieldBytes(2, []byte("outer")))
+	refAttr := concat(msgFieldBytes(1, []byte("a")), msgFieldBytes(21, []byte("outer")))
 	nodeRef := concat(nodeWithOp("Add", ""), msgFieldBytes(5, refAttr))
 	if _, err := ValidateModel(syntheticModelWithNode(nodeRef, nil), addOpts()); !errors.Is(err, ErrDisallowedNode) {
 		t.Fatalf("ref_attr error = %v", err)
