@@ -116,6 +116,23 @@ a different FINAL tap). Next levers: exact ggml Q8_0 scale, lm_head as a
 separate tensor if present, and comparing logits against llama's own
 post-norm hidden once the FINAL tap is identified.
 
+## Block 27 / FINAL (20 Dec 2026 — closed)
+
+**What looked like a last-layer bug was Q8_0 gemv.** Per-layer taps
+(`llama_set_embeddings_layer_inp`, `cb_eval`) showed L1–L27 inputs matching
+at cos ≥ 0.99995; only the last block’s `ffn_out` / `l_out` / `result_norm`
+diverged (cos 0.99 → 0.97 vs `FINAL`). Block-0 FFN was exact; the error
+grew with residual scale.
+
+llama.cpp quantizes **activations** to Q8_0 (32-block) before the weight
+dot. After `-q8-input` (default): `NORM` vs `FINAL` cos **0.999997**, max
+\|Δ\| 0.10; logprob mean \|Δ\| **0.02**, max **0.05**; top-1 `1479`.
+Optional `matVecQ8Int` (packed weight integer dots) is wired for Q8_0
+tensors and does not materially change those numbers.
+
+**Closed** for the S9 tolerance (cosine ≥ 0.999). No separate `output.weight`
+(head is tied). Remaining 0.05 logprob Δ is Q8_0 rounding, not structure.
+
 ## Open (05 Phase 3b real-model hidden/KV gate)
 
 1. **Logprob calibration (residual)** — mean 0.019 / max 0.046 after Q8

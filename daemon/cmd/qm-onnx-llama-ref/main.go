@@ -362,6 +362,24 @@ func forwardBlock(f *os.File, g *gguf.File, ts tensorMap, layer int, x []float32
 		}
 		return readF32(f, g, t)
 	}
+	getQ8 := func(name string) []byte {
+		t := ts[name]
+		if t == nil || t.Type != 8 {
+			return nil
+		}
+		raw, err := readQ8Raw(f, g, t)
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	// Prefer ggml Q8_0×Q8_0 integer gemv when the weight is packed Q8_0.
+	mv := func(x, w []float32, raw []byte, nIn, nOut int) []float32 {
+		if raw != nil {
+			return matVecQ8Int(x, raw, nIn, nOut)
+		}
+		return matVec(x, w, nIn, nOut)
+	}
 	attnNorm, err := get(fmt.Sprintf("blk.%d.attn_norm.weight", layer))
 	if err != nil {
 		return nil, err
@@ -393,9 +411,9 @@ func forwardBlock(f *os.File, g *gguf.File, ts tensorMap, layer int, x []float32
 
 	// RMSNorm then QKV. Weight layout [n_in, n_out] with n_in contiguous.
 	n := rmsNorm(x, attnNorm)
-	q := matVec(n, wq, dim, nHead*headDim) // [n_head*head_dim]
-	k := matVec(n, wk, dim, nKV*headDim)
-	v := matVec(n, wv, dim, nKV*headDim)
+	q := mv(n, wq, getQ8(fmt.Sprintf("blk.%d.attn_q.weight", layer)), dim, nHead*headDim)
+	k := mv(n, wk, getQ8(fmt.Sprintf("blk.%d.attn_k.weight", layer)), dim, nKV*headDim)
+	v := mv(n, wv, getQ8(fmt.Sprintf("blk.%d.attn_v.weight", layer)), dim, nKV*headDim)
 
 	// Per-head QK norm, then RoPE at position 0 (identity).
 	for h := 0; h < nHead; h++ {
@@ -416,7 +434,7 @@ func forwardBlock(f *os.File, g *gguf.File, ts tensorMap, layer int, x []float32
 		copy(ctx[h*headDim:(h+1)*headDim], v[kvh*headDim:(kvh+1)*headDim])
 	}
 	// Output projection [n_in=n_head*head_dim, n_out=dim]
-	attnOut := matVec(ctx, wo, nHead*headDim, dim)
+	attnOut := mv(ctx, wo, getQ8(fmt.Sprintf("blk.%d.attn_output.weight", layer)), nHead*headDim, dim)
 	for i := range x {
 		x[i] += attnOut[i]
 	}
@@ -443,12 +461,12 @@ func forwardBlock(f *os.File, g *gguf.File, ts tensorMap, layer int, x []float32
 	if t := ts[fmt.Sprintf("blk.%d.ffn_gate.weight", layer)]; t != nil {
 		hidden = int(t.Dims[1])
 	}
-	gate := matVec(n2, wg, dim, hidden)
-	up := matVec(n2, wu, dim, hidden)
+	gate := mv(n2, wg, getQ8(fmt.Sprintf("blk.%d.ffn_gate.weight", layer)), dim, hidden)
+	up := mv(n2, wu, getQ8(fmt.Sprintf("blk.%d.ffn_up.weight", layer)), dim, hidden)
 	for i := range gate {
 		gate[i] = silu(gate[i]) * up[i]
 	}
-	down := matVec(gate, wd, hidden, dim)
+	down := mv(gate, wd, getQ8(fmt.Sprintf("blk.%d.ffn_down.weight", layer)), hidden, dim)
 	for i := range x {
 		x[i] += down[i]
 	}
@@ -546,6 +564,46 @@ func quantizeQ8(x []float32) (d []float32, qs []int8) {
 }
 
 // quantizeQ8RoundTrip quantizes and dequantizes x like a Q8_0 gemm input.
+// readQ8Raw returns packed Q8_0 bytes (34 bytes per 32 values).
+func readQ8Raw(f *os.File, g *gguf.File, t *gguf.Tensor) ([]byte, error) {
+	if t.Type != 8 {
+		return nil, fmt.Errorf("tensor %s type %d is not Q8_0", t.Name, t.Type)
+	}
+	raw := make([]byte, t.Bytes)
+	if _, err := f.ReadAt(raw, int64(g.DataStart+t.Offset)); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// matVecQ8Int is ggml Q8_0×Q8_0 gemv: activation quantized to Q8_0,
+// weights left packed (nIn contiguous per output). w is raw Q8_0 bytes
+// (34 bytes/block). nIn must be a multiple of 32 (pad in the caller).
+func matVecQ8Int(x []float32, w []byte, nIn, nOut int) []float32 {
+	const qk = 32
+	nb := (nIn + qk - 1) / qk
+	xd, xq := quantizeQ8(x)
+	y := make([]float32, nOut)
+	for j := 0; j < nOut; j++ {
+		var acc float64
+		base := j * nIn
+		for b := 0; b < nb; b++ {
+			off := (base/qk + b) * 34
+			if off+34 > len(w) {
+				break
+			}
+			wd := f16ToF32(binary.LittleEndian.Uint16(w[off:]))
+			var dot int32
+			for i := 0; i < qk && b*qk+i < nIn; i++ {
+				dot += int32(xq[b*qk+i]) * int32(int8(w[off+2+i]))
+			}
+			acc += float64(xd[b]) * float64(wd) * float64(dot)
+		}
+		y[j] = float32(acc)
+	}
+	return y
+}
+
 func quantizeQ8RoundTrip(x []float32) []float32 {
 	d, qs := quantizeQ8(x)
 	out := make([]float32, len(x))
