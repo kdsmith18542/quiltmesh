@@ -241,14 +241,16 @@ func (i *Issuer) saveStateLocked() error {
 	}
 	rows := make([]issuerDeviceState, 0, len(i.devices))
 	for key, usage := range i.devices {
-		parts := strings.SplitN(key, "\x00", 2)
-		if len(parts) != 2 || len(parts[0]) != 32 {
+		// The map key is a raw 32-byte digest (which may contain NUL bytes)
+		// followed by a NUL separator and the key id. Do not split on NUL
+		// because a digest byte can be zero.
+		if len(key) <= 33 || key[32] != 0 || !keyIDRE.MatchString(key[33:]) {
 			return errors.New("blindtoken: invalid issuer state key")
 		}
 		var digest [32]byte
-		copy(digest[:], []byte(parts[0]))
+		copy(digest[:], []byte(key[:32]))
 		rows = append(rows, issuerDeviceState{
-			DeviceHash: encodeStateDigest(digest), KeyID: parts[1],
+			DeviceHash: encodeStateDigest(digest), KeyID: key[33:],
 			Count: usage.count, ExpiresMs: usage.expires,
 		})
 	}

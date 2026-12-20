@@ -14,6 +14,34 @@ import (
 	"time"
 )
 
+func TestIssuerStatePersistsDigestContainingNUL(t *testing.T) {
+	f := newTokenFixture(t)
+	clock := func() time.Time { return f.now }
+	root := t.TempDir()
+	issuerPath := filepath.Join(root, "issuer", "state.json")
+	cfg := IssuerConfig{
+		Keys: []IssuerKey{{Key: f.key, PrivateKey: f.priv}}, MaxPerDevice: 2,
+		StatePath: issuerPath, Now: clock,
+	}
+	issuer, err := NewIssuer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var digest [32]byte // contains NUL bytes, exercising raw binary keys
+	usageKey := string(digest[:]) + "\x00" + f.key.ID
+	issuer.devices[usageKey] = deviceUsage{count: 1, expires: f.key.ExpiresMs}
+	if err := issuer.saveStateLocked(); err != nil {
+		t.Fatalf("save state with NUL digest: %v", err)
+	}
+	reloaded, err := NewIssuer(cfg)
+	if err != nil {
+		t.Fatalf("reload state with NUL digest: %v", err)
+	}
+	if got := reloaded.devices[usageKey]; got.count != 1 || got.expires != f.key.ExpiresMs {
+		t.Fatalf("reloaded usage = %+v", got)
+	}
+}
+
 func TestBlindTokenPersistentIssuerAndVerifierState(t *testing.T) {
 	f := newTokenFixture(t)
 	defer f.server.Close()
