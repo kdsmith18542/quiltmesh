@@ -129,9 +129,10 @@ evidence passed 7/7 the same day (`spikes/results/P5.md`) and the iroh
 connection-setup relay is deployed at `https://relay1.quiltmesh.com/iroh/`
 (`infra/server/quiltmesh-iroh-relay.toml`; a second independent iroh relay
 is still open); meanwhile advanced route/operator requester UI and
-real GPU-provider ONNX pipeline runtime (stage config/helper requests enforce
-CPU-only fail-closed provider
-policy), real-model transformer hidden/KV validation and real-model MoE
+real GPU-provider ONNX pipeline runtime (allowlisted `cuda`/`tensorrt`/
+`coreml`/`dml`/`openvino` providers with fail-closed unknown names and
+no silent CPU fallback; real-GPU measurements still open),
+real-model transformer hidden/KV validation and real-model MoE
 scale remain pending (metadata checkpoint refs, stage retry/recompute on
 churn, explicit fixed-shape hidden/KV state bindings across
 requester-driven decode steps and bounded per-tensor zstd/lz4 stage wire

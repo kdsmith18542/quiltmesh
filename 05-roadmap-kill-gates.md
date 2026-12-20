@@ -200,9 +200,11 @@ private-network stages run only on attested confidential hardware.
   + retry/recompute on stage donor churn, and explicit fixed-shape
   hidden/KV `states` bindings carried across requester-driven decode steps);
   real-model hidden/KV state validation and tolerance comparison against a
-  real transformer graph, OS sandbox confinement, real GPU/accelerator
-  execution-provider support (the stage config/helper request rejects
-  non-CPU provider requests fail closed), real DeepSeek-class MoE
+  real transformer graph, OS sandbox confinement, real-GPU measurements of
+  the allowlisted accelerator providers (`cuda`/`tensorrt`/`coreml`/`dml`/
+  `openvino` are accepted in stage config/helper requests; unknown names and
+  an ORT build without the EP fail closed, no silent CPU fallback),
+  real DeepSeek-class MoE
   partition/placement measurements and the multi-donor throughput/churn
   gates below remain unpassed.
 - Gate: measure pipeline throughput under default 10% caps across ≥4

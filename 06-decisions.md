@@ -736,8 +736,9 @@ Blocking before Phase 0 development starts:
   accuracy vs llama.cpp, real-model hidden/KV state behavior and tolerance
   (metadata checkpoint refs, stage retry/recompute on churn and fixed-shape
   hidden/KV `states` bindings with requester-driven multi-step decode are
-  implemented), real GPU/accelerator execution-provider support (stage
-  config/helper requests reject non-CPU providers fail closed) and real
+  implemented), real GPU/accelerator execution-provider support (allowlisted
+  `cuda`/`tensorrt`/`coreml`/`dml`/`openvino`; unknown names and missing ORT
+  EPs fail closed with no silent CPU fallback; real-GPU measurements open) and real
   DeepSeek-class MoE
   scale/placement measurements
   (Phase 3 gates in 05 still unpassed). Warm `qm-stage-exec` process/session
