@@ -538,8 +538,9 @@ the Phase 3 spike plan are in
   tiler-produced variant with `format: "onnx"`: one graph file per
   stage/expert slice (no weights; op allowlist = standard `ai.onnx`
   ops without control flow or I/O ops, plus a named list of ONNX
-  Runtime contrib ops for attention/quantized matmul), plus
-  external-data weight files. Stage/expert slices are sized to fit the
+  Runtime contrib ops for attention/quantized matmul bound into the signed
+  pipeline descriptor as `allowed_contrib_ops` and covered by the manifest
+  digest), plus external-data weight files. Stage/expert slices are sized to fit the
   donor's RAM/VRAM cap with KV/activation headroom (starting target
   around 1 GiB or smaller where caps require). Graphs and weights are
   files in the manifest like any other, tiled and verified the same
@@ -639,7 +640,9 @@ Open:
 - Symmetric / double NAT direct-path rate (S1 open).
 - Rekor DSSE acceptance (§4.1 spike).
 - MoE per-model `experts.group_size` tuning (§4).
-- Exact ONNX contrib-op allowlist (before Phase 3).
+- Exact curated ONNX contrib-op list policy (the signed descriptor-bound
+  `allowed_contrib_ops` validation mechanism is implemented; the project's
+  curated op-name list remains a policy choice).
 - Shared mode throughput targets under default 10% caps; warm-route
   scheduling under churn; DeepSeek-class MoE pipeline feasibility
   (start with distills/smaller MoE; full 671B-class likely needs

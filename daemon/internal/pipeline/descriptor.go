@@ -27,6 +27,7 @@ const (
 	MaxEdges           = 256
 	MaxTensors         = 64
 	MaxOps             = 128
+	MaxContribOps      = 64
 	MaxDescriptorBytes = 256 << 10
 )
 
@@ -140,12 +141,16 @@ func IsIntegerDType(dtype string) bool {
 }
 
 type Descriptor struct {
-	Schema             int           `json:"schema"`
-	VariantFormat      string        `json:"variant_format"`
-	Stages             []Stage       `json:"stages"`
-	Edges              []Edge        `json:"edges"`
-	AllowedCompression []string      `json:"allowed_compression"`
-	Experts            []ExpertGroup `json:"experts,omitempty"`
+	Schema             int      `json:"schema"`
+	VariantFormat      string   `json:"variant_format"`
+	Stages             []Stage  `json:"stages"`
+	Edges              []Edge   `json:"edges"`
+	AllowedCompression []string `json:"allowed_compression"`
+	// AllowedContribOps is the descriptor-bound (thus signed-manifest-bound)
+	// allowlist of ONNX Runtime contrib ops as "domain:OpType". Standard and
+	// forbidden ops may never be listed here.
+	AllowedContribOps []string      `json:"allowed_contrib_ops,omitempty"`
+	Experts           []ExpertGroup `json:"experts,omitempty"`
 }
 
 type ValidateOptions struct {
@@ -240,11 +245,25 @@ func Validate(d *Descriptor, opts ValidateOptions) error {
 		comp[c] = true
 	}
 	contrib := map[string]bool{}
-	for _, op := range opts.AllowedContribOps {
-		if !opRE.MatchString(op) || StandardOps[op] || forbiddenOps[op] || contrib[op] {
+	addContrib := func(ops []string) error {
+		if len(ops) > MaxContribOps {
 			return ErrDisallowedOp
 		}
-		contrib[op] = true
+		for _, op := range ops {
+			domain, name, hasColon := strings.Cut(op, ":")
+			if !hasColon || domain == "" || domain == "ai.onnx" || name == "" || strings.Count(op, ":") != 1 ||
+				!opRE.MatchString(op) || StandardOps[op] || StandardOps[name] || forbiddenOps[op] || forbiddenOps[name] || contrib[op] {
+				return ErrDisallowedOp
+			}
+			contrib[op] = true
+		}
+		return nil
+	}
+	if err := addContrib(d.AllowedContribOps); err != nil {
+		return err
+	}
+	if err := addContrib(opts.AllowedContribOps); err != nil {
+		return err
 	}
 	byStage := map[string]*Stage{}
 	for i := range d.Stages {

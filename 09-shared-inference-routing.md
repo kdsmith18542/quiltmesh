@@ -96,8 +96,9 @@ scale/placement remain pending.
   `Cache.Replan` that excludes failed donors and previous donors of failed
   stages); `qm-route` exposes `plan`/`replan` over strict metadata-only JSON;
   `internal/pipeline`: ONNX stage DAG,
-  op-allowlist, compression, tensor compatibility and MoE expert-slice
-  validation; `internal/sharedsession`: composition of state machine + strict
+  op-allowlist (including signed descriptor-bound `allowed_contrib_ops`
+  covered by the manifest digest), compression, tensor compatibility and MoE
+  expert-slice validation; `internal/sharedsession`: composition of state machine + strict
   CBOR messages + encrypted padded relay-only frames; `internal/sharednet`:
   production TLS-only HTTPS opaque-frame relay transport (bounded in-memory
   mailboxes, introduce exchange through the relay, client/relay handlers, plus

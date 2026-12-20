@@ -237,4 +237,19 @@ func TestValidateAcceptsPipelineDescriptorInManifest(t *testing.T) {
 	if err := Validate(badOp); err == nil {
 		t.Fatal("accepted pipeline descriptor with forbidden op")
 	}
+	// Contrib ops are rejected unless the signed descriptor carries their
+	// explicit allowlist; changing the allowlist changes the manifest digest.
+	contrib := validPipelineManifest()
+	contrib.Pipeline.Stages[1].Ops = []string{"MatMul", "com.microsoft:Attention"}
+	if err := Validate(contrib); err == nil {
+		t.Fatal("accepted pipeline manifest with unallowlisted contrib op")
+	}
+	contrib.Pipeline.AllowedContribOps = []string{"com.microsoft:Attention"}
+	if err := Validate(contrib); err != nil {
+		t.Fatalf("rejected pipeline manifest with signed contrib allowlist: %v", err)
+	}
+	dContrib, err := Digest(contrib)
+	if err != nil || dContrib == d1 {
+		t.Fatalf("contrib allowlist not covered by manifest digest: %q err=%v", dContrib, err)
+	}
 }

@@ -877,6 +877,12 @@ distinct/adjacent-donor pipeline constraints, and on churn excludes failed
 donors and previous donors of failed stages. It never contacts donors/relays
 or handles prompt content.
 
+Signed manifest `pipeline` descriptors may pin `allowed_contrib_ops`
+(namespaced `domain:OpType` entries, never standard/forbidden ops) so ONNX
+Runtime contrib ops are allowlisted by the signed descriptor and covered by
+the manifest digest; unknown/unlisted/forbidden ops fail closed during
+descriptor, manifest and stage graph validation.
+
 Signed manifest tokenizer assets (`tokenizer` field; format
 `hf-tokenizer-json-bpe/0`) pin hashed tokenizer.json/tokenizer_config.json
 files and the chat-template SHA-256. `qm-tile` can add them with

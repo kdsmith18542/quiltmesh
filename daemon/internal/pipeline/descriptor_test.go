@@ -116,6 +116,36 @@ func TestPipelineRejectsUnsafeOpsFilesCompressionAndDAGErrors(t *testing.T) {
 	if err := Validate(d, opts); err != nil {
 		t.Fatalf("allowlisted contrib op rejected: %v", err)
 	}
+	// The descriptor itself can carry the signed-manifest-bound allowlist.
+	bound := baseDescriptor()
+	bound.Stages[1].Ops = append(bound.Stages[1].Ops, "com.microsoft:Attention")
+	bound.AllowedContribOps = []string{"com.microsoft:Attention"}
+	if err := Validate(bound, baseOpts()); err != nil {
+		t.Fatalf("descriptor-bound contrib op rejected: %v", err)
+	}
+	// Contrib entries must be namespaced, unique, bounded and never include
+	// standard/forbidden ops.
+	for name, list := range map[string][]string{
+		"no domain":    {"Attention"},
+		"double colon": {"com.microsoft:Attention:Extra"},
+		"standard op":  {"ai.onnx:Add"},
+		"forbidden op": {"ai.onnx:If"},
+		"duplicate":    {"com.microsoft:Attention", "com.microsoft:Attention"},
+		"too many entries": func() []string {
+			out := make([]string, MaxContribOps+1)
+			for i := range out {
+				out[i] = "com.microsoft:Op" + string(rune('A'+i%26))
+				out[i] += string(rune('a' + i/26))
+			}
+			return out
+		}(),
+	} {
+		bad := baseDescriptor()
+		bad.AllowedContribOps = list
+		if err := Validate(bad, baseOpts()); !errors.Is(err, ErrDisallowedOp) {
+			t.Fatalf("bad descriptor contrib allowlist %s error = %v", name, err)
+		}
+	}
 	// Missing graph/weight file and bad filename.
 	optsMiss := baseOpts()
 	delete(optsMiss.AllowedFiles, "layer0.bin")
