@@ -284,7 +284,8 @@ relay URL never changes catalogue signing trust or user donation/caps.
   no debug/payload logging; retention policy published and enforced.
 - [ ] Relay-only Shared mode test passes: donor sees relay address not
   requester IP; direct fallback refuses/queues; relay logs lack canary
-  prompt/answer/tensor content (08 P4/P5).
+  prompt/answer/tensor content (08 P4/P5). (relay1: cross-host P4 passed
+  20 Dec 2026, `spikes/results/P4.md`; P5 pending.)
 - [ ] Volume/connection rate limits active; bulk tiles never relayed; one
   relay outage leaves other configured relays working; fail-closed Shared
   path verified.

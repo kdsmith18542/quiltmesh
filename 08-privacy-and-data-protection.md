@@ -553,8 +553,11 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   canaries, tamper/plain-HTTP/oversize/queue-bound fail-closed behavior and the
   full governor+infer executor path. `internal/sharedrun` remains the
   in-process two-party harness (padded frames, receipts/ledger/spot-check
-  wiring). These are loopback/primitive-level evidence: separate-host packet
-  capture P4/P5, iroh relay/rendezvous deployment, advanced route/operator
+  wiring). These are loopback/primitive-level evidence. Cross-host P4 passed
+  on 20 Dec 2026 with a real donor (`llama-server`, Qwen3 0.6B) behind the
+  public relay and a header-only donor capture (`spikes/results/P4.md`,
+  `infra/p4/p4_crosshost.py`); still pending: cross-host P5 measurements,
+  IPv6, iroh relay/rendezvous deployment, advanced route/operator
   requester UI, real ONNX GPU-provider execution (non-CPU provider requests fail closed),
   real-model DeepSeek-class MoE scale and
   vendor/real-attestation runtime integration remain pending; the
@@ -646,8 +649,8 @@ above (must not be claimed as shipped):
 - Shared mode relay-only inference deployment (iroh relay and separate-host
   traffic), GPU/real-model-MoE ONNX stage runtime, public
   blind-token issuer deployment/multi-instance state (optional private 0600
-  persistence across restarts is implemented), and full cross-host P4/P5
-  acceptance evidence
+  persistence across restarts is implemented), and cross-host P5 acceptance
+  evidence (cross-host P4 passed, `spikes/results/P4.md`)
   (loopback TLS transport/requester/donor drivers, over-wire receipt
   exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
   are implemented and tested; donor queue entries/positions/rate windows and

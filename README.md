@@ -123,8 +123,9 @@ requester chat with in-memory placeholder protect/restore are wired, plus a
 manifest-descriptor sequential pipeline-stage requester path; operator role-certificate and
 session-bound possession verification on Shared warm-route hints with
 per-route labels and on daemon seeding tracker announces verified by pinned
-tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host
-packet-capture P4/P5 evidence, advanced route/operator requester UI and
+tracker roots; cross-host P4 relay-only transport evidence passed on 20 Dec
+2026 (`spikes/results/P4.md`); meanwhile iroh relay/rendezvous deployment,
+cross-host P5 measurements, advanced route/operator requester UI and
 real GPU-provider ONNX pipeline runtime (stage config/helper requests enforce
 CPU-only fail-closed provider
 policy), real-model transformer hidden/KV validation and real-model MoE
@@ -152,8 +153,9 @@ OS-native approval dialog and token-gated native raise/enable path are wired
 into seeding, donor `ChatShared` execution and status metadata),
 real-device/cross-vendor GPU metering validation, relay/P4/P5/P9 privacy
 acceptance tests (Linux daemon process/socket-capture P1 and P2/P8/P10
-acceptance tests are wired into CI; cross-OS packet capture/real-network
-evidence still pending) are still pending. Local inference is the default;
+acceptance tests are wired into CI; cross-host P4 passed with a real
+donor; cross-OS/IPv6 capture and cross-host P5 evidence still pending) are
+still pending. Local inference is the default;
 Shared mode is an explicit opt-in that gates seeding and P2P/sidecar traffic.
 Decisions are recorded in [06-decisions.md](06-decisions.md).
 
