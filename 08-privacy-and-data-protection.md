@@ -557,12 +557,13 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   on 20 Dec 2026 with a real donor (`llama-server`, Qwen3 0.6B) behind the
   public relay and a header-only donor capture (`spikes/results/P4.md`,
   `infra/p4/p4_crosshost.py`). Cross-host P5 was measured on 20 Dec 2026
-  (`spikes/results/P5.md`, `infra/p5/p5_crosshost.py`) and passes after
-  two donor fixes: output is padded to its token bucket, sealed to one wire
-  size and sent on the 50 ms cadence, so size, count and spacing of output
-  frames reveal only the buckets. Time to first output still reflects the
-  whole generation (the donor does not stream). Still
-  pending: streaming output, IPv6, iroh relay/rendezvous deployment, advanced route/operator
+  (`spikes/results/P5.md`, `infra/p5/p5_crosshost.py`) and passes 7/7
+  with the steady output stream: the donor's first output frame leaves as
+  soon as the input arrives, and frames of one wire size follow every 50 ms
+  with real tokens or filler until a power-of-two frame count, so time to
+  first output, frame size and spacing reveal nothing and the frame count
+  only the bucket of generation time. Still
+  pending: IPv6, iroh relay/rendezvous deployment, advanced route/operator
   requester UI, real ONNX GPU-provider execution (non-CPU provider requests fail closed),
   real-model DeepSeek-class MoE scale and
   vendor/real-attestation runtime integration remain pending; the
