@@ -116,6 +116,9 @@ type Service struct {
 	// whole-model leases that include top-k logprobs. Replay data stays in
 	// memory and results are metadata-only.
 	Spot *audit.SpotRuntime
+	// StageSpot optionally schedules and replays hidden-state/logit spot
+	// checks for completed pipeline stages with float outputs.
+	StageSpot *audit.StageSpotRuntime
 	// SpotRoutes optionally supplies alternate replay route hints (excluding
 	// the given original donor); nil uses tracker discovery.
 	SpotRoutes func(ctx context.Context, manifest, stage, excludeDonor string, now time.Time) ([]warmroute.RouteEntry, error)

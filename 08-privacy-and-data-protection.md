@@ -541,7 +541,9 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   over-wire requester-signed/countersigned receipt exchange and inbound ledger
   credit via `ApplyAsRequester`), and `-shared-spot-checks` wires the
   metadata-only runtime spot-check scheduler/replay loop with top-k logprob
-  capture and `GET /api/spot-checks`. A real two-daemon loopback TLS acceptance
+  capture and pipeline-stage hidden-state/logit replay checks (stage inputs
+  and expected outputs kept only in memory, wiped after replay/close) plus
+  `GET /api/spot-checks`. A real two-daemon loopback TLS acceptance
   test covers requester API, donor executor, receipt credit, denylist lease
   voiding (`voidedLeaseCount`) and prompt/reply canary sweeps, and a real
   two-donor TLS relay spot-check test verifies alternate-donor replay, no

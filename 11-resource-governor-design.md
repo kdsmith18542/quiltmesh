@@ -404,7 +404,10 @@ attribution).
   queue/rate/fairness control (metadata-only queue entries, priority verifier
   hook, sliding-window rate limit), whole-model runtime spot-check scheduling/
   replay (top-k logprob comparison, transient in-memory withheld replay data
-  wiped after use, metadata-only results/API, lease voiding on mismatch), and
+  wiped after use, metadata-only results/API, lease voiding on mismatch),
+  pipeline-stage hidden-state/logit replay (bounded in-memory input/expected
+  tensors wiped after replay, cosine/exact comparison, alternate-donor fresh
+  key, no replay receipt credit, lease voiding), and
   receipts/canary scans of logs/activity/state, plus RFC 9474 blind-token
   issuance/redemption and donor `queue_join` priority verification
   (`internal/blindtoken` + `-shared-priority-issuers`). Warm persistent
@@ -414,8 +417,8 @@ attribution).
   (metadata checkpoint refs and stage retry/recompute on churn also
   implemented); real-model KV validation, >64 MiB continuation/preemption-safe
   streaming, real GPU-provider execution (non-CPU provider requests fail
-  closed), stage hidden-state spot checks and public issuer deployment/
-  persistent caps remain open.
+  closed), real-model stage hidden-state calibration and public issuer
+  deployment/persistent caps remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst

@@ -505,7 +505,7 @@ func classifyReplayError(err error) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
-	case errors.Is(err, ErrSpotReplayUnavailable):
+	case errors.Is(err, ErrSpotReplayUnavailable), errors.Is(err, ErrStageSpotReplayUnavail):
 		return "replay_unavailable"
 	default:
 		return "replay_error"

@@ -2,11 +2,16 @@ package sharedrequester
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
@@ -126,4 +131,103 @@ func (s *Service) replayRoutes(ctx context.Context, manifest, stage, excludeDono
 		return nil, ErrNoRoute
 	}
 	return filtered, nil
+}
+
+func stageSpecDigestFallback(tensors []sharedproto.StageTensor) (string, error) {
+	if len(tensors) == 0 {
+		return "", ErrInvalidRequest
+	}
+	if len(tensors) == 1 {
+		return pipelineSpecDigest(tensors[0].Tensor)
+	}
+	specs := make([]sharedproto.TensorSpec, len(tensors))
+	for i := range tensors {
+		specs[i] = tensors[i].Tensor
+	}
+	return pipelineSpecDigest(specs)
+}
+
+// ReplayStageSpot replays one completed pipeline stage hidden-state/logit
+// check against another donor via a fresh ephemeral conversation key and
+// relay-only stage session. The replay receipt is ignored (not applied), probe
+// inputs/expected outputs stay in memory, and results are metadata-only.
+func (s *Service) ReplayStageSpot(ctx context.Context, replay audit.StageSpotReplay) (audit.StageSpotObservation, error) {
+	if s == nil || s.Ledger == nil || replay.Stage == "" {
+		return audit.StageSpotObservation{}, fmt.Errorf("%w: invalid stage service", audit.ErrStageSpotReplayUnavail)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	nowFn := s.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	routes, err := s.replayRoutes(ctx, replay.Manifest, replay.Stage, replay.Donor, now)
+	if err != nil {
+		return audit.StageSpotObservation{}, fmt.Errorf("%w: %v", audit.ErrStageSpotReplayUnavail, err)
+	}
+	var route warmroute.RouteEntry
+	foundRoute := false
+	for _, r := range routes {
+		if r.Manifest != replay.Manifest || r.Stage != replay.Stage || r.DonorID == replay.Donor || r.Direct {
+			continue
+		}
+		if r.RelayURL == "" || r.RelayTicket == "" {
+			continue
+		}
+		route = r
+		foundRoute = true
+		break
+	}
+	if !foundRoute {
+		return audit.StageSpotObservation{}, fmt.Errorf("%w: no alternate stage route", audit.ErrStageSpotReplayUnavail)
+	}
+	inputDigest := replay.InputSpecDigest
+	if inputDigest == "" {
+		inputDigest, err = stageSpecDigestFallback(replay.Inputs)
+		if err != nil {
+			return audit.StageSpotObservation{}, fmt.Errorf("%w: invalid replay input spec", audit.ErrStageSpotReplayUnavail)
+		}
+	}
+	outputDigest := replay.OutputSpecDigest
+	if outputDigest == "" {
+		outputDigest, err = stageSpecDigestFallback(replay.Expected)
+		if err != nil {
+			return audit.StageSpotObservation{}, fmt.Errorf("%w: invalid replay output spec", audit.ErrStageSpotReplayUnavail)
+		}
+	}
+	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return audit.StageSpotObservation{}, fmt.Errorf("%w: requester key unavailable", audit.ErrStageSpotReplayUnavail)
+	}
+	sessionID := route.SessionID
+	if sessionID == "" {
+		sessionID, err = randomSessionID()
+		if err != nil {
+			return audit.StageSpotObservation{}, fmt.Errorf("%w: session unavailable", audit.ErrStageSpotReplayUnavail)
+		}
+	}
+	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+		RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: sessionID,
+		Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: nowFn,
+	})
+	if err != nil {
+		return audit.StageSpotObservation{}, err
+	}
+	resp, reqErr := sharednode.RequestStage(ctx, peer, sharednode.StageRequest{
+		Manifest: replay.Manifest, Stage: replay.Stage, SessionID: sessionID,
+		RelayTicket: route.RelayTicket, Inputs: replay.Inputs,
+		InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
+		MaxSteps: 1, DeadlineMs: replay.DeadlineMs, ContextLen: replay.ContextLen, Batch: 1,
+		RequesterKey: reqKey, DonorID: route.DonorID, Queue: s.Queue, Now: nowFn,
+	})
+	peer.Close()
+	if reqErr != nil {
+		return audit.StageSpotObservation{}, reqErr
+	}
+	if resp == nil || len(resp.Outputs) == 0 {
+		return audit.StageSpotObservation{}, fmt.Errorf("%w: empty stage replay output", audit.ErrStageSpotReplayUnavail)
+	}
+	return audit.StageSpotObservation{ReplayDonor: route.DonorID, Outputs: resp.Outputs}, nil
 }

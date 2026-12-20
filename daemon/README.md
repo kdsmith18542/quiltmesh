@@ -930,7 +930,13 @@ disables): withheld prompt tokens/expected top-k live only in memory and are
 wiped after replay/close, replay uses a different donor with a fresh
 ephemeral key and non-double-counted receipt, mismatches call
 `Ledger.VoidLease`, and counts/results are exposed at `GET /api/spot-checks`
-and `/api/status.spotChecks`. `internal/blindtoken` implements RFC 9474
+and `/api/status.spotChecks`. Pipeline stages with float hidden-state/logit
+outputs are also spot-checked asynchronously: stage inputs/expected outputs
+are copied only into bounded memory and wiped after replay/close, an
+alternate donor is replayed with a fresh ephemeral key and ignored receipt,
+float tensors must match by cosine >=0.999 and non-float tensors exactly,
+mismatches void the lease, and metadata-only `stageStats`/`stageResults` plus
+`/api/status.stageSpotChecks` are exposed. `internal/blindtoken` implements RFC 9474
 blind-token issuance/redemption (device-signed TLS issue endpoint, pluggable
 `IssueAuthorizer`, per-device caps, pinned-key/epoch/denomination/expiry
 checks, bounded local spent set, <=512-byte proofs), and
@@ -951,8 +957,8 @@ deterministic temperature/top-k/top-p/seed sampling (zero temperature =
 argmax); >64 MiB continuation/preemption-safe streaming, real GPU
 execution-provider support, real-model transformer hidden/KV validation, public
 blind-token issuer deployment/persistent caps, real-model stage hidden-state
-spot checks/signed denylist publication and real-model DeepSeek-class MoE
-scale remain pending.
+tolerance calibration/signed denylist publication and real-model
+DeepSeek-class MoE scale remain pending.
 `qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX
 Runtime sessions cached by graph/IO/op/weight policy; the helper is killed
 on error/timeout and closed on daemon shutdown, while signed files/policy
@@ -1136,11 +1142,12 @@ ONNX Runtime shared library loaded by the helper). Queue requester flag:
 selected donor's bounded queue before sending a whole/stage offer. Blind-token
 queue priority flag: `-shared-priority-issuers FILE` (or
 `QUILTMESH_PRIORITY_ISSUERS`) pins issuer public keys for donor `queue_join`
-proof verification. Requester whole-model spot-check flag:
-`-shared-spot-checks` (default enabled; or
+proof verification. Requester whole-model and pipeline-stage hidden-state
+spot-check flag: `-shared-spot-checks` (default enabled; or
 `QUILTMESH_SHARED_SPOT_CHECKS=0` to disable) schedules/replays top-k logprob
-audits asynchronously. Metadata-only `GET /api/spot-checks?limit=N` returns
-runtime stats/results (no prompts/token values/logprobs).
+and stage hidden-state/logit audits asynchronously. Metadata-only
+`GET /api/spot-checks?limit=N` returns runtime stats/results (no
+prompts/token values/logprobs/tensors).
 
 Operator route labels use
 `-operator-roots FILE` (or `QUILTMESH_OPERATOR_ROOTS`) with optional `-operator-cert FILE`
@@ -1214,9 +1221,11 @@ returns `runtime_unavailable`.
 - `GET /api/spot-checks?limit=N` — metadata-only runtime spot-check stats
   (`scheduled`/`passed`/`failed`/`errors`/`dropped`/`noData`/`queued`/
   `active`) and recent results (manifest/stage/donor/lease/step counts,
-  replay donor, outcome/reason, max logprob delta, attempts/duration/time);
-  prompts, token values and logprob lists are never returned or persisted
-  (`limit` 1–100, default 50)
+  replay donor, outcome/reason, max logprob delta, attempts/duration/time),
+  plus `stageStats`/`stageResults` for pipeline-stage hidden-state/logit
+  checks (checked tensor count/min cosine); prompts, token values, logprob
+  lists and tensors are never returned or persisted (`limit` 1–100, default
+  50)
 - `POST /api/shared/chat` — Shared-mode-only requester API (409 in Local
   mode); strict JSON with manifest/templateHash/promptTokens/limits/sampling
   and either relay-only `routes` hints or configured-tracker discovery when

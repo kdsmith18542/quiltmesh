@@ -213,3 +213,13 @@ func (p *pipelineSampler) sampleLogits(actual sharedproto.TensorSpec, data []byt
 	}
 	return []uint64{cands[len(cands)-1].token}, nil
 }
+
+func stageHasFloatOutput(outputs []sharedproto.StageTensor) bool {
+	for i := range outputs {
+		switch outputs[i].Tensor.DType {
+		case "f16", "bf16", "f32":
+			return true
+		}
+	}
+	return false
+}

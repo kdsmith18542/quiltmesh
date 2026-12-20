@@ -723,8 +723,10 @@ Blocking before Phase 0 development starts:
   ephemeral key and non-double-counted receipt, bounded top-k divergence
   comparison, metadata-only results, `Ledger.VoidLease` on mismatch,
   `-shared-spot-checks` daemon wiring, `GET /api/spot-checks` and a real
-  two-donor TLS relay test; hidden-state/logit capture for stage spot checks
-  and signed denylist publication remain pending. Remaining: real-model
+  two-donor TLS relay test; pipeline stage hidden-state/logit spot checks are
+  implemented with bounded in-memory alternate-donor replay, cosine/exact
+  comparison, lease voiding and transient tensor wipe. Real-model tolerance
+  calibration and signed denylist publication remain pending. Remaining: real-model
   accuracy vs llama.cpp, real-model hidden/KV state behavior and tolerance
   (metadata checkpoint refs, stage retry/recompute on churn and fixed-shape
   hidden/KV `states` bindings with requester-driven multi-step decode are

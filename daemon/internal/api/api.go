@@ -130,6 +130,13 @@ type SpotCheckReporter interface {
 	Results(limit int) []audit.SpotResult
 }
 
+// StageSpotCheckReporter exposes metadata-only pipeline stage hidden-state
+// spot-check counts/results (never inputs, outputs or tensors).
+type StageSpotCheckReporter interface {
+	Stats() audit.StageSpotStats
+	Results(limit int) []audit.StageSpotResult
+}
+
 // SharedRequester executes a relay-only Shared-mode request through explicit
 // route hints or configured tracker discovery and applies the verified
 // receipt to the local ledger.
@@ -211,6 +218,8 @@ type Config struct {
 	SharedTokenizer SharedTokenizer
 	// SpotChecks is the optional metadata-only runtime spot-check reporter.
 	SpotChecks SpotCheckReporter
+	// StageSpotChecks is the optional pipeline-stage spot-check reporter.
+	StageSpotChecks StageSpotCheckReporter
 	// Updates is the optional update verification state controller.
 	Updates UpdateController
 }
@@ -246,6 +255,7 @@ type Server struct {
 	sharedRequester SharedRequester
 	sharedTokenizer SharedTokenizer
 	spotChecks      SpotCheckReporter
+	stageSpotChecks StageSpotCheckReporter
 	updates         UpdateController
 }
 
@@ -286,6 +296,7 @@ func New(cfg Config) (*Server, error) {
 		sharedRequester: cfg.SharedRequester,
 		sharedTokenizer: cfg.SharedTokenizer,
 		spotChecks:      cfg.SpotChecks,
+		stageSpotChecks: cfg.StageSpotChecks,
 		updates:         cfg.Updates,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
@@ -549,6 +560,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.spotChecks != nil {
 		resp["spotChecks"] = s.spotChecks.Stats()
 	}
+	if s.stageSpotChecks != nil {
+		resp["stageSpotChecks"] = s.stageSpotChecks.Stats()
+	}
 	if len(s.sandbox) > 0 && json.Valid(s.sandbox) {
 		resp["sandbox"] = s.sandbox
 	}
@@ -589,7 +603,7 @@ func (s *Server) handleCacheDelete(w http.ResponseWriter, r *http.Request) {
 // handleSpotChecks returns metadata-only runtime spot-check counts and recent
 // replay results; prompts, token values and logprob lists are never exposed.
 func (s *Server) handleSpotChecks(w http.ResponseWriter, r *http.Request) {
-	if s.spotChecks == nil {
+	if s.spotChecks == nil && s.stageSpotChecks == nil {
 		writeError(w, http.StatusNotFound, "spot checks not enabled")
 		return
 	}
@@ -602,13 +616,24 @@ func (s *Server) handleSpotChecks(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	results := s.spotChecks.Results(limit)
-	if results == nil {
-		results = []audit.SpotResult{}
+	out := map[string]any{}
+	if s.spotChecks != nil {
+		results := s.spotChecks.Results(limit)
+		if results == nil {
+			results = []audit.SpotResult{}
+		}
+		out["stats"] = s.spotChecks.Stats()
+		out["results"] = results
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"stats": s.spotChecks.Stats(), "results": results,
-	})
+	if s.stageSpotChecks != nil {
+		results := s.stageSpotChecks.Results(limit)
+		if results == nil {
+			results = []audit.StageSpotResult{}
+		}
+		out["stageStats"] = s.stageSpotChecks.Stats()
+		out["stageResults"] = results
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleReciprocity returns metadata-only local reciprocity ledger peers

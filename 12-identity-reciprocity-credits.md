@@ -520,7 +520,12 @@ non-canonical rejection and privacy canaries.
   the in-memory queue, wipes them after replay/close, never logs or persists
   them, replays on a different donor with a fresh conversation key and verifies
   without double-counting replay receipts, records metadata-only results, and
-  voids the audited lease on mismatch (errors are counted separately).
+  voids the audited lease on mismatch (errors are counted separately). Pipeline
+  stage hidden-state/logit spot checks use a bounded in-memory queue of stage
+  inputs/expected outputs (wiped after replay/close), alternate-donor replay
+  with a fresh ephemeral key and ignored replay receipt, cosine comparison
+  (>=0.999) for float tensors and exact equality for non-float outputs,
+  metadata-only `stageStats`/`stageResults`, and `Ledger.VoidLease` on mismatch.
   `qm-daemon` enables it by default (`-shared-spot-checks`) and exposes
   `GET /api/spot-checks` plus `/api/status.spotChecks`; whole-model donors emit
   bounded top-k logprobs from llama-server when exact token mapping is
@@ -539,7 +544,10 @@ non-canonical rejection and privacy canaries.
   conversation key (denylist voiding verified via `voidedLeaseCount`);
   `POST /api/shared/chat` exposes this over a warm route. Runtime whole-model
   spot-check scheduling/replay is implemented with metadata-only results and
-  failure lease voiding; `internal/blindtoken` implements blind-token
+  failure lease voiding; pipeline stage hidden-state/logit spot checks are
+  implemented with in-memory wiped inputs/expected outputs, alternate-donor
+  cosine/exact replay comparison, metadata-only `stageStats`/`stageResults`
+  and failure lease voiding; `internal/blindtoken` implements blind-token
   issuance/redemption and queue priority proofs with device-authenticated,
   receipt-policy-gated issuance (in-memory caps/spent set) and unlinkable
   redemption. Portable receipt bundle/issuer primitives (`ReceiptBundle`,
@@ -547,7 +555,8 @@ non-canonical rejection and privacy canaries.
   atomic redemption, policies, bounded in-memory spent/device tables and
   privacy canary tests) are implemented; public issuer deployment/collection
   UX, persistent issuer state/caps, signed denylist publication by auditors
-  and real-model stage hidden-state/logit spot checks remain pending.
+  and real-model stage hidden-state/logit tolerance calibration remain
+  pending.
 - **Reciprocity meter API/UI (19 Dec 2026):** `qm-daemon` passes the local
   ledger to the API; `GET /api/reciprocity?limit=1..100` returns sorted
   metadata-only peer stats (node id, decayed balance, verified/served units,

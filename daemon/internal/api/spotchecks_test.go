@@ -24,6 +24,21 @@ func (f *fakeSpotReporter) Results(limit int) []audit.SpotResult {
 	return f.results
 }
 
+type fakeStageSpotReporter struct {
+	stats   audit.StageSpotStats
+	results []audit.StageSpotResult
+	limits  []int
+}
+
+func (f *fakeStageSpotReporter) Stats() audit.StageSpotStats { return f.stats }
+func (f *fakeStageSpotReporter) Results(limit int) []audit.StageSpotResult {
+	f.limits = append(f.limits, limit)
+	if len(f.results) > limit {
+		return f.results[:limit]
+	}
+	return f.results
+}
+
 func TestSpotCheckEndpointAndStatusMetadataOnly(t *testing.T) {
 	env := setup(t)
 	h := env.srv.Handler()
@@ -40,6 +55,16 @@ func TestSpotCheckEndpointAndStatusMetadataOnly(t *testing.T) {
 		}},
 	}
 	env.srv.spotChecks = fake
+	stageFake := &fakeStageSpotReporter{
+		stats: audit.StageSpotStats{Scheduled: 2, Passed: 1, Failed: 1},
+		results: []audit.StageSpotResult{{
+			Manifest: "man:" + strings.Repeat("a", 64), Stage: "layer-0",
+			Donor: "ed25519:test", Lease: "lease-" + strings.Repeat("c", 32),
+			ReplayDonor: "ed25519:replay", Outcome: "failed", Reason: "hidden_state_divergence",
+			CheckedTensors: 1, MinCosine: 0.5, Attempts: 1,
+		}},
+	}
+	env.srv.stageSpotChecks = stageFake
 	w := request(h, http.MethodGet, "/api/spot-checks?limit=10", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("spot-check endpoint = %d %s", w.Code, w.Body)
@@ -48,14 +73,18 @@ func TestSpotCheckEndpointAndStatusMetadataOnly(t *testing.T) {
 		t.Fatalf("spot-check limits = %v", fake.limits)
 	}
 	var resp struct {
-		Stats   audit.SpotStats    `json:"stats"`
-		Results []audit.SpotResult `json:"results"`
+		Stats        audit.SpotStats         `json:"stats"`
+		Results      []audit.SpotResult      `json:"results"`
+		StageStats   audit.StageSpotStats    `json:"stageStats"`
+		StageResults []audit.StageSpotResult `json:"stageResults"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
 	if resp.Stats.Scheduled != 3 || len(resp.Results) != 1 || resp.Results[0].Outcome != "failed" ||
-		resp.Results[0].Reason != "top_token_mismatch" {
+		resp.Results[0].Reason != "top_token_mismatch" || resp.StageStats.Scheduled != 2 ||
+		len(resp.StageResults) != 1 || resp.StageResults[0].Outcome != "failed" ||
+		resp.StageResults[0].Reason != "hidden_state_divergence" || len(stageFake.limits) != 1 {
 		t.Fatalf("spot-check response = %+v", resp)
 	}
 	for _, bad := range []string{"limit=0", "limit=101", "limit=x"} {
@@ -68,13 +97,15 @@ func TestSpotCheckEndpointAndStatusMetadataOnly(t *testing.T) {
 		t.Fatalf("status = %d", status.Code)
 	}
 	var statusBody struct {
-		SpotChecks audit.SpotStats `json:"spotChecks"`
+		SpotChecks      audit.SpotStats      `json:"spotChecks"`
+		StageSpotChecks audit.StageSpotStats `json:"stageSpotChecks"`
 	}
 	if err := json.Unmarshal(status.Body.Bytes(), &statusBody); err != nil {
 		t.Fatal(err)
 	}
-	if statusBody.SpotChecks.Scheduled != 3 || statusBody.SpotChecks.Failed != 1 {
-		t.Fatalf("status spotChecks = %+v", statusBody.SpotChecks)
+	if statusBody.SpotChecks.Scheduled != 3 || statusBody.SpotChecks.Failed != 1 ||
+		statusBody.StageSpotChecks.Scheduled != 2 || statusBody.StageSpotChecks.Failed != 1 {
+		t.Fatalf("status spotChecks = %+v stage=%+v", statusBody.SpotChecks, statusBody.StageSpotChecks)
 	}
 	if strings.Contains(w.Body.String(), "promptTokens") || strings.Contains(w.Body.String(), "logprobs") {
 		t.Fatalf("spot-check API leaked replay material: %s", w.Body)

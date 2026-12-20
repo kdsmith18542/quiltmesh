@@ -74,9 +74,10 @@ nonce/session-key attestation handshake + pinned attested relay peers
 donor-queue/rate/fairness runtime (`sharednode` queue + daemon `queue` config
 / `-shared-request-queue`), RFC 9474 blind-token issuance/redemption and
 daemon donor queue priority verification (`internal/blindtoken` +
-`-shared-priority-issuers`), runtime whole-model spot-check scheduling/replay
-loop (`internal/audit` + `infer.ChatSharedTokensLogprobs` + daemon
-`-shared-spot-checks`/`GET /api/spot-checks` with metadata-only results and
+`-shared-priority-issuers`), runtime whole-model and pipeline-stage
+hidden-state/logit spot-check scheduling/replay (`internal/audit` +
+`infer.ChatSharedTokensLogprobs` + daemon `-shared-spot-checks`/
+`GET /api/spot-checks` with metadata-only results, in-memory tensor wipe and
 lease voiding on mismatch), `internal/attest` +
 `qm-sign image-record`/`verify-image-policy`), verified catalogue
 publication/index-policy primitives, maintainer
@@ -124,7 +125,8 @@ scale remain pending (metadata checkpoint refs, stage retry/recompute on
 churn and explicit fixed-shape hidden/KV state bindings across
 requester-driven decode steps are implemented); public blind-token issuer
 deployment/persistent caps remain pending; signed denylist publication by
-auditors and real-model stage hidden-state spot checks also remain pending),
+auditors and real-model stage hidden-state tolerance calibration also remain
+pending),
 vendor attestation quote parsers/daemon
 private-route wiring and attested image deployment, the
 curated model request/vote hosted deployment (the metadata-only request/vote

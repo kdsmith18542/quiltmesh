@@ -624,8 +624,14 @@ the Phase 3 spike plan are in
   scheduling and alternate-donor replay are implemented (bounded in-memory
   queue, top-k logprob divergence comparison, non-double-counted replay
   receipts, metadata-only `GET /api/spot-checks` results and `Ledger.VoidLease`
-  on mismatch); real-model hidden-state/logit capture for stage spot checks
-  and auditor-signed denylist publication remain pending.
+  on mismatch). Pipeline stages with float hidden-state/logit outputs are
+  assigned bounded in-memory alternate-donor replay spot checks
+  (`audit.StageSpotRuntime`), comparing finite/nonzero hidden vectors by
+  cosine >=0.999 and non-float outputs exactly, wiping transient tensors after
+  replay/close, ignoring replay receipts, voiding mismatched leases and
+  exposing metadata-only `stageStats`/`stageResults` plus
+  `/api/status.stageSpotChecks`; real-model tolerance calibration and
+  auditor-signed denylist publication remain pending.
 
 ## 11. Versioning
 

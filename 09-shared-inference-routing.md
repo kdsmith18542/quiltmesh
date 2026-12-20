@@ -91,7 +91,10 @@ DeepSeek-class MoE scale/placement remain pending.
   void that lease locally and errors do not. The daemon enables the loop by
   default (`-shared-spot-checks`, env `QUILTMESH_SHARED_SPOT_CHECKS=0` to
   disable) and exposes counts/results via `GET /api/spot-checks` and
-  `/api/status`.
+  `/api/status.spotChecks`; pipeline stages with float hidden-state/logit
+  outputs are also scheduled for alternate-donor recomputation and cosine
+  comparison with transient tensors wiped after replay (`/api/spot-checks`
+  `stageStats`/`stageResults`, `/api/status.stageSpotChecks`).
 - `internal/update` + `qm-sign release`/`verify-update`: hybrid-signed
   2-of-3 pinned-key releases (all pinned keys for emergency), canonical-payload
   binding, 48 h first-seen delay, per-channel monotonic sequence rollback
@@ -152,8 +155,8 @@ advanced route/operator requester UI, private-network vendor quote
 parsers/daemon route wiring/attested image deployment, real-model
 transformer hidden/KV state validation, >64 MiB continuation and real
 GPU-provider stage runtime,
-real-model hidden-state/logit capture for stage spot checks and real-model
-tolerance calibration, real-model DeepSeek-class MoE scale/placement and the
+real-model stage hidden-state/logit tolerance calibration, real-model
+DeepSeek-class MoE scale/placement and the
 Phase 3 spikes/gates. The
 multi-tensor/branching-DAG/MoE-expert-group CPU ONNX stage boundary
 (`internal/onnx`, `internal/stageexec`, `cmd/qm-stage-exec`, `sharednode`,
@@ -550,9 +553,20 @@ the flow; denylisted leases remain voided and rejected.
   errors (timeout/no alternate donor) are counted separately and do not void
   the lease. `qm-daemon` wires replay through tracker/explicit route
   discovery, adds metadata-only activity events (`spot_check`), and exposes
-  `GET /api/spot-checks` plus `/api/status.spotChecks`. Hidden-state/logit
-  capture for pipeline stages, real-model tolerance calibration, and
-  signed denylist publication by the auditor remain open.
+  `GET /api/spot-checks` plus `/api/status.spotChecks`.
+  Pipeline stage hidden-state/logit spot checks are also implemented
+  (`audit.StageSpotRuntime` + `sharedrequester.ReplayStageSpot`): completed
+  stages with float outputs are sampled per donor lease (first 20 leases
+  audited, later leases 2% by default), inputs/expected outputs are copied
+  only into bounded in-memory queues and wiped after replay/close, replay
+  selects an alternate relay-only donor with a fresh ephemeral key and
+  ignores the replay receipt (no double credit), float outputs require
+  finite nonzero vectors with cosine >=0.999 while non-float outputs require
+  exact equality, mismatches void the audited lease (`Ledger.VoidLease`) and
+  emit metadata-only activity (`stage_spot_check`) and API
+  `stageStats`/`stageResults` plus `/api/status.stageSpotChecks`. Real-model
+  tolerance calibration and signed denylist publication by auditors remain
+  open.
 - **Denylist:** auditors the user follows publish deterministic CBOR
   `{ v, donor, lease, reason, evidence_hash, time }` signed by the auditor;
   receipts for that lease are voided locally. No fraud proofs/slashing —

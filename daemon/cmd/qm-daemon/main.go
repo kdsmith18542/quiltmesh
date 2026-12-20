@@ -706,6 +706,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		sharedService.RelayAllowed = relayVerifier.AllowsURL
 	}
 	var spotRuntime *audit.SpotRuntime
+	var stageSpotRuntime *audit.StageSpotRuntime
 	if sharedSpotChecks {
 		spotRuntime, err = audit.NewSpotRuntime(audit.SpotRuntimeConfig{
 			Replay: sharedService.ReplaySpot,
@@ -727,6 +728,26 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		}
 		defer spotRuntime.Close()
 		sharedService.Spot = spotRuntime
+		stageSpotRuntime, err = audit.NewStageSpotRuntime(audit.StageSpotRuntimeConfig{
+			Replay: sharedService.ReplayStageSpot,
+			OnResult: func(res audit.StageSpotResult) {
+				if res.Outcome == "failed" {
+					_ = ledger.VoidLease(res.Lease)
+				}
+				if activityLog != nil {
+					_ = activityLog.Add(activity.Event{
+						Kind: "stage_spot_check", Outcome: res.Outcome, Reason: res.Reason,
+						Manifest: res.Manifest, Lease: res.Lease, Steps: res.CheckedTensors,
+						DurationMs: res.DurationMs,
+					})
+				}
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("shared stage spot checks: %w", err)
+		}
+		defer stageSpotRuntime.Close()
+		sharedService.StageSpot = stageSpotRuntime
 	}
 	var tilePlans *plan.File
 	if strings.TrimSpace(tilePlanPath) != "" {
@@ -899,6 +920,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		SharedRequester: sharedService,
 		SharedTokenizer: sharedTokenizer,
 		SpotChecks:      spotRuntime,
+		StageSpotChecks: stageSpotRuntime,
 		Updates:         updateController,
 	})
 	if err != nil {

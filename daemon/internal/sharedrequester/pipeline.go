@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
@@ -1189,6 +1190,14 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 				stageResult.Step = uint32(step)
 			}
 			resp.Stages = append(resp.Stages, stageResult)
+			if s.StageSpot != nil && stageHasFloatOutput(orderedOut) {
+				_, _ = s.StageSpot.Submit(audit.StageSpotCandidate{
+					Manifest: req.Manifest, Stage: st.ID, Donor: route.DonorID, Lease: stageResp.LeaseID,
+					ContextLen: uint64(ctxLen), DeadlineMs: deadlineMs,
+					InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
+					Inputs: inputs, Expected: orderedOut,
+				})
+			}
 			usedDonors[route.DonorID] = true
 			stageOutputs[st.ID] = stageOut
 			if len(st.States) > 0 {
