@@ -212,12 +212,14 @@ export function ShareDonate({
             checked={settings.sharedMode}
             onChange={setSharedMode}
             label="Enable Shared mode"
-            description="Off: Local inference — private, no donation, no peer-to-peer traffic. On: opt in to Shared mode shared inference and/or contribution; ordinary donors can read prompts they compute, and you can lower every limit or leave anytime. Enabling Shared mode or raising limits opens a native confirmation dialog."
+            description="Off: Local inference — private, no donation, no peer-to-peer traffic. On: opt in to Shared mode shared inference and/or contribution; ordinary donors can read prompts, answers and embedding inputs they compute, and you can lower every limit or leave anytime. Enabling Shared mode or raising limits opens a native confirmation dialog."
           />
         </div>
         {settings.sharedMode && (
           <p className="fine-print">
-            Shared mode warning: requests can be computed by other people's machines, which can read what they compute.
+            Shared mode warning: requests can be computed by other people's machines, which can read what they compute —
+            prompts, answers and embedding inputs alike. Embeddings are derived from the input and can reveal topic and
+            similarity, so treat them like the text they come from.
             Local inference remains the private option. Turning Shared mode off stops all Shared work, seeds, listeners
             and port mappings immediately. Enabling Shared mode, enabling seeding or raising a cap requires native
             confirmation on this PC; lowering limits and leaving Shared mode do not.
@@ -321,7 +323,7 @@ export function ShareDonate({
                 checked={settings.sharedMode && settings.gpu}
                 onChange={(next) => update({ gpu: next })}
                 label="Donate spare GPU time"
-                description="Shared mode: opt-in model requests or pipeline stages only when the GPU is otherwise idle, within the 10% ceiling. Prompts may be readable by the donor in Shared mode."
+                description="Shared mode: opt-in model requests, embedding forwards or pipeline stages only when the GPU is otherwise idle, within the 10% ceiling. Prompts and embedding inputs may be readable by the donor in Shared mode."
                 badge="Phase 3"
                 disabled
               />

@@ -24,6 +24,9 @@ type EmbedRequest struct {
 	Pooling   string
 	MaxSeqLen uint32
 	Truncate  bool
+	// Normalize applies L2 normalization after pooling. It is only set when
+	// the signed manifest sets normalize (06 #44).
+	Normalize bool
 }
 
 // EmbedResult is one embedding batch. Vectors are never logged.
@@ -137,36 +140,109 @@ func (m *Manager) Embed(ctx context.Context, req EmbedRequest) (*EmbedResult, er
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		var raw struct {
-			Embedding  [][]float32 `json:"embedding"`
-			Embeddings [][]float32 `json:"embeddings"`
-		}
-		payload := map[string]any{
-			"content": text,
-			"input":   text,
-		}
-		if err := m.llamaRPC(ctx, proc, "/embeddings", payload, &raw); err != nil {
-			// Some llama-server builds only expose the OpenAI route.
-			if err2 := m.llamaRPC(ctx, proc, "/v1/embeddings", payload, &raw); err2 != nil {
-				return nil, fmt.Errorf("embed: %v", err)
-			}
-		}
-		seq := raw.Embedding
-		if len(seq) == 0 {
-			seq = raw.Embeddings
-		}
-		if len(seq) == 0 {
-			return nil, errors.New("embed: empty embedding response")
-		}
-		seq, ok := TruncateHidden(seq, req.MaxSeqLen, req.Truncate)
-		if !ok {
-			return nil, errors.New("embed: input exceeds max_seq_len")
-		}
-		v, err := PoolTokenHiddens(pool, seq)
+		v, err := embedViaProc(ctx, m, proc, text, pool, req.MaxSeqLen, req.Truncate, req.Normalize)
 		if err != nil {
 			return nil, err
 		}
 		vectors = append(vectors, v)
 	}
 	return &EmbedResult{Dim: len(vectors[0]), Pooling: pool, Vectors: vectors}, nil
+}
+
+// EmbedSharedRequest is the Shared donor side of one embedding forward
+// (SPEC §10.4). The input arrives as admitted token IDs; the forward runs
+// under the same governor lease/admission path as chat Shared execution.
+type EmbedSharedRequest struct {
+	Spec      SharedSpec
+	Input     []uint64
+	Pooling   string
+	MaxSeqLen uint32
+	// Normalize mirrors the signed manifest normalize bit.
+	Normalize bool
+}
+
+// EmbedSharedTokens detokenizes admitted input tokens and runs one governed
+// embedding forward, returning the pooled vector. The vector is never logged
+// or persisted; executor errors stay content-free metadata.
+func (m *Manager) EmbedSharedTokens(ctx context.Context, modelID, modelPath string, req EmbedSharedRequest) ([]float32, error) {
+	if len(req.Input) == 0 || len(req.Input) > 8192 {
+		return nil, errors.New("shared embed: invalid input tokens")
+	}
+	// Shared fails closed on overlong input (no silent truncate).
+	if req.MaxSeqLen > 0 && uint32(len(req.Input)) > req.MaxSeqLen {
+		return nil, errors.New("shared embed: input exceeds max_seq_len")
+	}
+	pool := strings.TrimSpace(req.Pooling)
+	if pool == "" {
+		pool = PoolingLast
+	}
+	switch pool {
+	case PoolingMean, PoolingCLS, PoolingLast, PoolingMax:
+	default:
+		return nil, fmt.Errorf("shared embed: unsupported pooling %q", req.Pooling)
+	}
+	var out []float32
+	err := m.runShared(ctx, modelID, modelPath, req.Spec, func(proc *serverProc, beforeDelta func() error, maxTokens uint64) error {
+		if err := beforeDelta(); err != nil {
+			return err
+		}
+		var detok struct {
+			Content string `json:"content"`
+		}
+		if err := m.llamaRPC(ctx, proc, "/detokenize", map[string]any{"tokens": req.Input}, &detok); err != nil {
+			return err
+		}
+		// Shared fails closed on overlong input (no silent truncate).
+		res, err := embedViaProc(ctx, m, proc, detok.Content, pool, req.MaxSeqLen, false, req.Normalize)
+		if err != nil {
+			return err
+		}
+		out = res
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, errors.New("shared embed: empty vector")
+	}
+	return out, nil
+}
+
+// embedViaProc runs one llama-server embedding forward and pools the token
+// hidden sequence. Shared and Local both funnel through here so pooling and
+// normalize behave identically.
+func embedViaProc(ctx context.Context, m *Manager, proc *serverProc, text, pool string, maxSeq uint32, truncate, normalize bool) ([]float32, error) {
+	var raw struct {
+		Embedding  [][]float32 `json:"embedding"`
+		Embeddings [][]float32 `json:"embeddings"`
+	}
+	payload := map[string]any{
+		"content": text,
+		"input":   text,
+	}
+	if err := m.llamaRPC(ctx, proc, "/embeddings", payload, &raw); err != nil {
+		if err2 := m.llamaRPC(ctx, proc, "/v1/embeddings", payload, &raw); err2 != nil {
+			return nil, fmt.Errorf("embed: %v", err)
+		}
+	}
+	seq := raw.Embedding
+	if len(seq) == 0 {
+		seq = raw.Embeddings
+	}
+	if len(seq) == 0 {
+		return nil, errors.New("embed: empty embedding response")
+	}
+	seq, ok := TruncateHidden(seq, maxSeq, truncate)
+	if !ok {
+		return nil, errors.New("embed: input exceeds max_seq_len")
+	}
+	v, err := PoolTokenHiddens(pool, seq)
+	if err != nil {
+		return nil, err
+	}
+	if normalize {
+		L2Normalize(v)
+	}
+	return v, nil
 }

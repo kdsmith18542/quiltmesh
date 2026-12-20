@@ -68,6 +68,10 @@ type sharedDonorFile struct {
 	// Stage optionally runs one signed pipeline stage via the ONNX stage
 	// executor instead of the whole-model llama-server path.
 	Stage string `json:"stage,omitempty"`
+	// Mode selects the session kind: "" or "gen" (whole-model chat, default)
+	// or "embedding" (one pooled embed forward, SPEC §10.4). Incompatible with
+	// Stage.
+	Mode string `json:"mode,omitempty"`
 	// ExecutionProvider optionally pins the stage provider policy; only
 	// "cpu" is accepted (GPU/accelerator requests fail closed).
 	ExecutionProvider string `json:"execution_provider,omitempty"`
@@ -108,10 +112,16 @@ type sharedDonorPlan struct {
 	RuntimeOverheadBytes uint64
 	MaxBatchOutputTokens int
 	Stage                string
-	Compression          string
-	StageRunner          *stageexec.Stage
-	Queue                *sharednode.QueueController
-	Cache                *donorSliceCachePopulator
+	// Mode is "gen" (default) or "embedding".
+	Mode        string
+	Pooling     string
+	OutputDim   int
+	MaxSeqLen   uint32
+	Normalize   bool
+	Compression string
+	StageRunner *stageexec.Stage
+	Queue       *sharednode.QueueController
+	Cache       *donorSliceCachePopulator
 }
 
 // Close releases the persistent stage helper process (if any) when the
@@ -155,8 +165,19 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		return nil, errors.New("trailing data after shared donor config")
 	}
 	cfg.Stage = strings.TrimSpace(cfg.Stage)
+	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if cfg.Schema != 0 || strings.TrimSpace(cfg.ModelID) == "" {
 		return nil, errors.New("invalid shared donor config fields")
+	}
+	switch cfg.Mode {
+	case "", "gen":
+		cfg.Mode = "gen"
+	case "embedding":
+		if cfg.Stage != "" {
+			return nil, errors.New("shared donor embedding mode is incompatible with stage")
+		}
+	default:
+		return nil, errors.New("shared donor mode must be gen or embedding")
 	}
 	if cfg.Stage == "" {
 		if !sha256HashRE.MatchString(cfg.TemplateHash) {
@@ -194,6 +215,28 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	}
 	if cfg.Manifest != "" && cfg.Manifest != digest {
 		return nil, errors.New("shared donor manifest does not match catalogue model")
+	}
+	var pooling string
+	var outputDim, maxSeqLen int
+	var normalize bool
+	if cfg.Mode == "embedding" {
+		if entry.Manifest.Model.Class != manifest.ClassEmbedding {
+			return nil, errors.New("shared donor embedding mode requires a class=embedding model")
+		}
+		pooling = strings.TrimSpace(entry.Manifest.Model.Pooling)
+		switch pooling {
+		case manifest.PoolingMean, manifest.PoolingCLS, manifest.PoolingLast, manifest.PoolingMax:
+		default:
+			return nil, errors.New("shared donor embedding model has no signed pooling")
+		}
+		if entry.Manifest.Model.OutputDim == 0 || entry.Manifest.Model.MaxSeqLen == 0 {
+			return nil, errors.New("shared donor embedding model needs output_dim and max_seq_len")
+		}
+		outputDim = int(entry.Manifest.Model.OutputDim)
+		maxSeqLen = int(entry.Manifest.Model.MaxSeqLen)
+		normalize = entry.Manifest.Model.Normalize
+	} else if entry.Manifest.Model.Class == manifest.ClassEmbedding {
+		return nil, errors.New("shared donor gen mode requires a class=chat model")
 	}
 	resource := governor.ResourceCPU
 	switch strings.ToLower(strings.TrimSpace(cfg.Resource)) {
@@ -355,7 +398,9 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		FirstQuantum:    time.Duration(cfg.FirstQuantumMs) * time.Millisecond,
 		WaitDeadline:    time.Duration(cfg.WaitDeadlineMs) * time.Millisecond,
 		WeightsBytes:    weights, KV: kv, ActivationPeakBytes: activation, RuntimeOverheadBytes: runtime,
-		MaxBatchOutputTokens: batchOut, Stage: cfg.Stage, Compression: stageCompression,
+		MaxBatchOutputTokens: batchOut, Stage: cfg.Stage, Mode: cfg.Mode,
+		Pooling: pooling, OutputDim: outputDim, MaxSeqLen: uint32(maxSeqLen), Normalize: normalize,
+		Compression: stageCompression,
 		StageRunner: stageRunner, Queue: queueController,
 	}, nil
 }
@@ -422,6 +467,9 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 	}
 	if plan.StageRunner != nil {
 		return runSharedStageDonorSession(ctx, plan, gov, guards, donorKey, ledger, portable, httpClient)
+	}
+	if plan.Mode == "embedding" {
+		return runSharedEmbedDonorSession(ctx, plan, manager, gov, guards, donorKey, ledger, portable, httpClient)
 	}
 	if manager == nil {
 		return errors.New("shared donor session misconfigured")
@@ -514,6 +562,92 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 			portable.Add(sr)
 		},
 	})
+	return err
+}
+
+// runSharedEmbedDonorSession serves one embedding donor session (09 §5.3.1):
+// one admitted forward, one sealed vector frame, metadata-only receipts.
+// Vectors are zeroed after the exchange and never logged.
+func runSharedEmbedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
+	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, portable *portableReceipts, httpClient *http.Client) error {
+	if manager == nil {
+		return errors.New("shared donor session misconfigured")
+	}
+	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
+		Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: httpClient,
+	})
+	if err != nil {
+		return err
+	}
+	defer peer.Close()
+	res, err := sharednode.ServeEmbedDonor(ctx, peer, sharednode.EmbedDonor{
+		Manifest: plan.Manifest, TemplateHash: plan.TemplateHash,
+		OutputDim: plan.OutputDim,
+		Admit: func(offer *sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
+			if err := gov.ReportGuards(guards()); err != nil {
+				return nil, sharedproto.ErrCodeNotShared
+			}
+			lease, err := gov.GrantLease(time.Now())
+			if err != nil || lease.ID == "" {
+				return nil, sharedproto.ErrCodeBusy
+			}
+			ctxLen := offer.MaxContext
+			if ctxLen == 0 || ctxLen > plan.MaxContextTokens {
+				ctxLen = plan.MaxContextTokens
+			}
+			capsClass := "cpu-small"
+			if plan.Resource == governor.ResourceGPU {
+				capsClass = "gpu-small"
+			}
+			return &sharednode.DonorGrant{
+				LeaseID: lease.ID, MaxTokens: 1, ContextLen: ctxLen,
+				Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
+				DonorCapsClass: capsClass, ExpiresMs: sharedGrantExpiresMs(),
+			}, ""
+		},
+		Execute: sharednode.EmbedExecutorFunc(func(execCtx context.Context, lease string, tokens []uint64) ([]float32, error) {
+			runCtx, cancel := context.WithCancel(execCtx)
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				ticker := time.NewTicker(400 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-runCtx.Done():
+						return
+					case <-done:
+						return
+					case <-ticker.C:
+						if _, err := gov.RenewLease(lease, time.Now()); err != nil {
+							cancel()
+							return
+						}
+					}
+				}
+			}()
+			spec := plan.specFor(lease, 1)
+			vec, err := manager.EmbedSharedTokens(runCtx, plan.ModelID, plan.ModelPath, infer.EmbedSharedRequest{
+				Spec: spec, Input: tokens, Pooling: plan.Pooling,
+				MaxSeqLen: plan.MaxSeqLen, Normalize: plan.Normalize,
+			})
+			close(done)
+			gov.RevokeLease(lease)
+			return vec, err
+		}),
+		DonorKey: donorKey,
+		Queue:    plan.Queue,
+		OnReceipt: func(sr reciprocity.SignedReceipt) {
+			if ledger != nil {
+				_, _ = ledger.Apply(sr, time.Now())
+			}
+			portable.Add(sr)
+		},
+	})
+	if res != nil {
+		sharednode.ZeroEmbedVector(res.Vector)
+	}
 	return err
 }
 

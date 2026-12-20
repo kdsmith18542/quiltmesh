@@ -186,6 +186,15 @@ Decisions are recorded in [06-decisions.md](06-decisions.md).
 - [daemon/README.md](daemon/README.md) — Phase 0 Go daemon MVP (catalogue, verified downloads, local llama-server API)
 - [sidecar/README.md](sidecar/README.md) — productized iroh transfer sidecar (verified pieces, seeding, LAN/tracker discovery)
 
+**Status (20 Dec 2026): embedding models (post-v2) specified and landed.**
+Manifest `class=embedding` with signed pooling, local `POST /api/embeddings`
++ `qm-embed`, Shared `embed_*` donor/requester runtime, daemon donor
+`mode: "embedding"`, `POST /api/shared/embeddings` and
+`POST /api/models/{id}/shared-embeddings`. Eval gate cosine ≥ 0.999 passes
+on single-token and multi-token mean/cls/last/max vs llama.cpp (see
+`spikes/results/E1.md`); the donor-readable warning covers embedding work.
+The user-facing Shared embeddings gate stays with the rest of post-v2 (05).
+
 ## Evidence base
 
 The design rests on three background research reviews (17 Dec 2026):

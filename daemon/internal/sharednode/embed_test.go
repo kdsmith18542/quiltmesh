@@ -188,3 +188,97 @@ func f32eq(a, b []float32) bool {
 	}
 	return true
 }
+
+func TestServeEmbedDonorQueueRoundTrip(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-embed-q01", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+
+	q, err := NewQueueController(QueueConfig{PollInterval: 5 * time.Millisecond, ReadyTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []float32{0.25, -0.5}
+	donorDone := make(chan error, 1)
+	go func() {
+		_, err := ServeEmbedDonor(context.Background(), donorPeer, EmbedDonor{
+			Manifest:  nodeManifest,
+			OutputDim: len(want),
+			Queue:     q,
+			Execute: EmbedExecutorFunc(func(_ context.Context, lease string, tokens []uint64) ([]float32, error) {
+				if lease == "" || len(tokens) == 0 {
+					t.Errorf("bad executor args lease=%q tokens=%v", lease, tokens)
+				}
+				return append([]float32(nil), want...), nil
+			}),
+		})
+		donorDone <- err
+	}()
+
+	res, err := RequestEmbed(context.Background(), reqPeer, EmbedRequest{
+		Manifest: nodeManifest, SessionID: "session-embed-q01", RelayTicket: nodeTicket,
+		Input: []uint64{3, 4}, TemplateHash: nodeHash, OutputDim: len(want),
+		DeadlineMs: 10000, MaxContext: 4096,
+		Queue: &QueueRequest{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Dim != len(want) || !f32eq(res.Vector, want) {
+		t.Fatalf("vector=%v dim=%d want %v", res.Vector, res.Dim, want)
+	}
+	if err := <-donorDone; err != nil {
+		t.Fatal(err)
+	}
+	if st := q.Stats(); st.Total != 0 {
+		t.Fatalf("queue not drained: %+v", st)
+	}
+}
+
+func TestEmbedOutputSealedToOutputDim(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-embed-seal", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+
+	// Manifest output_dim is 8; the executor returns exactly 8 floats so the
+	// sealed tensor is 8*4 bytes regardless of the input length.
+	want := make([]float32, 8)
+	for i := range want {
+		want[i] = float32(i) * 0.5
+	}
+	var sentLen int
+	donorDone := make(chan error, 1)
+	go func() {
+		_, err := ServeEmbedDonor(context.Background(), donorPeer, EmbedDonor{
+			Manifest:  nodeManifest,
+			OutputDim: 8,
+			Execute: EmbedExecutorFunc(func(context.Context, string, []uint64) ([]float32, error) {
+				return append([]float32(nil), want...), nil
+			}),
+		})
+		donorDone <- err
+	}()
+	res, err := RequestEmbed(context.Background(), reqPeer, EmbedRequest{
+		Manifest: nodeManifest, SessionID: "session-embed-seal", RelayTicket: nodeTicket,
+		Input: []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, TemplateHash: nodeHash, OutputDim: 8,
+		DeadlineMs: 10000, MaxContext: 4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentLen = len(res.Vector)
+	if sentLen != 8 || !f32eq(res.Vector, want) {
+		t.Fatalf("vector=%v dim=%d want dim 8", res.Vector, sentLen)
+	}
+	if err := <-donorDone; err != nil {
+		t.Fatal(err)
+	}
+}

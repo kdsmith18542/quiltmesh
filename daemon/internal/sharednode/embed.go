@@ -11,6 +11,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 )
 
@@ -46,7 +47,10 @@ type EmbedDonor struct {
 	DonorKey  ed25519.PrivateKey
 	OnReceipt func(reciprocity.SignedReceipt)
 	ErrorCode func(err error) sharedproto.ErrorCode
-	Now       func() time.Time
+	// Queue optionally enables bounded queue_join/queue_pos/queue_leave and
+	// per-donor rate/fairness admission before the offer.
+	Queue *QueueController
+	Now   func() time.Time
 }
 
 // EmbedDonorResult is metadata and the pooled vector for one donor session.
@@ -79,9 +83,21 @@ func ServeEmbedDonor(ctx context.Context, link Link, cfg EmbedDonor) (*EmbedDono
 	if cfg.TemplateHash != "" && !validSafeHash(cfg.TemplateHash) {
 		return nil, ErrInvalidConfig
 	}
-	offer, err := link.RecvMessage(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: receive embed_offer: %v", ErrProtocol, err)
+	var offer *sharedproto.Message
+	var err error
+	if cfg.Queue != nil {
+		var queueTicket *QueueTicket
+		offer, queueTicket, err = awaitQueuedOffer(ctx, link, cfg.Queue, sharedflow.ModeWhole,
+			sharedproto.TypeEmbedOffer, sharedproto.TypeGenDecline, cfg.Manifest, "model")
+		if err != nil {
+			return nil, err
+		}
+		defer cfg.Queue.Release(queueTicket)
+	} else {
+		offer, err = link.RecvMessage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%w: receive embed_offer: %v", ErrProtocol, err)
+		}
 	}
 	if offer.Type != sharedproto.TypeEmbedOffer {
 		return nil, fmt.Errorf("%w: expected embed_offer, got %s", ErrProtocol, offer.Type)
@@ -172,6 +188,7 @@ func ServeEmbedDonor(ctx context.Context, link Link, cfg EmbedDonor) (*EmbedDono
 		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: sharedproto.ErrCodeBadTensor})
 		return nil, errors.New("embed: empty vector")
 	}
+	// Fail closed on a dim that does not match the signed output_dim.
 	if cfg.OutputDim > 0 && len(vec) != cfg.OutputDim {
 		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: sharedproto.ErrCodeBadTensor})
 		return nil, fmt.Errorf("embed: vector dim %d want %d", len(vec), cfg.OutputDim)
@@ -180,7 +197,17 @@ func ServeEmbedDonor(ctx context.Context, link Link, cfg EmbedDonor) (*EmbedDono
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxEmbedBytes
 	}
+	// Seal the tensor to the worst-case size for the signed output_dim
+	// (09 §5.3.1, 08 §5 P5): one constant-size frame per model, so the
+	// payload length never tracks input length or a short vector.
+	sealedDim := len(vec)
+	if cfg.OutputDim > 0 {
+		sealedDim = cfg.OutputDim
+	}
 	raw := f32le(vec)
+	if len(raw) < sealedDim*4 {
+		raw = append(raw, make([]byte, sealedDim*4-len(raw))...)
+	}
 	if len(raw) > maxBytes {
 		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: sharedproto.ErrCodeBadTensor})
 		return nil, errors.New("embed: vector exceeds max bytes")
@@ -188,7 +215,7 @@ func ServeEmbedDonor(ctx context.Context, link Link, cfg EmbedDonor) (*EmbedDono
 	spec := sharedproto.TensorSpec{
 		Name:  "embedding",
 		DType: "f32",
-		Shape: []uint64{uint64(len(vec))},
+		Shape: []uint64{uint64(sealedDim)},
 	}
 	out := &sharedproto.Message{
 		Type: sharedproto.TypeEmbedOutput, Lease: grant.LeaseID,
@@ -226,26 +253,29 @@ func ServeEmbedDonor(ctx context.Context, link Link, cfg EmbedDonor) (*EmbedDono
 
 // EmbedRequest is the requester side of one embedding session.
 type EmbedRequest struct {
-	Manifest    string
-	SessionID   string
-	RelayTicket string
-	RequestID   string
-	Input       []uint64
+	Manifest     string
+	SessionID    string
+	RelayTicket  string
+	RequestID    string
+	Input        []uint64
 	TemplateHash string
-	MaxContext  uint64
-	DeadlineMs  uint64
-	OutputDim   int
+	MaxContext   uint64
+	DeadlineMs   uint64
+	OutputDim    int
 	RequesterKey ed25519.PrivateKey
-	DonorID     string
-	Now         func() time.Time
+	DonorID      string
+	// Queue optionally joins the donor's bounded queue before the offer
+	// (required when the selected donor enforces queue/rate admission).
+	Queue *QueueRequest
+	Now   func() time.Time
 }
 
 // EmbedResponse is the requester-visible embedding result.
 type EmbedResponse struct {
-	Manifest string
+	Manifest  string
 	RequestID string
-	LeaseID  string
-	Dim      int
+	LeaseID   string
+	Dim       int
 	// Vector is the pooled embedding; caller must zero after use.
 	Vector  []float32
 	Receipt *reciprocity.SignedReceipt
@@ -292,6 +322,13 @@ func RequestEmbed(ctx context.Context, link Link, req EmbedRequest) (*EmbedRespo
 		}
 		offer.Session = id
 	}
+	if req.Queue != nil {
+		// One forward per embed request (maxTokens 1) joins the donor queue
+		// before the offer, matching the whole-model requester.
+		if err := waitInQueue(ctx, link, req.Manifest, "model", offer.Req, offer.Session, 1, deadline, req.Queue); err != nil {
+			return nil, err
+		}
+	}
 	if err := link.SendMessage(ctx, offer); err != nil {
 		return nil, fmt.Errorf("%w: send embed_offer: %v", ErrProtocol, err)
 	}
@@ -325,10 +362,12 @@ func RequestEmbed(ctx context.Context, link Link, req EmbedRequest) (*EmbedRespo
 	if out.SHA256 == "" || out.SHA256 != sharedproto.HashBytes(out.Data) {
 		return nil, fmt.Errorf("%w: embed_output payload hash", ErrProtocol)
 	}
-	if req.OutputDim > 0 && int(out.OutLen) != req.OutputDim {
-		return nil, fmt.Errorf("%w: embed_output dim %d want %d", ErrProtocol, out.OutLen, req.OutputDim)
-	}
-	if int(out.OutLen)*4 != len(out.Data) {
+	if req.OutputDim > 0 {
+		// Sealed tensor is exactly the signed output_dim (09 §5.3.1).
+		if int(out.OutLen) != req.OutputDim || len(out.Data) != req.OutputDim*4 {
+			return nil, fmt.Errorf("%w: embed_output dim %d want %d", ErrProtocol, out.OutLen, req.OutputDim)
+		}
+	} else if int(out.OutLen)*4 != len(out.Data) {
 		return nil, fmt.Errorf("%w: embed_output data length", ErrProtocol)
 	}
 	vec := f32leDecode(out.Data)

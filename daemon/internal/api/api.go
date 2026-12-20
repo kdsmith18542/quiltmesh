@@ -184,6 +184,7 @@ type StageSpotCheckReporter interface {
 type SharedRequester interface {
 	RequestShared(ctx context.Context, req sharedrequester.Request) (*sharedrequester.Response, error)
 	RequestPipelineShared(ctx context.Context, req sharedrequester.PipelineRequest) (*sharedrequester.PipelineResponse, error)
+	RequestEmbedShared(ctx context.Context, req sharedrequester.EmbedRequest) (*sharedrequester.EmbedResponse, error)
 }
 
 // SharedTokenizer tokenizes prompts (including signed-manifest chat-template
@@ -387,6 +388,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/reciprocity/portable/redeem", s.handlePortableRedeem)
 	mux.HandleFunc("GET /api/spot-checks", s.handleSpotChecks)
 	mux.HandleFunc("POST /api/shared/chat", s.handleSharedChat)
+	mux.HandleFunc("POST /api/shared/embeddings", s.handleSharedEmbeddings)
 	mux.HandleFunc("GET /api/denylist", s.handleDenylistList)
 	mux.HandleFunc("POST /api/denylist", s.handleDenylistAdd)
 	mux.HandleFunc("POST /api/denylist/bundle", s.handleDenylistAddBundle)
@@ -408,6 +410,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
 	mux.HandleFunc("POST /api/models/{id}/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /api/models/{id}/shared-chat", s.handleSharedChatText)
+	mux.HandleFunc("POST /api/models/{id}/shared-embeddings", s.handleSharedEmbeddingsText)
 	mux.HandleFunc("PUT /api/idle", s.handleIdlePut)
 	mux.HandleFunc("PUT /api/power", s.handlePowerPut)
 	mux.HandleFunc("GET /api/requests", s.handleRequestsList)
@@ -1153,6 +1156,202 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// sharedEmbedRequest is the strict POST /api/shared/embeddings body (token
+// level, mirror of /api/shared/chat). The vector is returned only to this
+// loopback caller; it is never logged or receipted.
+type sharedEmbedRequest struct {
+	Manifest     string                 `json:"manifest"`
+	TemplateHash string                 `json:"templateHash"`
+	SessionID    string                 `json:"sessionId,omitempty"`
+	Input        []uint64               `json:"input"`
+	MaxContext   uint64                 `json:"maxContext,omitempty"`
+	DeadlineMs   uint64                 `json:"deadlineMs,omitempty"`
+	OutputDim    int                    `json:"outputDim,omitempty"`
+	Routes       []warmroute.RouteEntry `json:"routes"`
+}
+
+type sharedEmbedResponse struct {
+	Manifest  string                   `json:"manifest"`
+	RequestID string                   `json:"requestId"`
+	SessionID string                   `json:"sessionId"`
+	LeaseID   string                   `json:"leaseId"`
+	DonorID   string                   `json:"donorId"`
+	Dim       int                      `json:"dim"`
+	Vectors   [][]float32              `json:"vectors"`
+	ReceiptID string                   `json:"receiptId"`
+	Receipt   *reciprocity.ApplyResult `json:"receipt"`
+	Labels    *rolecert.Labels         `json:"labels,omitempty"`
+}
+
+// handleSharedEmbeddings runs one relay-only Shared embedding forward from
+// admitted token IDs. Metadata-only activity; the vector goes only to this
+// caller and is zeroed after the response is written.
+func (s *Server) handleSharedEmbeddings(w http.ResponseWriter, r *http.Request) {
+	if s.sharedRequester == nil {
+		writeError(w, http.StatusNotFound, "shared requester not enabled")
+		return
+	}
+	if !s.store.Donation().SharedMode {
+		writeError(w, http.StatusConflict, "Shared mode is not enabled")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, 512<<10)
+	var req sharedEmbedRequest
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad shared embeddings JSON")
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad shared embeddings JSON")
+		return
+	}
+	resp, err := s.sharedRequester.RequestEmbedShared(r.Context(), sharedrequester.EmbedRequest{
+		Manifest: req.Manifest, TemplateHash: req.TemplateHash, SessionID: req.SessionID,
+		Input: req.Input, MaxContext: req.MaxContext, DeadlineMs: req.DeadlineMs,
+		OutputDim: req.OutputDim, Routes: req.Routes,
+		ManifestSigned: s.manifestSigned(req.Manifest),
+	})
+	if err != nil {
+		writeSharedRequestError(w, err)
+		return
+	}
+	defer sharednode.ZeroEmbedVector(resp.Vector)
+	writeJSON(w, http.StatusOK, sharedEmbedResponse{
+		Manifest: resp.Manifest, RequestID: resp.RequestID, SessionID: resp.SessionID,
+		LeaseID: resp.LeaseID, DonorID: resp.DonorID, Dim: resp.Dim,
+		Vectors:   [][]float32{resp.Vector},
+		ReceiptID: resp.ReceiptID, Receipt: resp.Receipt, Labels: resp.Labels,
+	})
+}
+
+type sharedEmbedTextRequest struct {
+	Input      []string               `json:"input"`
+	MaxContext uint64                 `json:"maxContext,omitempty"`
+	DeadlineMs uint64                 `json:"deadlineMs,omitempty"`
+	Routes     []warmroute.RouteEntry `json:"routes"`
+}
+
+type sharedEmbedTextResponse struct {
+	Model     string                   `json:"model"`
+	Dim       int                      `json:"dim"`
+	Pooling   string                   `json:"pooling"`
+	Vectors   [][]float32              `json:"vectors"`
+	DonorID   string                   `json:"donorId,omitempty"`
+	LeaseID   string                   `json:"leaseId,omitempty"`
+	ReceiptID string                   `json:"receiptId,omitempty"`
+	Receipt   *reciprocity.ApplyResult `json:"receipt,omitempty"`
+	Labels    *rolecert.Labels         `json:"labels,omitempty"`
+}
+
+// handleSharedEmbeddingsText tokenizes texts locally with the signed manifest
+// tokenizer and requests Shared-mode embeddings (09 §5.3.1). Vectors return
+// only to this loopback caller; activity is metadata-only.
+func (s *Server) handleSharedEmbeddingsText(w http.ResponseWriter, r *http.Request) {
+	if s.sharedRequester == nil || s.sharedTokenizer == nil {
+		writeError(w, http.StatusNotFound, "shared requester not enabled")
+		return
+	}
+	if !s.store.Donation().SharedMode {
+		writeError(w, http.StatusConflict, "Shared mode is not enabled")
+		return
+	}
+	id := r.PathValue("id")
+	entry, ok := s.entries[id]
+	if !ok {
+		writeError(w, http.StatusNotFound, "model not found")
+		return
+	}
+	if entry.Manifest.Model.Class != manifest.ClassEmbedding {
+		writeError(w, http.StatusBadRequest, "model is not an embedding model")
+		return
+	}
+	if entry.Manifest.Tokenizer == nil {
+		writeError(w, http.StatusBadRequest, "model has no shared tokenizer assets")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, 256<<10)
+	var req sharedEmbedTextRequest
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad shared embeddings JSON")
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad shared embeddings JSON")
+		return
+	}
+	if len(req.Input) == 0 || len(req.Input) > 32 {
+		writeError(w, http.StatusBadRequest, "input must be 1..32 texts")
+		return
+	}
+	total := 0
+	for _, text := range req.Input {
+		if strings.TrimSpace(text) == "" {
+			writeError(w, http.StatusBadRequest, "empty input text")
+			return
+		}
+		total += len(text)
+	}
+	if total > 256<<10 {
+		writeError(w, http.StatusBadRequest, "input too large")
+		return
+	}
+	manifestDigest, err := manifest.Digest(&entry.Manifest)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "model manifest unavailable")
+		return
+	}
+	maxSeq := entry.Manifest.Model.MaxSeqLen
+	outputDim := int(entry.Manifest.Model.OutputDim)
+	vectors := make([][]float32, 0, len(req.Input))
+	var donorID, leaseID, receiptID string
+	var receipt *reciprocity.ApplyResult
+	var labels *rolecert.Labels
+	defer func() {
+		for _, v := range vectors {
+			sharednode.ZeroEmbedVector(v)
+		}
+	}()
+	for _, text := range req.Input {
+		tokens, err := s.sharedTokenizer.Encode(r.Context(), entry.Manifest, text)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "shared tokenizer failed")
+			return
+		}
+		if len(tokens) == 0 || len(tokens) > sharedproto.MaxTokensPerFrame {
+			writeError(w, http.StatusBadRequest, "input too long for Shared mode")
+			return
+		}
+		if maxSeq > 0 && uint32(len(tokens)) > maxSeq {
+			writeError(w, http.StatusBadRequest, "input exceeds max_seq_len")
+			return
+		}
+		resp, err := s.sharedRequester.RequestEmbedShared(r.Context(), sharedrequester.EmbedRequest{
+			Manifest: manifestDigest, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
+			Input: tokens, MaxContext: req.MaxContext, DeadlineMs: req.DeadlineMs,
+			OutputDim: outputDim, Routes: req.Routes,
+			ManifestSigned: strings.HasPrefix(entry.Trust, "Signed manifest"),
+		})
+		if err != nil {
+			writeSharedRequestError(w, err)
+			return
+		}
+		vectors = append(vectors, resp.Vector)
+		donorID, leaseID = resp.DonorID, resp.LeaseID
+		receiptID, receipt, labels = resp.ReceiptID, resp.Receipt, resp.Labels
+	}
+	pool := entry.Manifest.Model.Pooling
+	writeJSON(w, http.StatusOK, sharedEmbedTextResponse{
+		Model: id, Dim: outputDim, Pooling: pool, Vectors: vectors,
+		DonorID: donorID, LeaseID: leaseID, ReceiptID: receiptID, Receipt: receipt, Labels: labels,
+	})
+}
+
 func (s *Server) handleDenylistList(w http.ResponseWriter, r *http.Request) {
 	if s.denylist == nil {
 		writeError(w, http.StatusNotFound, "denylist not enabled")
@@ -1875,6 +2074,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		ModelID: id, ModelPath: local.Path,
 		Texts: req.Input, Pooling: pool,
 		MaxSeqLen: maxSeq, Truncate: req.Truncate,
+		Normalize: entry.Manifest.Model.Normalize,
 	})
 	if err != nil {
 		// Overlong input without truncate is a client error.

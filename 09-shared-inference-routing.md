@@ -553,7 +553,9 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
 
 ### 5.3.1 Embedding class (post-v2, 06 #44)
 
-Message set (validation in `sharedproto`; donor runtime is not built yet).
+Message set (`sharedproto` validation; donor runtime in `sharednode`,
+daemon wiring via `-shared-donor-config` `mode: "embedding"` and
+`POST /api/shared/embeddings` / `POST /api/models/{id}/shared-embeddings`).
 One forward per request; **no sampling, no token stream, no top-k**.
 Vectors ride in a sealed tensor payload (stage-style), not in these headers.
 
@@ -566,10 +568,12 @@ Vectors ride in a sealed tensor payload (stage-style), not in these headers.
   stream fields.
 
 Padding: the vector is one tensor sealed to the worst-case size for
-`output_dim` and the request batch (08 §5 / P5). Donor-readable warning
-must cover embedding work (vectors reveal topic/similarity). Spot check
-(when runtime ships): alternate-donor re-embed, cosine ≥ 0.999 (Q8_0
-tolerance from S9). Receipts stay metadata-only — no vectors.
+`output_dim` and the request batch (08 §5 / P5) — the payload is exactly
+`output_dim * 4` bytes per request so frame size does not track input
+length. Donor-readable warning must cover embedding work (vectors
+reveal topic/similarity). Spot check: alternate-donor re-embed,
+cosine ≥ 0.999 (Q8_0 tolerance from S9). Receipts stay metadata-only —
+no vectors.
 
 ### 5.4 Queue and discovery hints
 

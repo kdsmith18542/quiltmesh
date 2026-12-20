@@ -502,21 +502,18 @@ type queueRecvResult struct {
 // awaitQueuedOffer handles bounded queue_join/queue_pos/queue_leave handshakes
 // before a donor receives its offer. It enforces queue/manifest/stage binding,
 // priority/fairness ordering, rate limits and ready reservations. On success
-// the returned ticket is active and the caller must Release it.
+// the returned ticket is active and the caller must Release it. The offer and
+// decline types name the session kind: gen_offer/gen_decline (whole),
+// stage_offer/stage_decline (pipeline) or embed_offer/gen_decline (embedding).
 func awaitQueuedOffer(ctx context.Context, link Link, q *QueueController, mode sharedflow.Mode,
-	manifest, stage string) (*sharedproto.Message, *QueueTicket, error) {
+	offerType, declineType sharedproto.Type, manifest, stage string) (*sharedproto.Message, *QueueTicket, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if q == nil || link == nil {
 		return nil, nil, ErrInvalidConfig
 	}
-	expectedDecline := sharedproto.TypeGenDecline
-	offerType := sharedproto.TypeGenOffer
-	if mode == sharedflow.ModePipeline {
-		expectedDecline = sharedproto.TypeStageDecline
-		offerType = sharedproto.TypeStageOffer
-	}
+	expectedDecline := declineType
 	recvCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	recvCh := make(chan queueRecvResult, 1)

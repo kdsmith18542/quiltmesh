@@ -257,14 +257,23 @@ plan:
 decision 06 #44. SPEC §10.4.
 
 - Gate: cosine(Ours, Reference) ≥ 0.999 mean on a fixed sentence set
-  (Q8_0 tolerance; see S9).
+  (Q8_0 tolerance; see S9). **Evidence (20 Dec 2026): pass** — single-token
+  mean 0.999995 and multi-token mean/cls/last/max mean 0.999884, min
+  0.999738 (`spikes/results/E1.md`).
 - Gate: Local embeddings API never logs or exports vectors without an
   explicit user action; activity is model id / token count / dim only.
+  **Evidence:** local `POST /api/embeddings` + Shared APIs return vectors
+  only to the loopback caller; receipts/activity metadata-only (tests).
 - Gate (when Shared ships): donor-readable warning covers embedding work;
   spot check = alternate-donor re-embed, cosine ≥ 0.999; receipts hold no
-  vectors; P5 padding on the sealed vector frame.
-- Not started. Depends on nothing in v1/v2 except keeping manifest
-  `class` backward compatible (`chat` default).
+  vectors; P5 padding on the sealed vector frame. **Runtime + daemon
+  wiring built** (`mode: "embedding"` donor, `ServeEmbedDonor`/`RequestEmbed`
+  with queue + sealed `output_dim` frames); the warning covers embedding
+  work. Alternate-donor re-embed spot check and cross-host P-style capture
+  still open before the user-facing Shared gate.
+- Local + Shared embed runtime built; the **user-facing** gate stays with
+  the rest of post-v2 (Phase 3 chat gates first). Depends on nothing in
+  v1/v2 except keeping manifest `class` backward compatible (`chat` default).
 
 ## Standing risks
 HF/Ollama/LM Studio absorb P2P/LAN features; upstream host changes

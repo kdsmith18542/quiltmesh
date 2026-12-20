@@ -30,6 +30,9 @@ type fakeSharedRequester struct {
 	pipelineReq  sharedrequester.PipelineRequest
 	pipelineResp *sharedrequester.PipelineResponse
 	pipelineErr  error
+	embedReq     sharedrequester.EmbedRequest
+	embedResp    *sharedrequester.EmbedResponse
+	embedErr     error
 }
 
 func (f *fakeSharedRequester) RequestShared(_ context.Context, req sharedrequester.Request) (*sharedrequester.Response, error) {
@@ -40,6 +43,11 @@ func (f *fakeSharedRequester) RequestShared(_ context.Context, req sharedrequest
 func (f *fakeSharedRequester) RequestPipelineShared(_ context.Context, req sharedrequester.PipelineRequest) (*sharedrequester.PipelineResponse, error) {
 	f.pipelineReq = req
 	return f.pipelineResp, f.pipelineErr
+}
+
+func (f *fakeSharedRequester) RequestEmbedShared(_ context.Context, req sharedrequester.EmbedRequest) (*sharedrequester.EmbedResponse, error) {
+	f.embedReq = req
+	return f.embedResp, f.embedErr
 }
 
 func TestSharedChatAPIGateAndValidation(t *testing.T) {
@@ -459,5 +467,111 @@ func TestSharedPipelineChatAPIUsesDescriptorAndChatTemplate(t *testing.T) {
 	fakeReq.pipelineResp = nil
 	if w := request(h, http.MethodPost, "/api/models/pipe-model/shared-chat", body); w.Code != http.StatusBadGateway {
 		t.Fatalf("nil pipeline response = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSharedEmbeddingsAPIGateAndVectorPrivacy(t *testing.T) {
+	env := setup(t)
+	fake := &fakeSharedRequester{embedResp: &sharedrequester.EmbedResponse{
+		Manifest: "man:test", RequestID: "req-e1", SessionID: "session-e1", LeaseID: "lease-e1",
+		DonorID: "ed25519:donor", Dim: 2, Vector: []float32{0.5, -0.25},
+		ReceiptID: "rcpt:e1", Receipt: &reciprocity.ApplyResult{ReceiptID: "rcpt:e1"},
+	}}
+	env.srv.sharedRequester = fake
+	h := env.srv.Handler()
+	body := `{"manifest":"man:test","templateHash":"sha256:` + strings.Repeat("ab", 32) + `","input":[1,2],"routes":[]}`
+	if w := request(h, http.MethodPost, "/api/shared/embeddings", body); w.Code != http.StatusConflict {
+		t.Fatalf("local shared embeddings API = %d %s", w.Code, w.Body)
+	}
+	envp := env.st.GovernorEnvelope()
+	envp.SharedMode = true
+	if _, err := env.st.UpdateGovernorEnvelopeNative(envp); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`{"manifest":1}`, `{"manifest":"x","extra":1}`, `{"manifest":"x"}{}`} {
+		if w := request(h, http.MethodPost, "/api/shared/embeddings", bad); w.Code != http.StatusBadRequest {
+			t.Fatalf("bad shared embeddings body %q = %d %s", bad, w.Code, w.Body)
+		}
+	}
+	w := request(h, http.MethodPost, "/api/shared/embeddings", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("shared embeddings API = %d %s", w.Code, w.Body)
+	}
+	var resp sharedEmbedResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Dim != 2 || len(resp.Vectors) != 1 || resp.Vectors[0][0] != 0.5 ||
+		fake.embedReq.Manifest != "man:test" || len(fake.embedReq.Input) != 2 {
+		t.Fatalf("shared embeddings response = %+v req=%+v", resp, fake.embedReq)
+	}
+	// Activity is metadata-only: never the vector (08).
+	if env.srv.activity != nil {
+		for _, ev := range env.srv.activity.List(50) {
+			if strings.Contains(strings.ToLower(ev.Reason), "0.5") || strings.Contains(strings.ToLower(ev.Reason), "vector") {
+				t.Fatalf("activity leaked vector: %+v", ev)
+			}
+		}
+	}
+	fake.embedErr = sharedrequester.ErrReceiptRejected
+	if w := request(h, http.MethodPost, "/api/shared/embeddings", body); w.Code != http.StatusConflict {
+		t.Fatalf("receipt rejected = %d %s", w.Code, w.Body)
+	}
+	fake.embedErr = sharedrequester.ErrNoRoute
+	if w := request(h, http.MethodPost, "/api/shared/embeddings", body); w.Code != http.StatusBadRequest {
+		t.Fatalf("no route = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSharedEmbeddingsTextAPI(t *testing.T) {
+	env := setup(t)
+	fakeReq := &fakeSharedRequester{embedResp: &sharedrequester.EmbedResponse{
+		Manifest: "man:test", RequestID: "req-e2", SessionID: "session-e2", LeaseID: "lease-e2",
+		DonorID: "ed25519:donor", Dim: 2, Vector: []float32{1, 2},
+		ReceiptID: "rcpt:e2", Receipt: &reciprocity.ApplyResult{ReceiptID: "rcpt:e2"},
+	}}
+	fakeTok := &fakeSharedTokenizer{encodeTokens: []uint64{11, 22}}
+	env.srv.sharedRequester = fakeReq
+	env.srv.sharedTokenizer = fakeTok
+	entry, _ := env.srv.entries["qwen3-0.6b-q8"]
+	entry.Manifest.Model.Class = manifest.ClassEmbedding
+	entry.Manifest.Model.Pooling = manifest.PoolingMean
+	entry.Manifest.Model.OutputDim = 2
+	entry.Manifest.Model.MaxSeqLen = 512
+	env.srv.entries["qwen3-0.6b-q8"] = entry
+	h := env.srv.Handler()
+	body := `{"input":["hello"],"routes":[]}`
+	if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/shared-embeddings", body); w.Code != http.StatusConflict {
+		t.Fatalf("local shared embeddings text API = %d %s", w.Code, w.Body)
+	}
+	envp := env.st.GovernorEnvelope()
+	envp.SharedMode = true
+	if _, err := env.st.UpdateGovernorEnvelopeNative(envp); err != nil {
+		t.Fatal(err)
+	}
+	w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/shared-embeddings", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("shared embeddings text API = %d %s", w.Code, w.Body)
+	}
+	var resp sharedEmbedTextResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Dim != 2 || resp.Pooling != manifest.PoolingMean || len(resp.Vectors) != 1 ||
+		fakeTok.encodeCalls != 1 || fakeReq.embedReq.OutputDim != 2 || len(fakeReq.embedReq.Input) != 2 {
+		t.Fatalf("shared embeddings text response = %+v req=%+v tokCalls=%d", resp, fakeReq.embedReq, fakeTok.encodeCalls)
+	}
+	// Chat-class model is refused on the embedding route.
+	chatEntry, _ := env.srv.entries["qwen3-0.6b-q8"]
+	chatEntry.Manifest.Model.Class = manifest.ClassChat
+	chatEntry.Manifest.Model.Pooling = ""
+	env.srv.entries["chat-model"] = chatEntry
+	if w := request(h, http.MethodPost, "/api/models/chat-model/shared-embeddings", body); w.Code != http.StatusBadRequest {
+		t.Fatalf("chat model on embed route = %d %s", w.Code, w.Body)
+	}
+	// Overlong input vs signed max_seq_len fails closed.
+	fakeTok.encodeTokens = make([]uint64, 600)
+	if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/shared-embeddings", body); w.Code != http.StatusBadRequest {
+		t.Fatalf("overlong shared embed = %d %s", w.Code, w.Body)
 	}
 }

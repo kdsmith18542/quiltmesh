@@ -459,7 +459,7 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	var err error
 	var queueTicket *QueueTicket
 	if cfg.Queue != nil {
-		offer, queueTicket, err = awaitQueuedOffer(ctx, link, cfg.Queue, sharedflow.ModeWhole, cfg.Manifest, "model")
+		offer, queueTicket, err = awaitQueuedOffer(ctx, link, cfg.Queue, sharedflow.ModeWhole, sharedproto.TypeGenOffer, sharedproto.TypeGenDecline, cfg.Manifest, "model")
 		if err != nil {
 			return nil, err
 		}
@@ -1229,7 +1229,7 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	var err error
 	var queueTicket *QueueTicket
 	if cfg.Queue != nil {
-		offer, queueTicket, err = awaitQueuedOffer(ctx, link, cfg.Queue, sharedflow.ModePipeline, cfg.Manifest, cfg.Stage)
+		offer, queueTicket, err = awaitQueuedOffer(ctx, link, cfg.Queue, sharedflow.ModePipeline, sharedproto.TypeStageOffer, sharedproto.TypeStageDecline, cfg.Manifest, cfg.Stage)
 		if err != nil {
 			return nil, err
 		}
