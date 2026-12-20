@@ -32,8 +32,9 @@ var (
 	// ErrUnsupportedPipeline rejects unsupported pipeline shapes (MoE expert
 	// groups, multiple roots/sinks, or malformed tensor wiring).
 	ErrUnsupportedPipeline = errors.New("sharedrequester: unsupported pipeline")
-	// ErrUnsupportedOutput rejects final stage tensors that are not integer
-	// token IDs (for example logits pending the ONNX sampling runtime).
+	// ErrUnsupportedOutput rejects malformed or unsupported final stage
+	// tensors (only integer token IDs or finite float f16/bf16/f32 logits are
+	// accepted).
 	ErrUnsupportedOutput = errors.New("sharedrequester: unsupported pipeline output")
 )
 

@@ -318,7 +318,7 @@ are the original specs; where a result changed a choice, 06 records it.
 |---|---|
 | S1 transfer | partial pass: own protocol (06 #23), BBRv3 (#24), 1 MiB pieces (#25); N6 loss+jitter still needs reorder-free/real-Wi-Fi retest; symmetric/double NAT, volunteers, Windows/macOS, fixed-port mapping and product-path relay monitoring open |
 | S2 HTTPS fallback | pass on one connection; week-long host check, N1–N3 and volunteer connections, Hugging Face egress question, public mirror hostname/TLS open |
-| S3 daemon ↔ sidecar | pass on Linux, macOS, Windows; IPC = stdin/stdout, not a socket; resume-durability rule added (SPEC §7), product implementation pending |
+| S3 daemon ↔ sidecar | pass on Linux, macOS, Windows; IPC = stdin/stdout, not a socket; resume-durability rule (SPEC §7) is implemented in the product downloader (model-file sync before `.have` journal append for HTTPS/shared/external sidecar tiles, and completed-tile journal resume) |
 | S4 signed install | not started (order code-signing certificates first) |
 | S5 sandboxed daemon | pass on Linux: escapes blocked, caps hold, iroh/LAN/GPU work; MPTCP bypass of Landlock found and fixed with seccomp; UDP/listen-address gaps recorded. Windows: escapes blocked, caps hold (memory-limit watchdog needed), sandboxed seeding to another machine works, API must use a named pipe, GPU untested. macOS: escapes blocked, watchdog holds CPU share and kills at the memory limit in ≤18 ms, seeding to another machine works (about half speed under the sandbox on CI); idle and battery checks fail closed (governor reports idle time and power), lease needed |
 | S6 llama-server lock-down | pass on Linux; same-user boundary closed on Linux by S5; Windows path, other browsers, lifecycle handling open |
