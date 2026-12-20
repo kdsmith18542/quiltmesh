@@ -33,9 +33,15 @@ role-certificate envelopes and session-bound node-key possession proofs
 verified against pinned operator roots/revocations; requester labels are
 returned by Shared APIs/app. Seeding tracker announces carry the same optional
 role certificate with an announce-bound possession proof, verified by pinned
-`qm-tracker` roots/revocations. Real relay/iroh rendezvous deployment,
-advanced route/operator requester UI, ONNX stage executor/logits sampling
-runtime and general/MoE pipeline runtime remain pending.
+`qm-tracker` roots/revocations. The pipeline-stage donor runtime boundary is
+implemented: `internal/onnx` + `internal/stageexec` + `cmd/qm-stage-exec`
+validate one signed single-tensor stage graph/weight slice and run it through
+CPU ONNX Runtime in a separate process under governor admission/duty/leases,
+with `qm-daemon -shared-donor-config` optional `stage` config, tracker stage
+hints and a real-daemon relay test. Real relay/iroh rendezvous deployment,
+advanced route/operator requester UI, stage logits sampling, chunked >1 MiB
+stage tensor streaming, GPU-provider fail-closed checks and general
+branching/MoE orchestration remain pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -74,7 +80,16 @@ runtime and general/MoE pipeline runtime remain pending.
   mailboxes, introduce exchange through the relay, client/relay handlers, plus
   `qm-relay` reference TLS command) and `internal/sharednode`: separate
   requester/donor whole-model and pipeline-stage protocol drivers over that
-  link; `internal/sharedrun`:
+  link (stage donors support a lease-aware dynamic output tensor executor and
+  descriptor-pattern input validation); `internal/onnx`: strict bounded ONNX
+  ModelProto/GraphProto validation (known fields only, standard/contrib op
+  allowlist equality, forbidden control-flow/subgraph/function/training ops,
+  tensor dtype/rank/dim bounds, embedded tensor-size caps, external-data
+  references restricted to signed stage weight names and disjoint from
+  embedded data); `internal/stageexec`: verified stage file/tensor binding,
+  strict stdio helper framing, timeout/output bounds and buffer zeroization;
+  `cmd/qm-stage-exec`: separate CPU ONNX Runtime helper with dynamic output
+  tensor support and content-free error codes; `internal/sharedrun`:
   in-process two-party harness wiring `warmroute` routes to encrypted
   whole-model and pipeline-stage sessions, padding-bucket/ciphertext checks,
   dual-signed receipt production and ledger application (harness, not a
@@ -97,8 +112,12 @@ so later receipts fail closed.
 
 Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
-advanced route/operator requester UI, ONNX stage executor/pipeline runtime and
-the Phase 3 spikes/gates (including DeepSeek-class MoE pipeline).
+advanced route/operator requester UI, real-model KV/checkpoint stage execution,
+chunked/multi-tensor and GPU-provider stage runtime, general branching/MoE
+pipeline runtime and the Phase 3 spikes/gates (including DeepSeek-class MoE
+pipeline). The single-tensor CPU ONNX stage boundary (`internal/onnx`,
+`internal/stageexec`, `cmd/qm-stage-exec` and governed
+`-shared-donor-config` stage mode) is implemented and loopback-tested.
 Production transport/executor/requester wiring now exists at the
 loopback-tested level: `internal/sharednet` TLS relay transport,
 `internal/sharednode` requester/donor drivers with over-wire signed receipt
@@ -233,9 +252,15 @@ connections. There is no central scheduler.
    accepts an `i64` token-ID tensor (one dynamic sequence axis, fixed dims 1)
    and the final stage returns integer token IDs (rank/shape validated against
    the descriptor); each stage uses relay-only `stage_*` messages, distinct
-   donors and per-stage receipts/credit. Branching DAGs, MoE expert groups,
-   float logits sampling and the ONNX executor remain unsupported/fail closed.
-   If tokenizer assets are unavailable the requester fails closed.
+   donors and per-stage receipts/credit. The daemon can also serve one such
+   signed stage as a donor through `qm-daemon -shared-donor-config` with a
+   `stage` field, `-stage-executor` and optional `-stage-onnxruntime`: the
+   helper validates the graph against the stage descriptor and runs one CPU
+   ONNX Runtime raw session per governed lease. Branching DAGs, MoE expert
+   groups, float logits sampling, multi-tensor/chunked stages larger than the
+   1 MiB stage frame, GPU execution-provider verification and warm session
+   reuse remain unsupported/fail closed. If tokenizer assets are unavailable
+   the requester fails closed.
 3. **Availability:** stage availability comes from index/tracker/rendezvous
    hints (manifest-scoped tickets with optional stage IDs/capability
    classes), LAN/local hints (only if Shared mode enabled) and peer exchange.
@@ -520,8 +545,12 @@ specs:
    fields, MoE expert-group metadata, allowed compression codecs, tensor
    shape/dtype constraints and op allowlist list (SPEC §12). The current
    implementation adds an optional validated `pipeline` descriptor to schema-0
-   manifests for the linear requester path; a formal schema bump and general
-   branching/MoE runtime remain open.
+   manifests for the linear requester path; the single-tensor stage donor
+   boundary (`internal/onnx`, `internal/stageexec`, `qm-stage-exec`) is
+   implemented with real CPU ONNX Runtime execution and hostile graph/tensor
+   tests. A formal schema bump, multi-tensor/chunked tensor frames, GPU
+   execution-provider enforcement and general branching/MoE orchestration
+   remain open.
 3. **KV/checkpoint representation** at stage boundaries, storage rules on
    requester/donor (opaque hashes/state, memory/disk cap, zeroization),
    recompute vs migration policy.
@@ -543,15 +572,23 @@ specs:
    boost nodes first.
 8. **Stage/whole-model streaming framing under relay** (chunk sizes, back-
    pressure, timeouts/prefetch) and data-frame integrity/proof format
-   (bao/BLAKE3 vs explicit digests) consistent with SPEC §7–8.
+   (bao/BLAKE3 vs explicit digests) consistent with SPEC §7–8. Single-tensor
+   stage frames remain bounded at 1 MiB; chunked stage input/output and
+   preemption-safe mid-stage cancellation/streaming remain open.
 
 ## 10. Implementation plan and evidence to collect
 
 Before Phase 3 claims Shared mode inference:
 
-1. **Phase 3 spike — stage executor:** ONNX stage executor runs one signed subgraph with
-   explicit hidden-state + KV tensors inside the sandbox; output matches
-   llama.cpp/reference within tolerance; hostile/oversize tensor tests.
+1. **Phase 3 spike — stage executor (partially implemented 19 Dec 2026):**
+   `qm-stage-exec` runs one signed single-input/single-output ONNX subgraph
+   through CPU ONNX Runtime under a governed lease; strict graph policy and
+   hostile/oversize tensor/graph tests pass, and a real daemon test executes
+   an ONNX stage through the TLS relay with receipts and privacy canaries.
+   Still required: explicit hidden-state + KV tensors across steps, matching
+   llama.cpp/reference output within tolerance on a real model, OS sandbox
+   confinement of the helper, GPU-provider enforcement and hostile
+   real-model/oversize tensor gates.
 2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;
    packet capture confirms donor sees relay, relay sees no plaintext; direct
    path/failure refuses or queues; padding/cadence test; privacy tests P4/P5

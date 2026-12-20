@@ -90,6 +90,13 @@ func TestSharedRouteAnnouncerPublishesAndWithdraws(t *testing.T) {
 	if !ok || hint.CapsClass != "gpu-small" || hint.MemoryBytes != 12345678 {
 		t.Fatalf("gpu route hint = %+v ok=%v", hint, ok)
 	}
+	stagePlan := *plan
+	stagePlan.Stage = "embed"
+	stageAnn := *a
+	stageAnn.plan = &stagePlan
+	if hint, ok := stageAnn.routeHint(env, now); !ok || hint.Stage != "embed" {
+		t.Fatalf("stage route hint = %+v ok=%v", hint, ok)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -515,7 +515,9 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   `infer.Manager.ChatSharedTokens` executes token sessions through
   llama-server detokenize → governed `ChatShared` stream → tokenize,
   `qm-daemon -shared-donor-config` wires one configured donor session with
-  guard reports, watchdog lease grant/renew/revoke and `sharednode`, and
+  guard reports, watchdog lease grant/renew/revoke and `sharednode` (plus an
+  optional governed `qm-stage-exec` CPU ONNX Runtime stage donor path with
+  no content logging), and
   `POST /api/shared/chat` exposes the daemon requester API (Shared-mode gate,
   warmroute selection excluding denied donors, fresh conversation key,
   over-wire requester-signed/countersigned receipt exchange and inbound ledger
@@ -528,8 +530,16 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   in-process two-party harness (padded frames, receipts/ledger/spot-check
   wiring). These are loopback/primitive-level evidence: separate-host packet
   capture P4/P5, iroh relay/rendezvous deployment, advanced route/operator
-  requester UI, ONNX stage executor runtime and vendor/real-attestation
-  runtime integration remain pending; signed metadata-only tracker warm-route
+  requester UI, branching/MoE pipeline orchestration, chunked stage tensor
+  streaming, ONNX GPU-provider enforcement and vendor/real-attestation
+  runtime integration remain pending; the single-stage CPU ONNX Runtime
+  helper boundary (`internal/onnx`, `internal/stageexec`, `qm-stage-exec`)
+  is implemented: graphs are validated against signed op/external-data
+  policies, tensor data crosses only bounded stdin/stdout frames (no argv,
+  env or logs), helper stderr is discarded, errors are fixed metadata codes,
+  input/output buffers are zeroed best-effort, and a real-daemon TLS relay
+  test scans stdout, activity and state for a tensor canary with no
+  leakage; signed metadata-only tracker warm-route
   discovery, signed tokenizer assets with local tokenize/detokenize, the
   Shared requester chat UI with in-memory placeholder restore, and
   role-certificate/possession verification on Shared route hints and seeding
@@ -608,7 +618,8 @@ above (must not be claimed as shipped):
   implemented and verified on Windows/macOS CI), while cross-OS/real-network
   packet-capture evidence is not built yet;
 - Shared mode relay-only inference deployment (iroh relay and separate-host
-  traffic), blind-token credits, and full cross-host P4/P5 acceptance evidence
+  traffic), branching/MoE/chunked-tensor/GPU ONNX stage runtime, blind-token
+  credits, and full cross-host P4/P5 acceptance evidence
   (loopback TLS transport/requester/donor drivers, over-wire receipt
   exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
   are implemented and tested);

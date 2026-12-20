@@ -313,6 +313,8 @@ func defaultErrorCode(err error) sharedproto.ErrorCode {
 		return sharedproto.ErrCodeLeaseExpired
 	case bytes.Contains([]byte(msg), []byte("queued")):
 		return sharedproto.ErrCodeBusy
+	case bytes.Contains([]byte(msg), []byte("output")) || bytes.Contains([]byte(msg), []byte("tensor")):
+		return sharedproto.ErrCodeBadTensor
 	default:
 		return sharedproto.ErrCodeCap
 	}
@@ -666,23 +668,47 @@ func sameTensor(a, b sharedproto.TensorSpec) bool {
 	return true
 }
 
+// StageExecutor executes one admitted pipeline stage with a lease/context,
+// returning the concrete output tensor spec (validated against the signed
+// stage descriptor by the executor implementation) and output bytes.
+type StageExecutor interface {
+	ExecuteStage(ctx context.Context, leaseID string, input sharedproto.TensorSpec, inputData []byte) (sharedproto.TensorSpec, []byte, error)
+}
+
+// StageExecutorFunc adapts a function to StageExecutor.
+type StageExecutorFunc func(ctx context.Context, leaseID string, input sharedproto.TensorSpec, inputData []byte) (sharedproto.TensorSpec, []byte, error)
+
+func (f StageExecutorFunc) ExecuteStage(ctx context.Context, leaseID string, input sharedproto.TensorSpec, inputData []byte) (sharedproto.TensorSpec, []byte, error) {
+	return f(ctx, leaseID, input, inputData)
+}
+
 // StageDonor configures the donor side of one pipeline-stage session.
 type StageDonor struct {
 	Manifest string
 	Stage    string
-	Tensor   sharedproto.TensorSpec
-	// OutputTensor optionally overrides the output tensor spec; nil reuses
-	// Tensor (single-spec stages such as in-place layers).
+	// Tensor is the exact input concrete spec for legacy Transform stages or
+	// the concrete tensor_spec_echo for Execute stages.
+	Tensor sharedproto.TensorSpec
+	// OutputTensor optionally overrides the output tensor spec for legacy
+	// Transform stages; nil reuses Tensor (single-spec stages).
 	OutputTensor *sharedproto.TensorSpec
 	Admit        func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode)
-	Transform    func(input []byte) ([]byte, error)
-	ErrorCode    func(err error) sharedproto.ErrorCode
-	MaxBatch     uint64
-	Budget       sharedproto.Budget
-	LeaseTTLMs   uint64
-	Now          func() time.Time
-	DonorKey     ed25519.PrivateKey
-	OnReceipt    func(reciprocity.SignedReceipt)
+	// Transform is the legacy fixed-spec execution callback. It is ignored
+	// when Execute is set.
+	Transform func(input []byte) ([]byte, error)
+	// Execute is the lease-aware dynamic-spec execution callback used by the
+	// ONNX stage executor. Its returned output tensor is validated before send.
+	Execute StageExecutor
+	// ValidateInput optionally validates a concrete input tensor spec against
+	// the signed descriptor pattern. If nil, input must match Tensor exactly.
+	ValidateInput func(sharedproto.TensorSpec) error
+	ErrorCode     func(err error) sharedproto.ErrorCode
+	MaxBatch      uint64
+	Budget        sharedproto.Budget
+	LeaseTTLMs    uint64
+	Now           func() time.Time
+	DonorKey      ed25519.PrivateKey
+	OnReceipt     func(reciprocity.SignedReceipt)
 }
 
 // StageDonorResult is metadata and output for one donor-side stage session.
@@ -702,8 +728,17 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if link == nil || !manRE.MatchString(cfg.Manifest) || cfg.Stage == "" || cfg.Transform == nil || cfg.Tensor.Name == "" {
+	if link == nil || !manRE.MatchString(cfg.Manifest) || cfg.Stage == "" ||
+		(cfg.Execute == nil && cfg.Transform == nil) || cfg.Tensor.Name == "" {
 		return nil, ErrInvalidConfig
+	}
+	if _, err := sharedproto.ValidateTensorSpec(cfg.Tensor); err != nil {
+		return nil, ErrInvalidConfig
+	}
+	if cfg.OutputTensor != nil {
+		if _, err := sharedproto.ValidateTensorSpec(*cfg.OutputTensor); err != nil {
+			return nil, ErrInvalidConfig
+		}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -784,24 +819,58 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	if err != nil {
 		return nil, fmt.Errorf("%w: receive stage_input: %v", ErrProtocol, err)
 	}
+	inputTensorOK := sameTensor(input.Tensor, cfg.Tensor)
+	if cfg.ValidateInput != nil {
+		inputTensorOK = cfg.ValidateInput(input.Tensor) == nil
+	}
 	if input.Type != sharedproto.TypeStageInput || input.Lease != grant.LeaseID || input.Step != 0 ||
-		!sameTensor(input.Tensor, cfg.Tensor) || input.SHA256 != sharedproto.HashBytes(input.Data) {
+		!inputTensorOK || input.SHA256 != sharedproto.HashBytes(input.Data) ||
+		sharedproto.ValidateTensorData(input.Tensor, input.Data) != nil {
 		code := sharedproto.ErrCodeBadTensor
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: invalid stage_input", ErrProtocol)
 	}
-	outData, err := cfg.Transform(append([]byte(nil), input.Data...))
-	if err != nil || len(outData) == 0 {
-		code := sharedproto.ErrCodeBadTensor
-		if err != nil && cfg.ErrorCode != nil {
-			code = cfg.ErrorCode(err)
+	var outTensor sharedproto.TensorSpec
+	var outData []byte
+	if cfg.Execute != nil {
+		outTensor, outData, err = cfg.Execute.ExecuteStage(ctx, grant.LeaseID, input.Tensor, append([]byte(nil), input.Data...))
+		if err == nil {
+			if _, verr := sharedproto.ValidateTensorSpec(outTensor); verr != nil || len(outData) == 0 ||
+				sharedproto.ValidateTensorData(outTensor, outData) != nil {
+				err = errors.New("invalid stage executor output tensor")
+			}
 		}
-		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
-		return nil, fmt.Errorf("%w: stage transform failed", ErrProtocol)
-	}
-	outTensor := cfg.Tensor
-	if cfg.OutputTensor != nil {
-		outTensor = *cfg.OutputTensor
+		if err != nil {
+			code := defaultErrorCode(err)
+			if cfg.ErrorCode != nil {
+				code = cfg.ErrorCode(err)
+			}
+			if code == "" {
+				code = sharedproto.ErrCodeCap
+			}
+			_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
+			return nil, fmt.Errorf("%w: stage executor failed: %s", ErrProtocol, code)
+		}
+	} else {
+		outData, err = cfg.Transform(append([]byte(nil), input.Data...))
+		if err != nil || len(outData) == 0 {
+			code := sharedproto.ErrCodeBadTensor
+			if err != nil && cfg.ErrorCode != nil {
+				code = cfg.ErrorCode(err)
+			}
+			_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
+			return nil, fmt.Errorf("%w: stage transform failed", ErrProtocol)
+		}
+		outTensor = cfg.Tensor
+		if cfg.OutputTensor != nil {
+			outTensor = *cfg.OutputTensor
+		}
+		if _, verr := sharedproto.ValidateTensorSpec(outTensor); verr != nil ||
+			sharedproto.ValidateTensorData(outTensor, outData) != nil {
+			code := sharedproto.ErrCodeBadTensor
+			_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
+			return nil, fmt.Errorf("%w: invalid stage transform output", ErrProtocol)
+		}
 	}
 	out := &sharedproto.Message{
 		Type: sharedproto.TypeStageOutput, Lease: grant.LeaseID, Step: 0, Tensor: outTensor,

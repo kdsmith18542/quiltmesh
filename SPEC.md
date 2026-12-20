@@ -177,7 +177,11 @@ Field notes:
   manifests (`variant.format: "onnx"` and tokenizer assets required). The
   current requester path supports sequential single-input/single-output
   stages with an `i64` token-ID input tensor and integer token-ID final
-  output; branching/MoE DAGs fail closed pending the ONNX pipeline runtime.
+  output; the daemon can serve one signed single-input/single-output stage
+  through the governed `qm-stage-exec` ONNX Runtime helper boundary
+  (`-shared-donor-config` optional `stage` field, CPU runtime, ≤1 MiB stage
+  tensor frame). Branching/MoE DAGs, larger chunked stage tensors, GPU
+  provider fail-closed validation and warm session reuse fail closed/pending.
 
 ### 4.1 Signatures
 
@@ -532,7 +536,14 @@ the Phase 3 spike plan are in
   files in the manifest like any other, tiled and verified the same
   way. A Shared mode request coordinates a warm route across donors and
   downloads/runs nothing locally; DeepSeek-class MoE is the long-term
-  target, starting with smaller models.
+  target, starting with smaller models. The implemented runtime boundary
+  (19 Dec 2026) validates graph ops/subgraphs/external-data references
+  strictly (`internal/onnx`), verifies signed stage files and tensor
+  specs (`internal/stageexec`), and runs one stage per governed lease in a
+  separate `qm-stage-exec` process using CPU ONNX Runtime over a bounded
+  stdio frame with discarded stderr and content-free errors. Chunked tensor
+  streaming, KV/checkpoint state, GPU execution-provider enforcement and
+  general branching/MoE orchestration remain open.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
   deadline) → `stage_accept` (lease id) / `stage_decline`;
   `stage_input` / `stage_output` (lease, step, tensor whose dtype and
@@ -773,7 +784,10 @@ close or a value to re-decide in 06 with evidence.
   tokenize via llama-server, with admission/lease/duty/PID tracking and
   optional daemon `-shared-donor-config` single-session donor wiring that
   reports guards, grants/renews/revokes watchdog leases and executes through
-  `sharednode`), signed manifest tokenizer assets (`internal/tokenizer`:
+  `sharednode`; optional `stage` config runs a signed pipeline stage through
+  `internal/stageexec` + `qm-stage-exec` over a separate CPU ONNX Runtime
+  process with strict ONNX graph validation (`internal/onnx`), governed
+  admission/duty/lease renewal and metadata-only errors), signed manifest tokenizer assets (`internal/tokenizer`:
   `hf-tokenizer-json-bpe/0` tokenizer.json/tokenizer_config.json hashes,
   template hash verification, bounded chat-template rendering with Qwen3
   fixture coverage, cached HTTPS fetch under the source allowlist, local BPE
@@ -817,8 +831,9 @@ close or a value to re-decide in 06 with evidence.
   (`/v0/routes/announce`, `/v0/routes/withdraw`, `/v0/routes`) published and
   withdrawn by configured Shared donors and consumed by requester discovery.
   Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
-  integration/deployment, advanced route/operator requester UI, ONNX stage
-  executor runtime, real vendor quote parsers/private-network runtime
+  integration/deployment, advanced route/operator requester UI, branching/MoE
+  pipeline orchestration, chunked stage tensor streaming and ONNX
+  GPU-provider enforcement, real vendor quote parsers/private-network runtime
   integration, and installer/production key custody remain pending.
 - **Publication/operations tooling:** `internal/transparency.LocalLog` +
   `qm-sign log-append`/`log-proof` produce append-only local log checkpoints

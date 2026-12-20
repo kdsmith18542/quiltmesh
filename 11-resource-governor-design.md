@@ -378,7 +378,25 @@ attribution).
   seeding accepts verified manifest-file subsets (donor slices) as well as
   full-manifest cache entries; every cached file still has to match the signed
   manifest's path/size/SHA-256. Pipeline-stage executors can call
-  `PopulateSlice` with a stage ID through the same path.
+  `PopulateSlice` with a stage ID through the same path; automatic
+  stage-completion cache population remains a follow-up.
+- **Pipeline stage executor boundary (19 Dec 2026):** `qm-daemon
+  -shared-donor-config` with an optional `stage` field serves one signed
+  pipeline stage over the relay-only peer and runs each admitted stage in a
+  separate `qm-stage-exec` child through `internal/stageexec`. The child
+  stays inside the daemon's capped cgroup/Job/watchdog scope (never the
+  uncapped Local executor helper/cgroup); the session watcher cancels the
+  relay session and running helper context immediately when Shared mode or
+  the resource toggle is disabled. Admission uses the same governor
+  request/limits/memory estimate, per-stage `CanStartQuantum`, `Debit` after
+  measured elapsed time and lease renew/revoke; stage output/timeout bounds
+  fail closed. The helper discards stderr, forwards only fixed metadata error
+  codes and validates ONNX ops/external data against the signed stage
+  descriptor; a real-daemon loopback TLS test covers Local-mode zero-relay
+  behavior, stage execution, receipts and tensor-canary scans of logs/
+  activity/state. Explicit hidden/KV multi-tensor state, chunked >1 MiB
+  stage tensors, GPU-provider verification and automated stage-slice cache
+  population remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst

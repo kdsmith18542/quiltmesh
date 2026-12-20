@@ -110,7 +110,7 @@ func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (
 		maxBatch = 1 << 20
 	}
 	hint := tracker.RouteHint{
-		Manifest: a.plan.Manifest, Stage: "model",
+		Manifest: a.plan.Manifest, Stage: a.plan.routeStage(),
 		RelayURL: a.plan.RelayURL, RelayTicket: a.plan.RelayTicket, SessionID: a.plan.SessionID,
 		CapsClass: capsClass, Loaded: true, MemoryBytes: memoryCap,
 		ContextMax: uint32(ctxMax), MaxBatch: maxBatch,
@@ -157,7 +157,7 @@ func (a *sharedRouteAnnouncer) withdraw(ctx context.Context, now time.Time) {
 	if a == nil || a.plan == nil || len(a.nodeKey) != ed25519.PrivateKeySize {
 		return
 	}
-	req, err := tracker.SignRouteWithdraw(a.plan.Manifest, "model", a.nodeKey, now)
+	req, err := tracker.SignRouteWithdraw(a.plan.Manifest, a.plan.routeStage(), a.nodeKey, now)
 	if err != nil {
 		return
 	}

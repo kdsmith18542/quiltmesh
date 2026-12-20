@@ -283,6 +283,18 @@ func validateTensorSpec(t TensorSpec, requireName bool) (uint64, error) {
 	return elems * esize, nil
 }
 
+// ValidateTensorSpec validates a tensor name/dtype/shape and returns its byte
+// size.
+func ValidateTensorSpec(spec TensorSpec) (uint64, error) {
+	return validateTensorSpec(spec, true)
+}
+
+// ValidateTensorData checks uncompressed tensor data length against spec and
+// the data-frame bound.
+func ValidateTensorData(spec TensorSpec, data []byte) error {
+	return validTensorData(data, "", spec)
+}
+
 func validTensorData(data []byte, compression string, spec TensorSpec) error {
 	if !validCompression[compression] {
 		return errors.New("unsupported compression")

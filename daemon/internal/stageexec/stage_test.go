@@ -1,0 +1,239 @@
+package stageexec
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/onnx"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+)
+
+// TestMain doubles as a fake qm-stage-exec when stageexec spawns this test
+// binary as the executor, avoiding script/OS-shell portability issues.
+func TestMain(m *testing.M) {
+	if os.Getenv("QM_FAKE_STAGE_EXEC") == "1" {
+		runFakeStageExec()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func runFakeStageExec() {
+	var req HelperRequest
+	if err := ReadHeader(os.Stdin, &req); err != nil {
+		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInvalidRequest})
+		os.Exit(2)
+	}
+	data := make([]byte, req.DataBytes)
+	if _, err := io.ReadFull(os.Stdin, data); err != nil {
+		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInputInvalid})
+		os.Exit(2)
+	}
+	switch os.Getenv("QM_FAKE_STAGE_MODE") {
+	case "error":
+		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrRunFailed})
+		os.Exit(2)
+	case "sleep":
+		time.Sleep(5 * time.Second)
+		os.Exit(2)
+	case "wrongshape":
+		out := TensorDesc{Name: req.OutputName, DType: req.Input.DType, Shape: []uint64{1}}
+		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Output: &out, DataBytes: 1})
+		_, _ = os.Stdout.Write([]byte{0})
+		os.Exit(0)
+	}
+	out := TensorDesc{Name: req.OutputName, DType: req.Input.DType, Shape: req.Input.Shape}
+	for i := range data {
+		data[i] ^= 0x5a
+	}
+	_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Output: &out, DataBytes: uint64(len(data))})
+	_, _ = os.Stdout.Write(data)
+	os.Exit(0)
+}
+
+func testStage(t *testing.T) (*Stage, File) {
+	t.Helper()
+	dir := t.TempDir()
+	graph, err := onnx.SyntheticAddModel("x", "y", "i64", []int64{3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	graphPath := filepath.Join(dir, "stage.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(graph)
+	file := File{Name: "stage.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}
+	st := pipeline.Stage{
+		ID: "stage-0", GraphFile: "stage.onnx",
+		Inputs:  []pipeline.TensorSpec{{Name: "x", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}}},
+		Outputs: []pipeline.TensorSpec{{Name: "y", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}}},
+		Ops:     []string{"Add"}, MaxBatch: 1, ContextMax: 16,
+	}
+	t.Setenv("QM_FAKE_STAGE_EXEC", "1")
+	stage, err := New(Config{ExecutorPath: os.Args[0], Timeout: 2 * time.Second}, "man:"+hex.EncodeToString(make([]byte, 32)), st, map[string]File{"stage.onnx": file})
+	if err != nil {
+		t.Fatalf("New stage: %v", err)
+	}
+	return stage, file
+}
+
+func testInput() (sharedproto.TensorSpec, []byte) {
+	spec := sharedproto.TensorSpec{Name: "x", DType: "i64", Shape: []uint64{3}}
+	data := make([]byte, 24)
+	for i := range data {
+		data[i] = byte(i + 1)
+	}
+	return spec, data
+}
+
+func TestStageExecuteProtocolValidationAndOutput(t *testing.T) {
+	stage, _ := testStage(t)
+	if stage.Manifest() == "" || stage.ID() != "stage-0" || len(stage.EchoInput().Shape) != 1 || stage.EchoInput().Shape[0] != 3 {
+		t.Fatalf("stage metadata/echo = %q %q %+v", stage.Manifest(), stage.ID(), stage.EchoInput())
+	}
+	in, data := testInput()
+	if err := stage.ValidateInput(in); err != nil {
+		t.Fatalf("valid input rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*sharedproto.TensorSpec){
+		"name":  func(s *sharedproto.TensorSpec) { s.Name = "other" },
+		"dtype": func(s *sharedproto.TensorSpec) { s.DType = "i32" },
+		"shape": func(s *sharedproto.TensorSpec) { s.Shape = []uint64{4} },
+		"rank":  func(s *sharedproto.TensorSpec) { s.Shape = []uint64{3, 1} },
+	} {
+		spec := in
+		spec.Shape = append([]uint64(nil), in.Shape...)
+		mutate(&spec)
+		if err := stage.ValidateInput(spec); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("bad input %s error = %v", name, err)
+		}
+	}
+	out, outData, err := stage.ExecuteStage(context.Background(), "lease-stage-0001", in, data)
+	if err != nil {
+		t.Fatalf("execute stage: %v", err)
+	}
+	if out.Name != "y" || out.DType != "i64" || len(out.Shape) != 1 || out.Shape[0] != 3 || len(outData) != len(data) {
+		t.Fatalf("stage output = %+v len=%d", out, len(outData))
+	}
+	for i := range data {
+		if outData[i] != data[i]^0x5a {
+			t.Fatalf("output byte %d = %x, want %x", i, outData[i], data[i]^0x5a)
+		}
+	}
+	// Data-length mismatch and invalid input bounds fail before spawning.
+	bogus := in
+	if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-0001", bogus, data[:8]); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("short input data error = %v", err)
+	}
+	if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-0001", in, nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty input data error = %v", err)
+	}
+	if _, _, err := stage.ExecuteStage(context.Background(), "", in, data); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("missing lease error = %v", err)
+	}
+}
+
+func TestStageExecuteRejectsHelperErrorsWrongOutputAndTimeout(t *testing.T) {
+	stage, _ := testStage(t)
+	in, data := testInput()
+	t.Setenv("QM_FAKE_STAGE_MODE", "error")
+	if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-0001", in, data); !errors.Is(err, ErrHelperRejected) {
+		t.Fatalf("helper error = %v", err)
+	}
+	t.Setenv("QM_FAKE_STAGE_MODE", "wrongshape")
+	if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-0001", in, data); !errors.Is(err, ErrInvalidOutput) {
+		t.Fatalf("wrong output spec error = %v", err)
+	}
+	// Output larger than configured limit fails closed.
+	t.Setenv("QM_FAKE_STAGE_MODE", "")
+	dir := t.TempDir()
+	graph, _ := onnx.SyntheticAddModel("x", "y", "i64", []int64{3})
+	graphPath := filepath.Join(dir, "stage.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(graph)
+	st := pipeline.Stage{
+		ID: "stage-0", GraphFile: "stage.onnx",
+		Inputs:  []pipeline.TensorSpec{{Name: "x", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}}},
+		Outputs: []pipeline.TensorSpec{{Name: "y", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}}},
+		Ops:     []string{"Add"}, MaxBatch: 1, ContextMax: 16,
+	}
+	small, err := New(Config{ExecutorPath: os.Args[0], MaxOutputBytes: 8}, "man:"+hex.EncodeToString(make([]byte, 32)), st,
+		map[string]File{"stage.onnx": {Name: "stage.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := small.ExecuteStage(context.Background(), "lease-stage-0001", in, data); !errors.Is(err, ErrOutputTooLarge) {
+		t.Fatalf("oversized output error = %v", err)
+	}
+	// Timeout kills the helper and fails closed.
+	slow, err := New(Config{ExecutorPath: os.Args[0], Timeout: 100 * time.Millisecond}, "man:"+hex.EncodeToString(make([]byte, 32)), st,
+		map[string]File{"stage.onnx": {Name: "stage.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QM_FAKE_STAGE_MODE", "sleep")
+	if _, _, err := slow.ExecuteStage(context.Background(), "lease-stage-0001", in, data); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("timeout error = %v", err)
+	}
+}
+
+func TestStageFileTamperAndGraphPolicyRejected(t *testing.T) {
+	stage, file := testStage(t)
+	in, data := testInput()
+	// Same-size modification with changed mtime is detected before spawn.
+	raw, err := os.ReadFile(file.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[len(raw)-1] ^= 0x01
+	if err := os.WriteFile(file.Path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed := time.Now().Add(2 * time.Hour)
+	if err := os.Chtimes(file.Path, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-0001", in, data); !errors.Is(err, ErrInvalidFile) {
+		t.Fatalf("tampered stage file error = %v", err)
+	}
+	// Descriptor/graph mismatch and unsupported compression fail at load.
+	dir := t.TempDir()
+	graph, _ := onnx.SyntheticAddModel("x", "y", "i64", []int64{3})
+	graphPath := filepath.Join(dir, "stage.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(graph)
+	files := map[string]File{"stage.onnx": {Name: "stage.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}}
+	base := pipeline.Stage{
+		ID: "stage-0", GraphFile: "stage.onnx",
+		Inputs:  []pipeline.TensorSpec{{Name: "x", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}}},
+		Outputs: []pipeline.TensorSpec{{Name: "y", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}}},
+		Ops:     []string{"Add"}, MaxBatch: 1, ContextMax: 16,
+	}
+	for name, mutate := range map[string]func(*pipeline.Stage){
+		"bad op":      func(s *pipeline.Stage) { s.Ops = []string{"Mul"} },
+		"compression": func(s *pipeline.Stage) { s.Compression = "zstd" },
+		"bad output":  func(s *pipeline.Stage) { s.Outputs[0].Shape = []pipeline.ShapeDim{{Fixed: 4}} },
+		"multi input": func(s *pipeline.Stage) { s.Inputs = append(s.Inputs, s.Inputs[0]) },
+	} {
+		st := base
+		st.Inputs = append([]pipeline.TensorSpec(nil), base.Inputs...)
+		st.Outputs = append([]pipeline.TensorSpec(nil), base.Outputs...)
+		mutate(&st)
+		if _, err := New(Config{ExecutorPath: os.Args[0], Timeout: time.Second}, "man:"+hex.EncodeToString(make([]byte, 32)), st, files); err == nil {
+			t.Fatalf("accepted invalid stage %s", name)
+		}
+	}
+}

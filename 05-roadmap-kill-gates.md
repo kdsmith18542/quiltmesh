@@ -184,7 +184,15 @@ workloads; per-model donor allowlists are an open policy question
 private-network stages run only on attested confidential hardware.
 - Spike first: ONNX Runtime stage executor runs one signed subgraph
   with explicit hidden-state + KV tensors, matching full-model output
-  within tolerance.
+  within tolerance. **Status (19 Dec 2026):** the single-tensor CPU
+  boundary exists (`internal/onnx` strict graph policy,
+  `internal/stageexec` verified stage binding/stdio framing,
+  `cmd/qm-stage-exec` ONNX Runtime helper, governed
+  `-shared-donor-config` stage donor and real-daemon TLS relay test with
+  receipts/canary checks); explicit KV/checkpoint tensors, real-model
+  tolerance comparison, OS sandbox confinement, chunked/multi-tensor
+  frames, GPU execution-provider enforcement and the multi-donor
+  throughput/churn gates below remain unpassed.
 - Gate: measure pipeline throughput under default 10% caps across ≥4
   home donors in one region and set the pass line from that spike
   (starting targets are not full-GPU speed). A model too big for any

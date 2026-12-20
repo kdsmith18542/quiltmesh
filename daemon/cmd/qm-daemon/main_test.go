@@ -124,7 +124,7 @@ func TestMergedActivityReaderCombinesAndFallsBack(t *testing.T) {
 
 func TestGovernorConfigExplicitMissingFailsStartup(t *testing.T) {
 	dir := t.TempDir()
-	err := run(dir, "127.0.0.1:0", "", "", "", "", "", 20, 20, 4096, false, false, nil, nil, nil, 0, true, "", filepath.Join(dir, "missing-governor.json"), "", "", "", nil, "", "", "", "", "", 0, "", "", "")
+	err := run(dir, "127.0.0.1:0", "", "", "", "", "", 20, 20, 4096, false, false, nil, nil, nil, 0, true, "", filepath.Join(dir, "missing-governor.json"), "", "", "", nil, "", "", "", "", "", 0, "", "", "", "", "")
 	if err == nil {
 		t.Fatal("explicit missing governor config started daemon")
 	}

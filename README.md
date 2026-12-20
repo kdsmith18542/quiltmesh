@@ -59,8 +59,11 @@ Phase 3 protocol/session/padding/audit primitives (`internal/cbor`,
 primitives (`internal/warmroute` with churn re-planning + `qm-route`,
 `internal/pipeline`, `internal/sharedsession`,
 `internal/sharednet` TLS relay transport + `qm-relay` + `internal/sharednode`
-requester/donor drivers + `infer.ChatSharedTokens` and daemon
-`-shared-donor-config` single-session donor wiring, `POST /api/shared/chat`
+requester/donor drivers + `infer.ChatSharedTokens`, daemon
+`-shared-donor-config` single-session donor wiring (whole-model or signed
+ONNX pipeline stage via `internal/stageexec` + `qm-stage-exec` CPU ONNX
+Runtime helper with strict `internal/onnx` graph validation),
+`POST /api/shared/chat`
 requester API with warmroute selection + over-wire signed receipt exchange +
 ephemeral-conversation-key ledger credit/denylist voiding,
 `internal/sharedrun` in-process encrypted whole/pipeline protocol harness,
@@ -104,8 +107,9 @@ manifest-descriptor sequential pipeline-stage requester path; operator role-cert
 session-bound possession verification on Shared warm-route hints with
 per-route labels and on daemon seeding tracker announces verified by pinned
 tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host
-packet-capture P4/P5 evidence, advanced route/operator requester UI and ONNX
-stage executor remain pending), runtime private network mode/vendor
+packet-capture P4/P5 evidence, advanced route/operator requester UI and
+branching/MoE, chunked-tensor and GPU-provider ONNX pipeline runtime remain
+pending), runtime private network mode/vendor
 attestation quote parsers, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are

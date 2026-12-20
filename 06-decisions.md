@@ -615,8 +615,9 @@ Blocking before Phase 0 development starts:
   announcing and requester selection, and manifests with validated optional
   pipeline descriptors drive a sequential token-ID pipeline-stage requester
   over relay-only `stage_*` sessions (separate-host packet capture, iroh
-  relay/rendezvous deployment, advanced route/operator requester UI, and the
-  ONNX stage executor/branching-MoE runtime remain pending);
+  relay/rendezvous deployment, advanced route/operator requester UI, and
+  branching-MoE runtime/chunked stage tensors/GPU provider enforcement remain
+  pending);
   cache-backed seeding (StorageCache consent required, immediate stop, and
   verified donor-slice subsets seeded from populated slice entries) +
   automatic donor-slice cache population after successful Shared execution
@@ -658,6 +659,29 @@ Blocking before Phase 0 development starts:
   or passing, except where noted in that document; local sensitive-content
   warning, explicit opt-in chat export and metadata/cache retention pruning
   are implemented.
+- **ONNX stage executor runtime boundary (19 Dec 2026):** implemented
+  `internal/onnx` strict bounded ONNX graph validation (op allowlist equality,
+  control-flow/subgraph/function/training/sparse rejection, dtype/shape bounds,
+  embedded tensor caps, external-data refs restricted to signed stage weight
+  names), `internal/stageexec` verified stage file/tensor binding and strict
+  bounded helper-process stdio framing with timeouts/buffer zeroization, and
+  `cmd/qm-stage-exec` a separate CPU ONNX Runtime helper (dynamic output
+  tensor, content-free errors, discarded stderr). `qm-daemon
+  -shared-donor-config` accepts an optional `stage` field with
+  `-stage-executor`/`-stage-onnxruntime`, verifies the signed stage
+  graph/weights and descriptor binding at startup, announces tracker hints for
+  that stage id, and serves `ServeStageDonor` with descriptor-pattern input
+  validation, dynamic output spec, governor admission/duty/lease renewal and
+  receipts. `sharednode.StageDonor` supports lease-aware dynamic executors.
+  Tests cover hostile/oversize ONNX graphs, forged/mismatched ops and
+  external-data paths, stage file tamper, helper protocol/timeout/output
+  bounds, real ONNX Runtime Add execution, stage config validation and a real
+  daemon TLS-relay stage execution with receipt verification and tensor
+  canary scans of logs/activity/state. Remaining: real-model accuracy vs
+  llama.cpp, explicit KV/checkpoint tensors across steps, multi-tensor/chunked
+  >1 MiB stage frames, GPU execution-provider fail-closed enforcement, warm
+  session reuse and general branching/MoE orchestration (Phase 3 gates in 05
+  still unpassed).
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);
@@ -674,9 +698,11 @@ Blocking before Phase 0 development starts:
   before any public release (06 #19).
 
 Non-blocking for development: credit-ledger format, compiler cost-model
-calibration and ONNX stage executor remain scheduled for Phase 1/3 per 05;
-the baseline compiler cost model and plan generator exist in
-`internal/compiler` / `qm-plan`.
+calibration and real-model/MoE ONNX pipeline runtime remain scheduled for
+Phase 1/3 per 05; the baseline compiler cost model and plan generator exist in
+`internal/compiler` / `qm-plan`, and the single-stage CPU ONNX Runtime helper
+boundary exists in `internal/onnx`, `internal/stageexec` and
+`cmd/qm-stage-exec`.
 
 ## Name research
 

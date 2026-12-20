@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
@@ -29,6 +31,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
 
@@ -61,6 +64,9 @@ type sharedDonorFile struct {
 	ActivationPeakBytes  uint64 `json:"activation_peak_bytes,omitempty"`
 	RuntimeOverheadBytes uint64 `json:"runtime_overhead_bytes,omitempty"`
 	MaxBatchOutputTokens int    `json:"max_batch_output_tokens,omitempty"`
+	// Stage optionally runs one signed pipeline stage via the ONNX stage
+	// executor instead of the whole-model llama-server path.
+	Stage string `json:"stage,omitempty"`
 }
 
 type sharedDonorPlan struct {
@@ -83,9 +89,18 @@ type sharedDonorPlan struct {
 	ActivationPeakBytes  uint64
 	RuntimeOverheadBytes uint64
 	MaxBatchOutputTokens int
+	Stage                string
+	StageRunner          *stageexec.Stage
 }
 
-func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store) (*sharedDonorPlan, error) {
+func (p *sharedDonorPlan) routeStage() string {
+	if p != nil && p.Stage != "" {
+		return p.Stage
+	}
+	return "model"
+}
+
+func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store, stageCfg stageexec.Config) (*sharedDonorPlan, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("empty shared donor config path")
 	}
@@ -110,8 +125,16 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("trailing data after shared donor config")
 	}
-	if cfg.Schema != 0 || !sha256HashRE.MatchString(cfg.TemplateHash) || strings.TrimSpace(cfg.ModelID) == "" {
+	cfg.Stage = strings.TrimSpace(cfg.Stage)
+	if cfg.Schema != 0 || strings.TrimSpace(cfg.ModelID) == "" {
 		return nil, errors.New("invalid shared donor config fields")
+	}
+	if cfg.Stage == "" {
+		if !sha256HashRE.MatchString(cfg.TemplateHash) {
+			return nil, errors.New("invalid shared donor config fields")
+		}
+	} else if !validStageID(cfg.Stage) || (cfg.TemplateHash != "" && !sha256HashRE.MatchString(cfg.TemplateHash)) {
+		return nil, errors.New("invalid shared donor stage config fields")
 	}
 	if _, err := sharednet.NewEndpoint(sharednet.EndpointConfig{
 		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID, Role: relaywire.RoleDonor,
@@ -152,6 +175,9 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	default:
 		return nil, errors.New("shared donor resource must be cpu or gpu")
 	}
+	if cfg.Stage != "" && resource != governor.ResourceCPU {
+		return nil, errors.New("shared stage donor currently requires CPU resource")
+	}
 	if cfg.MaxContextTokens == 0 || cfg.MaxContextTokens > (1<<24) ||
 		cfg.MaxBatchTokens == 0 || cfg.MaxBatchTokens > cfg.MaxContextTokens ||
 		cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > 8192 ||
@@ -166,13 +192,68 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	if _, err := governor.KVCacheBytes(kv, cfg.MaxContextTokens); err != nil {
 		return nil, errors.New("invalid shared donor KV config")
 	}
+	var stageRunner *stageexec.Stage
+	var stageFiles []manifest.File
+	if cfg.Stage != "" {
+		if entry.Manifest.Pipeline == nil {
+			return nil, errors.New("shared stage donor manifest has no pipeline descriptor")
+		}
+		var stage *pipeline.Stage
+		for i := range entry.Manifest.Pipeline.Stages {
+			if entry.Manifest.Pipeline.Stages[i].ID == cfg.Stage {
+				stage = &entry.Manifest.Pipeline.Stages[i]
+				break
+			}
+		}
+		if stage == nil || entry.Manifest.Pipeline.Schema != pipeline.SchemaVersion ||
+			uint64(cfg.MaxContextTokens) > uint64(stage.ContextMax) ||
+			uint64(cfg.MaxBatchTokens) > uint64(stage.MaxBatch) {
+			return nil, errors.New("shared stage donor stage or bounds do not match signed manifest")
+		}
+		byPath := make(map[string]manifest.File, len(entry.Manifest.Files))
+		for _, f := range entry.Manifest.Files {
+			byPath[f.Path] = f
+		}
+		names := append([]string{stage.GraphFile}, stage.WeightFiles...)
+		localPaths, lerr := stageLocalPaths(&entry.Manifest, local, names)
+		if lerr != nil {
+			return nil, errors.New("shared stage donor files unavailable locally")
+		}
+		fileMap := make(map[string]stageexec.File, len(names))
+		for _, name := range names {
+			mf, ok := byPath[name]
+			if !ok {
+				return nil, errors.New("shared stage donor file missing from manifest")
+			}
+			path := localPaths[name]
+			if path == "" {
+				return nil, errors.New("shared stage donor file path unavailable")
+			}
+			fileMap[name] = stageexec.File{Name: name, Path: path, Size: mf.Size, SHA256: mf.SHA256}
+			stageFiles = append(stageFiles, mf)
+		}
+		runner, serr := stageexec.New(stageCfg, digest, *stage, fileMap)
+		if serr != nil {
+			return nil, fmt.Errorf("shared stage donor executor: %w", serr)
+		}
+		stageRunner = runner
+	}
 	weights := cfg.WeightsBytes
 	if weights == 0 {
-		for _, f := range entry.Manifest.Files {
-			if f.Size > ^uint64(0)-weights {
-				return nil, errors.New("shared donor weights size overflow")
+		if cfg.Stage != "" {
+			for _, f := range stageFiles {
+				if f.Size > ^uint64(0)-weights {
+					return nil, errors.New("shared donor weights size overflow")
+				}
+				weights += f.Size
 			}
-			weights += f.Size
+		} else {
+			for _, f := range entry.Manifest.Files {
+				if f.Size > ^uint64(0)-weights {
+					return nil, errors.New("shared donor weights size overflow")
+				}
+				weights += f.Size
+			}
 		}
 	}
 	if weights == 0 {
@@ -202,8 +283,47 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		FirstQuantum:    time.Duration(cfg.FirstQuantumMs) * time.Millisecond,
 		WaitDeadline:    time.Duration(cfg.WaitDeadlineMs) * time.Millisecond,
 		WeightsBytes:    weights, KV: kv, ActivationPeakBytes: activation, RuntimeOverheadBytes: runtime,
-		MaxBatchOutputTokens: batchOut,
+		MaxBatchOutputTokens: batchOut, Stage: cfg.Stage, StageRunner: stageRunner,
 	}, nil
+}
+
+func validStageID(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func stageLocalPaths(mf *manifest.Manifest, local store.LocalModel, names []string) (map[string]string, error) {
+	if mf == nil || len(names) == 0 {
+		return nil, stageexec.ErrInvalidConfig
+	}
+	byBase := make(map[string]string, len(local.Files))
+	for _, f := range local.Files {
+		if f.Path != "" {
+			byBase[filepath.Base(f.Path)] = f.Path
+		}
+	}
+	paths := make(map[string]string, len(names))
+	for _, name := range names {
+		if path := byBase[name]; path != "" {
+			paths[name] = path
+			continue
+		}
+		if len(mf.Files) == 1 && mf.Files[0].Path == name && local.Path != "" {
+			paths[name] = local.Path
+			continue
+		}
+		return nil, stageexec.ErrInvalidFile
+	}
+	return paths, nil
 }
 
 func (p *sharedDonorPlan) specFor(leaseID string, maxTokens uint64) infer.SharedSpec {
@@ -224,7 +344,13 @@ func (p *sharedDonorPlan) specFor(leaseID string, maxTokens uint64) infer.Shared
 
 func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
 	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client) error {
-	if ctx == nil || plan == nil || manager == nil || gov == nil || guards == nil || len(donorKey) != ed25519.PrivateKeySize {
+	if ctx == nil || plan == nil || gov == nil || guards == nil || len(donorKey) != ed25519.PrivateKeySize {
+		return errors.New("shared donor session misconfigured")
+	}
+	if plan.StageRunner != nil {
+		return runSharedStageDonorSession(ctx, plan, gov, guards, donorKey, ledger, httpClient)
+	}
+	if manager == nil {
 		return errors.New("shared donor session misconfigured")
 	}
 	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{

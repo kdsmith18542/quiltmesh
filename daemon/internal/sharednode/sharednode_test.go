@@ -367,3 +367,66 @@ func TestWholeDonorRejectsTemplateHashMismatch(t *testing.T) {
 		t.Fatalf("bad donor template hash error = %v", err)
 	}
 }
+
+func TestStageDonorDynamicExecutorAndInputValidation(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModePipeline, "session-node-dyn1", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	_, reqKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, donorKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	donorID := identity.NodeID(donorKey.Public().(ed25519.PublicKey))
+	inSpec := sharedproto.TensorSpec{Name: "x", DType: "i64", Shape: []uint64{2}}
+	outSpec := sharedproto.TensorSpec{Name: "y", DType: "u32", Shape: []uint64{4}}
+	echo := inSpec
+	echo.Shape = []uint64{1}
+	donorDone := make(chan error, 1)
+	go func() {
+		_, err := ServeStageDonor(context.Background(), donorPeer, StageDonor{
+			Manifest: nodeManifest, Stage: "embed", Tensor: echo, DonorKey: donorKey,
+			ValidateInput: func(spec sharedproto.TensorSpec) error {
+				if spec.Name != "x" || spec.DType != "i64" || len(spec.Shape) != 1 || spec.Shape[0] != 2 {
+					return ErrInvalidConfig
+				}
+				return nil
+			},
+			Execute: StageExecutorFunc(func(_ context.Context, lease string, spec sharedproto.TensorSpec, data []byte) (sharedproto.TensorSpec, []byte, error) {
+				if lease == "" || spec.Name != "x" || len(data) != 16 {
+					return sharedproto.TensorSpec{}, nil, ErrInvalidConfig
+				}
+				return outSpec, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, nil
+			}),
+		})
+		donorDone <- err
+	}()
+	data := make([]byte, 16)
+	resp, err := RequestStage(context.Background(), reqPeer, StageRequest{
+		Manifest: nodeManifest, Stage: "embed", SessionID: "session-node-dyn1", RelayTicket: nodeTicket,
+		Input: inSpec, InputData: data, InputSpecDigest: nodeHash, OutputSpecDigest: nodeHash,
+		RequesterKey: reqKey, DonorID: donorID,
+	})
+	if err != nil {
+		t.Fatalf("RequestStage dynamic executor: %v", err)
+	}
+	if !sameTensor(resp.Output, outSpec) || len(resp.OutputData) != 16 || resp.OutputData[0] != 1 || resp.OutputData[15] != 16 {
+		t.Fatalf("dynamic output = %+v data=%v", resp.Output, resp.OutputData)
+	}
+	if resp.Receipt == nil {
+		t.Fatal("missing dynamic stage receipt")
+	}
+	if _, _, err := resp.Receipt.Verify(); err != nil {
+		t.Fatalf("dynamic stage receipt: %v", err)
+	}
+	if err := <-donorDone; err != nil {
+		t.Fatalf("ServeStageDonor dynamic: %v", err)
+	}
+}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +11,9 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/onnx"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
 
@@ -68,7 +73,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 	}
 	cfgPath := filepath.Join(dir, "donor.json")
 	writeSharedDonorTestConfig(t, cfgPath, base)
-	plan, err := loadSharedDonorConfig(cfgPath, entries, st)
+	plan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,14 +101,14 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 	}
 	bad["prompt"] = "QM-SHARED-DONOR-CANARY"
 	writeSharedDonorTestConfig(t, badPath, bad)
-	if _, err := loadSharedDonorConfig(badPath, entries, st); err == nil {
+	if _, err := loadSharedDonorConfig(badPath, entries, st, stageexec.Config{}); err == nil {
 		t.Fatal("accepted unknown shared donor config field")
 	}
 	raw, _ := json.Marshal(base)
 	if err := os.WriteFile(badPath, append(raw, []byte(` {}`)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadSharedDonorConfig(badPath, entries, st); err == nil {
+	if _, err := loadSharedDonorConfig(badPath, entries, st, stageexec.Config{}); err == nil {
 		t.Fatal("accepted trailing shared donor config JSON")
 	}
 	// Plain HTTP relay and mismatched manifest fail closed.
@@ -124,7 +129,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		}
 		mutate(bad)
 		writeSharedDonorTestConfig(t, cfgPath, bad)
-		if _, err := loadSharedDonorConfig(cfgPath, entries, st); err == nil {
+		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}); err == nil {
 			t.Fatalf("accepted invalid shared donor config %q", name)
 		}
 	}
@@ -133,7 +138,103 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSharedDonorTestConfig(t, cfgPath, base)
-	if _, err := loadSharedDonorConfig(cfgPath, entries, st); err == nil {
+	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}); err == nil {
 		t.Fatal("accepted missing shared donor model file")
+	}
+}
+
+func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
+	dir := t.TempDir()
+	graph, err := onnx.SyntheticAddModel("x", "y", "i64", []int64{3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(graph)
+	graphSHA := hex.EncodeToString(sum[:])
+	graphPath := filepath.Join(dir, "stage.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{
+		ID: "stage-model", Path: graphPath, Size: uint64(len(graph)), SHA256: graphSHA,
+		Files: []store.LocalFile{{Path: graphPath, Size: uint64(len(graph)), SHA256: graphSHA}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	shape := []pipeline.ShapeDim{{Fixed: 3}}
+	m := manifest.Manifest{
+		Schema: 0, Tiler: manifest.TilerVersion,
+		Model:   manifest.ModelInfo{ID: "example/stage-unit", Family: "Test", Arch: "stage", Params: 1, ContextMax: 64},
+		Variant: manifest.VariantInfo{Format: pipeline.VariantFormat, Name: "onnx", Quality: manifest.Quality{Suite: "qm-eval-0"}},
+		Files: []manifest.File{{Path: "stage.onnx", Size: uint64(len(graph)), SHA256: graphSHA,
+			Sources: []string{"https://huggingface.co/example/stage-unit/stage.onnx"}}},
+		Tiles:   []manifest.Tile{{Role: "stage", File: 0, Offset: 0, Length: uint64(len(graph)), ID: "tile:" + strings.Repeat("d", 64)}},
+		License: manifest.LicenseInfo{SPDX: "Apache-2.0", Redistribute: true}, ContentLabels: []string{"general"},
+		Tokenizer: &manifest.TokenizerSpec{
+			Format: manifest.TokenizerFormatHFBPE, TokenizerPath: "tokenizer.json", TemplatePath: "tokenizer_config.json",
+			TemplateHash: manifest.TemplateHashForChatTemplate("{{ messages }}"),
+			Files: []manifest.File{
+				{Path: "tokenizer.json", Size: 10, SHA256: strings.Repeat("1", 64), Sources: []string{"https://huggingface.co/example/tokenizer.json"}},
+				{Path: "tokenizer_config.json", Size: 20, SHA256: strings.Repeat("2", 64), Sources: []string{"https://huggingface.co/example/tokenizer_config.json"}},
+			},
+		},
+		Pipeline: &pipeline.Descriptor{
+			Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat, AllowedCompression: []string{"none"},
+			Stages: []pipeline.Stage{{ID: "embed", GraphFile: "stage.onnx",
+				Inputs:  []pipeline.TensorSpec{{Name: "x", DType: "i64", Shape: shape}},
+				Outputs: []pipeline.TensorSpec{{Name: "y", DType: "i64", Shape: shape}},
+				Ops:     []string{"Add"}, MaxBatch: 4, ContextMax: 64}},
+		},
+	}
+	if err := manifest.Validate(&m); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := manifest.Digest(&m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := []catalog.Entry{{ID: "stage-model", Manifest: m}}
+	base := map[string]any{
+		"schema": 0, "relay_url": "https://relay.example:443", "relay_ticket": "relay-ticket-stage-001",
+		"session_id": "session-stage-0001", "model_id": "stage-model", "manifest": digest, "stage": "embed",
+		"resource": "cpu", "max_context_tokens": 16, "max_batch_tokens": 4, "max_output_tokens": 4,
+		"max_first_quantum_ms": 50, "first_quantum_ms": 2,
+		"kv_layers": 1, "kv_heads": 1, "kv_head_dim": 8, "kv_dtype": "f16",
+	}
+	cfgPath := filepath.Join(dir, "stage-donor.json")
+	writeSharedDonorTestConfig(t, cfgPath, base)
+	plan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]})
+	if err != nil {
+		t.Fatalf("valid stage config rejected: %v", err)
+	}
+	if plan.Stage != "embed" || plan.StageRunner == nil || plan.routeStage() != "embed" ||
+		plan.WeightsBytes != uint64(len(graph)) || plan.StageRunner.ID() != "embed" ||
+		plan.StageRunner.EchoInput().Name != "x" {
+		t.Fatalf("stage plan = %+v", plan)
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"unknown stage": func(c map[string]any) { c["stage"] = "nope" },
+		"bad bounds":    func(c map[string]any) { c["max_context_tokens"] = 128 },
+		"gpu resource":  func(c map[string]any) { c["resource"] = "gpu" },
+		"bad template":  func(c map[string]any) { c["template_hash"] = "sha256:short" },
+	} {
+		bad := map[string]any{}
+		for k, v := range base {
+			bad[k] = v
+		}
+		mutate(bad)
+		writeSharedDonorTestConfig(t, cfgPath, bad)
+		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]}); err == nil {
+			t.Fatalf("accepted invalid stage donor config %q", name)
+		}
+	}
+	// Missing executor binary fails startup.
+	writeSharedDonorTestConfig(t, cfgPath, base)
+	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: filepath.Join(dir, "missing-helper")}); err == nil {
+		t.Fatal("accepted missing stage executor binary")
 	}
 }

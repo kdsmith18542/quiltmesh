@@ -21,6 +21,14 @@ Go daemon behind the Tauri UI.
   (`LLAMA_API_KEY`), never argv. **CPU-only (`-ngl 0`) is the default** in
   the MVP for safe development on the 8 GB GTX 1080; pass `-gpu` to allow
   GPU offload, with context capped at 4096.
+- Pipeline-stage donor boundary (`cmd/qm-stage-exec`, `internal/stageexec`,
+  `internal/onnx`): validates a signed ONNX stage graph's ops, subgraph/
+  function/training/sparse/embedded-data policy and external-weight
+  references, then runs one tensor through CPU ONNX Runtime in a separate
+  process over a bounded stdin/stdout frame. `qm-daemon -shared-donor-config`
+  with a `stage` field serves that signed stage slice under governor
+  admission/duty/leases; stderr is discarded, errors are fixed metadata codes
+  and tensor buffers are not logged/persisted.
 - Streams OpenAI-compatible chat completions from llama-server over SSE to
   the UI. Prompts are never logged. Privacy hygiene: `llama-server` runs
   with `--log-disable`, runtime stdout/stderr is discarded after startup,
@@ -284,9 +292,10 @@ Go daemon behind the Tauri UI.
   tracker warm-route discovery is wired into donor announcing and requester
   selection, and the app has a Shared requester chat path (signed tokenizer
   assets tokenize/detokenize locally, with in-memory placeholder masking).
-  Advanced route/operator UI, ONNX stage runtime, hosted request-board
-  deployment, private-network runtime and separate-host/real-OS Phase 2/3
-  gate evidence (08) remain pending (06 #33–#37). The `qm-requests`
+  Advanced route/operator UI, branching/MoE/chunked-tensor/GPU ONNX pipeline
+  runtime, hosted request-board deployment, private-network runtime and
+  separate-host/real-OS Phase 2/3 gate evidence (08) remain pending
+  (06 #33–#37). The `qm-requests`
   maintainer console is implemented (`/admin` when an admin token is
   configured); hosted request-board deployment remains pending.
 - v1 pairwise receipt and local reciprocity ledger primitives exist in
@@ -349,17 +358,24 @@ Go daemon behind the Tauri UI.
   `voidedLeaseCount`), `infer.ChatSharedTokens` (llama-server detokenize →
   governed ChatShared stream → tokenize) and daemon `-shared-donor-config`
   single-session donor wiring (guard reports, watchdog lease grant/renew/revoke
-  via `sharednode`), and private-network attestation
-  policy verification (fresh nonce, session-key binding, threshold-signed
-  transparency-logged image records, expiry/revocation/rollback). Loopback
-  TLS P4/P5 network tests cover real loopback sockets, ciphertext canaries,
-  tamper/plain-HTTP/oversize/queue-bound fail-closed behavior and the
-  governor+fake-llama executor path; a real two-daemon loopback TLS test
-  covers `POST /api/shared/chat`, over-wire signed receipt credit and denylist
-  lease voiding. Separate-host packet-capture evidence, iroh relay/rendezvous
-  integration/deployment, advanced route/operator requester UI, ONNX stage
-  executor runtime, real vendor quote parsers/private-network runtime and
-  update installer/key custody still do not exist.
+  via `sharednode`), `internal/onnx` strict ONNX graph validation,
+  `internal/stageexec` + `cmd/qm-stage-exec` CPU ONNX Runtime stage helper
+  boundary (verified signed stage slice, strict bounded stdio protocol,
+  descriptor-pattern input validation and dynamic output tensor spec), and
+  private-network attestation policy verification (fresh nonce, session-key
+  binding, threshold-signed transparency-logged image records,
+  expiry/revocation/rollback). Loopback TLS P4/P5 network tests cover real
+  loopback sockets, ciphertext canaries, tamper/plain-HTTP/oversize/
+  queue-bound fail-closed behavior and the governor+fake-llama executor path;
+  a real two-daemon loopback TLS test covers `POST /api/shared/chat`,
+  over-wire signed receipt credit and denylist lease voiding; a real-daemon
+  TLS relay test executes a signed ONNX stage through `-shared-donor-config`
+  stage mode and `qm-stage-exec` with receipt verification and tensor-canary
+  scans. Separate-host packet-capture evidence, iroh relay/rendezvous
+  integration/deployment, advanced route/operator requester UI,
+  branching/MoE/chunked-tensor/GPU ONNX pipeline runtime, real vendor quote
+  parsers/private-network runtime and update installer/key custody still do
+  not exist.
 - Catalogue/operations tooling added in `internal/catalog` and `cmd`:
   verified atomic `catalog.PublishSignedDir`, project/third-party
   `catalog.IndexPolicy` with explicit acknowledgement/Shared opt-in/warning,
@@ -870,8 +886,11 @@ namespace variables, slices, safe string methods/filters including `length`,
 closed on unsupported constructs. The built-in Qwen3 preview manifests
 reference pinned Hugging Face tokenizer assets. Optional manifest `pipeline`
 descriptors are validated against manifest files/ops and drive the sequential
-pipeline-stage requester; branching DAGs, MoE expert groups, logits sampling
-and the ONNX executor remain pending.
+pipeline-stage requester; the daemon can now serve one signed stage slice as
+a governed donor via `-shared-donor-config` with a `"stage"` field and
+`-stage-executor`/`-stage-onnxruntime`. Branching DAGs, MoE expert groups,
+logits sampling, multi-tensor/chunked stage frames larger than 1 MiB, GPU
+execution-provider enforcement and warm session reuse remain pending.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
@@ -891,7 +910,8 @@ Single-session production Shared donor wiring:
 
 ```bash
 ./qm-daemon -state-dir /path/to/state -shared-donor-config donor-session.json \
-  [-shared-ca-cert relay-ca.pem]
+  [-shared-ca-cert relay-ca.pem] \
+  [-stage-executor /path/to/qm-stage-exec -stage-onnxruntime /path/to/libonnxruntime.so]
 ```
 
 `-shared-ca-cert FILE` (or `QUILTMESH_SHARED_CA_CERT`) pins an additional CA
@@ -906,8 +926,24 @@ the configured donor session without out-of-band session setup. `qm-daemon` vali
 at startup, reports guards and requests/renews/revokes watchdog leases, and
 runs `sharednode.ServeWholeDonor` through `infer.Manager.ChatSharedTokens`
 (llama-server `/detokenize` → governed `/v1/chat/completions` stream →
-`/tokenize`). Prompt/answer content is never logged or persisted; errors are
-content-free codes. Successful sessions exchange a requester-signed receipt
+`/tokenize`). Adding an optional `"stage": "<stage-id>"` selects a signed
+pipeline manifest stage instead: `template_hash` becomes optional, the stage
+graph/weight files must be present locally under the downloaded model and
+pass strict `internal/onnx` graph validation (allowlisted ops exactly
+matching the stage descriptor, no control-flow/subgraph/function/training/
+sparse ops, bounded embedded tensors, external-data refs only to signed stage
+weight names), and the configured bounds must not exceed the stage
+descriptor. The daemon then serves `sharednode.ServeStageDonor` over the
+relay-only TLS peer with descriptor-pattern input validation, dynamic output
+tensor specs, governor admission/duty/lease renew/revoke, and per-stage
+receipts; each stage execution runs in the separate `qm-stage-exec` process
+(CPU ONNX Runtime, single input/output tensor up to the 1 MiB stage frame
+limit, output/timeout bounds, stderr discarded, content-free error codes and
+best-effort buffer zeroization). `-relay-config`/`-operator-roots` relay
+validation applies to both donor and requester paths. Warm session reuse,
+multi-tensor/chunked tensors, GPU execution-provider enforcement and MoE
+routing remain open. Prompt/answer/tensor content is never logged or
+persisted; errors are content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local
 ledger, and the daemon requester API applies inbound credit via
@@ -995,8 +1031,11 @@ Useful P2P flags: `-sidecar /path/to/qm-transfer`, `-tracker URL`,
 `-p2p-port 41641` (stable UDP port for seeding and fetching), `-uplink-mbit 20`
 (assumed uplink for the 10% upload cap) and `-downlink-mbit 20` (assumed
 downlink for the separate 10% peer-fetch/HTTPS-fallback download cap).
-Operator route labels use `-operator-roots FILE` (or
-`QUILTMESH_OPERATOR_ROOTS`) with optional `-operator-cert FILE`
+Pipeline stage donor flags: `-stage-executor FILE` (or
+`QUILTMESH_STAGE_EXECUTOR`, default `qm-stage-exec` on `PATH`) and
+`-stage-onnxruntime FILE` (or `QUILTMESH_ONNXRUNTIME`, optionally pinning the
+ONNX Runtime shared library loaded by the helper). Operator route labels use
+`-operator-roots FILE` (or `QUILTMESH_OPERATOR_ROOTS`) with optional `-operator-cert FILE`
 `QUILTMESH_OPERATOR_CERT`) and repeatable `-operator-revocation FILE`
 (`QUILTMESH_OPERATOR_REVOCATIONS`, comma-separated); `qm-tracker` accepts
 `-operator-roots`/`QUILTMESH_OPERATOR_ROOTS` and
@@ -1022,6 +1061,22 @@ QUILTMESH_LLAMA_SERVER=/path/to/llama-server ./qm-daemon ...
 For CPU development use the CPU build from S6
 (`spikes/S6-lockdown/work/bin-cpu/llama-server`) or another CPU-only build.
 Do not point the MVP at a GPU build with large context on the 8 GB dev card.
+
+Build the ONNX pipeline-stage helper (requires cgo on the build host and an
+ONNX Runtime shared library at runtime):
+
+```bash
+go build -p 8 -o qm-stage-exec ./cmd/qm-stage-exec
+QUILTMESH_ONNXRUNTIME=/path/to/libonnxruntime.so ./qm-stage-exec ...
+```
+
+The helper speaks only the daemon's bounded stdin/stdout tensor frame protocol
+and is normally spawned by `qm-daemon` for a configured stage donor. Its
+graph validation runs against the request's signed stage op/weight allowlists
+even when invoked directly; it does not log tensor data or runtime error
+text. CPU execution is single-threaded and bounded by the stage request's
+output/timeout limits. Without cgo the helper builds a fail-closed stub that
+returns `runtime_unavailable`.
 
 ## API (v0.1)
 

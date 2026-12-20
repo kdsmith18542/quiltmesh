@@ -8,6 +8,7 @@ require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/cloudflare/circl v1.6.5
 	github.com/landlock-lsm/go-landlock v0.11.2
+	github.com/yalue/onnxruntime_go v1.21.0
 	golang.org/x/text v0.32.0
 	lukechampine.com/blake3 v1.5.3
 )

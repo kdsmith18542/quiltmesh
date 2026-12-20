@@ -142,6 +142,12 @@ type ValidateOptions struct {
 
 var allowedCompressions = map[string]bool{"none": true, "zstd": true, "lz4": true}
 
+// ValidateTensor validates one descriptor tensor spec (bounds/dtype/shape).
+func ValidateTensor(t TensorSpec) error {
+	_, err := validateTensor(t)
+	return err
+}
+
 func validateTensor(t TensorSpec) (uint64, error) {
 	if !tensorRE.MatchString(t.Name) {
 		return 0, ErrInvalidTensor
