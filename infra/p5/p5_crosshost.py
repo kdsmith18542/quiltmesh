@@ -56,6 +56,14 @@ FRAME_MIN = 1000
 SIZE_TOLERANCE = 8  # bytes: request headers carry session ids of varying length
 CADENCE = 0.050  # sharedflow.DefaultBatchCadence
 CADENCE_TOLERANCE = 0.010
+BATCH_TOKENS = 8  # max_batch_output_tokens in the P4 donor config
+OUTPUT_BUCKETS = [1, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]  # sharedflow.OutputTokenBuckets
+
+
+def expected_output_frames(tokens):
+    """Frames a padded output of this many real tokens should take."""
+    bucket = next(b for b in OUTPUT_BUCKETS if b >= max(tokens, 1))
+    return -(-bucket // BATCH_TOKENS)
 FILLER = ("Quilted meshes share spare compute. Each patch is small, padded and "
           "sent on a steady beat so sizes and timing say little. ")
 
@@ -173,6 +181,9 @@ def analyse(raw, matrix):
     gaps = [r["output_gap_ms_median"] for r in rows if r["output_gap_ms_median"] is not None]
     checks["output_frames_fixed_cadence"] = bool(gaps) and all(
         abs(g / 1000 - CADENCE) <= CADENCE_TOLERANCE for g in gaps)
+    # Frame count must follow the padded bucket, not the real token count.
+    checks["output_frames_reveal_only_bucket"] = all(
+        r["output_frames"] == expected_output_frames(r["output_tokens"]) for r in rows)
     return checks, rows
 
 

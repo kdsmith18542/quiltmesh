@@ -47,6 +47,8 @@ the end (`--keep-donor` keeps them).
    between are its output.
 4. Checks that the two same-bucket prompts give the same input size, the
    larger-bucket prompt a larger one, that output frames all have one size,
-   and that output frames leave on the 50 ms cadence of 09 §6. It reports
-   frame counts and the time from input to first output as residual
-   leakage.
+   that output frames leave on the 50 ms cadence of 09 §6, and that the
+   number of output frames follows the padded output bucket (48 tokens
+   pad to 64, so 8 frames of 8; 8 tokens take 1 frame) rather than the real
+   token count. It reports the time from input to first output as
+   residual leakage.
