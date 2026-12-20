@@ -135,7 +135,7 @@ only behind passed gates.
     HTTPS tracker, two iroh relays (connection setup only), and the
     update server. HTTPS fallback is the upstream host; a project
     mirror keeps models available if upstream deletes them. **Mirror
-    (S2, 18 Dec 2026):** the project's existing project server in its own
+    (S2, 18 Dec 2026):** the project's existing dedicated server in its own
     container with its own upload cap, at no extra cost; Cloudflare R2
     (~US$4.50/month for 300 GB, no egress fees) is the standby if the
     server is lost or saturated. The same server can host one of the
