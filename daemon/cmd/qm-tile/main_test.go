@@ -233,7 +233,7 @@ func TestQMTileBuildTokenizerSpec(t *testing.T) {
 	}
 	spec, err := buildTokenizerSpec(tokPath, cfgPath,
 		[]string{"https://huggingface.co/example/tokenizer.json"},
-		[]string{"https://huggingface.co/example/tokenizer_config.json"})
+		[]string{"https://huggingface.co/example/tokenizer_config.json"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,14 +242,22 @@ func TestQMTileBuildTokenizerSpec(t *testing.T) {
 		spec.TemplateHash != manifest.TemplateHashForChatTemplate("{{ messages }}") {
 		t.Fatalf("tokenizer spec = %+v", spec)
 	}
-	if _, err := buildTokenizerSpec(tokPath, cfgPath, nil, []string{"https://huggingface.co/x"}); err == nil {
+	if _, err := buildTokenizerSpec(tokPath, cfgPath, nil, []string{"https://huggingface.co/x"}, false); err == nil {
 		t.Fatal("accepted missing tokenizer source")
 	}
 	badCfg := filepath.Join(dir, "bad.json")
 	if err := os.WriteFile(badCfg, []byte(`{"no_template":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := buildTokenizerSpec(tokPath, badCfg, []string{"https://huggingface.co/t"}, []string{"https://huggingface.co/c"}); err == nil {
+	if _, err := buildTokenizerSpec(tokPath, badCfg, []string{"https://huggingface.co/t"}, []string{"https://huggingface.co/c"}, false); err == nil {
 		t.Fatal("accepted tokenizer config without chat_template")
+	}
+	// Embedding class may pin the no-template hash.
+	embedSpec, err := buildTokenizerSpec(tokPath, badCfg, []string{"https://huggingface.co/t"}, []string{"https://huggingface.co/c"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if embedSpec.TemplateHash != manifest.TemplateHashForChatTemplate("") {
+		t.Fatalf("embedding no-template pin = %q", embedSpec.TemplateHash)
 	}
 }

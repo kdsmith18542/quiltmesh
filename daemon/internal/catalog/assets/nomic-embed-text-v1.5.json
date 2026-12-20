@@ -163,6 +163,30 @@
     },
     "content_labels": [
       "general"
-    ]
+    ],
+    "tokenizer": {
+      "format": "hf-tokenizer-json-bpe/0",
+      "tokenizer_path": "tokenizer.json",
+      "template_path": "tokenizer_config.json",
+      "template_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "files": [
+        {
+          "path": "tokenizer.json",
+          "size": 711396,
+          "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+          "sources": [
+            "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/e9b6763023c676ca8431644204f50c2b100d9aab/tokenizer.json"
+          ]
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 1191,
+          "sha256": "d7e0000bcc80134debd2222220427e6bf5fa20a669f40a0d0d1409cc18e0a9bc",
+          "sources": [
+            "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5/resolve/e9b6763023c676ca8431644204f50c2b100d9aab/tokenizer_config.json"
+          ]
+        }
+      ]
+    }
   }
 }

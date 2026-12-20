@@ -61,12 +61,16 @@ func TestBuiltInCatalogueHasSignedTokenizerAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		// Embedding models serve Local embeddings without Shared tokenizer
-		// assets; Shared text-level embed stays unavailable until assets ship.
+		tok := e.Manifest.Tokenizer
 		if e.Manifest.Model.Class == manifest.ClassEmbedding {
+			// Embedding models pin the no-chat-template hash and still carry
+			// signed tokenizer.json assets for Shared Encode.
+			if tok == nil || tok.Format != manifest.TokenizerFormatHFBPE || len(tok.Files) != 2 ||
+				tok.TemplateHash != manifest.TemplateHashForChatTemplate("") {
+				t.Fatalf("%s embedding tokenizer spec = %+v", e.ID, tok)
+			}
 			continue
 		}
-		tok := e.Manifest.Tokenizer
 		if tok == nil || tok.Format != manifest.TokenizerFormatHFBPE || len(tok.Files) != 2 ||
 			tok.TemplateHash != "sha256:a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8" {
 			t.Fatalf("%s tokenizer spec = %+v", e.ID, tok)

@@ -297,15 +297,27 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 	var cfg struct {
 		ChatTemplate string `json:"chat_template"`
 	}
-	if err := json.Unmarshal(cfgRaw, &cfg); err != nil || strings.TrimSpace(cfg.ChatTemplate) == "" {
+	if err := json.Unmarshal(cfgRaw, &cfg); err != nil {
 		return nil, ErrInvalidFormat
 	}
-	if manifest.TemplateHashForChatTemplate(cfg.ChatTemplate) != spec.TemplateHash {
-		return nil, ErrTemplateMismatch
-	}
-	template, err := parseTemplate(cfg.ChatTemplate)
-	if err != nil {
-		return nil, err
+	// Embedding models have no chat template. The signed template_hash is
+	// then TemplateHashForChatTemplate("") — a no-template pin — and the
+	// tokenizer serves Encode/Decode only (ApplyChatTemplate fails closed).
+	var template *chatTemplate
+	chatTemplate := strings.TrimSpace(cfg.ChatTemplate)
+	if chatTemplate == "" {
+		if spec.TemplateHash != manifest.TemplateHashForChatTemplate("") {
+			return nil, ErrTemplateMismatch
+		}
+	} else {
+		if manifest.TemplateHashForChatTemplate(chatTemplate) != spec.TemplateHash {
+			return nil, ErrTemplateMismatch
+		}
+		parsed, err := parseTemplate(chatTemplate)
+		if err != nil {
+			return nil, err
+		}
+		template = parsed
 	}
 
 	var doc struct {

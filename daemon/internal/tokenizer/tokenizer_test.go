@@ -264,3 +264,39 @@ func TestServiceFetchesVerifiesCachesAndRejectsBadHash(t *testing.T) {
 		t.Fatalf("disallowed source err = %v", err)
 	}
 }
+
+func TestParseEmbeddingNoChatTemplate(t *testing.T) {
+	fix := syntheticTokenizer(t)
+	cfgDoc, err := json.Marshal(map[string]any{"tokenizer_class": "BertTokenizer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(cfgDoc)
+	spec := fix.manifest.Tokenizer
+	spec.TemplateHash = manifest.TemplateHashForChatTemplate("")
+	spec.Files[1].Size = uint64(len(cfgDoc))
+	spec.Files[1].SHA256 = hex.EncodeToString(sum[:])
+	tok, err := Parse(spec, map[string][]byte{
+		"tokenizer.json":       fix.tokenizerJSON,
+		"tokenizer_config.json": cfgDoc,
+	})
+	if err != nil {
+		t.Fatalf("embedding tokenizer without chat_template: %v", err)
+	}
+	ids, err := tok.Encode("hi")
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("Encode without chat template = %v %v", ids, err)
+	}
+	if _, err := tok.ApplyChatTemplate([]ChatMessage{{Role: "user", Content: "hi"}}, ChatOptions{}); err == nil {
+		t.Fatal("ApplyChatTemplate should fail closed without a chat template")
+	}
+	// A mismatched no-template pin fails closed.
+	bad := spec
+	bad.TemplateHash = manifest.TemplateHashForChatTemplate("x")
+	if _, err := Parse(bad, map[string][]byte{
+		"tokenizer.json":       fix.tokenizerJSON,
+		"tokenizer_config.json": cfgDoc,
+	}); err == nil {
+		t.Fatal("accepted mismatched no-template pin")
+	}
+}

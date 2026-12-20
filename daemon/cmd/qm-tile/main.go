@@ -70,7 +70,7 @@ func readTokenizerAsset(path, label string, sources []string) (manifest.File, st
 	}, string(raw), nil
 }
 
-func buildTokenizerSpec(jsonPath, configPath string, jsonSources, configSources []string) (*manifest.TokenizerSpec, error) {
+func buildTokenizerSpec(jsonPath, configPath string, jsonSources, configSources []string, allowNoTemplate bool) (*manifest.TokenizerSpec, error) {
 	tokFile, _, err := readTokenizerAsset(jsonPath, "tokenizer-json", jsonSources)
 	if err != nil {
 		return nil, err
@@ -82,7 +82,11 @@ func buildTokenizerSpec(jsonPath, configPath string, jsonSources, configSources 
 	var cfg struct {
 		ChatTemplate string `json:"chat_template"`
 	}
-	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil || strings.TrimSpace(cfg.ChatTemplate) == "" {
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		return nil, errors.New("tokenizer: invalid tokenizer_config.json")
+	}
+	chatTemplate := strings.TrimSpace(cfg.ChatTemplate)
+	if chatTemplate == "" && !allowNoTemplate {
 		return nil, errors.New("tokenizer: invalid tokenizer_config.json chat_template")
 	}
 	if tokFile.Path == cfgFile.Path {
@@ -92,7 +96,7 @@ func buildTokenizerSpec(jsonPath, configPath string, jsonSources, configSources 
 		Format:        manifest.TokenizerFormatHFBPE,
 		TokenizerPath: tokFile.Path,
 		TemplatePath:  cfgFile.Path,
-		TemplateHash:  manifest.TemplateHashForChatTemplate(cfg.ChatTemplate),
+		TemplateHash:  manifest.TemplateHashForChatTemplate(chatTemplate),
 		Files:         []manifest.File{tokFile, cfgFile},
 	}
 	return spec, nil
@@ -209,7 +213,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	if strings.TrimSpace(*tokenizerJSON) != "" || strings.TrimSpace(*tokenizerConfig) != "" ||
 		len(tokenizerJSONSources) > 0 || len(tokenizerConfigSources) > 0 {
-		tok, err := buildTokenizerSpec(*tokenizerJSON, *tokenizerConfig, tokenizerJSONSources, tokenizerConfigSources)
+		tok, err := buildTokenizerSpec(*tokenizerJSON, *tokenizerConfig, tokenizerJSONSources, tokenizerConfigSources,
+			opts.Class == manifest.ClassEmbedding)
 		if err != nil {
 			return err
 		}
