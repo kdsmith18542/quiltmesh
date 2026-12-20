@@ -292,7 +292,7 @@ Go daemon behind the Tauri UI.
   tracker warm-route discovery is wired into donor announcing and requester
   selection, and the app has a Shared requester chat path (signed tokenizer
   assets tokenize/detokenize locally, with in-memory placeholder masking).
-  Advanced route/operator UI, >64 MiB/GPU ONNX pipeline runtime and
+  Advanced route/operator UI, real GPU ONNX pipeline runtime and
   real-model MoE scale, hosted request-board deployment, private-network
   runtime and separate-host/real-OS Phase 2/3 gate evidence (08) remain
   pending
@@ -383,7 +383,7 @@ Go daemon behind the Tauri UI.
   stage mode and `qm-stage-exec` with receipt verification and tensor-canary
   scans. Separate-host packet-capture evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI,
-  >64 MiB/GPU ONNX pipeline runtime and real-model MoE scale, real vendor
+  real GPU ONNX pipeline runtime and real-model MoE scale, real vendor
   quote parsers/private-network runtime and update installer/key custody
   still do not exist.
 - Catalogue/operations tooling added in `internal/catalog` and `cmd`:
@@ -960,8 +960,8 @@ config/helper requests enforce an explicit CPU-only execution-provider policy
 and reject non-CPU/GPU providers before graph/runtime use. Sink outputs may be
 integer token tensors or float f16/bf16/f32 logits decoded requester-side with
 deterministic temperature/top-k/top-p/seed sampling (zero temperature =
-argmax); >64 MiB continuation/preemption-safe streaming, real GPU
-execution-provider support, real-model transformer hidden/KV validation, public
+argmax); real GPU execution-provider support, real-model transformer hidden/KV
+validation, public
 blind-token issuer deployment/multi-instance state (optional private 0600
 persistence across restarts is implemented), real-model stage hidden-state
 tolerance calibration/signed denylist publication and real-model
@@ -1043,16 +1043,17 @@ tensor specs, governor admission/duty/lease renew/revoke, and per-stage
 receipts; each stage execution runs in the separate `qm-stage-exec` process
 (CPU ONNX Runtime, up to 64 named input/output tensors using
 `tensor_index`/`tensor_count`, stage data chunked over
-`stage_input_chunk`/`stage_output_chunk` up to 64 MiB total per side
-(including >16 MiB real-daemon tensor execution) with
+`stage_input_chunk`/`stage_output_chunk` up to 256 MiB total per side
+(including >16 MiB real-daemon and resumable >64 MiB preempted output
+streaming with relay 429 back-pressure and receipt-bound merged outputs) with
 ≤1 MiB wire frames, output/timeout bounds, stderr discarded, content-free
 error codes and best-effort buffer zeroization). `-relay-config`/
 `-operator-roots` relay validation applies to both donor and requester paths.
 Warm helper process/session reuse (up to 4 cached CPU ONNX Runtime sessions,
 revalidated files/policy per request, helper killed on error/timeout or
-daemon shutdown) is implemented. >64 MiB continuation/preemption-safe
-streaming, real GPU execution-provider support (non-CPU provider requests
-fail closed) and real-model DeepSeek-class MoE scale remain open. Prompt/answer/tensor content is never logged or
+daemon shutdown) is implemented. Real GPU execution-provider support (non-CPU
+provider requests fail closed) and real-model DeepSeek-class MoE scale remain
+open. Prompt/answer/tensor content is never logged or
 persisted; errors are content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local

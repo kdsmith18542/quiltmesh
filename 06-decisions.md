@@ -620,9 +620,9 @@ Blocking before Phase 0 development starts:
   pipeline descriptors drive a sequential token-ID pipeline-stage requester
   over relay-only `stage_*` sessions (separate-host packet capture, iroh
   relay/rendezvous deployment, advanced route/operator requester UI, and
-  >64 MiB continuation/preemption-safe stage streaming/real GPU provider
-  execution (non-CPU provider requests fail closed)/real-model MoE scale
-  remain pending);
+  real GPU provider execution (non-CPU provider requests fail closed) and
+  real-model MoE scale remain pending; resumable chunked stage streaming up to
+  256 MiB per side is implemented);
   cache-backed seeding (StorageCache consent required, immediate stop, and
   verified donor-slice subsets seeded from populated slice entries) +
   automatic donor-slice cache population after successful Shared whole-model
@@ -691,8 +691,11 @@ Blocking before Phase 0 development starts:
   canary scans of logs/activity/state. Multi-tensor and chunked stage framing
   are now implemented: `tensor_index`/`tensor_count` name up to 64 inputs/
   outputs per step and `stage_input_chunk`/`stage_output_chunk` split/
-  reassemble tensors up to 64 MiB total per side over ≤1 MiB wire frames with
-  per-chunk hashes, sequence checks and full-tensor validation. A warm
+  reassemble tensors up to 256 MiB total per side over ≤1 MiB wire frames with
+  per-chunk hashes, sequence checks and full-tensor validation; preempted
+  outputs resume on an alternate donor from optional `resume_tensor`/
+  `resume_offset` offer boundaries while receipt validation binds the merged
+  full output, and relay 429 back-pressure retries without dropping frames. A warm
   persistent `qm-stage-exec` process keeps up to 4 ONNX Runtime sessions
   cached per stage policy and restarts on error/timeout/daemon close while
   still re-validating signed files before each request. Descriptor-
@@ -733,9 +736,9 @@ Blocking before Phase 0 development starts:
   accuracy vs llama.cpp, real-model hidden/KV state behavior and tolerance
   (metadata checkpoint refs, stage retry/recompute on churn and fixed-shape
   hidden/KV `states` bindings with requester-driven multi-step decode are
-  implemented), >64 MiB continuation/preemption-safe streaming, real
-  GPU/accelerator execution-provider support (stage config/helper requests
-  reject non-CPU providers fail closed) and real DeepSeek-class MoE
+  implemented), real GPU/accelerator execution-provider support (stage
+  config/helper requests reject non-CPU providers fail closed) and real
+  DeepSeek-class MoE
   scale/placement measurements
   (Phase 3 gates in 05 still unpassed). Warm `qm-stage-exec` process/session
   reuse (bounded LRU of 4 CPU sessions, revalidation per request) is

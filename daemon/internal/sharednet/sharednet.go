@@ -448,27 +448,62 @@ func (e *Endpoint) setHeaders(req *http.Request) {
 	req.Header.Set(HeaderRole, string(e.role))
 }
 
-// Send posts one opaque frame to the peer mailbox via the relay.
+const maxRelayBackpressureWait = 30 * time.Second
+
+// Send posts one opaque frame to the peer mailbox via the relay. A bounded
+// 429 mailbox-full response is treated as back-pressure and retried with
+// capped backoff while ctx allows (at most 30s when ctx has no deadline), so
+// large multi-chunk tensors remain preemption-safe under a small relay
+// mailbox without dropping or reordering frames.
 func (e *Endpoint) Send(ctx context.Context, frame []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if e == nil || len(frame) == 0 || len(frame) > relaywire.MaxFrameBytes {
 		return ErrInvalidFrame
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.frameURL, bytes.NewReader(frame))
-	if err != nil {
-		return ErrInvalidConfig
+	start := time.Now()
+	backoff := 10 * time.Millisecond
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.frameURL, bytes.NewReader(frame))
+		if err != nil {
+			return ErrInvalidConfig
+		}
+		e.setHeaders(req)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		resp, err := e.http.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("%w: %v", ErrRelayRejected, ctx.Err())
+			}
+			return fmt.Errorf("%w: %v", ErrRelayRejected, err)
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status == http.StatusAccepted || status == http.StatusOK {
+			return nil
+		}
+		if status != http.StatusTooManyRequests {
+			return fmt.Errorf("%w: HTTP %d", ErrRelayRejected, status)
+		}
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline && time.Since(start) >= maxRelayBackpressureWait {
+			return fmt.Errorf("%w: HTTP 429", ErrRelayRejected)
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("%w: %v", ErrRelayRejected, ctx.Err())
+		case <-timer.C:
+		}
+		if backoff < 250*time.Millisecond {
+			backoff *= 2
+			if backoff > 250*time.Millisecond {
+				backoff = 250 * time.Millisecond
+			}
+		}
 	}
-	e.setHeaders(req)
-	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := e.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrRelayRejected, err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: HTTP %d", ErrRelayRejected, resp.StatusCode)
-	}
-	return nil
 }
 
 // Recv long-polls the relay until one opaque frame arrives or ctx ends.

@@ -171,13 +171,16 @@ func receiveStageInputs(ctx context.Context, link Link, lease string, expected s
 }
 
 func buildStageOutputFrames(lease string, outputs []StageTensor) ([]*sharedproto.Message, error) {
+	return buildStageOutputFramesResume(lease, outputs, 0, 0)
+}
+
+func buildStageOutputFramesResume(lease string, outputs []StageTensor, resumeTensor, resumeOffset uint64) ([]*sharedproto.Message, error) {
 	if len(outputs) == 0 || len(outputs) > sharedproto.MaxStageTensors {
 		return nil, ErrInvalidConfig
 	}
 	seen := map[string]bool{}
-	var out []*sharedproto.Message
 	total := 0
-	for idx, st := range outputs {
+	for _, st := range outputs {
 		if _, err := sharedproto.ValidateTensorSpec(st.Tensor); err != nil ||
 			sharedproto.ValidateStageTensorData(st.Tensor, st.Data) != nil ||
 			seen[st.Tensor.Name] {
@@ -188,7 +191,52 @@ func buildStageOutputFrames(lease string, outputs []StageTensor) ([]*sharedproto
 		if total > sharedproto.MaxStageTensorBytes {
 			return nil, ErrInvalidConfig
 		}
+	}
+	if resumeTensor >= uint64(len(outputs)) {
+		return nil, ErrInvalidConfig
+	}
+	startIdx := int(resumeTensor)
+	if resumeOffset > 0 {
+		first := outputs[startIdx]
+		if len(first.Data) <= sharedproto.MaxStageChunkBytes || resumeOffset >= uint64(len(first.Data)) ||
+			resumeOffset%sharedproto.MaxStageChunkBytes != 0 {
+			return nil, ErrInvalidConfig
+		}
+		if uint64(startIdx) == 0 && resumeOffset == 0 {
+			return nil, ErrInvalidConfig
+		}
+	}
+	var out []*sharedproto.Message
+	for idx := startIdx; idx < len(outputs); idx++ {
+		st := outputs[idx]
 		done := idx == len(outputs)-1
+		if idx == startIdx && resumeOffset > 0 {
+			chunks := (len(st.Data) + sharedproto.MaxStageChunkBytes - 1) / sharedproto.MaxStageChunkBytes
+			if chunks <= 0 || chunks > sharedproto.MaxStageChunks {
+				return nil, ErrInvalidConfig
+			}
+			firstChunk := int(resumeOffset / sharedproto.MaxStageChunkBytes)
+			if firstChunk <= 0 || firstChunk >= chunks {
+				return nil, ErrInvalidConfig
+			}
+			for ci := firstChunk; ci < chunks; ci++ {
+				start := ci * sharedproto.MaxStageChunkBytes
+				end := start + sharedproto.MaxStageChunkBytes
+				if end > len(st.Data) {
+					end = len(st.Data)
+				}
+				chunk := st.Data[start:end]
+				final := ci == chunks-1
+				msg := &sharedproto.Message{
+					Type: sharedproto.TypeStageOutputChunk, Lease: lease, Step: 0, Tensor: st.Tensor,
+					Data: append([]byte(nil), chunk...), SHA256: sharedproto.HashBytes(chunk),
+					ChunkIndex: uint64(ci - firstChunk), Final: final, Done: final && done,
+				}
+				setStageTensorPos(msg, uint64(idx), uint64(len(outputs)))
+				out = append(out, msg)
+			}
+			continue
+		}
 		if len(st.Data) <= sharedproto.MaxStageChunkBytes {
 			msg := &sharedproto.Message{
 				Type: sharedproto.TypeStageOutput, Lease: lease, Step: 0, Tensor: st.Tensor,
@@ -219,15 +267,25 @@ func buildStageOutputFrames(lease string, outputs []StageTensor) ([]*sharedproto
 			out = append(out, msg)
 		}
 	}
+	if len(out) == 0 {
+		return nil, ErrInvalidConfig
+	}
 	return out, nil
 }
 
 func sendStageOutputs(ctx context.Context, link Link, lease string, outputs []StageTensor) error {
-	frames, err := buildStageOutputFrames(lease, outputs)
+	return sendStageOutputsResume(ctx, link, lease, outputs, 0, 0)
+}
+
+func sendStageOutputsResume(ctx context.Context, link Link, lease string, outputs []StageTensor, resumeTensor, resumeOffset uint64) error {
+	frames, err := buildStageOutputFramesResume(lease, outputs, resumeTensor, resumeOffset)
 	if err != nil {
 		return err
 	}
 	for _, msg := range frames {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := link.SendMessage(ctx, msg); err != nil {
 			return err
 		}

@@ -183,14 +183,15 @@ Field notes:
   can serve signed stages through the governed `qm-stage-exec` ONNX Runtime
   helper boundary (`-shared-donor-config` optional `stage` field, CPU
   runtime, named tensors with chunked `stage_input_chunk`/
-  `stage_output_chunk` frames up to 64 MiB total per side and ≤1 MiB wire
-  frames, including real-daemon >16 MiB tensor execution). Descriptor `experts` groups drive MoE execution: a router stage's
+  `stage_output_chunk` frames up to 256 MiB total per side and ≤1 MiB wire
+  frames, including real-daemon >16 MiB and resumable >64 MiB tensor
+  execution). Descriptor `experts` groups drive MoE execution: a router stage's
   signed integer `routing_tensor` (`top_k` expert IDs per token) selects the
   expert slice stages to fan out to distinct donors, unselected slices are
   zero-filled for the combine stage, and combine aggregation/executed-stage
-  receipts are recorded. Multi-sink/multi-root DAGs, >64 MiB payloads, GPU
-  provider fail-closed validation and real-model DeepSeek-class MoE
-  scale/feasibility fail closed/pending; `qm-stage-exec` reuses one warm
+  receipts are recorded. Multi-sink/multi-root DAGs, real GPU provider
+  execution and real-model DeepSeek-class MoE scale/feasibility fail
+  closed/pending; `qm-stage-exec` reuses one warm
   process with a bounded LRU cache of up to 4 CPU ONNX Runtime sessions
   (revalidating signed files/policy per request, killed on error/timeout or
   daemon shutdown).
@@ -558,7 +559,11 @@ the Phase 3 spike plan are in
   input/output tensors per stage step are carried with `tensor_index`/
   `tensor_count` and stage tensors larger than one data frame are split/
   reassembled over bounded `stage_input_chunk`/`stage_output_chunk` messages
-  (64 MiB total side cap). Descriptor-driven branching DAG orchestration
+  (256 MiB total side cap). Interrupted chunk streams resume on another donor
+  via optional `resume_tensor`/`resume_offset` offer boundaries while the
+  merged full output is bound by receipt validation, relay 429 back-pressure
+  retries with bounded backoff, and partial/in-memory tensor buffers are
+  zeroed on abandon/error. Descriptor-driven branching DAG orchestration
   supports multi-output stages and fan-in joins with a single root prompt
   input and single sink token output. MoE `experts` groups execute the router
   stage, decode its signed integer routing tensor (`routing_tensor`/`top_k`),
@@ -577,9 +582,8 @@ the Phase 3 spike plan are in
   stage lease/session with no donor-side state persistence/migration. Stage
   config/helper requests enforce an explicit CPU-only execution-provider
   policy and reject non-CPU/GPU provider names before graph/runtime use.
-  >64 MiB continuation/preemption-safe streaming, real-model transformer
-  hidden/KV validation, real GPU execution-provider support and real-model
-  DeepSeek-class MoE scale/placement remain open.
+  Real-model transformer hidden/KV validation, real GPU execution-provider
+  support and real-model DeepSeek-class MoE scale/placement remain open.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
   deadline) → `stage_accept` (lease id) / `stage_decline`;
   `stage_input` / `stage_output` (lease, step, tensor whose dtype and
@@ -912,9 +916,9 @@ close or a value to re-decide in 06 with evidence.
   withdrawn by configured Shared donors and consumed by requester discovery.
   Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI, MoE
-  expert-group routing, >64 MiB continuation/preemption-safe stage tensor
-  streaming, real ONNX GPU-provider execution (CPU-only provider policy is
-  enforced fail-closed), real vendor quote parsers/private-network daemon
+  expert-group routing, real ONNX GPU-provider execution (CPU-only provider
+  policy is enforced fail-closed; resumable stage tensor streaming up to
+  256 MiB per side is implemented), real vendor quote parsers/private-network daemon
   route wiring and attested image deployment, public blind-token issuer
   deployment/multi-instance issuer state and installer/production key
   custody remain pending (optional private 0600 persistence across restarts

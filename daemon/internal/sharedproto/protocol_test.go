@@ -248,7 +248,7 @@ func TestStageChunkValidationAndCompleteTensorBounds(t *testing.T) {
 		t.Fatal("single-frame validator accepted >1 MiB tensor")
 	}
 	// Chunked validation supports tensors beyond the old 16 MiB cap up to
-	// MaxStageTensorBytes (64 MiB).
+	// MaxStageTensorBytes (256 MiB).
 	over16 := TensorSpec{Name: "hidden.over16", DType: "i64", Shape: []uint64{2_200_000}}
 	over16Data := make([]byte, 2_200_000*8)
 	if len(over16Data) <= 16<<20 {
@@ -257,13 +257,42 @@ func TestStageChunkValidationAndCompleteTensorBounds(t *testing.T) {
 	if err := ValidateStageTensorData(over16, over16Data); err != nil {
 		t.Fatalf("valid >16 MiB stage tensor rejected: %v", err)
 	}
-	huge := TensorSpec{Name: "hidden.huge", DType: "i64", Shape: []uint64{10_000_000}}
+	// Tensors beyond the old 64 MiB cap validate as chunk streams up to the
+	// 256 MiB hard cap; tensors beyond the hard cap still fail closed.
+	over64 := TensorSpec{Name: "hidden.over64", DType: "u8", Shape: []uint64{65 << 20}}
+	over64Msg := &Message{
+		Type: TypeStageOutputChunk, Lease: testLease, Step: 0, Tensor: over64,
+		Data: chunk, SHA256: HashBytes(chunk), ChunkIndex: 0, Final: false, Done: false,
+	}
+	if err := Validate(over64Msg); err != nil {
+		t.Fatalf("valid >64 MiB chunk rejected: %v", err)
+	}
+	huge := TensorSpec{Name: "hidden.huge", DType: "u8", Shape: []uint64{(MaxStageTensorBytes + 1)}}
 	hugeMsg := &Message{
 		Type: TypeStageOutputChunk, Lease: testLease, Step: 0, Tensor: huge,
 		Data: chunk, SHA256: HashBytes(chunk), ChunkIndex: 0, Final: true, Done: true,
 	}
 	if err := Validate(hugeMsg); err == nil {
 		t.Fatal("accepted chunk for tensor beyond MaxStageTensorBytes")
+	}
+	// Invalid resume boundaries fail closed; valid boundaries round-trip.
+	for name, msg := range map[string]*Message{
+		"tensor index too large": {Type: TypeStageOffer, Man: testMan, Stage: "layer-0", Req: "req-00000001", MaxSteps: 1, DeadlineMs: 1000, InputSpecDigest: testHash, OutputSpecDigest: testHash, ContextLen: 16, Batch: 1, Session: testSession, RelayTicket: "relay-ticket-000001", ResumeTensor: MaxStageTensors},
+		"unaligned offset":       {Type: TypeStageOffer, Man: testMan, Stage: "layer-0", Req: "req-00000001", MaxSteps: 1, DeadlineMs: 1000, InputSpecDigest: testHash, OutputSpecDigest: testHash, ContextLen: 16, Batch: 1, Session: testSession, RelayTicket: "relay-ticket-000001", ResumeOffset: 17},
+		"offset too large":       {Type: TypeStageOffer, Man: testMan, Stage: "layer-0", Req: "req-00000001", MaxSteps: 1, DeadlineMs: 1000, InputSpecDigest: testHash, OutputSpecDigest: testHash, ContextLen: 16, Batch: 1, Session: testSession, RelayTicket: "relay-ticket-000001", ResumeOffset: MaxStageTensorBytes + MaxStageChunkBytes},
+	} {
+		if err := Validate(msg); err == nil {
+			t.Fatalf("accepted resume offer %s", name)
+		}
+	}
+	resumeOffer := &Message{Type: TypeStageOffer, Man: testMan, Stage: "layer-0", Req: "req-00000001", MaxSteps: 1, DeadlineMs: 1000, InputSpecDigest: testHash, OutputSpecDigest: testHash, ContextLen: 16, Batch: 1, Session: testSession, RelayTicket: "relay-ticket-000001", ResumeTensor: 2, ResumeOffset: 2 * MaxStageChunkBytes}
+	rawResume, err := Encode(resumeOffer)
+	if err != nil {
+		t.Fatalf("encode resume offer: %v", err)
+	}
+	decodedResume, err := Decode(rawResume)
+	if err != nil || decodedResume.ResumeTensor != 2 || decodedResume.ResumeOffset != 2*MaxStageChunkBytes {
+		t.Fatalf("resume offer round trip = %+v err=%v", decodedResume, err)
 	}
 	// Single frames still require exact full tensor data length.
 	singleSpec, singleData, singleHash := sampleTensor()

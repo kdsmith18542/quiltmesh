@@ -22,8 +22,10 @@ const (
 	MaxControlFrameBytes = 64 << 10
 	MaxDataFrameBytes    = 1 << 20
 	// MaxStageTensorBytes bounds one complete stage tensor reassembled from
-	// bounded chunk frames (single-frame stage tensors stay <= 1 MiB).
-	MaxStageTensorBytes = 64 << 20
+	// bounded chunk frames (single-frame stage tensors stay <= 1 MiB). The
+	// hard cap is 256 MiB; outputs larger than 64 MiB can continue across
+	// preempted attempts via resume_tensor/resume_offset offers.
+	MaxStageTensorBytes = 256 << 20
 	// MaxStageChunkBytes leaves room for CBOR headers and encrypted-frame
 	// overhead inside the 1 MiB data-frame bucket.
 	MaxStageChunkBytes = MaxDataFrameBytes - 8192
@@ -212,6 +214,11 @@ type Message struct {
 	ContextLen uint64
 	Batch      uint64
 	ExpiresMs  uint64
+	// ResumeTensor/ResumeOffset continue a previously interrupted stage output
+	// at a tensor-index/byte-offset boundary without resending completed
+	// bytes (optional stage_offer fields).
+	ResumeTensor uint64
+	ResumeOffset uint64
 
 	Sampling     Sampling
 	SamplingEcho Sampling
@@ -515,6 +522,10 @@ func Validate(m *Message) error {
 		if m.CheckpointRef != "" && (!refRE.MatchString(m.CheckpointRef) || strings.Contains(m.CheckpointRef, "..")) {
 			return errors.New("invalid stage_offer checkpoint_ref")
 		}
+		if m.ResumeTensor >= MaxStageTensors || m.ResumeOffset > MaxStageTensorBytes ||
+			(m.ResumeOffset > 0 && m.ResumeOffset%MaxStageChunkBytes != 0) {
+			return errors.New("invalid stage_offer resume boundary")
+		}
 	case TypeStageAccept:
 		if !leaseRE.MatchString(m.Lease) || !stageRE.MatchString(m.Stage) || m.MaxBatch == 0 || m.MaxBatch > 4096 ||
 			m.DeadlineMs == 0 || m.DeadlineMs > MaxDeadlineMs || !validBudget(m.Budget) ||
@@ -740,6 +751,12 @@ func (m *Message) toMap() map[string]any {
 		out["context_len"], out["batch"] = m.ContextLen, m.Batch
 		out["session"], out["relay_ticket"] = m.Session, m.RelayTicket
 		setStr("checkpoint_ref", m.CheckpointRef)
+		if m.ResumeTensor > 0 {
+			out["resume_tensor"] = m.ResumeTensor
+		}
+		if m.ResumeOffset > 0 {
+			out["resume_offset"] = m.ResumeOffset
+		}
 	case TypeStageAccept:
 		out["lease"], out["stage"], out["max_batch"] = m.Lease, m.Stage, m.MaxBatch
 		out["deadline"], out["budget"] = m.DeadlineMs, budgetMap(m.Budget)
@@ -1308,7 +1325,7 @@ func Decode(raw []byte) (*Message, error) {
 			}
 		}
 	case TypeStageOffer:
-		if err := checkKeys(top, "man", "stage", "req", "max_steps", "deadline", "input_spec_digest", "output_spec_digest", "context_len", "batch", "session", "relay_ticket", "checkpoint_ref"); err != nil {
+		if err := checkKeys(top, "man", "stage", "req", "max_steps", "deadline", "input_spec_digest", "output_spec_digest", "context_len", "batch", "session", "relay_ticket", "checkpoint_ref", "resume_tensor", "resume_offset"); err != nil {
 			return fail()
 		}
 		if m.Man, err = getText(top, "man", false); err != nil {
@@ -1345,6 +1362,12 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 		if m.CheckpointRef, err = getText(top, "checkpoint_ref", true); err != nil {
+			return fail()
+		}
+		if m.ResumeTensor, err = getUint(top, "resume_tensor", true); err != nil {
+			return fail()
+		}
+		if m.ResumeOffset, err = getUint(top, "resume_offset", true); err != nil {
 			return fail()
 		}
 	case TypeStageAccept:

@@ -1066,6 +1066,8 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 			var stageOut map[string]sharedproto.StageTensor
 			var stageSessionID string
 			var stageErr error
+			var resume sharednode.StageResume
+			defer func() { resume.Zero() }()
 			for attempts < maxAttempts {
 				if reqCtx.Err() != nil {
 					return nil, reqCtx.Err()
@@ -1088,14 +1090,16 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 					}
 					stageErr = err
 				} else {
-					respAttempt, reqErr := sharednode.RequestStage(reqCtx, peer, sharednode.StageRequest{
+					respAttempt, nextResume, reqErr := sharednode.RequestStageResuming(reqCtx, peer, sharednode.StageRequest{
 						Manifest: req.Manifest, Stage: st.ID, SessionID: sessionID, RelayTicket: route.RelayTicket,
 						Inputs: inputs, InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
 						MaxSteps: 1, DeadlineMs: deadlineMs, ContextLen: uint64(ctxLen), Batch: 1,
 						RequesterKey: reqKey, DonorID: route.DonorID, Queue: s.Queue,
 						CheckpointRef: inputCheckpoint, Now: nowFn,
-					})
+					}, resume)
 					peer.Close()
+					resume = nextResume
+					nextResume = sharednode.StageResume{}
 					if reqErr != nil {
 						if reqCtx.Err() != nil {
 							return nil, reqCtx.Err()

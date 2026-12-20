@@ -555,8 +555,7 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   in-process two-party harness (padded frames, receipts/ledger/spot-check
   wiring). These are loopback/primitive-level evidence: separate-host packet
   capture P4/P5, iroh relay/rendezvous deployment, advanced route/operator
-  requester UI, >64 MiB continuation/preemption-safe stage streaming, real ONNX
-  GPU-provider execution (non-CPU provider requests fail closed),
+  requester UI, real ONNX GPU-provider execution (non-CPU provider requests fail closed),
   real-model DeepSeek-class MoE scale and
   vendor/real-attestation runtime integration remain pending; the
   multi-tensor/MoE-routing-capable CPU ONNX Runtime
@@ -645,7 +644,7 @@ above (must not be claimed as shipped):
   implemented and verified on Windows/macOS CI), while cross-OS/real-network
   packet-capture evidence is not built yet;
 - Shared mode relay-only inference deployment (iroh relay and separate-host
-  traffic), >64 MiB/GPU/real-model-MoE ONNX stage runtime, public
+  traffic), GPU/real-model-MoE ONNX stage runtime, public
   blind-token issuer deployment/multi-instance state (optional private 0600
   persistence across restarts is implemented), and full cross-host P4/P5
   acceptance evidence

@@ -595,10 +595,61 @@ type StageResponse struct {
 	Receipt       *reciprocity.SignedReceipt
 }
 
+// StageResume carries verified output bytes already received from a
+// preempted/interrupted stage attempt so a fresh donor can continue from a
+// tensor/byte boundary instead of resending completed output. It is transient
+// in-memory tensor state and must be zeroed with Zero when abandoned.
+type StageResume struct {
+	Complete    []StageTensor
+	PartialSpec sharedproto.TensorSpec
+	PartialData []byte
+}
+
+// Empty reports whether no output bytes have been retained.
+func (r StageResume) Empty() bool { return len(r.Complete) == 0 && len(r.PartialData) == 0 }
+
+// Clone returns an independent copy of the retained output bytes.
+func (r StageResume) Clone() StageResume {
+	return StageResume{
+		Complete: cloneStageTensors(r.Complete), PartialSpec: r.PartialSpec,
+		PartialData: append([]byte(nil), r.PartialData...),
+	}
+}
+
+// Zero wipes and clears retained output bytes.
+func (r *StageResume) Zero() {
+	if r == nil {
+		return
+	}
+	zeroStageTensorsData(r.Complete)
+	zeroBytes(r.PartialData)
+	r.Complete = nil
+	r.PartialSpec = sharedproto.TensorSpec{}
+	r.PartialData = nil
+}
+
 // RequestStage runs the requester side of one encrypted pipeline-stage session.
 // It supports one or more named input/output tensors; single-tensor requests
 // keep the legacy Input/InputData fields and response compatibility fields.
 func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageResponse, error) {
+	resp, _, err := RequestStageResuming(ctx, link, req, StageResume{})
+	return resp, err
+}
+
+// RequestStageResuming is RequestStage with optional output-stream resumption
+// across preemption/churn. On error it returns the latest verified partial
+// output (transferred ownership; caller should Zero it when done). On success
+// the returned partial is empty. It never applies ledger credit itself.
+func RequestStageResuming(ctx context.Context, link Link, req StageRequest, resume StageResume) (*StageResponse, StageResume, error) {
+	state := resume
+	resp, err := requestStage(ctx, link, req, &state)
+	if err != nil {
+		return nil, state, err
+	}
+	return resp, StageResume{}, nil
+}
+
+func requestStage(ctx context.Context, link Link, req StageRequest, resume *StageResume) (resp *StageResponse, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -657,11 +708,63 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 			return nil, err
 		}
 	}
+	var work StageResume
+	if resume != nil {
+		work = *resume
+		*resume = StageResume{}
+	}
+	outputs := work.Complete
+	current := work.PartialSpec
+	currentData := work.PartialData
+	done := false
+	defer func() {
+		if resume == nil {
+			zeroStageTensorsData(outputs)
+			zeroBytes(currentData)
+			return
+		}
+		if err != nil && !done {
+			*resume = StageResume{Complete: outputs, PartialSpec: current, PartialData: currentData}
+			outputs = nil
+			currentData = nil
+			return
+		}
+		zeroStageTensorsData(outputs)
+		zeroBytes(currentData)
+		*resume = StageResume{}
+	}()
+	expectedCount := uint64(0)
+	currentChunk := uint64(0)
+	inChunks := len(currentData) > 0
+	if len(outputs) > sharedproto.MaxStageTensors ||
+		(inChunks && uint64(len(outputs)) >= sharedproto.MaxStageTensors) {
+		return nil, ErrInvalidConfig
+	}
+	seenResumeNames := map[string]bool{}
+	for i := range outputs {
+		if _, verr := sharedproto.ValidateTensorSpec(outputs[i].Tensor); verr != nil ||
+			sharedproto.ValidateStageTensorData(outputs[i].Tensor, outputs[i].Data) != nil ||
+			seenResumeNames[outputs[i].Tensor.Name] {
+			return nil, ErrInvalidConfig
+		}
+		seenResumeNames[outputs[i].Tensor.Name] = true
+	}
+	if inChunks {
+		expectedBytes, verr := sharedproto.ValidateTensorSpec(current)
+		if verr != nil || expectedBytes <= sharedproto.MaxStageChunkBytes ||
+			uint64(len(currentData)) >= expectedBytes ||
+			uint64(len(currentData))%sharedproto.MaxStageChunkBytes != 0 {
+			return nil, ErrInvalidConfig
+		}
+	} else if current.Name != "" {
+		return nil, ErrInvalidConfig
+	}
 	offer := &sharedproto.Message{
 		Type: sharedproto.TypeStageOffer, Man: req.Manifest, Stage: req.Stage, Req: requestID,
 		MaxSteps: maxSteps, DeadlineMs: deadline, InputSpecDigest: req.InputSpecDigest,
 		OutputSpecDigest: req.OutputSpecDigest, ContextLen: contextLen, Batch: batch,
 		Session: req.SessionID, RelayTicket: req.RelayTicket, CheckpointRef: req.CheckpointRef,
+		ResumeTensor: uint64(len(outputs)), ResumeOffset: uint64(len(currentData)),
 	}
 	if err := link.SendMessage(ctx, offer); err != nil {
 		return nil, fmt.Errorf("%w: send stage_offer: %v", ErrProtocol, err)
@@ -691,15 +794,8 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 	if limit <= 0 || limit > maxOutputFrames {
 		limit = maxOutputFrames
 	}
-	var outputs []StageTensor
-	var current sharedproto.TensorSpec
-	var currentData []byte
-	expectedCount := uint64(0)
-	currentChunk := uint64(0)
-	inChunks := false
-	totalBytes := 0
+	totalBytes := len(currentData)
 	frameCount := 0
-	done := false
 	for !done {
 		msg, err := link.RecvMessage(ctx)
 		if err != nil {
@@ -718,7 +814,7 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 		}
 		idx, count := sharedproto.StageTensorPosition(msg)
 		if expectedCount == 0 {
-			if count == 0 || count > sharedproto.MaxStageTensors {
+			if count == 0 || count > sharedproto.MaxStageTensors || count <= uint64(len(outputs)) {
 				return nil, fmt.Errorf("%w: invalid stage output tensor count", ErrProtocol)
 			}
 			expectedCount = count
@@ -762,6 +858,7 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 					return nil, fmt.Errorf("%w: invalid stage output tensor length", ErrProtocol)
 				}
 				outputs = append(outputs, StageTensor{Tensor: current, Data: currentData})
+				current = sharedproto.TensorSpec{}
 				currentData = nil
 				inChunks = false
 				currentChunk = 0
@@ -829,7 +926,7 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 			return nil, err
 		}
 	}
-	resp := &StageResponse{
+	resp = &StageResponse{
 		Manifest: req.Manifest, Stage: req.Stage, RequestID: requestID, LeaseID: got.Lease,
 		Output: outputs[0].Tensor, OutputData: append([]byte(nil), outputs[0].Data...),
 		Outputs: make([]StageTensor, len(outputs)), OutputCount: frameCount,
@@ -892,6 +989,18 @@ func cloneStageTensors(tensors []StageTensor) []StageTensor {
 		out[i] = StageTensor{Tensor: tensors[i].Tensor, Data: append([]byte(nil), tensors[i].Data...)}
 	}
 	return out
+}
+
+func zeroBytes(data []byte) {
+	for i := range data {
+		data[i] = 0
+	}
+}
+
+func zeroStageTensorsData(tensors []StageTensor) {
+	for i := range tensors {
+		zeroBytes(tensors[i].Data)
+	}
 }
 
 func validateStageOutputs(outputs []StageTensor) error {
@@ -1169,7 +1278,9 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 		}
 		outputs = []StageTensor{{Tensor: outTensor, Data: outData}}
 	}
-	if err := sendStageOutputs(ctx, link, grant.LeaseID, outputs); err != nil {
+	if err := sendStageOutputsResume(ctx, link, grant.LeaseID, outputs, offer.ResumeTensor, offer.ResumeOffset); err != nil {
+		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: sharedproto.ErrCodeBadTensor})
+		zeroStageTensorsData(outputs)
 		return nil, fmt.Errorf("%w: send stage_output: %v", ErrProtocol, err)
 	}
 	var receipt *reciprocity.SignedReceipt

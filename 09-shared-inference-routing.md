@@ -44,8 +44,8 @@ config, tracker stage hints and real-daemon relay tests. The requester
 orchestrates descriptor-driven branching DAGs (single prompt-token root,
 single token-output sink, multi-output stages and fan-in joins) over
 relay-only stage sessions with per-stage receipts/credit; named tensors use
-`tensor_index`/`tensor_count` and chunked frames up to 64 MiB total per side
-(including >16 MiB payloads).
+`tensor_index`/`tensor_count` and chunked frames up to 256 MiB total per side
+(including >16 MiB real-daemon and >64 MiB resumable relay payloads).
 Descriptor `experts` groups execute MoE routing: the router stage's signed
 integer `routing_tensor` (`top_k` IDs per token) selects covering expert-slice
 stages, only selected slices fan out to their distinct donors, unselected
@@ -57,9 +57,8 @@ step 1, verifies outputs and wipes state buffers on return. Float f16/bf16/f32
 logits sink outputs are decoded requester-side with deterministic temperature/
 top-k/top-p/seed sampling (zero temperature = argmax). Real relay/iroh
 rendezvous deployment,
-advanced route/operator requester UI, >64 MiB continuation/preemption-safe
-streaming, real GPU-provider execution (CPU-only provider policy is
-enforced fail-closed), real-model transformer KV validation and real
+advanced route/operator requester UI, real GPU-provider execution (CPU-only
+provider policy is enforced fail-closed), real-model transformer KV validation and real
 DeepSeek-class MoE scale/placement remain pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
@@ -153,8 +152,7 @@ Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, private-network vendor quote
 parsers/daemon route wiring/attested image deployment, real-model
-transformer hidden/KV state validation, >64 MiB continuation and real
-GPU-provider stage runtime,
+transformer hidden/KV state validation, real GPU-provider stage runtime,
 real-model stage hidden-state/logit tolerance calibration, real-model
 DeepSeek-class MoE scale/placement and the
 Phase 3 spikes/gates. The
@@ -316,8 +314,9 @@ connections. There is no central scheduler.
    named multi-input/multi-output tensors and descriptor-driven branching
    DAGs (one prompt root, one token sink, multi-output stages, fan-in joins)
    are supported, and the helper is killed/restarted on error/timeout or
-   daemon shutdown. MoE expert groups and >64 MiB payloads remain
-   unsupported/fail closed; sink outputs may be integer token tensors or
+   daemon shutdown. MoE expert groups remain unsupported/fail closed; stage
+   tensors up to 256 MiB per side support bounded chunk streams and resumable
+   continuation across preempted attempts; sink outputs may be integer token tensors or
    float f16/bf16/f32 logits (last dimension is vocab) decoded requester-side
    with deterministic temperature/top-k/top-p/seed sampling (zero
    temperature = greedy). Stage config and helper requests enforce an
@@ -447,7 +446,9 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
 
 - `stage_offer` (requester→donor): `man`, `stage`, `req`, `max_steps`,
   `deadline`, `input_spec_digest`, `output_spec_digest`, `context_len`,
-  `batch`, `session`, `relay_ticket`, optional `checkpoint_ref` for resume.
+  `batch`, `session`, `relay_ticket`, optional `checkpoint_ref` and optional
+  `resume_tensor`/`resume_offset` for continuing a preempted output stream at
+  a tensor/chunk boundary.
 - `stage_accept`: `lease`, `stage`, `max_batch`, `deadline`, `budget`,
   `tensor_spec_echo`, `expires_ms`.
 - `stage_decline`: `reason` code.
@@ -485,6 +486,18 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   (no disk state, no donor KV cache retention/migration), MoE expert-group
   stages with state bindings are rejected, and real-model KV correctness/
   tolerance remains to validate. Recompute is the default on churn.
+- Chunked tensor continuation: stage tensors may total up to 256 MiB per side
+  with ≤1 MiB wire frames. If a stream is interrupted/preempted after verified
+  chunks, the requester retains only the in-memory partial output (zeroed on
+  success/abandon) and retries on an alternate donor with `resume_tensor`/
+  `resume_offset`; the new donor recomputes the full output but sends only the
+  remaining chunk stream (local chunk sequence restarts at 0). The requester
+  merges prefix+remainder and the over-wire receipt validation binds the
+  merged full output to the donor's full output hash, so inconsistent
+  continuation fails closed. Relay 429 mailbox-full responses are bounded
+  back-pressure retries rather than dropped frames; donor output buffers are
+  zeroed on send failure. Completing tensors >64 MiB and mid-tensor
+  continuation are covered by real TLS relay tests.
 
 ### 5.4 Queue and discovery hints
 
@@ -682,12 +695,13 @@ specs:
    shape/dtype constraints and op allowlist list (SPEC §12). The current
    implementation adds an optional validated `pipeline` descriptor to schema-0
    manifests for linear and branching single-root/single-sink DAGs; multi-
-   tensor stage messages, chunked frames up to 64 MiB total per side (with
+   tensor stage messages, chunked frames up to 256 MiB total per side (with
    real-daemon >16 MiB execution),
    descriptor-driven branching and MoE expert-group routing/fan-out/combine
    orchestration are implemented with real CPU ONNX Runtime, TLS relay MoE
-   tests and real-daemon branch-stage tests. A formal schema bump, >64 MiB
-   continuation/preemption-safe streaming, real GPU execution-provider
+   tests and real-daemon branch-stage tests, including resumable >64 MiB
+   relay streaming with merged-output receipt validation and relay
+   back-pressure. A formal schema bump, real GPU execution-provider
    support (non-CPU provider requests are rejected fail closed) and real
    DeepSeek-class MoE scale/placement remain open.
 3. **KV/checkpoint representation** at stage boundaries: metadata
@@ -728,11 +742,11 @@ specs:
 8. **Stage/whole-model streaming framing under relay** (chunk sizes, back-
    pressure, timeouts/prefetch) and data-frame integrity/proof format
    (bao/BLAKE3 vs explicit digests) consistent with SPEC §7–8. Multi-tensor
-   stage messages and single-tensor input/output chunking up to 64 MiB total
-   per side with ≤1 MiB wire frames, per-chunk hashes and sequence checks are
-   implemented (including a real-daemon >16 MiB stage tensor);
-   >64 MiB continuation/prefetch and preemption-safe mid-tensor streaming
-   remain open.
+   stage messages and single-tensor input/output chunking up to 256 MiB total
+   per side with ≤1 MiB wire frames, per-chunk hashes, sequence checks,
+   resumable partial-output continuation and relay back-pressure are
+   implemented (including a real-daemon >16 MiB stage tensor and a >64 MiB
+   preempted/resumed TLS relay tensor); prefetch tuning remains open.
 
 ## 10. Implementation plan and evidence to collect
 

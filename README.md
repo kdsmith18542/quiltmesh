@@ -118,8 +118,8 @@ session-bound possession verification on Shared warm-route hints with
 per-route labels and on daemon seeding tracker announces verified by pinned
 tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host
 packet-capture P4/P5 evidence, advanced route/operator requester UI and
->64 MiB continuation/preemption-safe and real GPU-provider ONNX pipeline
-runtime (stage config/helper requests enforce CPU-only fail-closed provider
+real GPU-provider ONNX pipeline runtime (stage config/helper requests enforce
+CPU-only fail-closed provider
 policy), real-model transformer hidden/KV validation and real-model MoE
 scale remain pending (metadata checkpoint refs, stage retry/recompute on
 churn and explicit fixed-shape hidden/KV state bindings across

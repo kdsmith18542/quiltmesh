@@ -399,7 +399,8 @@ attribution).
   codes and validates ONNX ops/external data against the signed stage
   descriptor; a real-daemon loopback TLS test covers Local-mode zero-relay
   behavior, stage execution (including multi-input/multi-output named tensors
-  and chunked >1 MiB payloads up to 64 MiB total per side including a
+  and chunked >1 MiB payloads up to 256 MiB total per side (including resumable
+  >64 MiB preempted output streams with back-pressure) and a
   real-daemon >16 MiB tensor), branching DAG
   orchestration, MoE router-selected slice fan-out/combine, bounded donor
   queue/rate/fairness control (metadata-only queue entries, priority verifier
@@ -416,9 +417,9 @@ attribution).
   sessions re-validated per request) is implemented. Fixed-shape explicit
   hidden/KV state bindings and requester-driven decode steps are implemented
   (metadata checkpoint refs and stage retry/recompute on churn also
-  implemented); real-model KV validation, >64 MiB continuation/preemption-safe
-  streaming, real GPU-provider execution (non-CPU provider requests fail
-  closed), real-model stage hidden-state calibration and public issuer
+  implemented); real-model KV validation, real GPU-provider execution
+  (non-CPU provider requests fail closed), real-model stage hidden-state
+  calibration and public issuer
   deployment/multi-instance state remain open (optional private 0600
   persistence across restarts is implemented).
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
