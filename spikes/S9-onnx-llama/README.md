@@ -45,16 +45,44 @@ curl -sS localhost:18080/completion -H 'Content-Type: application/json' \
   -llama-logprobs /tmp/s9-llama-top.json
 ```
 
+## Per-layer hidden compare (20 Dec 2026)
+
+`s9-layer-dump` (C, libllama) taps `llama_set_embeddings_layer_inp` per layer.
+Our Go forward dumps `L0..L28` (embedding + after each block) and `NORM`
+(after `output_norm`).
+
+```
+python3 compare-layers.py /tmp/s9-layers.txt /tmp/s9-ours-layers.txt
+```
+
+| Check | Result |
+|---|---|
+| L0 (token embedding) | **exact** (cos 1.0, Δ 0) |
+| L1–L27 (layer inputs) | **cos ≥ 0.9998**, mean cos 0.99999 |
+| Max \|Δ\| on L1–L27 | ≤ 6.1 on RMS ≈ 219 (Q8_0 noise) |
+| `NORM` vs llama `FINAL` | cos 0.97 — different tap (llama FINAL is not our post-`output_norm`) |
+
+Min aligned cosine: **0.999818**. Offset scan: ours `L_i` ≡ llama `L_i`.
+
+## Logprob calibration (20 Dec 2026)
+
+Top-1 stays `1479` across RMSNorm eps ∈ {1e-6 … 1e-2}; **1e-6 is best**
+(mean \|Δ logprob\| 0.41, max 1.26). The gap is **not** RMSNorm epsilon.
+
+Given the 28 blocks already match, the remaining logprob drift sits in the
+**final norm / tied lm_head / Q8_0 dequant of the embedding** (and possibly
+a different FINAL tap). Next levers: exact ggml Q8_0 scale, lm_head as a
+separate tensor if present, and comparing logits against llama's own
+post-norm hidden once the FINAL tap is identified.
+
 ## Open (05 Phase 3b real-model hidden/KV gate)
 
-1. **Logprob calibration** — mean 0.41 Δ on the top-15. Likely RMSNorm eps,
-   Q8_0 dequant rounding, or the exact final-norm/tied-head order. The
-   05 gate wants a stated tolerance; this is the number to drive down.
-2. **Hidden/KV per-layer compare** — capture llama.cpp’s layer outputs or
-   KV cache (debug build / `llama-imatrix` / slot save) and compare to our
-   block stack, which is the actual hidden/KV tolerance measurement.
-3. **Multi-token / RoPE** — pos > 0 needs the real RoPE (cos/sin tables,
-   theta, possibly partial rotary). Only pos 0 is covered.
+1. **Logprob calibration (residual)** — mean 0.41 Δ after eps sweep; next
+   is Q8_0 dequant exactness and the FINAL/lm_head tap.
+2. **Per-layer K/V** — hidden layer *inputs* are compared; raw K/V tensors
+   still need a dump (eval callback) if the gate wants cache equality.
+3. **Multi-token / RoPE** — pos > 0 needs the real RoPE. Only pos 0 is
+   covered (attention is trivial there).
 4. **ONNX export** — the same block as an ONNX graph (MatMul/RMSNorm ops
    need a relaxed allowlist) so the stage executor can run it.
 

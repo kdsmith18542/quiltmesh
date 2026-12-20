@@ -55,10 +55,20 @@ func main() {
 	model := flag.String("model", "", "GGUF model path")
 	token := flag.Int("token", 9707, "prompt token id (single-token forward)")
 	llama := flag.String("llama-logprobs", "", "optional JSON file with llama-server top_logprobs")
+	dump := flag.String("dump-layers", "", "write per-layer hidden (L0..Ln) to this file and exit")
+	eps := flag.Float64("rms-eps", 1e-6, "RMSNorm epsilon")
 	flag.Parse()
 	if *model == "" {
 		fmt.Fprintln(os.Stderr, "usage: qm-onnx-llama-ref -model file.gguf [-token N] [-llama-logprobs top.json]")
 		os.Exit(2)
+	}
+	rmsNormEps = float32(*eps)
+	if *dump != "" {
+		if err := dumpLayers(*model, *token, *dump); err != nil {
+			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if err := run(*model, *token, *llama); err != nil {
 		fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
@@ -370,12 +380,14 @@ func matVec(x, w []float32, nIn, nOut int) []float32 {
 	return y
 }
 
+var rmsNormEps = float32(1e-6)
+
 func rmsNorm(x, w []float32) []float32 {
 	var ss float32
 	for _, v := range x {
 		ss += v * v
 	}
-	scale := 1 / float32(math.Sqrt(float64(ss)/float64(len(x))+1e-6))
+	scale := 1 / float32(math.Sqrt(float64(ss)/float64(len(x))+float64(rmsNormEps)))
 	out := make([]float32, len(x))
 	for i := range x {
 		out[i] = x[i] * scale * w[i]
@@ -471,4 +483,79 @@ func compareLlama(path string, logProb []float64, oursTop []scored) (*logitCompa
 	_ = strconv.Itoa
 	_ = strings.TrimSpace
 	return cmp, nil
+}
+
+// dumpLayers is used when -dump-layers is set: print our per-layer hidden
+// (after each block) and the embedding, one line per vector.
+func dumpLayers(path string, token int, outFile string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	g, err := gguf.Parse(f, uint64(st.Size()))
+	if err != nil {
+		return err
+	}
+	tensors := tensorMap{}
+	for i := range g.Tensors {
+		tensors[g.Tensors[i].Name] = &g.Tensors[i]
+	}
+	embT := tensors["token_embd.weight"]
+	dim := int(embT.Dims[0])
+	vocab := int(embT.Dims[1])
+	if token < 0 || token >= vocab {
+		return fmt.Errorf("token %d out of range %d", token, vocab)
+	}
+	emb, err := readF32(f, g, embT)
+	if err != nil {
+		return err
+	}
+	qT := tensors["blk.0.attn_q.weight"]
+	kT := tensors["blk.0.attn_k.weight"]
+	qNorm := tensors["blk.0.attn_q_norm.weight"]
+	headDim := int(qNorm.Dims[0])
+	nHead := int(qT.Dims[1]) / headDim
+	nKV := int(kT.Dims[1]) / headDim
+	nLayers := 0
+	for name := range tensors {
+		if strings.HasPrefix(name, "blk.") && strings.HasSuffix(name, ".attn_norm.weight") {
+			nLayers++
+		}
+	}
+	h := make([]float32, dim)
+	copy(h, emb[token*dim:(token+1)*dim])
+	var buf []byte
+	writeLine := func(name string, v []float32) {
+		buf = append(buf, name...)
+		for _, x := range v {
+			buf = append(buf, []byte(fmt.Sprintf(" %.6f", x))...)
+		}
+		buf = append(buf, '\n')
+	}
+	writeLine("L0", h) // embedding = llama layer-0 input
+	for layer := 0; layer < nLayers; layer++ {
+		h, err = forwardBlock(f, g, tensors, layer, h, dim, nHead, nKV, headDim)
+		if err != nil {
+			return err
+		}
+		writeLine(fmt.Sprintf("L%d", layer+1), h)
+	}
+	// post-block residual (L28) and post-output_norm (NORM) for llama FINAL.
+	if outNormT := tensors["output_norm.weight"]; outNormT != nil {
+		on, err := readF32(f, g, outNormT)
+		if err != nil {
+			return err
+		}
+		writeLine("NORM", rmsNorm(h, on))
+	}
+	if outFile != "" {
+		return os.WriteFile(outFile, buf, 0o600)
+	}
+	os.Stdout.Write(buf)
+	return nil
 }
