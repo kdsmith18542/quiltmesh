@@ -30,6 +30,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/api"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/blindtoken"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
@@ -131,6 +132,7 @@ func main() {
 	stageOnnxRuntime := flag.String("stage-onnxruntime", os.Getenv("QUILTMESH_ONNXRUNTIME"), "optional path to ONNX Runtime shared library loaded by qm-stage-exec")
 	sharedRequestQueue := flag.Bool("shared-request-queue", os.Getenv("QUILTMESH_SHARED_REQUEST_QUEUE") == "1", "requester joins donor queue before Shared offers (for queue/rate-limited donors)")
 	sharedSpotChecks := flag.Bool("shared-spot-checks", os.Getenv("QUILTMESH_SHARED_SPOT_CHECKS") != "0", "requester schedules and replays metadata-only spot checks for completed whole-model leases with top-k logprobs")
+	sharedPriorityIssuers := flag.String("shared-priority-issuers", os.Getenv("QUILTMESH_PRIORITY_ISSUERS"), "optional strict JSON file pinning blind-token issuer public keys for donor queue priority proofs")
 	sharedCAFile := flag.String("shared-ca-cert", os.Getenv("QUILTMESH_SHARED_CA_CERT"), "optional PEM CA certificate for Shared relay TLS (tests/private relays)")
 	relayConfig := flag.String("relay-config", os.Getenv("QUILTMESH_RELAY_CONFIG"), "optional strict relay operator config JSON verified against -operator-roots; Shared routes only use matching currently valid relays")
 	var operatorRevocations []string
@@ -185,7 +187,7 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -481,7 +483,7 @@ func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHe
 	return b.client.UpdateNative(next, approvalHeader)
 }
 
-func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue, sharedSpotChecks bool) error {
+func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue, sharedSpotChecks bool, sharedPriorityIssuers string) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -826,11 +828,23 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		return err
 	}
 	defer exec.Close()
+	var priorityVerifier sharednode.PriorityVerifier
+	if strings.TrimSpace(sharedPriorityIssuers) != "" {
+		priorityKeys, kerr := blindtoken.LoadKeySetFile(sharedPriorityIssuers)
+		if kerr != nil {
+			return fmt.Errorf("shared priority issuers: %w", kerr)
+		}
+		tokenVerifier, verr := blindtoken.NewVerifier(blindtoken.VerifierConfig{Keys: priorityKeys})
+		if verr != nil {
+			return fmt.Errorf("shared priority verifier: %w", verr)
+		}
+		priorityVerifier = tokenVerifier.VerifyProof
+	}
 	var sharedDonor *sharedDonorPlan
 	if strings.TrimSpace(sharedDonorConfig) != "" {
 		sharedDonor, err = loadSharedDonorConfig(sharedDonorConfig, entries, st, stageexec.Config{
 			ExecutorPath: stageExecutor, OnnxRuntimePath: onnxRuntime,
-		})
+		}, priorityVerifier)
 		if err != nil {
 			return fmt.Errorf("shared donor config: %w", err)
 		}

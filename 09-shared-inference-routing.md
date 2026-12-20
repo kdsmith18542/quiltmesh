@@ -650,8 +650,13 @@ specs:
    spending rules (Privacy Pass-style) across devices/identities (design and
    open items: [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md) §8).
    Runtime bounded queueing, rate limits, fairness and the optional priority
-   verifier hook are implemented in `sharednode`/daemon; concrete blind-token
-   proof issuance/redemption remain open.
+   verifier hook are implemented in `sharednode`/daemon; `internal/blindtoken`
+   implements RFC 9474 RSA blind-token issuance (device-signed request,
+   pluggable `IssueAuthorizer`, per-device caps) and redemption (pinned issuer
+   keys, strict token proof parsing, local spent set, expiry/epoch checks),
+   and `qm-daemon -shared-priority-issuers FILE` wires the verifier into
+   donor `queue_join` priority. Public issuer service deployment/governance,
+   persistent issuer caps and requester token-earning UI remain open.
 7. **DeepSeek MoE partition sizes, router/combine model architecture and
    stage placement** validated against RAM/VRAM caps and measured home-link
    bandwidth/latency; descriptor-driven top-k slice routing/fan-out/combine

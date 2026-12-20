@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/onnx"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
@@ -73,7 +76,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 	}
 	cfgPath := filepath.Join(dir, "donor.json")
 	writeSharedDonorTestConfig(t, cfgPath, base)
-	plan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{})
+	plan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,14 +104,14 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 	}
 	bad["prompt"] = "QM-SHARED-DONOR-CANARY"
 	writeSharedDonorTestConfig(t, badPath, bad)
-	if _, err := loadSharedDonorConfig(badPath, entries, st, stageexec.Config{}); err == nil {
+	if _, err := loadSharedDonorConfig(badPath, entries, st, stageexec.Config{}, nil); err == nil {
 		t.Fatal("accepted unknown shared donor config field")
 	}
 	raw, _ := json.Marshal(base)
 	if err := os.WriteFile(badPath, append(raw, []byte(` {}`)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadSharedDonorConfig(badPath, entries, st, stageexec.Config{}); err == nil {
+	if _, err := loadSharedDonorConfig(badPath, entries, st, stageexec.Config{}, nil); err == nil {
 		t.Fatal("accepted trailing shared donor config JSON")
 	}
 	// Plain HTTP relay and mismatched manifest fail closed.
@@ -129,7 +132,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		}
 		mutate(bad)
 		writeSharedDonorTestConfig(t, cfgPath, bad)
-		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}); err == nil {
+		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}, nil); err == nil {
 			t.Fatalf("accepted invalid shared donor config %q", name)
 		}
 	}
@@ -144,9 +147,25 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		"ready_timeout_ms": 1000, "estimated_service_ms": 100, "poll_interval_ms": 10,
 	}
 	writeSharedDonorTestConfig(t, cfgPath, queued)
-	qplan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{})
+	priorityCalls := 0
+	qplan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}, func(proof []byte) (uint64, bool) {
+		priorityCalls++
+		return 7, len(proof) == 1 && proof[0] == 9
+	})
 	if err != nil || qplan.Queue == nil || qplan.Queue.Stats().Total != 0 {
 		t.Fatalf("queued shared donor plan = %+v err=%v", qplan, err)
+	}
+	joinMsg := func(req string, proof []byte) *sharedproto.Message {
+		return &sharedproto.Message{
+			Type: sharedproto.TypeQueueJoin, Man: digest, Req: req, Session: "session-priority-1",
+			DeadlineMs: 5000, MaxTokens: 10, PriorityProof: proof,
+		}
+	}
+	if ticket, _, err := qplan.Queue.Join(joinMsg("req-priority-01", []byte{9})); err != nil || ticket == nil || priorityCalls != 1 {
+		t.Fatalf("priority queue join ticket=%+v calls=%d err=%v", ticket, priorityCalls, err)
+	}
+	if _, _, err := qplan.Queue.Join(joinMsg("req-priority-02", []byte{1})); !errors.Is(err, sharednode.ErrQueuePriority) {
+		t.Fatalf("bad priority proof error = %v", err)
 	}
 	for name, qcfg := range map[string]map[string]any{
 		"unknown queue field": {"bogus": 1},
@@ -162,7 +181,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		}
 		badQueue["queue"] = qcfg
 		writeSharedDonorTestConfig(t, cfgPath, badQueue)
-		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}); err == nil {
+		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}, nil); err == nil {
 			t.Fatalf("accepted invalid queue config %q", name)
 		}
 	}
@@ -173,7 +192,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSharedDonorTestConfig(t, cfgPath, base)
-	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}); err == nil {
+	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}, nil); err == nil {
 		t.Fatal("accepted missing shared donor model file")
 	}
 }
@@ -242,7 +261,7 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 	}
 	cfgPath := filepath.Join(dir, "stage-donor.json")
 	writeSharedDonorTestConfig(t, cfgPath, base)
-	plan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]})
+	plan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]}, nil)
 	if err != nil {
 		t.Fatalf("valid stage config rejected: %v", err)
 	}
@@ -263,13 +282,13 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 		}
 		mutate(bad)
 		writeSharedDonorTestConfig(t, cfgPath, bad)
-		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]}); err == nil {
+		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]}, nil); err == nil {
 			t.Fatalf("accepted invalid stage donor config %q", name)
 		}
 	}
 	// Missing executor binary fails startup.
 	writeSharedDonorTestConfig(t, cfgPath, base)
-	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: filepath.Join(dir, "missing-helper")}); err == nil {
+	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: filepath.Join(dir, "missing-helper")}, nil); err == nil {
 		t.Fatal("accepted missing stage executor binary")
 	}
 }

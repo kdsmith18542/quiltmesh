@@ -312,8 +312,10 @@ Go daemon behind the Tauri UI.
   `OnRevoke` so future receipts carrying those leases fail closed. Receipt
   generation is wired into `sharednode`/`-shared-donor-config` and the daemon
   requester API (`POST /api/shared/chat` applies inbound credit via
-  `Ledger.ApplyAsRequester`); portable receipt issuers/collection and blind
-  credits remain pending.
+  `Ledger.ApplyAsRequester`); RFC 9474 blind-token issuance/redemption is
+  implemented in `internal/blindtoken` and `-shared-priority-issuers` wires
+  donor queue verification (public issuer deployment/persistent caps remain
+  pending); portable receipt issuers/collection remain pending.
 - Operator role-certificate and revocation primitives exist in
   `internal/rolecert` and `qm-sign` (`role-cert`, `role-revoke`,
   `verify-role-cert`; see `12-identity-reciprocity-credits.md` §2.1/§10) with
@@ -906,10 +908,16 @@ disables): withheld prompt tokens/expected top-k live only in memory and are
 wiped after replay/close, replay uses a different donor with a fresh
 ephemeral key and non-double-counted receipt, mismatches call
 `Ledger.VoidLease`, and counts/results are exposed at `GET /api/spot-checks`
-and `/api/status.spotChecks`. Logits sampling, >16 MiB streaming, GPU
-execution-provider enforcement, warm session reuse, blind-token proof
-issuance/redemption, real-model stage hidden-state spot checks/signed
-denylist publication and real-model DeepSeek-class MoE scale remain pending.
+and `/api/status.spotChecks`. `internal/blindtoken` implements RFC 9474
+blind-token issuance/redemption (device-signed TLS issue endpoint, pluggable
+`IssueAuthorizer`, per-device caps, pinned-key/epoch/denomination/expiry
+checks, bounded local spent set, <=512-byte proofs), and
+`-shared-priority-issuers FILE` (or `QUILTMESH_PRIORITY_ISSUERS`) loads strict
+issuer public-key JSON to give donor queues a concrete `PriorityVerifier`.
+Logits sampling, >16 MiB streaming, GPU execution-provider enforcement, warm
+session reuse, public blind-token issuer deployment/persistent caps,
+real-model stage hidden-state spot checks/signed denylist publication and
+real-model DeepSeek-class MoE scale remain pending.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
@@ -955,9 +963,13 @@ optional sliding-window `rate_limit` + `rate_window_ms`, `max_wait_ms`
 (default 1000) and `poll_interval_ms` (default 50). Queue mode accepts
 `queue_join`/`queue_pos`/`queue_leave` before offers, declines direct offers
 with `busy`, reserves ready slots for at most `ready_timeout_ms`, and keeps
-queue state metadata-only. Priority proof verifier injection exists in
-sharednode (`PriorityVerifier`); daemon config has no concrete blind-token
-verifier yet. Route hints handed to a
+queue state metadata-only. Priority proof verification is concrete when
+`-shared-priority-issuers FILE` pins blind-token issuer public keys
+(`internal/blindtoken` strict JSON keyset: `key_id`, `epoch`,
+`denomination`, `not_before_ms`, `expires_ms`, `public_key_pem`); valid
+first-seen proofs contribute their fixed denomination rank and
+expired/spent/malformed proofs fail closed to `bad_proof`, while token-free
+joins remain free. Route hints handed to a
 requester carry that `sessionId` alongside the relay URL/ticket so it contacts
 the configured donor session without out-of-band session setup. `qm-daemon` validates it
 at startup, reports guards and requests/renews/revokes watchdog leases, and
@@ -1075,8 +1087,11 @@ Pipeline stage donor flags: `-stage-executor FILE` (or
 `-stage-onnxruntime FILE` (or `QUILTMESH_ONNXRUNTIME`, optionally pinning the
 ONNX Runtime shared library loaded by the helper). Queue requester flag:
 `-shared-request-queue` (or `QUILTMESH_SHARED_REQUEST_QUEUE=1`) joins the
-selected donor's bounded queue before sending a whole/stage offer. Requester
-whole-model spot-check flag: `-shared-spot-checks` (default enabled; or
+selected donor's bounded queue before sending a whole/stage offer. Blind-token
+queue priority flag: `-shared-priority-issuers FILE` (or
+`QUILTMESH_PRIORITY_ISSUERS`) pins issuer public keys for donor `queue_join`
+proof verification. Requester whole-model spot-check flag:
+`-shared-spot-checks` (default enabled; or
 `QUILTMESH_SHARED_SPOT_CHECKS=0` to disable) schedules/replays top-k logprob
 audits asynchronously. Metadata-only `GET /api/spot-checks?limit=N` returns
 runtime stats/results (no prompts/token values/logprobs).

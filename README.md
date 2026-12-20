@@ -72,7 +72,9 @@ ephemeral-conversation-key ledger credit/denylist voiding,
 nonce/session-key attestation handshake + pinned attested relay peers
 (`internal/attested` + `internal/sharednet`), bounded
 donor-queue/rate/fairness runtime (`sharednode` queue + daemon `queue` config
-/ `-shared-request-queue`), runtime whole-model spot-check scheduling/replay
+/ `-shared-request-queue`), RFC 9474 blind-token issuance/redemption and
+daemon donor queue priority verification (`internal/blindtoken` +
+`-shared-priority-issuers`), runtime whole-model spot-check scheduling/replay
 loop (`internal/audit` + `infer.ChatSharedTokensLogprobs` + daemon
 `-shared-spot-checks`/`GET /api/spot-checks` with metadata-only results and
 lease voiding on mismatch), `internal/attest` +
@@ -116,10 +118,10 @@ per-route labels and on daemon seeding tracker announces verified by pinned
 tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host
 packet-capture P4/P5 evidence, advanced route/operator requester UI and
 >16 MiB and GPU-provider ONNX pipeline runtime and real-model MoE scale
-remain pending; blind-token issuance/redemption remains pending; signed denylist publication
-by auditors and real-model stage hidden-state spot checks also remain
-pending), vendor attestation quote parsers/daemon private-route wiring and
-attested image deployment, the
+remain pending; public blind-token issuer deployment/persistent caps remain pending; signed
+denylist publication by auditors and real-model stage hidden-state spot
+checks also remain pending), vendor attestation quote parsers/daemon
+private-route wiring and attested image deployment, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are
 implemented), portable receipt issuers/collection and blind priority credits

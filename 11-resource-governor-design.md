@@ -293,9 +293,11 @@ Test matrix:
   enough to replace monitor+kill; until then report watchdog-bounded honesty.
 - Exact idle/foreground/metered detection matrix and user override UX for
   headless donors (`-assume-idle` already exists; GUI opt-in needed).
-- Queue fairness/credit integration with blind tokens (09 §9) and how
-  receipts/spot checks affect priority without leaking identity
-  ([12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)).
+- Queue credit calibration using the implemented blind-token verifier
+  (`internal/blindtoken` + `-shared-priority-issuers`) and how receipts/spot
+  checks affect priority without leaking identity
+  ([12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md));
+  public issuer deployment/persistent caps remain open.
 - Phase 2 target-device list, installer/signing interactions, and whether
   Linux cgroup delegation requirements need a degraded-mode UI path.
 
@@ -402,9 +404,11 @@ attribution).
   hook, sliding-window rate limit), whole-model runtime spot-check scheduling/
   replay (top-k logprob comparison, transient in-memory withheld replay data
   wiped after use, metadata-only results/API, lease voiding on mismatch), and
-  receipts/canary scans of logs/activity/state. Explicit hidden/KV state,
-  >16 MiB streaming, GPU-provider verification, stage hidden-state spot checks,
-  blind-token proof issuance/redemption remain open.
+  receipts/canary scans of logs/activity/state, plus RFC 9474 blind-token
+  issuance/redemption and donor `queue_join` priority verification
+  (`internal/blindtoken` + `-shared-priority-issuers`). Explicit hidden/KV
+  state, >16 MiB streaming, GPU-provider verification, stage hidden-state
+  spot checks and public issuer deployment/persistent caps remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst

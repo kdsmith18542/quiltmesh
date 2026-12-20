@@ -702,7 +702,13 @@ Blocking before Phase 0 development starts:
   optional priority verifier with fair round-robin, sliding-window rate
   limits, `Queue` wiring in whole/stage donors and daemon donor config,
   daemon requester `-shared-request-queue`, and TLS relay/unit tests;
-  blind-token issuance/redemption remains pending. Runtime whole-model
+  `internal/blindtoken` now also implements RFC 9474 blind-token issuance/
+  redemption (device-authenticated TLS endpoint, pluggable `IssueAuthorizer`,
+  per-device caps, pinned-key/epoch/denomination/expiry verification, bounded
+  local spent set, <=512-byte proofs and queue `PriorityVerifier` adapter),
+  and daemon `-shared-priority-issuers FILE` wires pinned token verifiers
+  into donor `queue_join`; public issuer service deployment/governance and
+  persistent caps remain pending. Runtime whole-model
   spot checks are also implemented: whole-model donor top-k logprobs from
   llama-server (`ChatSharedTokensLogprobs`, bounded frames, fail-closed to
   tokens-only if mapping is not exact), bounded in-memory scheduling/replay

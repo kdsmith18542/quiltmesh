@@ -155,10 +155,11 @@ targets, and a user can lower or disable a resource type at any time.
   not correctness — spot checks carry correctness.
 - Donor content-category opt-ins, abuse reporting, denylists.
 - Identity layers, pairwise reciprocity, receipts/work weighting,
-  Privacy Pass-style blind priority tokens, issuer governance and
+  Privacy Pass-style blind priority tokens (RFC 9474 runtime in
+  `internal/blindtoken` + daemon queue verification), issuer governance and
   anti-Sybil/acceptance rules are specified in
   [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)
-  (06 #41).
+  (06 #41); public issuer deployment/persistent caps remain open.
 
 ### 4. Donors reading other users' chats (Shared mode)
 Rule (06 #32/#33): Local inference is private; Shared mode is an

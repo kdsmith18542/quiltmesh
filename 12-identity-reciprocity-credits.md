@@ -230,6 +230,22 @@ privacy tests and Phase 4 farming gate.
 
 ### 4.2 Blind priority tokens (Privacy Pass-style)
 
+Runtime implementation: `internal/blindtoken` uses RFC 9474 RSABSSA-SHA384-
+PSS-Randomized blind signatures with issuer keys pinned by id/epoch/fixed
+denomination/expiry. Issuance requests are signed by an ephemeral/device
+Ed25519 key, optionally gated by a pluggable `IssueAuthorizer` (for
+credited-receipt policy), and bounded by in-memory per-device caps; the
+issuer sees only the blinded message and never the token nonce/prefix/
+signature or any verifier destination. Redemption parses strict <=512-byte
+proofs, checks key metadata/expiry, verifies the blind signature, and records
+only token digests in a bounded local spent set (duplicate spend fails closed).
+`Verifier.VerifyProof` is the queue `PriorityVerifier` adapter returning the
+fixed denomination rank; `qm-daemon -shared-priority-issuers FILE` loads the
+strict issuer-key JSON and wires it into donor `queue_join`. Issuer HTTP
+endpoint (`/v1/tokens/issue`) is TLS-only, strict JSON, bounded and
+content-free on errors. Public issuer service deployment, persistent caps/
+spent sets across restarts, and client earning UX remain open.
+
 Priority tokens MUST satisfy:
 
 - **Issuance:** a credit issuer (project credit service and/or independent
@@ -324,10 +340,12 @@ Priority tokens MUST satisfy:
 
 ## 8. Open items
 
-- Choose exact blind-token cryptographic scheme/verifier context/nullifier
-  design (e.g., Privacy Pass/ART-family construction) and whether verifier-
-  specific tokens or epoch-scoped tokens best balance unlinkability and
-  cross-verifier double-spend; specify test vectors.
+- Blind-token runtime currently selects RFC 9474 RSABSSA-SHA384-PSS-
+  Randomized with issuer-key-scoped epoch/denomination/expiry metadata and a
+  local verifier spent set; still open are production test vectors/cross-
+  implementation review, whether verifier-specific/nullifier constructions
+  improve cross-verifier double-spend handling, and persistent cap/spent
+  storage semantics.
 - Issuer deployment/governance (project service vs multiple independent
   issuers), threshold key custody, key rotation/trust-root publication,
   retention/double-spend pruning windows.
@@ -456,8 +474,14 @@ non-canonical rejection and privacy canaries.
   `Ledger.ApplyAsRequester` inbound credit are implemented over encrypted
   Shared sessions.
   **Not yet implemented:** permanent global replay prevention, portable
-  receipt collection/issuers, blind priority tokens (I4/I5), leaderboards
-  (I6), Phase 4 farming gate (I7).
+  receipt collection/issuers, public blind-token issuer deployment/governance,
+  leaderboards (I6), Phase 4 farming gate (I7). `internal/blindtoken`
+  implements the RFC 9474 RSA blind-token runtime primitive with
+  device-authenticated issuance requests, pluggable `IssueAuthorizer`,
+  bounded per-device caps, strict <=512-byte proofs, pinned-key/epoch/
+  denomination/expiry verification, a bounded local spent set and a fixed
+  32-byte-digest queue priority adapter; `qm-daemon
+  -shared-priority-issuers FILE` wires it into donor `queue_join` proofs.
   (The metadata-only reciprocity meter is implemented in the daemon API/UI.)
 - **Audit/spot-check primitives and runtime loop (`internal/audit`):**
   deterministic CBOR signed denylist records verified against pinned auditor
@@ -490,9 +514,12 @@ non-canonical rejection and privacy canaries.
   conversation key (denylist voiding verified via `voidedLeaseCount`);
   `POST /api/shared/chat` exposes this over a warm route. Runtime whole-model
   spot-check scheduling/replay is implemented with metadata-only results and
-  failure lease voiding; portable receipt collection/issuers, signed denylist
-  publication by auditors, real-model stage hidden-state/logit spot checks and
-  blind tokens remain pending.
+  failure lease voiding; `internal/blindtoken` implements blind-token
+  issuance/redemption and queue priority proofs with device-authenticated,
+  receipt-policy-gated issuance (in-memory caps/spent set) and unlinkable
+  redemption. Portable receipt collection/issuers, public issuer deployment/
+  persistent caps, signed denylist publication by auditors and real-model
+  stage hidden-state/logit spot checks remain pending.
 - **Reciprocity meter API/UI (19 Dec 2026):** `qm-daemon` passes the local
   ledger to the API; `GET /api/reciprocity?limit=1..100` returns sorted
   metadata-only peer stats (node id, decayed balance, verified/served units,
@@ -500,6 +527,9 @@ non-canonical rejection and privacy canaries.
   Share & donate renders a local reciprocity meter (peers + priority) while
   Local inference remains outside donation caps. Reciprocity ledger wiring
   into Shared inference receipt generation/inbound credit is implemented via
-  `sharednode` proposals and `Ledger.ApplyAsRequester`; blind priority tokens,
-  portable receipt issuers and the Phase 4 farming gate remain pending.
+  `sharednode` proposals and `Ledger.ApplyAsRequester`; blind-token
+  issuance/redemption and donor queue verification are implemented in
+  `internal/blindtoken` + `qm-daemon -shared-priority-issuers` (public issuer
+  deployment/governance and persistent issuer caps remain pending); portable
+  receipt issuers and the Phase 4 farming gate remain pending.
 Credits still have no monetary value or transfer API.

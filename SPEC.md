@@ -575,8 +575,13 @@ the Phase 3 spike plan are in
   position/ETA/expiry updates, handles `queue_leave`, prioritizes verified
   optional priority ranks with fair round-robin among equal ranks, and
   enforces a sliding-window donor admission rate limit; queue state is
-  metadata-only and holds no prompts/tensors. Blind-token proof issuance/
-  redemption remains open (verifier hook only). Local inference is not
+  metadata-only and holds no prompts/tensors. `internal/blindtoken`
+  implements RFC 9474 RSA blind-token issuance/redemption (device-signed TLS
+  issuance requests, pluggable `IssueAuthorizer`, per-device caps, pinned
+  key/epoch/denomination/expiry verification, bounded local spent set, <=512
+  byte proofs) and `qm-daemon -shared-priority-issuers FILE` wires the
+  verifier into donor `queue_join`; public issuer service deployment,
+  persistent issuer caps/governance and earning UX remain open. Local inference is not
   donation and runs at the user's chosen rate/settings. Memory must fit
   caps; Shared mode throughput is not full-GPU speed, while operator
   boost/premium nodes are outside the volunteer 10% envelope.
@@ -874,8 +879,8 @@ close or a value to re-decide in 06 with evidence.
   integration/deployment, advanced route/operator requester UI, MoE
   expert-group routing, >16 MiB stage tensor streaming and ONNX
   GPU-provider enforcement, real vendor quote parsers/private-network daemon
-  route wiring and attested image deployment, and installer/production key
-  custody remain pending.
+  route wiring and attested image deployment, public blind-token issuer
+  deployment/persistent caps and installer/production key custody remain pending.
 - **Publication/operations tooling:** `internal/transparency.LocalLog` +
   `qm-sign log-append`/`log-proof` produce append-only local log checkpoints
   and inclusion-proof bundles verifiable by `verify-inclusion` (public Rekor

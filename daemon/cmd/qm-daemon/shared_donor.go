@@ -116,7 +116,7 @@ func (p *sharedDonorPlan) routeStage() string {
 	return "model"
 }
 
-func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store, stageCfg stageexec.Config) (*sharedDonorPlan, error) {
+func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store, stageCfg stageexec.Config, priorityVerifier sharednode.PriorityVerifier) (*sharedDonorPlan, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("empty shared donor config path")
 	}
@@ -305,6 +305,7 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 			ReadyTimeout:     time.Duration(cfg.Queue.ReadyTimeoutMs) * time.Millisecond,
 			EstimatedService: time.Duration(cfg.Queue.EstimatedServiceMs) * time.Millisecond,
 			PollInterval:     time.Duration(cfg.Queue.PollIntervalMs) * time.Millisecond,
+			PriorityVerifier: priorityVerifier,
 		})
 		if qerr != nil {
 			return nil, errors.New("invalid shared donor queue config")

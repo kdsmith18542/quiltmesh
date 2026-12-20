@@ -634,8 +634,9 @@ above (must not be claimed as shipped):
   implemented and verified on Windows/macOS CI), while cross-OS/real-network
   packet-capture evidence is not built yet;
 - Shared mode relay-only inference deployment (iroh relay and separate-host
-  traffic), >16 MiB/GPU/real-model-MoE ONNX stage runtime, blind-token
-  credits, and full cross-host P4/P5 acceptance evidence
+  traffic), >16 MiB/GPU/real-model-MoE ONNX stage runtime, public
+  blind-token issuer deployment/persistent caps, and full cross-host P4/P5
+  acceptance evidence
   (loopback TLS transport/requester/donor drivers, over-wire receipt
   exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
   are implemented and tested; donor queue entries/positions/rate windows and
@@ -652,11 +653,12 @@ above (must not be claimed as shipped):
 - Model requests hosted deployment and third-party index workflow (the
   metadata-only request/vote backend, app page, `qm-requests /admin` embedded
   maintainer console and P8 API/UI tests are implemented);
-- Wiring v1 receipts/ledger into portable receipts/issuers, blind-token
-  credits and the full I2–I7 acceptance suite (local receipt collection API,
-  over-wire signed receipt exchange in whole/stage sessions, inbound
-  `ApplyAsRequester` credit and denylist lease voiding are implemented);
-  permanent replay protection remains pending;
+- Wiring v1 receipts/ledger into portable receipts/issuers, public
+  blind-token issuer deployment/persistent caps and the full I2–I7 acceptance
+  suite (local receipt collection API, over-wire signed receipt exchange in
+  whole/stage sessions, inbound `ApplyAsRequester` credit, denylist lease
+  voiding and the RFC 9474 `internal/blindtoken` issue/redeem/queue-proof
+  runtime are implemented); permanent replay protection remains pending;
 - private network mode runtime/deployment: vendor attestation quote parsers,
   attested image build/transparency publication and private-route daemon/UI
   wiring (the policy/image-record verifier, CLI primitives and
