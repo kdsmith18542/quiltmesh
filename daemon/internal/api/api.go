@@ -59,6 +59,7 @@ type Downloader interface {
 
 type Executor interface {
 	Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, onDelta func(string) error) error
+	Embed(ctx context.Context, req infer.EmbedRequest) (*infer.EmbedResult, error)
 }
 
 type SettingsHook interface {
@@ -405,6 +406,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/governor", s.handleGovernorPut)
 	mux.HandleFunc("PUT /api/governor/native", s.handleGovernorNativePut)
 	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
+	mux.HandleFunc("POST /api/models/{id}/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /api/models/{id}/shared-chat", s.handleSharedChatText)
 	mux.HandleFunc("PUT /api/idle", s.handleIdlePut)
 	mux.HandleFunc("PUT /api/power", s.handlePowerPut)
@@ -1815,6 +1817,83 @@ func (s *Server) handleGovernorNativePut(w http.ResponseWriter, r *http.Request)
 
 type chatRequest struct {
 	Messages []infer.Message `json:"messages"`
+}
+
+type embeddingsRequest struct {
+	Input    []string `json:"input"`
+	Truncate bool     `json:"truncate"`
+}
+
+func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	entry, ok := s.entries[id]
+	if !ok {
+		writeError(w, http.StatusNotFound, "model not found")
+		return
+	}
+	if s.executor == nil {
+		writeError(w, http.StatusServiceUnavailable, "executor unavailable")
+		return
+	}
+	local, ok := s.store.LocalModel(id)
+	if !ok {
+		writeError(w, http.StatusConflict, "model is not downloaded")
+		return
+	}
+	if _, err := os.Stat(local.Path); err != nil {
+		writeError(w, http.StatusConflict, "model is missing")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, 1<<20)
+	var req embeddingsRequest
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad embeddings JSON")
+		return
+	}
+	if len(req.Input) == 0 || len(req.Input) > 32 {
+		writeError(w, http.StatusBadRequest, "input must be 1..32 texts")
+		return
+	}
+	total := 0
+	for _, text := range req.Input {
+		if strings.TrimSpace(text) == "" {
+			writeError(w, http.StatusBadRequest, "empty input text")
+			return
+		}
+		total += len(text)
+	}
+	if total > 256<<10 {
+		writeError(w, http.StatusBadRequest, "input too large")
+		return
+	}
+	pool := entry.Manifest.Model.Pooling
+	if pool == "" {
+		pool = "last"
+	}
+	maxSeq := entry.Manifest.Model.MaxSeqLen
+	res, err := s.executor.Embed(r.Context(), infer.EmbedRequest{
+		ModelID: id, ModelPath: local.Path,
+		Texts: req.Input, Pooling: pool,
+		MaxSeqLen: maxSeq, Truncate: req.Truncate,
+	})
+	if err != nil {
+		// Overlong input without truncate is a client error.
+		if strings.Contains(err.Error(), "max_seq_len") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// Metadata only in the response header size; never log vectors (08).
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"model":    id,
+		"dim":      res.Dim,
+		"pooling":  res.Pooling,
+		"vectors":  res.Vectors,
+		"truncate": req.Truncate,
+	})
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {

@@ -22,6 +22,10 @@ func (e *canaryExecutor) Chat(_ context.Context, _, _ string, _ []infer.Message,
 	return onDelta(e.reply)
 }
 
+func (e *canaryExecutor) Embed(_ context.Context, req infer.EmbedRequest) (*infer.EmbedResult, error) {
+	return &infer.EmbedResult{Dim: 1, Pooling: req.Pooling, Vectors: [][]float32{{0.1}}}, nil
+}
+
 func TestChatPromptAndReplyNeverPersistedOrLogged(t *testing.T) {
 	env := setup(t)
 	const promptCanary = "QM-CANARY-PROMPT-91b7e3a5"

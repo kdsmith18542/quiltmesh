@@ -84,6 +84,18 @@ type fakeExecutor struct {
 	err      error
 }
 
+func (f *fakeExecutor) Embed(ctx context.Context, req infer.EmbedRequest) (*infer.EmbedResult, error) {
+	f.mu.Lock()
+	f.calls++
+	f.path = req.ModelPath
+	err := f.err
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return &infer.EmbedResult{Dim: 3, Pooling: req.Pooling, Vectors: [][]float32{{1, 2, 3}, {4, 5, 6}}}, nil
+}
+
 func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, onDelta func(string) error) error {
 	f.mu.Lock()
 	f.calls++
