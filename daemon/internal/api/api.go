@@ -922,6 +922,8 @@ func (s *Server) handleSharedChat(w http.ResponseWriter, r *http.Request) {
 
 func writeSharedRequestError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, sharedrequester.ErrDeadlineTooShort):
+		writeError(w, http.StatusBadRequest, "deadlineMs too short to stream output (minimum 8200)")
 	case errors.Is(err, sharedrequester.ErrInvalidRequest), errors.Is(err, sharedrequester.ErrNoRoute),
 		errors.Is(err, sharedrequester.ErrUnsupportedPipeline), errors.Is(err, sharednode.ErrInvalidConfig):
 		writeError(w, http.StatusBadRequest, "no eligible shared route")

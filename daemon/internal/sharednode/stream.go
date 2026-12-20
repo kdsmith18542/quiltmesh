@@ -18,6 +18,10 @@ const (
 	// streamDeadlineMargin is the part of the request deadline left for
 	// prompt processing and the receipt exchange; the stream gets the rest.
 	streamDeadlineMargin = 5 * time.Second
+	// minStreamBudget is the least stream time a whole-model deadline must
+	// leave after the margin: a deadline of at least 8.2 s. Shorter
+	// deadlines are refused up front, before any lease or generation.
+	minStreamBudget = 3200 * time.Millisecond
 	// minPollWait is the shortest wait for the between-frame cancel check.
 	minPollWait = 20 * time.Millisecond
 )
@@ -38,6 +42,13 @@ func fmaxFor(deadlineMs uint64, cadence time.Duration) int {
 		f *= 2
 	}
 	return f
+}
+
+// WholeDeadlineOK reports whether a whole-model deadline leaves room to
+// stream output (at least minStreamBudget after the margin).
+func WholeDeadlineOK(deadlineMs uint64) bool {
+	return deadlineMs <= sharedproto.MaxDeadlineMs &&
+		time.Duration(deadlineMs)*time.Millisecond-streamDeadlineMargin >= minStreamBudget
 }
 
 func isPow2(n int) bool { return n > 0 && n&(n-1) == 0 }

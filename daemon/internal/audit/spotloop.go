@@ -441,6 +441,11 @@ func (r *SpotRuntime) execute(job *spotJob) {
 				outcome, reason = "error", "invalid_replay_logprobs"
 			} else if cmp.Passed {
 				outcome, reason = "passed", ""
+			} else if cmp.Reason == "missing_replay_logprobs" {
+				// The replay donor could not supply top-k for a sampled
+				// step (a streamed step without top-k, or its stream ended
+				// earlier): no evidence against the original donor.
+				outcome, reason = "error", cmp.Reason
 			} else {
 				outcome, reason = "failed", cmp.Reason
 			}

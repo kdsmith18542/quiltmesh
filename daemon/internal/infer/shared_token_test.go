@@ -275,3 +275,27 @@ func TestChatSharedTokensStreamHonoursCancel(t *testing.T) {
 		t.Fatalf("returned %v after cancel", d)
 	}
 }
+
+// A generated token whose logprob entry is missing must fail the request:
+// the final chunk's predicted count tells the executor one was skipped.
+func TestChatSharedTokensStreamCountMismatchFails(t *testing.T) {
+	t.Setenv("QM_FAKE_LLAMA_SKIP_LP", "2")
+	f := fullDutyFixture(t, "0")
+	err := f.manager.ChatSharedTokensStream(context.Background(), "m", f.modelPath, f.spec, encodeFakeTokens("hi"),
+		func(uint64, []SharedTopToken) error { return nil })
+	if err == nil {
+		t.Fatal("stream with a skipped token id accepted")
+	}
+}
+
+// Without a predicted count, a content chunk without logprob entries fails.
+func TestChatSharedTokensStreamContentWithoutLogprobsFails(t *testing.T) {
+	t.Setenv("QM_FAKE_LLAMA_NO_TIMINGS", "1")
+	t.Setenv("QM_FAKE_LLAMA_SKIP_LP_CHUNK", "1")
+	f := fullDutyFixture(t, "0")
+	err := f.manager.ChatSharedTokensStream(context.Background(), "m", f.modelPath, f.spec, encodeFakeTokens("hi"),
+		func(uint64, []SharedTopToken) error { return nil })
+	if err == nil {
+		t.Fatal("content chunk without logprob entries accepted")
+	}
+}

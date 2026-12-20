@@ -27,13 +27,16 @@ import (
 )
 
 const (
-	DefaultMaxTokens      = 32
-	DefaultMaxContext     = 1024
-	DefaultDeadlineMs     = 60000
-	DefaultLeaseTTLMs     = 2000
-	DefaultMaxBatchTokens = 16
-	DefaultCapsClass      = "cpu-small"
-	maxOutputFrames       = 1024
+	DefaultMaxTokens  = 32
+	DefaultMaxContext = 1024
+	DefaultDeadlineMs = 60000
+	DefaultLeaseTTLMs = 2000
+	// DefaultWholeLeaseTTLMs is the whole-model grant lifetime when Admit
+	// sets none: it covers the longest output stream, like the daemon's.
+	DefaultWholeLeaseTTLMs = 90000
+	DefaultMaxBatchTokens  = 16
+	DefaultCapsClass       = "cpu-small"
+	maxOutputFrames        = 1024
 )
 
 var (
@@ -103,6 +106,10 @@ type WholeRequest struct {
 	// Cadence is the donor's output cadence used to bound the frame count
 	// (zero means sharedflow.DefaultBatchCadence).
 	Cadence time.Duration
+	// InputBy, if set, is when the input must have been sent (queue wait,
+	// offer and accept included). The output stream that follows is bounded
+	// by its own budget, not by what is left of InputBy.
+	InputBy time.Time
 	// RequesterKey enables over-wire receipt exchange and must use a fresh
 	// per-conversation Ed25519 key. DonorID is the donor's node ID from the
 	// selected warm route.
@@ -175,8 +182,26 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 	if limit <= 0 || limit > maxOutputFrames {
 		limit = maxOutputFrames
 	}
+	// Fmax is sized from the deadline; a deadline too short to stream any
+	// useful output is refused before anything is sent.
+	if !WholeDeadlineOK(deadline) {
+		return nil, ErrInvalidConfig
+	}
+	fmax := fmaxFor(deadline, req.Cadence)
+	// InputBy bounds getting the input to the donor (queue, offer, input);
+	// the output stream then has its own budget: Fmax beats plus the margin
+	// for prompt processing and the receipt.
+	inCtx := ctx
+	if !req.InputBy.IsZero() {
+		var cancelIn context.CancelFunc
+		inCtx, cancelIn = context.WithDeadline(ctx, req.InputBy)
+		defer cancelIn()
+		if err := inCtx.Err(); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrProtocol, err)
+		}
+	}
 	if req.Queue != nil {
-		if err := waitInQueue(ctx, link, req.Manifest, "model", requestID, req.SessionID, maxTokens, deadline, req.Queue); err != nil {
+		if err := waitInQueue(inCtx, link, req.Manifest, "model", requestID, req.SessionID, maxTokens, deadline, req.Queue); err != nil {
 			return nil, err
 		}
 	}
@@ -185,10 +210,10 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 		MaxTokens: maxTokens, MaxContext: maxContext, DeadlineMs: deadline,
 		Session: req.SessionID, RelayTicket: req.RelayTicket, Sampling: req.Sampling,
 	}
-	if err := link.SendMessage(ctx, offer); err != nil {
+	if err := link.SendMessage(inCtx, offer); err != nil {
 		return nil, fmt.Errorf("%w: send gen_offer: %v", ErrProtocol, err)
 	}
-	got, err := link.RecvMessage(ctx)
+	got, err := link.RecvMessage(inCtx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: receive offer response: %v", ErrProtocol, err)
 	}
@@ -209,21 +234,26 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 		Tokens: append([]uint64(nil), req.PromptTokens...), TemplateHash: req.TemplateHash,
 		Sampling: sharedproto.Sampling{Seed: req.Sampling.Seed},
 	}
-	if err := link.SendMessage(ctx, input); err != nil {
+	if err := link.SendMessage(inCtx, input); err != nil {
 		return nil, fmt.Errorf("%w: send gen_input: %v", ErrProtocol, err)
 	}
+	cadence := req.Cadence
+	if cadence <= 0 {
+		cadence = sharedflow.DefaultBatchCadence
+	}
+	outCtx, cancelOut := context.WithTimeout(ctx, time.Duration(fmax)*cadence+streamDeadlineMargin)
+	defer cancelOut()
 	var out []uint64
 	var topk []sharedproto.TopKEntry
 	var lastTopKStep uint64
 	haveTopK := false
 	var expectedStep uint64
 	batches, slots := 0, 0
-	fmax := fmaxFor(deadline, req.Cadence)
 	for {
-		msg, err := link.RecvMessage(ctx)
+		msg, err := link.RecvMessage(outCtx)
 		if err != nil {
-			if ctx.Err() != nil {
-				cancelOutput(ctx, link, got.Lease)
+			if outCtx.Err() != nil {
+				cancelOutput(outCtx, link, got.Lease)
 			}
 			return nil, fmt.Errorf("%w: receive output: %v", ErrProtocol, err)
 		}
@@ -305,7 +335,7 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 					Start: start.UnixMilli(), End: end.UnixMilli(),
 					InHash: tokenDigest(req.PromptTokens), OutHash: tokenDigest(out), Steps: &steps,
 				}
-				receipt, err = exchangeRequesterReceipt(ctx, link, rc, req.RequesterKey)
+				receipt, err = exchangeRequesterReceipt(outCtx, link, rc, req.RequesterKey)
 				if err != nil {
 					return nil, err
 				}
@@ -316,9 +346,9 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 				Receipt: receipt,
 			}, nil
 		}
-		if ctx.Err() != nil {
-			cancelOutput(ctx, link, got.Lease)
-			return nil, ctx.Err()
+		if outCtx.Err() != nil {
+			cancelOutput(outCtx, link, got.Lease)
+			return nil, outCtx.Err()
 		}
 	}
 }
@@ -448,13 +478,18 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenDecline, Reason: string(code)})
 		return nil, fmt.Errorf("%w: %s", ErrDeclined, code)
 	}
+	if !WholeDeadlineOK(offer.DeadlineMs) {
+		code := sharedproto.ErrCodeTimeout
+		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenDecline, Reason: string(code)})
+		return nil, fmt.Errorf("%w: %s", ErrDeclined, code)
+	}
 	grant := &DonorGrant{
 		LeaseID:        "",
 		MaxTokens:      offer.MaxTokens,
 		ContextLen:     offer.MaxContext,
 		Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
 		DonorCapsClass: DefaultCapsClass,
-		ExpiresMs:      DefaultLeaseTTLMs,
+		ExpiresMs:      DefaultWholeLeaseTTLMs,
 	}
 	if cfg.Admit != nil {
 		var code sharedproto.ErrorCode
@@ -486,7 +521,7 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		grant.DonorCapsClass = DefaultCapsClass
 	}
 	if grant.ExpiresMs == 0 {
-		grant.ExpiresMs = DefaultLeaseTTLMs
+		grant.ExpiresMs = DefaultWholeLeaseTTLMs
 	}
 	if !idRE.MatchString(grant.LeaseID) || grant.MaxTokens == 0 || grant.MaxTokens > sharedproto.MaxTokensPerFrame ||
 		grant.ContextLen == 0 || grant.Budget.WindowMs == 0 || grant.ExpiresMs == 0 || grant.DonorCapsClass == "" {

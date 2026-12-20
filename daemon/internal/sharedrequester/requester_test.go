@@ -70,7 +70,7 @@ func TestRequestSharedValidationAndNoEligibleRoute(t *testing.T) {
 	donorID := testNodeID(testKey(2))
 	base := Request{
 		Manifest: manifest, TemplateHash: templateHash,
-		PromptTokens: []uint64{1, 2, 3}, MaxTokens: 32, MaxContext: 1024, DeadlineMs: 1000,
+		PromptTokens: []uint64{1, 2, 3}, MaxTokens: 32, MaxContext: 1024, DeadlineMs: 10000,
 		Routes: []warmroute.RouteEntry{testRoute(donorID, manifest, now)},
 	}
 
@@ -99,6 +99,8 @@ func TestRequestSharedValidationAndNoEligibleRoute(t *testing.T) {
 			r.MaxContext = (1 << 24) + 1
 		},
 		"deadline too large": func(r *Request) { r.DeadlineMs = sharedproto.MaxDeadlineMs + 1 },
+		// 5 s leaves no time to stream output (Fmax below the minimum).
+		"deadline too short to stream": func(r *Request) { r.DeadlineMs = 5000 },
 	}
 	for name, mutate := range badCases {
 		req := base
@@ -203,7 +205,8 @@ func TestRequestSharedEnforcesDeadline(t *testing.T) {
 	route.RelayURL = srv.URL
 	req := Request{
 		Manifest: manifest, TemplateHash: "sha256:" + strings.Repeat("a", 64),
-		PromptTokens: []uint64{1, 2}, MaxTokens: 8, MaxContext: 1024, DeadlineMs: 150,
+		// The shortest deadline that leaves room to stream (8.2 s).
+		PromptTokens: []uint64{1, 2}, MaxTokens: 8, MaxContext: 1024, DeadlineMs: 8200,
 		Routes: []warmroute.RouteEntry{route},
 	}
 	start := time.Now()
@@ -212,7 +215,7 @@ func TestRequestSharedEnforcesDeadline(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("request error = %v, want context.DeadlineExceeded", err)
 	}
-	if elapsed > 2*time.Second {
+	if elapsed > 10*time.Second {
 		t.Fatalf("request took %v, deadline not enforced", elapsed)
 	}
 }

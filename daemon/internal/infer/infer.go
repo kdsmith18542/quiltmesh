@@ -854,7 +854,8 @@ func (m *Manager) ChatSharedTokensStream(ctx context.Context, modelID, modelPath
 		pieceIDs := map[string]uint64{}
 		lookups := 0
 		emitted := 0
-		return m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, func(string) error { return nil }, beforeDelta, true,
+		check := &streamCheck{}
+		err := m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, func(string) error { return nil }, beforeDelta, true,
 			func(tok streamLogprobToken) error {
 				if tok.ID == nil || *tok.ID > math.MaxUint32 {
 					return errors.New("shared executor: streamed token without id")
@@ -868,7 +869,16 @@ func (m *Manager) ChatSharedTokensStream(ctx context.Context, modelID, modelPath
 					top = nil
 				}
 				return emit(*tok.ID, top)
-			})
+			}, check)
+		if err != nil {
+			return err
+		}
+		// llama-server reports how many tokens it generated; every one
+		// must have reached emit with its id.
+		if check.PredictedN != nil && *check.PredictedN != uint64(emitted) {
+			return errors.New("shared executor: streamed token ids do not match the generated count")
+		}
+		return nil
 	})
 	if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
 		return ctxErr
@@ -914,7 +924,18 @@ func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []M
 // must return every generated token, and its top-k logprobs cover them all.
 // Otherwise thoughts arrive as delta.reasoning_content and are not passed to
 // onDelta, but they still pass the beforeDelta duty/preemption gate.
-func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, rawText bool, onDelta func(string) error, beforeDelta func() error, captureLogprobs bool, onLogprob func(streamLogprobToken) error) error {
+// streamCheck makes streamChatWithLogprobs strict about token ids: a chunk
+// with generated text but no logprob entries fails, and the final chunk's
+// timings.predicted_n, when present, is stored in PredictedN.
+type streamCheck struct {
+	PredictedN *uint64
+}
+
+func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, rawText bool, onDelta func(string) error, beforeDelta func() error, captureLogprobs bool, onLogprob func(streamLogprobToken) error, check ...*streamCheck) error {
+	var strict *streamCheck
+	if len(check) > 0 {
+		strict = check[0]
+	}
 	payload := map[string]any{
 		"messages":    messages,
 		"stream":      true,
@@ -974,7 +995,10 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 					Content []streamLogprobToken `json:"content"`
 				} `json:"logprobs"`
 			} `json:"choices"`
-			Error any `json:"error"`
+			Error   any `json:"error"`
+			Timings *struct {
+				PredictedN *uint64 `json:"predicted_n"`
+			} `json:"timings"`
 		}
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			return fmt.Errorf("decode executor stream: %w", err)
@@ -984,7 +1008,15 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 			// content-free (privacy spec 08 §6).
 			return errors.New("executor stream error")
 		}
+		if strict != nil && chunk.Timings != nil && chunk.Timings.PredictedN != nil {
+			n := *chunk.Timings.PredictedN
+			strict.PredictedN = &n
+		}
 		for _, choice := range chunk.Choices {
+			if strict != nil && (choice.Delta.Content != "" || choice.Delta.ReasoningContent != "") &&
+				(choice.Logprobs == nil || len(choice.Logprobs.Content) == 0) {
+				return errors.New("executor stream: generated text without token ids")
+			}
 			if captureLogprobs && onLogprob != nil && choice.Logprobs != nil {
 				for _, tok := range choice.Logprobs.Content {
 					if err := onLogprob(tok); err != nil {

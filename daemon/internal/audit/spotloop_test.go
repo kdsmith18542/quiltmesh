@@ -441,3 +441,31 @@ func TestSpotRuntimeInvalidConfigAndInput(t *testing.T) {
 	}
 	_ = identity.NodeID
 }
+
+// A replay donor that cannot supply top-k for a sampled step gives no
+// evidence against the original donor: the check is an error, not a
+// failure that voids the lease.
+func TestSpotRuntimeMissingReplayLogprobsIsNotAFailure(t *testing.T) {
+	_, _, donorID := testKey(t)
+	results := make(chan SpotResult, 2)
+	runtime, err := NewSpotRuntime(SpotRuntimeConfig{
+		Policy: SpotPolicy{StepPct: 50, NewDonorLeases: 1, MaxSampledSteps: 4},
+		Replay: func(ctx context.Context, r SpotReplay) (SpotObservation, error) {
+			steps := cloneTopKSteps(r.Expected)
+			return SpotObservation{ReplayDonor: "donor-replay", TopK: steps[:len(steps)-1]}, nil
+		},
+		OnResult:  func(res SpotResult) { results <- res },
+		QueueSize: 2, MaxAttempts: 1, Timeout: 2 * time.Second, Tolerance: 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	if _, err := runtime.Submit(testSpotCandidate(t, donorID, "lease-"+strings.Repeat("d", 32), 4)); err != nil {
+		t.Fatal(err)
+	}
+	res := <-results
+	if res.Outcome == "failed" || res.Outcome != "error" || res.Reason != "missing_replay_logprobs" {
+		t.Fatalf("result = %+v, want an error outcome, not a failure", res)
+	}
+}

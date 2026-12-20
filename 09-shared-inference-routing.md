@@ -460,7 +460,15 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   continue until the frame count is a power of two; that frame is `done`.
   The count is capped at Fmax, the largest power of two with
   Fmax × cadence ≤ the offer's `deadline` − 5 s (at most 1024, at least 1); at Fmax
-  the donor stops generation and ends with the tokens sent. Top-k on/off
+  the donor stops generation and ends with the tokens sent. A deadline
+  under 8.2 s (less than 3.2 s of stream after the margin) is refused: the
+  requester rejects it before sending anything and a donor declines such an
+  offer with `timeout`. The requester's deadline bounds getting the input to
+  the donor; the stream then has its own budget of Fmax beats plus the
+  margin, so a queue wait cannot cut it off. The executor takes each
+  token's id from llama-server's per-token logprobs and checks their count
+  against the server's reported generated-token count; text without ids,
+  or a count mismatch, fails the request. Top-k on/off
   and its width k are fixed before frame 0; a step whose top-k the
   executor cannot supply goes without it. Every frame is sealed padded to
   the size of the largest possible frame for B slots and k, so frame size

@@ -682,12 +682,13 @@ func TestStreamFastExecutorQueues(t *testing.T) {
 }
 
 func TestStreamCapEndsAtFmax(t *testing.T) {
-	const cadence = 10 * time.Millisecond
+	// The shortest accepted deadline, 8.2 s, at 50 ms gives Fmax 64 (3.2 s).
+	const cadence = 50 * time.Millisecond
 	var mu sync.Mutex
 	execCancelled := false
 	exec := TokenStreamExecutorFunc(func(ctx context.Context, _ string, _ []uint64, _ uint64, emit func(StreamedToken) error) error {
 		for i := 0; ; i++ {
-			if err := waitUntil(ctx, time.Now().Add(15*time.Millisecond)); err != nil {
+			if err := waitUntil(ctx, time.Now().Add(75*time.Millisecond)); err != nil {
 				mu.Lock()
 				execCancelled = true
 				mu.Unlock()
@@ -699,12 +700,12 @@ func TestStreamCapEndsAtFmax(t *testing.T) {
 		}
 	})
 	run := runStream(t, "session-stream-05", WholeDonor{Execute: exec, MaxBatchTokens: 8, Cadence: cadence},
-		WholeRequest{DeadlineMs: 5080, Cadence: cadence}, nil)
+		WholeRequest{DeadlineMs: 8200, Cadence: cadence}, nil)
 	if run.err != nil || run.donorErr != nil {
 		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
 	}
-	if run.res.Batches != 8 {
-		t.Fatalf("frames = %d, want Fmax 8", run.res.Batches)
+	if run.res.Batches != 64 {
+		t.Fatalf("frames = %d, want Fmax 64", run.res.Batches)
 	}
 	n := len(run.res.OutputTokens)
 	if n == 0 || !sameTokens(run.res.OutputTokens, seqTokens(n)) {
@@ -856,6 +857,14 @@ func sframe(from uint64, real []uint64, slots int, done bool, outLen uint64, top
 		Tokens:    toks, Done: done, OutLen: outLen, TopK: topk}
 }
 
+func repeatFrame(m *sharedproto.Message, n int) []*sharedproto.Message {
+	out := make([]*sharedproto.Message, n)
+	for i := range out {
+		out[i] = m
+	}
+	return out
+}
+
 func TestRequesterRejectsBadStream(t *testing.T) {
 	top1 := sharedproto.TopKEntry{Step: 1, Tokens: []uint64{5}, Logprobs: []int64{-1}}
 	badFiller := sframe(0, []uint64{7}, 8, true, 1)
@@ -875,8 +884,9 @@ func TestRequesterRejectsBadStream(t *testing.T) {
 		"top-k outside the real steps": {frames: []*sharedproto.Message{sframe(0, []uint64{7}, 8, true, 1, top1)}},
 		"count not a power of two": {frames: []*sharedproto.Message{sframe(0, []uint64{7}, 8, false, 0),
 			sframe(1, nil, 8, false, 0), sframe(1, nil, 8, true, 1)}},
-		"count above Fmax": {frames: []*sharedproto.Message{sframe(0, []uint64{7}, 8, false, 0),
-			sframe(1, nil, 8, true, 1)}, deadline: 1000},
+		// 8.2 s gives Fmax 64: a 65th frame is one too many.
+		"count above Fmax": {frames: append(append([]*sharedproto.Message{sframe(0, []uint64{7}, 8, false, 0)},
+			repeatFrame(sframe(1, nil, 8, false, 0), 63)...), sframe(1, nil, 8, true, 1)), deadline: 8200},
 		"out_len not the real total": {frames: []*sharedproto.Message{sframe(0, []uint64{7, 8}, 8, true, 1)}},
 		"out_len above the grant":    {frames: []*sharedproto.Message{sframe(0, big, 128, true, 65)}},
 	}
@@ -912,5 +922,94 @@ func TestFmaxFor(t *testing.T) {
 		if got := fmaxFor(c.deadline, c.cadence); got != c.want {
 			t.Errorf("fmaxFor(%d, %v) = %d, want %d", c.deadline, c.cadence, got, c.want)
 		}
+	}
+}
+
+// failLink fails the test if the requester touches the network.
+type failLink struct{ t *testing.T }
+
+func (l failLink) SendMessage(context.Context, *sharedproto.Message) error {
+	l.t.Error("requester sent a message")
+	return errors.New("unexpected send")
+}
+
+func (l failLink) RecvMessage(context.Context) (*sharedproto.Message, error) {
+	l.t.Error("requester received a message")
+	return nil, errors.New("unexpected receive")
+}
+
+func TestRequesterRejectsDeadlineTooShortToStream(t *testing.T) {
+	_, err := RequestWhole(context.Background(), failLink{t}, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-short1", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024, DeadlineMs: 5000,
+	})
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("err = %v, want ErrInvalidConfig for a 5 s deadline", err)
+	}
+}
+
+// offerLink delivers one gen_offer and records what the donor sends.
+type offerLink struct {
+	offer *sharedproto.Message
+	sent  []*sharedproto.Message
+	n     int
+}
+
+func (l *offerLink) SendMessage(_ context.Context, msg *sharedproto.Message) error {
+	l.sent = append(l.sent, msg)
+	return nil
+}
+
+func (l *offerLink) RecvMessage(context.Context) (*sharedproto.Message, error) {
+	l.n++
+	if l.n == 1 {
+		return l.offer, nil
+	}
+	return nil, errors.New("no more messages")
+}
+
+func TestDonorDeclinesDeadlineTooShortToStream(t *testing.T) {
+	link := &offerLink{offer: &sharedproto.Message{Type: sharedproto.TypeGenOffer, Man: nodeManifest, Req: "req-0123456789abcdef",
+		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 5000, Session: "session-node-short2", RelayTicket: nodeTicket}}
+	admitted := false
+	_, err := ServeWholeDonor(context.Background(), link, WholeDonor{
+		Manifest: nodeManifest,
+		Admit: func(*sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode) {
+			admitted = true
+			return &DonorGrant{LeaseID: "lease-node-short2", MaxTokens: 32, ContextLen: 1024}, ""
+		},
+		Execute: emitAll(seqTokens(3), 0),
+	})
+	if !errors.Is(err, ErrDeclined) || admitted || len(link.sent) != 1 || link.sent[0].Type != sharedproto.TypeGenDecline {
+		t.Fatalf("err=%v admitted=%v sent=%v: want a gen_decline before admission", err, admitted, link.sent)
+	}
+}
+
+// The requester's deadline bounds getting the input to the donor; the
+// stream that follows has its own budget (Fmax beats plus the margin), so
+// a queue wait or slow discovery cannot cut off a stream the donor sized
+// from deadline_ms.
+func TestRequesterOutputOutlivesInputDeadline(t *testing.T) {
+	const cadence = 10 * time.Millisecond
+	run := runStream(t, "session-stream-09", WholeDonor{
+		Execute: emitAll(seqTokens(3), 70*time.Millisecond), MaxBatchTokens: 8, Cadence: cadence,
+	}, WholeRequest{DeadlineMs: 8200, Cadence: cadence, InputBy: time.Now().Add(150 * time.Millisecond)}, nil)
+	if run.err != nil || run.donorErr != nil {
+		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
+	}
+	if !sameTokens(run.res.OutputTokens, seqTokens(3)) || run.res.Receipt == nil {
+		t.Fatalf("output %v receipt %v", run.res.OutputTokens, run.res.Receipt != nil)
+	}
+	last := run.link.sends[len(run.link.sends)-1]
+	if last.Sub(run.link.inputAt) < 150*time.Millisecond {
+		t.Fatalf("stream ended %v after input: test needs it to outlast InputBy", last.Sub(run.link.inputAt))
+	}
+	// InputBy already passed: nothing is offered.
+	_, err := RequestWhole(context.Background(), failLink{t}, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-late1", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024, InputBy: time.Now().Add(-time.Second),
+	})
+	if err == nil {
+		t.Fatal("request past InputBy went ahead")
 	}
 }

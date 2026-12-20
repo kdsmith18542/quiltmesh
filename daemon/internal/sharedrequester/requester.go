@@ -36,7 +36,10 @@ import (
 const maxDiscoveredRoutes = 256
 
 var (
-	ErrInvalidRequest       = errors.New("sharedrequester: invalid request")
+	ErrInvalidRequest = errors.New("sharedrequester: invalid request")
+	// ErrDeadlineTooShort is an ErrInvalidRequest: a whole-model deadline
+	// below 8.2 s leaves no time to stream output.
+	ErrDeadlineTooShort     = fmt.Errorf("%w: deadline too short to stream output", ErrInvalidRequest)
 	ErrNoRoute              = errors.New("sharedrequester: no eligible relay-only route")
 	ErrReceiptRejected      = errors.New("sharedrequester: receipt rejected")
 	ErrDiscoveryUnavailable = errors.New("sharedrequester: tracker discovery unavailable")
@@ -373,6 +376,9 @@ func (s *Service) requestShared(ctx context.Context, req Request, opts requestOp
 	if deadlineMs > sharedproto.MaxDeadlineMs {
 		return nil, ErrInvalidRequest
 	}
+	if !sharednode.WholeDeadlineOK(deadlineMs) {
+		return nil, ErrDeadlineTooShort
+	}
 	sampling := sharedproto.Sampling{
 		TemperatureMilli: req.Sampling.TemperatureMilli, TopPMilli: req.Sampling.TopPMilli,
 		TopK: req.Sampling.TopK, Seed: req.Sampling.Seed,
@@ -446,11 +452,15 @@ func (s *Service) requestShared(ctx context.Context, req Request, opts requestOp
 		return nil, err
 	}
 	defer peer.Close()
-	resp, err := sharednode.RequestWhole(reqCtx, peer, sharednode.WholeRequest{
+	// The deadline bounds discovery, connecting and getting the input to the
+	// donor; RequestWhole gives the output stream its own budget.
+	inputBy, _ := reqCtx.Deadline()
+	resp, err := sharednode.RequestWhole(ctx, peer, sharednode.WholeRequest{
 		Manifest: req.Manifest, TemplateHash: req.TemplateHash, SessionID: sessionID,
 		RelayTicket: chosen.RelayTicket, PromptTokens: req.PromptTokens,
 		MaxTokens: maxTokens, MaxContext: maxContext, DeadlineMs: deadlineMs,
 		Sampling: sampling, RequesterKey: reqKey, DonorID: chosen.DonorID, Queue: s.Queue, Now: nowFn,
+		InputBy: inputBy,
 	})
 	if err != nil {
 		if reqCtx.Err() != nil {

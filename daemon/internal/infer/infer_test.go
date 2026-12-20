@@ -164,12 +164,22 @@ func runFakeLlama() {
 				dropID = n
 			}
 		}
+		// QM_FAKE_LLAMA_SKIP_LP=n drops the logprob entry of token n;
+		// QM_FAKE_LLAMA_SKIP_LP_CHUNK=n drops every entry of chunk n;
+		// QM_FAKE_LLAMA_NO_TIMINGS leaves out the final timings chunk.
+		skipLP, skipChunk := -1, -1
+		if n, err := strconv.Atoi(os.Getenv("QM_FAKE_LLAMA_SKIP_LP")); err == nil {
+			skipLP = n
+		}
+		if n, err := strconv.Atoi(os.Getenv("QM_FAKE_LLAMA_SKIP_LP_CHUNK")); err == nil {
+			skipChunk = n
+		}
 		alts := 1
 		if req.TopLogprobs > 2 {
 			alts = req.TopLogprobs - 1
 		}
 		step := 0
-		for _, piece := range pieces {
+		for chunkIdx, piece := range pieces {
 			choice := map[string]any{"delta": map[string]any{"content": piece}}
 			if reasoning && req.ReasoningFormat != "none" {
 				choice = map[string]any{"delta": map[string]any{"reasoning_content": piece}}
@@ -189,7 +199,9 @@ func runFakeLlama() {
 					if step == dropID {
 						delete(entry, "id")
 					}
-					content = append(content, entry)
+					if step != skipLP && chunkIdx != skipChunk {
+						content = append(content, entry)
+					}
 					step++
 				}
 				choice["logprobs"] = map[string]any{"content": content}
@@ -200,6 +212,13 @@ func runFakeLlama() {
 				fl.Flush()
 			}
 			time.Sleep(delay)
+		}
+		if os.Getenv("QM_FAKE_LLAMA_NO_TIMINGS") == "" {
+			rawFinal, _ := json.Marshal(map[string]any{
+				"choices": []any{map[string]any{"delta": map[string]any{}, "finish_reason": "stop"}},
+				"timings": map[string]any{"predicted_n": step},
+			})
+			fmt.Fprintf(w, "data: %s\n\n", rawFinal)
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
 		if fl != nil {
