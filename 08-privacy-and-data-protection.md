@@ -557,11 +557,12 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   on 20 Dec 2026 with a real donor (`llama-server`, Qwen3 0.6B) behind the
   public relay and a header-only donor capture (`spikes/results/P4.md`,
   `infra/p4/p4_crosshost.py`). Cross-host P5 was measured on 20 Dec 2026
-  (`spikes/results/P5.md`, `infra/p5/p5_crosshost.py`) and fails: wire-size
-  buckets hold on the wire, but the production donor sends output only after
-  the whole generation, back to back rather than on the fixed cadence, and the
-  output frame count reveals the output length in 8-token steps. Still
-  pending: fixed-cadence output and output count padding in the donor, IPv6, iroh relay/rendezvous deployment, advanced route/operator
+  (`spikes/results/P5.md`, `infra/p5/p5_crosshost.py`) and passes after
+  two donor fixes: output is padded to its token bucket, sealed to one wire
+  size and sent on the 50 ms cadence, so size, count and spacing of output
+  frames reveal only the buckets. Time to first output still reflects the
+  whole generation (the donor does not stream). Still
+  pending: streaming output, IPv6, iroh relay/rendezvous deployment, advanced route/operator
   requester UI, real ONNX GPU-provider execution (non-CPU provider requests fail closed),
   real-model DeepSeek-class MoE scale and
   vendor/real-attestation runtime integration remain pending; the
@@ -651,11 +652,11 @@ above (must not be claimed as shipped):
   implemented and verified on Windows/macOS CI), while cross-OS/real-network
   packet-capture evidence is not built yet;
 - Shared mode relay-only inference deployment (iroh relay and separate-host
-  traffic), GPU/real-model-MoE ONNX stage runtime, public
+  traffic), GPU/real-model-MoE ONNX stage runtime, and public
   blind-token issuer deployment/multi-instance state (optional private 0600
-  persistence across restarts is implemented), and cross-host P5 acceptance
-  (cross-host P4 passed, `spikes/results/P4.md`; cross-host P5 measured and
-  failing on output cadence and frame count, `spikes/results/P5.md`)
+  persistence across restarts is implemented)
+  (cross-host P4 passed, `spikes/results/P4.md`; cross-host P5 passed,
+  `spikes/results/P5.md`)
   (loopback TLS transport/requester/donor drivers, over-wire receipt
   exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
   are implemented and tested; donor queue entries/positions/rate windows and
