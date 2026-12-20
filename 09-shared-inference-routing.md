@@ -53,10 +53,11 @@ slices are zero-filled for the multi-input combine stage, and malformed/
 out-of-range routing fails closed. Stage descriptors may also declare
 explicit fixed-shape hidden/KV `states` bindings; the requester carries
 those state tensors across `DecodeSteps` (default 1, max 8), zero-initializes
-step 1, verifies outputs and wipes state buffers on return. Real relay/iroh
+step 1, verifies outputs and wipes state buffers on return. Float f16/bf16/f32
+logits sink outputs are decoded requester-side with deterministic temperature/
+top-k/top-p/seed sampling (zero temperature = argmax). Real relay/iroh
 rendezvous deployment,
-advanced route/operator requester UI, stage logits sampling, >64 MiB
-continuation/preemption-safe
+advanced route/operator requester UI, >64 MiB continuation/preemption-safe
 streaming, real GPU-provider execution (CPU-only provider policy is
 enforced fail-closed), real-model transformer KV validation and real
 DeepSeek-class MoE scale/placement remain pending.
@@ -312,12 +313,15 @@ connections. There is no central scheduler.
    named multi-input/multi-output tensors and descriptor-driven branching
    DAGs (one prompt root, one token sink, multi-output stages, fan-in joins)
    are supported, and the helper is killed/restarted on error/timeout or
-   daemon shutdown. MoE expert groups, float logits sampling and >64 MiB
-   payloads remain unsupported/fail closed; stage config and helper requests
-   enforce an explicit CPU-only execution-provider policy and reject any
-   GPU/accelerator provider before graph/runtime use (real GPU provider
-   execution remains unsupported). If tokenizer assets are unavailable
-   the requester fails closed.
+   daemon shutdown. MoE expert groups and >64 MiB payloads remain
+   unsupported/fail closed; sink outputs may be integer token tensors or
+   float f16/bf16/f32 logits (last dimension is vocab) decoded requester-side
+   with deterministic temperature/top-k/top-p/seed sampling (zero
+   temperature = greedy). Stage config and helper requests enforce an
+   explicit CPU-only execution-provider policy and reject any GPU/accelerator
+   provider before graph/runtime use (real GPU provider execution remains
+   unsupported). If tokenizer assets are unavailable the requester fails
+   closed.
 3. **Availability:** stage availability comes from index/tracker/rendezvous
    hints (manifest-scoped tickets with optional stage IDs/capability
    classes), LAN/local hints (only if Shared mode enabled) and peer exchange.
@@ -452,7 +456,9 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   (expert IDs/top-k indices) fixed by manifest shapes.
 - `stage_output` / `stage_output_chunk` (donor→requester): `lease`, `step`,
   `tensor_spec`, `data`, `sha256` or tensor digest, optional top-k logprobs
-  for spot checks on logits stages, `done` for that step/range. The
+  for spot checks on logits stages, `done` for that step/range. A float
+  sink output is sampled requester-side with deterministic temperature/top-k/
+  top-p/seed rules; non-finite NaN/all-masked logits fail closed. The
   requester verifies dtype/shape/bytes/hash before use; invalid output
   declines lease and drops donor.
 - `stage_cancel` / `stage_error`: as `gen_cancel` / `gen_error`.
@@ -654,8 +660,9 @@ specs:
    chat-template rendering (Qwen3 fixture plus ChatML-style templates) and
    fail-closed missing-assets flow are implemented. The sequential pipeline
    requester tokenizer/token-tensor path uses the same signed assets with an
-   optional v0 manifest `pipeline` descriptor (stage DAG/tensors validated);
-   arbitrary tokenizer formats and float-logits sampling remain open.
+   optional v0 manifest `pipeline` descriptor (stage DAG/tensors validated),
+   including requester-side f16/bf16/f32 logits sampling (greedy/temperature/
+   top-k/top-p/deterministic seed); arbitrary tokenizer formats remain open.
 2. **Pipeline manifest schema version bump**: exact stage DAG/descriptor
    fields, MoE expert-group metadata, allowed compression codecs, tensor
    shape/dtype constraints and op allowlist list (SPEC §12). The current

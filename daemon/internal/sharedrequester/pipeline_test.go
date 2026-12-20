@@ -90,6 +90,7 @@ func TestRequestPipelineSharedValidationAndUnsupportedShapes(t *testing.T) {
 			r.DecodeSteps = 2
 			r.MaxContext = uint64(len(r.PromptTokens))
 		},
+		"bad sampling": func(r *PipelineRequest) { r.Sampling.TemperatureMilli = 10001 },
 	} {
 		req := base
 		mutate(&req)
@@ -1276,5 +1277,101 @@ func TestRequestPipelineSharedCarriesExplicitStateAcrossDecodeSteps(t *testing.T
 		default:
 			t.Fatalf("head kv step %d was not observed", i+1)
 		}
+	}
+}
+
+func TestRequestPipelineSharedSamplesFloatLogits(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+	_, donorKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	donorID := identity.NodeID(donorKey.Public().(ed25519.PublicKey))
+	route := pipelineTestRoute(donorID, "head", "session-logits-head1", ts.URL, now)
+
+	svc := testService(t)
+	svc.Now = clock
+	svc.HTTP = ts.Client()
+	localKey := testKey(1)
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "logits-ledger.json"), testNodeID(localKey), reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 8,
+		Weights: map[string]float64{reciprocity.KindGenSteps: 1, reciprocity.KindStageSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ledger = ledger
+	seq := []pipeline.ShapeDim{{Sequence: true}, {Fixed: 4}}
+	desc := &pipeline.Descriptor{
+		Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat,
+		Stages: []pipeline.Stage{{
+			ID: "head", GraphFile: "head.onnx",
+			Inputs:  []pipeline.TensorSpec{{Name: "input_ids", DType: "i64", Shape: []pipeline.ShapeDim{{Sequence: true}}}},
+			Outputs: []pipeline.TensorSpec{{Name: "logits", DType: "f32", Shape: seq}},
+			Ops:     []string{"MatMul"}, MaxBatch: 4, ContextMax: 1024,
+		}},
+	}
+	logitsData := f32LogitsData([]float32{9, 8, 7, 6}, []float32{0.1, 3.0, 2.0, 0.5})
+	donorErr := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+			RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
+			Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
+			HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+		})
+		if err != nil {
+			donorErr <- err
+			return
+		}
+		defer peer.Close()
+		_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{
+			Manifest: manifest, Stage: "head", DonorKey: donorKey, Now: clock,
+			Tensor: sharedproto.TensorSpec{Name: "input_ids", DType: "i64", Shape: []uint64{1}},
+			ValidateInput: func(spec sharedproto.TensorSpec) error {
+				if spec.Name != "input_ids" || spec.DType != "i64" || len(spec.Shape) != 1 || spec.Shape[0] != 2 {
+					return errors.New("unexpected input spec")
+				}
+				return nil
+			},
+			Execute: sharednode.StageExecutorFunc(func(_ context.Context, _ string, in sharedproto.TensorSpec, data []byte) (sharedproto.TensorSpec, []byte, error) {
+				if len(data) != 16 || len(in.Shape) != 1 || in.Shape[0] != 2 {
+					return sharedproto.TensorSpec{}, nil, errors.New("unexpected logits input")
+				}
+				return sharedproto.TensorSpec{Name: "logits", DType: "f32", Shape: []uint64{2, 4}}, append([]byte(nil), logitsData...), nil
+			}),
+		})
+		donorErr <- err
+	}()
+	resp, err := svc.RequestPipelineShared(context.Background(), PipelineRequest{
+		Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{7, 8},
+		Descriptor: desc, MaxContext: 1024, DeadlineMs: 5000,
+		StageMemory: map[string]uint64{"head": 16}, Routes: []warmroute.RouteEntry{route},
+	})
+	if err != nil {
+		t.Fatalf("logits pipeline request: %v", err)
+	}
+	if len(resp.OutputTokens) != 1 || resp.OutputTokens[0] != 1 {
+		t.Fatalf("sampled logits tokens = %v, want [1]", resp.OutputTokens)
+	}
+	if len(resp.Stages) != 1 || resp.Stages[0].Stage != "head" || resp.Stages[0].Receipt == nil {
+		t.Fatalf("logits pipeline stages = %+v", resp.Stages)
+	}
+	select {
+	case err := <-donorErr:
+		if err != nil {
+			t.Fatalf("logits donor: %v", err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("logits donor timed out")
 	}
 }

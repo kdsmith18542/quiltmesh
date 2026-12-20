@@ -175,8 +175,11 @@ Field notes:
   chat template locally (Qwen3/ChatML subset), tokenizes and detokenizes.
 - `pipeline` optionally carries a validated stage descriptor for pipeline
   manifests (`variant.format: "onnx"` and tokenizer assets required). The
-  requester supports an `i64` token-ID root input and integer token-ID sink
-  output over linear or branching multi-input/multi-output DAGs; the daemon
+  requester supports an `i64` token-ID root input and either integer token-ID
+  or float f16/bf16/f32 logits sink output (last axis vocab, decoded
+  requester-side with deterministic temperature/top-k/top-p/seed sampling and
+  greedy zero-temperature default) over linear or branching multi-input/
+  multi-output DAGs; the daemon
   can serve signed stages through the governed `qm-stage-exec` ONNX Runtime
   helper boundary (`-shared-donor-config` optional `stage` field, CPU
   runtime, named tensors with chunked `stage_input_chunk`/
@@ -856,8 +859,8 @@ close or a value to re-decide in 06 with evidence.
   encode/detokenize) with `POST /api/models/{id}/shared-chat`, the app Shared
   requester chat path and a sequential pipeline-stage requester
   (manifest `pipeline` descriptor -> token-ID input tensor -> relay-only
-  `stage_*` sessions -> integer output token tensor -> local detokenize,
-  with per-stage receipts/credit), relay config/role-cert/split-trust
+  `stage_*` sessions -> integer token or float-logits sampled output tensor ->
+  local detokenize, with per-stage receipts/credit), relay config/role-cert/split-trust
   validation (`internal/relayconfig`, `qm-sign verify-relay-config`, and
   daemon `-relay-config` request-time relay certificate/revocation pinning
   that excludes unlisted/expired/revoked relay routes fail-closed) and

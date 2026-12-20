@@ -416,7 +416,7 @@ func TestSharedPipelineChatAPIUsesDescriptorAndChatTemplate(t *testing.T) {
 	env.srv.sharedRequester = fakeReq
 	env.srv.sharedTokenizer = fakeTok
 	h := env.srv.Handler()
-	body := `{"messages":[{"role":"user","content":"hello"}],"maxTokens":32,"maxContext":1024,"deadlineMs":5000,"enableThinking":true,"decodeSteps":3}`
+	body := `{"messages":[{"role":"user","content":"hello"}],"maxTokens":32,"maxContext":1024,"deadlineMs":5000,"enableThinking":true,"decodeSteps":3,"sampling":{"temperatureMilli":0,"seed":7}}`
 	w := request(h, http.MethodPost, "/api/models/pipe-model/shared-chat", body)
 	if w.Code != http.StatusOK {
 		t.Fatalf("pipeline shared chat = %d %s", w.Code, w.Body)
@@ -434,6 +434,7 @@ func TestSharedPipelineChatAPIUsesDescriptorAndChatTemplate(t *testing.T) {
 	if preq.Manifest != digest || preq.TemplateHash != m.Tokenizer.TemplateHash ||
 		fmt.Sprint(preq.PromptTokens) != "[7 8]" || preq.Descriptor != m.Pipeline ||
 		preq.MaxContext != 1024 || preq.DeadlineMs != 5000 || preq.DecodeSteps != 3 ||
+		preq.Sampling.Seed != 7 || preq.Sampling.TemperatureMilli != 0 ||
 		preq.StageMemory["embed"] != 8 || preq.StageMemory["head"] != 8 {
 		t.Fatalf("pipeline requester request = %+v", preq)
 	}

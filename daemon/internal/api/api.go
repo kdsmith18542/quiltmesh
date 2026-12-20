@@ -978,6 +978,7 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 			PromptTokens: promptTokens, Descriptor: entry.Manifest.Pipeline,
 			MaxContext: maxContext, DeadlineMs: deadlineMs, Routes: req.Routes,
 			StageMemory: stageMemory, ManifestSigned: manifestSigned, DecodeSteps: req.DecodeSteps,
+			Sampling: req.Sampling,
 		})
 		if err != nil {
 			writeSharedRequestError(w, err)

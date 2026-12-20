@@ -62,6 +62,9 @@ type PipelineRequest struct {
 	// of the previous step's sink output into the root token input and carries
 	// each stage's declared hidden/KV state tensors across steps.
 	DecodeSteps uint64
+	// Sampling configures requester-side decoding when the sink emits float
+	// logits (f16/bf16/f32). Zero temperature is deterministic argmax.
+	Sampling Sampling
 }
 
 // PipelineStageResult is metadata + the applied ledger receipt for one stage.
@@ -819,6 +822,10 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	if decodeSteps > pipeline.MaxDecodeSteps || uint64(len(req.PromptTokens))+decodeSteps-1 > maxContext {
 		return nil, ErrInvalidRequest
 	}
+	sampler, err := newPipelineSampler(req.Sampling)
+	if err != nil {
+		return nil, err
+	}
 	execPlan, err := buildPipelineExecution(req.Descriptor)
 	if err != nil {
 		return nil, err
@@ -1227,7 +1234,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 				if !found {
 					return nil, ErrUnsupportedPipeline
 				}
-				tokens, derr := decodeTokenOutput(final.Tensor, final.Data, want)
+				tokens, derr := sampler.decode(final.Tensor, final.Data, want)
 				if derr != nil {
 					return nil, derr
 				}
