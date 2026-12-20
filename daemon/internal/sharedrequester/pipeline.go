@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
@@ -25,8 +26,8 @@ import (
 )
 
 var (
-	// ErrUnsupportedPipeline rejects pipeline shapes outside the sequential
-	// single-tensor stage path (branching DAGs, MoE expert groups).
+	// ErrUnsupportedPipeline rejects unsupported pipeline shapes (MoE expert
+	// groups, multiple roots/sinks, or malformed tensor wiring).
 	ErrUnsupportedPipeline = errors.New("sharedrequester: unsupported pipeline")
 	// ErrUnsupportedOutput rejects final stage tensors that are not integer
 	// token IDs (for example logits pending the ONNX sampling runtime).
@@ -34,9 +35,10 @@ var (
 )
 
 // PipelineRequest is the requester-side pipeline-stage text/token path. The
-// signed manifest descriptor fixes the stage chain and tensor boundary; the
-// initial input tensor carries prompt token IDs and the final stage returns
-// output token IDs.
+// signed manifest descriptor fixes the stage DAG and tensor boundaries; the
+// single root input carries prompt token IDs and the single sink output
+// returns output token IDs. Intermediate stages may have named multi-input/
+// multi-output tensors and branching/fan-in wiring.
 type PipelineRequest struct {
 	Manifest         string
 	TemplateHash     string
@@ -99,9 +101,30 @@ func (s *Service) RequestPipelineShared(ctx context.Context, req PipelineRequest
 	return resp, err
 }
 
-// pipelineStageOrder validates that d is a linear, single-input/single-output
-// stage chain and returns its stages in execution order.
-func pipelineStageOrder(d *pipeline.Descriptor) ([]pipeline.Stage, error) {
+type stageInputBinding struct {
+	Pattern    pipeline.TensorSpec
+	External   bool
+	FromStage  string
+	FromTensor string
+}
+
+type plannedStage struct {
+	Stage  pipeline.Stage
+	Inputs []stageInputBinding
+	Root   bool
+	Sink   bool
+}
+
+type pipelineExecution struct {
+	Stages []plannedStage
+}
+
+// buildPipelineExecution validates a descriptor DAG for requester
+// orchestration. It supports multi-input/multi-output stages and branching
+// DAGs with a unique root stage receiving the prompt token tensor and a unique
+// sink stage producing the final single integer token tensor. MoE expert
+// routing remains outside this path.
+func buildPipelineExecution(d *pipeline.Descriptor) (*pipelineExecution, error) {
 	if d == nil {
 		return nil, ErrInvalidRequest
 	}
@@ -119,16 +142,20 @@ func pipelineStageOrder(d *pipeline.Descriptor) ([]pipeline.Stage, error) {
 	byID := make(map[string]*pipeline.Stage, len(d.Stages))
 	for i := range d.Stages {
 		st := &d.Stages[i]
-		if len(st.Inputs) != 1 || len(st.Outputs) != 1 {
+		if len(st.Inputs) == 0 || len(st.Outputs) == 0 ||
+			len(st.Inputs) > sharedproto.MaxStageTensors || len(st.Outputs) > sharedproto.MaxStageTensors {
 			return nil, ErrUnsupportedPipeline
 		}
 		byID[st.ID] = st
 	}
-	if len(d.Edges) != len(d.Stages)-1 {
-		return nil, ErrUnsupportedPipeline
+	indeg := make(map[string]int, len(d.Stages))
+	outdeg := make(map[string]int, len(d.Stages))
+	outgoing := make(map[string][]string, len(d.Stages))
+	for i := range d.Stages {
+		id := d.Stages[i].ID
+		indeg[id] = 0
+		outdeg[id] = 0
 	}
-	outEdge := make(map[string]string, len(d.Stages))
-	inEdge := make(map[string]string, len(d.Stages))
 	for _, e := range d.Edges {
 		if _, ok := byID[e.From]; !ok {
 			return nil, ErrUnsupportedPipeline
@@ -136,52 +163,111 @@ func pipelineStageOrder(d *pipeline.Descriptor) ([]pipeline.Stage, error) {
 		if _, ok := byID[e.To]; !ok {
 			return nil, ErrUnsupportedPipeline
 		}
-		if _, dup := outEdge[e.From]; dup {
-			return nil, ErrUnsupportedPipeline
-		}
-		if _, dup := inEdge[e.To]; dup {
-			return nil, ErrUnsupportedPipeline
-		}
-		outEdge[e.From] = e.To
-		inEdge[e.To] = e.From
+		indeg[e.To]++
+		outdeg[e.From]++
+		outgoing[e.From] = append(outgoing[e.From], e.To)
 	}
-	var startID string
-	for id := range byID {
-		if _, has := inEdge[id]; !has {
-			if startID != "" {
+	var roots, sinks []string
+	for i := range d.Stages {
+		id := d.Stages[i].ID
+		if indeg[id] == 0 {
+			roots = append(roots, id)
+		}
+		if outdeg[id] == 0 {
+			sinks = append(sinks, id)
+		}
+	}
+	if len(roots) != 1 || len(sinks) != 1 {
+		return nil, ErrUnsupportedPipeline
+	}
+	rootID, sinkID := roots[0], sinks[0]
+	if len(byID[rootID].Inputs) != 1 || len(byID[sinkID].Outputs) != 1 {
+		return nil, ErrUnsupportedPipeline
+	}
+	// Deterministic Kahn topological order (descriptor Order then ID).
+	less := func(a, b string) bool {
+		sa, sb := byID[a], byID[b]
+		if sa.Order != sb.Order {
+			return sa.Order < sb.Order
+		}
+		return a < b
+	}
+	ready := []string{rootID}
+	orderIDs := make([]string, 0, len(d.Stages))
+	indegWork := make(map[string]int, len(indeg))
+	for k, v := range indeg {
+		indegWork[k] = v
+	}
+	for len(ready) > 0 {
+		sort.Slice(ready, func(i, j int) bool { return less(ready[i], ready[j]) })
+		id := ready[0]
+		ready = ready[1:]
+		orderIDs = append(orderIDs, id)
+		next := append([]string(nil), outgoing[id]...)
+		for _, to := range next {
+			indegWork[to]--
+			if indegWork[to] == 0 {
+				ready = append(ready, to)
+			}
+		}
+	}
+	if len(orderIDs) != len(d.Stages) {
+		return nil, ErrUnsupportedPipeline
+	}
+	planned := make(map[string]*plannedStage, len(d.Stages))
+	for i := range d.Stages {
+		st := &d.Stages[i]
+		ps := &plannedStage{Stage: *st, Root: st.ID == rootID, Sink: st.ID == sinkID}
+		ps.Inputs = make([]stageInputBinding, len(st.Inputs))
+		for j := range st.Inputs {
+			ps.Inputs[j].Pattern = st.Inputs[j]
+		}
+		planned[st.ID] = ps
+	}
+	planned[rootID].Inputs[0].External = true
+	for _, e := range d.Edges {
+		from := byID[e.From]
+		to := planned[e.To]
+		matched := false
+		for _, out := range from.Outputs {
+			for j := range to.Inputs {
+				in := to.Inputs[j].Pattern
+				if out.Name != in.Name {
+					continue
+				}
+				if !pipelineTensorCompatible(out, in) {
+					return nil, ErrUnsupportedPipeline
+				}
+				b := &to.Inputs[j]
+				if b.External || b.FromStage != "" {
+					return nil, ErrUnsupportedPipeline
+				}
+				b.FromStage = e.From
+				b.FromTensor = out.Name
+				matched = true
+			}
+		}
+		if !matched {
+			return nil, ErrUnsupportedPipeline
+		}
+	}
+	for _, id := range orderIDs {
+		ps := planned[id]
+		for j := range ps.Inputs {
+			b := &ps.Inputs[j]
+			if ps.Root && j == 0 && b.External {
+				continue
+			}
+			if b.External || b.FromStage == "" || b.FromTensor == "" {
 				return nil, ErrUnsupportedPipeline
 			}
-			startID = id
 		}
 	}
-	if startID == "" {
-		return nil, ErrUnsupportedPipeline
+	ordered := make([]plannedStage, 0, len(orderIDs))
+	for _, id := range orderIDs {
+		ordered = append(ordered, *planned[id])
 	}
-	order := make([]pipeline.Stage, 0, len(d.Stages))
-	seen := map[string]bool{}
-	for id := startID; id != ""; {
-		if seen[id] {
-			return nil, ErrUnsupportedPipeline
-		}
-		seen[id] = true
-		st := byID[id]
-		order = append(order, *st)
-		next, ok := outEdge[id]
-		if !ok {
-			break
-		}
-		// Adjacent stage tensors must agree on name/dtype/rank/fixed dims.
-		prevOut := st.Outputs[0]
-		nextIn := byID[next].Inputs[0]
-		if !pipelineTensorCompatible(prevOut, nextIn) {
-			return nil, ErrUnsupportedPipeline
-		}
-		id = next
-	}
-	if len(order) != len(d.Stages) {
-		return nil, ErrUnsupportedPipeline
-	}
-	return order, nil
+	return &pipelineExecution{Stages: ordered}, nil
 }
 
 func pipelineTensorCompatible(a, b pipeline.TensorSpec) bool {
@@ -400,10 +486,11 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	if deadlineMs > sharedproto.MaxDeadlineMs {
 		return nil, ErrInvalidRequest
 	}
-	order, err := pipelineStageOrder(req.Descriptor)
+	execPlan, err := buildPipelineExecution(req.Descriptor)
 	if err != nil {
 		return nil, err
 	}
+	order := execPlan.Stages
 	if len(req.StageMemory) == 0 {
 		return nil, ErrInvalidRequest
 	}
@@ -418,7 +505,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	routes := append([]warmroute.RouteEntry(nil), req.Routes...)
 	if len(routes) == 0 {
 		for _, st := range order {
-			found, derr := s.discoverRoutes(reqCtx, req.Manifest, st.ID, now)
+			found, derr := s.discoverRoutes(reqCtx, req.Manifest, st.Stage.ID, now)
 			if derr != nil {
 				if reqCtx.Err() != nil {
 					return nil, reqCtx.Err()
@@ -443,19 +530,19 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	}
 	requirements := make([]warmroute.StageRequirement, 0, len(order))
 	for _, st := range order {
-		mem := req.StageMemory[st.ID]
+		mem := req.StageMemory[st.Stage.ID]
 		if mem == 0 {
 			return nil, ErrInvalidRequest
 		}
 		ctxLen := maxContext
-		if st.ContextMax > 0 && uint64(st.ContextMax) < ctxLen {
-			ctxLen = uint64(st.ContextMax)
+		if st.Stage.ContextMax > 0 && uint64(st.Stage.ContextMax) < ctxLen {
+			ctxLen = uint64(st.Stage.ContextMax)
 		}
-		if ctxLen == 0 || ctxLen > math.MaxUint32 || uint64(len(req.PromptTokens)) > ctxLen || st.MaxBatch == 0 {
+		if ctxLen == 0 || ctxLen > math.MaxUint32 || uint64(len(req.PromptTokens)) > ctxLen || st.Stage.MaxBatch == 0 {
 			return nil, ErrInvalidRequest
 		}
 		requirements = append(requirements, warmroute.StageRequirement{
-			ID: st.ID, MemoryBytes: mem, ContextLen: uint32(ctxLen), Batch: 1,
+			ID: st.Stage.ID, MemoryBytes: mem, ContextLen: uint32(ctxLen), Batch: 1,
 		})
 	}
 	edges := make([][2]string, 0, len(req.Descriptor.Edges))
@@ -477,7 +564,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 		return nil, ErrNoRoute
 	}
 	for i := range order {
-		if plan.Routes[i].Stage != order[i].ID || plan.Routes[i].Entry.Direct {
+		if plan.Routes[i].Stage != order[i].Stage.ID || plan.Routes[i].Entry.Direct {
 			return nil, ErrNoRoute
 		}
 		if s.Denied != nil && s.Denied(plan.Routes[i].Entry.DonorID) {
@@ -493,13 +580,10 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 		return nil, ErrInvalidRequest
 	}
 	requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
-	firstDesc := order[0].Inputs[0]
-	inputSpec, inputData, err := encodeFirstInput(firstDesc, req.PromptTokens)
-	if err != nil {
-		return nil, err
-	}
+	stageOutputs := make(map[string]map[string]sharedproto.StageTensor, len(order))
 	resp := &PipelineResponse{Manifest: req.Manifest, Stages: make([]PipelineStageResult, 0, len(order))}
-	for i, st := range order {
+	for i, planned := range order {
+		st := planned.Stage
 		route := plan.Routes[i].Entry
 		sessionID := route.SessionID
 		if sessionID == "" {
@@ -508,11 +592,52 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 				return nil, ErrInvalidRequest
 			}
 		}
-		inputDigest, err := pipelineSpecDigest(inputSpec)
+		inputs := make([]sharedproto.StageTensor, len(planned.Inputs))
+		digestSpecs := make([]sharedproto.TensorSpec, len(planned.Inputs))
+		for j, binding := range planned.Inputs {
+			if binding.External {
+				if reqCtx.Err() != nil {
+					return nil, reqCtx.Err()
+				}
+				spec, data, err := encodeFirstInput(binding.Pattern, req.PromptTokens)
+				if err != nil {
+					return nil, err
+				}
+				inputs[j] = sharedproto.StageTensor{Tensor: spec, Data: data}
+			} else {
+				producer, ok := stageOutputs[binding.FromStage]
+				if !ok {
+					return nil, ErrUnsupportedPipeline
+				}
+				out, ok := producer[binding.FromTensor]
+				if !ok {
+					return nil, ErrUnsupportedPipeline
+				}
+				spec, err := nextStageInput(binding.Pattern, out.Tensor)
+				if err != nil {
+					return nil, err
+				}
+				if sharedproto.ValidateStageTensorData(spec, out.Data) != nil {
+					return nil, ErrUnsupportedPipeline
+				}
+				inputs[j] = sharedproto.StageTensor{Tensor: spec, Data: append([]byte(nil), out.Data...)}
+			}
+			digestSpecs[j] = inputs[j].Tensor
+		}
+		var inputDigest, outputDigest string
+		if len(inputs) == 1 {
+			inputDigest, err = pipelineSpecDigest(inputs[0].Tensor)
+		} else {
+			inputDigest, err = pipelineSpecDigest(digestSpecs)
+		}
 		if err != nil {
 			return nil, err
 		}
-		outputDigest, err := pipelineSpecDigest(st.Outputs[0])
+		if len(st.Outputs) == 1 {
+			outputDigest, err = pipelineSpecDigest(st.Outputs[0])
+		} else {
+			outputDigest, err = pipelineSpecDigest(st.Outputs)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -529,7 +654,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 		}
 		stageResp, reqErr := sharednode.RequestStage(reqCtx, peer, sharednode.StageRequest{
 			Manifest: req.Manifest, Stage: st.ID, SessionID: sessionID, RelayTicket: route.RelayTicket,
-			Input: inputSpec, InputData: inputData,
+			Inputs:          inputs,
 			InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
 			MaxSteps: 1, DeadlineMs: deadlineMs, ContextLen: uint64(ctxLen), Batch: 1,
 			RequesterKey: reqKey, DonorID: route.DonorID, Now: nowFn,
@@ -541,8 +666,26 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 			}
 			return nil, reqErr
 		}
-		if err := validateStageOutput(stageResp.Output, stageResp.OutputData, st.Outputs[0]); err != nil {
-			return nil, err
+		if len(stageResp.Outputs) != len(st.Outputs) {
+			return nil, ErrUnsupportedOutput
+		}
+		actualByName := make(map[string]sharedproto.StageTensor, len(stageResp.Outputs))
+		for _, out := range stageResp.Outputs {
+			if _, dup := actualByName[out.Tensor.Name]; dup {
+				return nil, ErrUnsupportedOutput
+			}
+			actualByName[out.Tensor.Name] = out
+		}
+		stageOut := make(map[string]sharedproto.StageTensor, len(st.Outputs))
+		for _, want := range st.Outputs {
+			actual, ok := actualByName[want.Name]
+			if !ok {
+				return nil, ErrUnsupportedOutput
+			}
+			if err := validateStageOutput(actual.Tensor, actual.Data, want); err != nil {
+				return nil, err
+			}
+			stageOut[want.Name] = sharedproto.StageTensor{Tensor: actual.Tensor, Data: append([]byte(nil), actual.Data...)}
 		}
 		if stageResp.Receipt == nil {
 			return nil, ErrReceiptRejected
@@ -557,20 +700,18 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 			LeaseID: stageResp.LeaseID, DonorID: route.DonorID,
 			ReceiptID: applied.ReceiptID, Receipt: &applied, Labels: s.routeLabelsFor(labelReq, route, now),
 		})
-		if i == len(order)-1 {
-			tokens, err := decodeTokenOutput(stageResp.Output, stageResp.OutputData, st.Outputs[0])
+		stageOutputs[st.ID] = stageOut
+		if planned.Sink {
+			final := stageOut[st.Outputs[0].Name]
+			tokens, err := decodeTokenOutput(final.Tensor, final.Data, st.Outputs[0])
 			if err != nil {
 				return nil, err
 			}
 			resp.OutputTokens = tokens
-			break
 		}
-		next, err := nextStageInput(order[i+1].Inputs[0], stageResp.Output)
-		if err != nil {
-			return nil, err
-		}
-		inputSpec = next
-		inputData = append([]byte(nil), stageResp.OutputData...)
+	}
+	if len(resp.OutputTokens) == 0 && len(order) > 0 {
+		return nil, ErrUnsupportedPipeline
 	}
 	return resp, nil
 }

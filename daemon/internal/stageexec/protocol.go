@@ -37,6 +37,8 @@ const (
 	helperMaxWeights          = 256
 	helperMaxDim              = 1 << 31
 	helperMaxHeaderStringSize = 4096
+	// MaxStageTensors bounds named tensors in a multi-tensor helper request.
+	MaxStageTensors = 64
 )
 
 var (
@@ -52,26 +54,34 @@ type TensorDesc struct {
 }
 
 // HelperRequest is the JSON header sent to qm-stage-exec, followed by exactly
-// DataBytes raw little-endian tensor bytes.
+// DataBytes raw little-endian tensor bytes. Legacy single-tensor requests use
+// Input/OutputName; multi-tensor requests set Inputs (descriptor order) and
+// Outputs (output names in descriptor order) and concatenate input bytes in
+// Inputs order.
 type HelperRequest struct {
-	Schema             int        `json:"schema"`
-	GraphPath          string     `json:"graph_path"`
-	Input              TensorDesc `json:"input"`
-	OutputName         string     `json:"output_name"`
-	AllowedOps         []string   `json:"allowed_ops"`
-	AllowedWeightFiles []string   `json:"allowed_weight_files,omitempty"`
-	DataBytes          uint64     `json:"data_bytes"`
-	MaxOutputBytes     uint64     `json:"max_output_bytes"`
+	Schema             int          `json:"schema"`
+	GraphPath          string       `json:"graph_path"`
+	Input              TensorDesc   `json:"input"`
+	OutputName         string       `json:"output_name"`
+	Inputs             []TensorDesc `json:"inputs,omitempty"`
+	Outputs            []string     `json:"outputs,omitempty"`
+	AllowedOps         []string     `json:"allowed_ops"`
+	AllowedWeightFiles []string     `json:"allowed_weight_files,omitempty"`
+	DataBytes          uint64       `json:"data_bytes"`
+	MaxOutputBytes     uint64       `json:"max_output_bytes"`
 }
 
 // HelperResponse is the JSON header returned by qm-stage-exec. When OK is true
 // it is followed by exactly DataBytes raw little-endian output tensor bytes.
+// Multi-tensor responses carry Outputs in requested output-name order with the
+// raw bytes concatenated in that order.
 type HelperResponse struct {
-	Schema    int         `json:"schema"`
-	OK        bool        `json:"ok"`
-	ErrorCode string      `json:"error_code,omitempty"`
-	Output    *TensorDesc `json:"output,omitempty"`
-	DataBytes uint64      `json:"data_bytes,omitempty"`
+	Schema    int          `json:"schema"`
+	OK        bool         `json:"ok"`
+	ErrorCode string       `json:"error_code,omitempty"`
+	Output    *TensorDesc  `json:"output,omitempty"`
+	Outputs   []TensorDesc `json:"outputs,omitempty"`
+	DataBytes uint64       `json:"data_bytes,omitempty"`
 }
 
 // WriteHeader writes one 4-byte big-endian length-prefixed strict JSON header.
@@ -121,13 +131,53 @@ func ReadHeader(r io.Reader, dst any) error {
 func ValidateHelperRequest(req *HelperRequest) error {
 	if req == nil || req.Schema != ProtocolSchema || req.GraphPath == "" ||
 		len(req.GraphPath) > helperMaxHeaderStringSize ||
-		req.OutputName == "" || len(req.OutputName) > 128 ||
 		len(req.AllowedOps) == 0 || len(req.AllowedOps) > helperMaxOps ||
-		len(req.AllowedWeightFiles) > helperMaxWeights || req.MaxOutputBytes == 0 {
+		len(req.AllowedWeightFiles) > helperMaxWeights || req.MaxOutputBytes == 0 ||
+		req.MaxOutputBytes > MaxStageTensorBytes ||
+		req.DataBytes == 0 || req.DataBytes > MaxStageTensorBytes {
 		return ErrProtocol
 	}
-	if err := validateTensorDesc(req.Input); err != nil {
-		return err
+	multi := len(req.Inputs) > 0 || len(req.Outputs) > 0
+	if multi {
+		if len(req.Input.Name) != 0 || req.OutputName != "" ||
+			len(req.Inputs) == 0 || len(req.Inputs) > MaxStageTensors ||
+			len(req.Outputs) == 0 || len(req.Outputs) > MaxStageTensors {
+			return ErrProtocol
+		}
+		seen := map[string]bool{}
+		var total uint64
+		for i := range req.Inputs {
+			if err := validateTensorDesc(req.Inputs[i]); err != nil || seen[req.Inputs[i].Name] {
+				return ErrProtocol
+			}
+			seen[req.Inputs[i].Name] = true
+			sz, ok := TensorDescBytes(req.Inputs[i])
+			if !ok || sz > MaxStageTensorBytes-total {
+				return ErrProtocol
+			}
+			total += sz
+		}
+		if total != req.DataBytes {
+			return ErrProtocol
+		}
+		outSeen := map[string]bool{}
+		for _, name := range req.Outputs {
+			if name == "" || len(name) > 128 || outSeen[name] {
+				return ErrProtocol
+			}
+			outSeen[name] = true
+		}
+	} else {
+		if req.OutputName == "" || len(req.OutputName) > 128 {
+			return ErrProtocol
+		}
+		if err := validateTensorDesc(req.Input); err != nil {
+			return err
+		}
+		sz, ok := TensorDescBytes(req.Input)
+		if !ok || sz != req.DataBytes || sz > MaxStageTensorBytes {
+			return ErrProtocol
+		}
 	}
 	for _, op := range req.AllowedOps {
 		if op == "" || len(op) > 128 {
@@ -140,6 +190,30 @@ func ValidateHelperRequest(req *HelperRequest) error {
 		}
 	}
 	return nil
+}
+
+var tensorDtypeSizes = map[string]uint64{
+	"f32": 4, "f16": 2, "bf16": 2, "i8": 1, "u8": 1,
+	"i16": 2, "u16": 2, "i32": 4, "u32": 4, "i64": 8, "u64": 8,
+}
+
+// TensorDescBytes returns the raw byte size of one tensor descriptor.
+func TensorDescBytes(desc TensorDesc) (uint64, bool) {
+	esize, ok := tensorDtypeSizes[desc.DType]
+	if !ok {
+		return 0, false
+	}
+	elems := uint64(1)
+	for _, d := range desc.Shape {
+		if d == 0 || d > helperMaxDim || elems > (uint64(1)<<40)/d {
+			return 0, false
+		}
+		elems *= d
+	}
+	if elems > (uint64(1)<<40)/esize {
+		return 0, false
+	}
+	return elems * esize, true
 }
 
 func validateTensorDesc(t TensorDesc) error {

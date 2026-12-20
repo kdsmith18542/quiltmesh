@@ -196,7 +196,27 @@ func readInputData(in io.Reader, n uint64) ([]byte, bool) {
 	return data, true
 }
 
-func validateGraphForRequest(req *stageexec.HelperRequest) (*onnx.ModelInfo, bool) {
+func helperInputsOutputs(req *stageexec.HelperRequest) ([]stageexec.TensorDesc, []string, bool, bool) {
+	multi := len(req.Inputs) > 0 || len(req.Outputs) > 0
+	if multi {
+		if len(req.Input.Name) != 0 || req.OutputName != "" ||
+			len(req.Inputs) == 0 || len(req.Outputs) == 0 {
+			return nil, nil, false, false
+		}
+		inputs := make([]stageexec.TensorDesc, len(req.Inputs))
+		for i, in := range req.Inputs {
+			inputs[i] = stageexec.TensorDesc{Name: in.Name, DType: in.DType, Shape: append([]uint64(nil), in.Shape...)}
+		}
+		return inputs, append([]string(nil), req.Outputs...), true, true
+	}
+	if req.Input.Name == "" || req.OutputName == "" {
+		return nil, nil, false, false
+	}
+	in := stageexec.TensorDesc{Name: req.Input.Name, DType: req.Input.DType, Shape: append([]uint64(nil), req.Input.Shape...)}
+	return []stageexec.TensorDesc{in}, []string{req.OutputName}, false, true
+}
+
+func validateGraphForRequest(req *stageexec.HelperRequest, inputDescs []stageexec.TensorDesc, outputNames []string) (*onnx.ModelInfo, bool) {
 	info, err := os.Lstat(req.GraphPath)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > onnx.MaxGraphBytes {
 		return nil, false
@@ -212,14 +232,30 @@ func validateGraphForRequest(req *stageexec.HelperRequest) (*onnx.ModelInfo, boo
 	if err != nil {
 		return nil, false
 	}
-	if len(model.Inputs) != 1 || len(model.Outputs) != 1 ||
-		model.Inputs[0].Name != req.Input.Name || model.Inputs[0].DType != req.Input.DType ||
-		len(model.Inputs[0].Shape) != len(req.Input.Shape) ||
-		model.Outputs[0].Name != req.OutputName {
+	if len(model.Inputs) != len(inputDescs) || len(model.Outputs) != len(outputNames) {
 		return nil, false
 	}
-	for i, dim := range model.Inputs[0].Shape {
-		if !dim.Dynamic && dim.Fixed != req.Input.Shape[i] {
+	graphInputs := make(map[string]onnx.TensorType, len(model.Inputs))
+	for _, gi := range model.Inputs {
+		graphInputs[gi.Name] = gi
+	}
+	for _, desc := range inputDescs {
+		gi, ok := graphInputs[desc.Name]
+		if !ok || gi.DType != desc.DType || len(gi.Shape) != len(desc.Shape) {
+			return nil, false
+		}
+		for i, dim := range gi.Shape {
+			if !dim.Dynamic && dim.Fixed != desc.Shape[i] {
+				return nil, false
+			}
+		}
+	}
+	graphOutputs := make(map[string]bool, len(model.Outputs))
+	for _, goInfo := range model.Outputs {
+		graphOutputs[goInfo.Name] = true
+	}
+	for _, name := range outputNames {
+		if !graphOutputs[name] {
 			return nil, false
 		}
 	}
@@ -238,18 +274,24 @@ func validateGraphForRequest(req *stageexec.HelperRequest) (*onnx.ModelInfo, boo
 	return model, true
 }
 
-func executeStageRequest(req *stageexec.HelperRequest, data []byte, onnxRuntime string) ([]byte, stageexec.TensorDesc, string) {
-	if _, ok := validateGraphForRequest(req); !ok {
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrGraphRejected
+func zeroTensorOutputs(outputs [][]byte) {
+	for _, b := range outputs {
+		zeroBytes(b)
+	}
+}
+
+func executeStageRequest(req *stageexec.HelperRequest, inputDescs []stageexec.TensorDesc, outputNames []string, data []byte, onnxRuntime string) ([]byte, []stageexec.TensorDesc, string) {
+	if _, ok := validateGraphForRequest(req, inputDescs, outputNames); !ok {
+		return nil, nil, stageexec.HelperErrGraphRejected
 	}
 	ort.SetSharedLibraryPath(onnxRuntime)
 	if err := ort.InitializeEnvironment(ort.WithLogLevelFatal()); err != nil {
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrRuntimeUnavail
+		return nil, nil, stageexec.HelperErrRuntimeUnavail
 	}
 	defer ort.DestroyEnvironment()
 	opts, err := ort.NewSessionOptions()
 	if err != nil {
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrSessionFailed
+		return nil, nil, stageexec.HelperErrSessionFailed
 	}
 	defer opts.Destroy()
 	_ = opts.SetLogSeverityLevel(ort.LoggingLevelFatal)
@@ -257,37 +299,94 @@ func executeStageRequest(req *stageexec.HelperRequest, data []byte, onnxRuntime 
 	_ = opts.SetInterOpNumThreads(1)
 	_ = opts.SetCpuMemArena(false)
 	_ = opts.SetMemPattern(false)
-	session, err := ort.NewDynamicAdvancedSession(req.GraphPath, []string{req.Input.Name}, []string{req.OutputName}, opts)
+	session, err := ort.NewDynamicAdvancedSession(req.GraphPath, tensorNames(inputDescs), append([]string(nil), outputNames...), opts)
 	if err != nil {
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrSessionFailed
+		return nil, nil, stageexec.HelperErrSessionFailed
 	}
 	defer session.Destroy()
-	dt, ok := dtypeToORT(req.Input.DType)
-	if !ok {
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrInputInvalid
+	inputValues := make([]ort.Value, 0, len(inputDescs))
+	inputCopies := make([][]byte, 0, len(inputDescs))
+	cleanupInputs := func() {
+		for _, v := range inputValues {
+			if v != nil {
+				_ = v.Destroy()
+			}
+		}
+		for _, b := range inputCopies {
+			zeroBytes(b)
+		}
 	}
-	inputCopy := append([]byte(nil), data...)
-	defer zeroBytes(inputCopy)
-	input, err := ort.NewCustomDataTensor(shapeToInt64(req.Input.Shape), inputCopy, dt)
-	if err != nil {
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrInputInvalid
+	offset := 0
+	for _, desc := range inputDescs {
+		sz, ok := tensorDataBytes(desc)
+		if !ok || sz == 0 || uint64(offset) > uint64(len(data)) || sz > uint64(len(data)-offset) {
+			cleanupInputs()
+			return nil, nil, stageexec.HelperErrInputInvalid
+		}
+		chunk := append([]byte(nil), data[offset:offset+int(sz)]...)
+		inputCopies = append(inputCopies, chunk)
+		dt, ok := dtypeToORT(desc.DType)
+		if !ok {
+			cleanupInputs()
+			return nil, nil, stageexec.HelperErrInputInvalid
+		}
+		t, err := ort.NewCustomDataTensor(shapeToInt64(desc.Shape), chunk, dt)
+		if err != nil {
+			cleanupInputs()
+			return nil, nil, stageexec.HelperErrInputInvalid
+		}
+		inputValues = append(inputValues, t)
+		offset += int(sz)
 	}
-	defer input.Destroy()
-	outputs := []ort.Value{nil}
-	if err := session.Run([]ort.Value{input}, outputs); err != nil || len(outputs) != 1 || outputs[0] == nil {
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrRunFailed
+	if offset != len(data) {
+		cleanupInputs()
+		return nil, nil, stageexec.HelperErrInputInvalid
 	}
-	output := outputs[0]
-	defer output.Destroy()
-	outData, dtype, shape, ok := extractOutput(output)
-	if !ok {
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrOutputInvalid
+	outputValues := make([]ort.Value, len(outputNames))
+	runErr := session.Run(inputValues, outputValues)
+	cleanupInputs()
+	if runErr != nil {
+		for _, v := range outputValues {
+			if v != nil {
+				_ = v.Destroy()
+			}
+		}
+		return nil, nil, stageexec.HelperErrRunFailed
 	}
-	if uint64(len(outData)) > req.MaxOutputBytes || len(outData) > stageexec.MaxStageTensorBytes {
+	allOut := make([]byte, 0, 1024)
+	outputs := make([]stageexec.TensorDesc, 0, len(outputNames))
+	for i, value := range outputValues {
+		if value == nil {
+			zeroBytes(allOut)
+			return nil, nil, stageexec.HelperErrOutputInvalid
+		}
+		outData, dtype, shape, ok := extractOutput(value)
+		_ = value.Destroy()
+		outputValues[i] = nil
+		if !ok {
+			zeroBytes(outData)
+			zeroBytes(allOut)
+			return nil, nil, stageexec.HelperErrOutputInvalid
+		}
+		if uint64(len(allOut))+uint64(len(outData)) > req.MaxOutputBytes ||
+			uint64(len(allOut))+uint64(len(outData)) > stageexec.MaxStageTensorBytes {
+			zeroBytes(outData)
+			zeroBytes(allOut)
+			return nil, nil, stageexec.HelperErrOutputTooLarge
+		}
+		allOut = append(allOut, outData...)
 		zeroBytes(outData)
-		return nil, stageexec.TensorDesc{}, stageexec.HelperErrOutputTooLarge
+		outputs = append(outputs, stageexec.TensorDesc{Name: outputNames[i], DType: dtype, Shape: shape})
 	}
-	return outData, stageexec.TensorDesc{Name: req.OutputName, DType: dtype, Shape: shape}, ""
+	return allOut, outputs, ""
+}
+
+func tensorNames(descs []stageexec.TensorDesc) []string {
+	out := make([]string, len(descs))
+	for i := range descs {
+		out[i] = descs[i].Name
+	}
+	return out
 }
 
 func runStageHelper(in io.Reader, out io.Writer, onnxRuntime string) int {
@@ -298,8 +397,19 @@ func runStageHelper(in io.Reader, out io.Writer, onnxRuntime string) int {
 	if err := stageexec.ValidateHelperRequest(&req); err != nil {
 		return writeHelperError(out, stageexec.HelperErrInvalidRequest)
 	}
-	expected, ok := tensorDataBytes(req.Input)
-	if !ok || expected != req.DataBytes {
+	inputDescs, outputNames, multi, ok := helperInputsOutputs(&req)
+	if !ok {
+		return writeHelperError(out, stageexec.HelperErrInvalidRequest)
+	}
+	var expected uint64
+	for _, desc := range inputDescs {
+		sz, ok := tensorDataBytes(desc)
+		if !ok || sz == 0 || expected > stageexec.MaxStageTensorBytes-sz {
+			return writeHelperError(out, stageexec.HelperErrInvalidRequest)
+		}
+		expected += sz
+	}
+	if expected != req.DataBytes {
 		return writeHelperError(out, stageexec.HelperErrInvalidRequest)
 	}
 	data, ok := readInputData(in, req.DataBytes)
@@ -307,15 +417,24 @@ func runStageHelper(in io.Reader, out io.Writer, onnxRuntime string) int {
 		return writeHelperError(out, stageexec.HelperErrInputInvalid)
 	}
 	defer zeroBytes(data)
-	outData, output, errCode := executeStageRequest(&req, data, onnxRuntime)
+	outData, outputs, errCode := executeStageRequest(&req, inputDescs, outputNames, data, onnxRuntime)
 	if errCode != "" {
 		zeroBytes(outData)
 		return writeHelperError(out, errCode)
 	}
 	defer zeroBytes(outData)
-	if err := stageexec.WriteHeader(out, stageexec.HelperResponse{
-		Schema: stageexec.ProtocolSchema, OK: true, Output: &output, DataBytes: uint64(len(outData)),
-	}); err != nil {
+	resp := stageexec.HelperResponse{
+		Schema: stageexec.ProtocolSchema, OK: true, DataBytes: uint64(len(outData)),
+	}
+	if multi {
+		resp.Outputs = outputs
+	} else {
+		if len(outputs) != 1 {
+			return writeHelperError(out, stageexec.HelperErrOutputInvalid)
+		}
+		resp.Output = &outputs[0]
+	}
+	if err := stageexec.WriteHeader(out, resp); err != nil {
 		return 2
 	}
 	if _, err := out.Write(outData); err != nil {

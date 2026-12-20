@@ -92,7 +92,7 @@ func TestRequestPipelineSharedValidationAndUnsupportedShapes(t *testing.T) {
 		}
 	}
 
-	// Branching DAG and MoE expert groups are outside the sequential path.
+	// Multi-sink branching DAGs and MoE expert groups are outside the supported path.
 	branch := testPipelineDescriptor()
 	branch.Stages = append(branch.Stages, pipeline.Stage{
 		ID: "extra", GraphFile: "extra.onnx",
@@ -291,5 +291,263 @@ func TestRequestPipelineSharedExecutesSequentialStagesOverTLSRelay(t *testing.T)
 	}
 	if strings.Contains(string(raw), "7,8,9") || strings.Contains(string(raw), "10,11,12") {
 		t.Fatalf("pipeline activity leaked token values: %s", raw)
+	}
+}
+
+func branchPipelineDescriptor() *pipeline.Descriptor {
+	seq := []pipeline.ShapeDim{{Sequence: true}}
+	u8 := func(name string) pipeline.TensorSpec {
+		return pipeline.TensorSpec{Name: name, DType: "u8", Shape: seq}
+	}
+	return &pipeline.Descriptor{
+		Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat,
+		Stages: []pipeline.Stage{
+			{ID: "embed", Order: 0, GraphFile: "embed.onnx",
+				Inputs:  []pipeline.TensorSpec{{Name: "input_ids", DType: "i64", Shape: seq}},
+				Outputs: []pipeline.TensorSpec{u8("hidden"), u8("aux")},
+				Ops:     []string{"Gather"}, MaxBatch: 4, ContextMax: 1024},
+			{ID: "left", Order: 1, GraphFile: "left.onnx",
+				Inputs: []pipeline.TensorSpec{u8("hidden")}, Outputs: []pipeline.TensorSpec{u8("left_out")},
+				Ops: []string{"Add"}, MaxBatch: 4, ContextMax: 1024},
+			{ID: "right", Order: 2, GraphFile: "right.onnx",
+				Inputs: []pipeline.TensorSpec{u8("aux")}, Outputs: []pipeline.TensorSpec{u8("right_out")},
+				Ops: []string{"Add"}, MaxBatch: 4, ContextMax: 1024},
+			{ID: "join", Order: 3, GraphFile: "join.onnx",
+				Inputs: []pipeline.TensorSpec{u8("left_out"), u8("right_out")}, Outputs: []pipeline.TensorSpec{u8("combined")},
+				Ops: []string{"Add"}, MaxBatch: 4, ContextMax: 1024},
+			{ID: "head", Order: 4, GraphFile: "head.onnx",
+				Inputs:  []pipeline.TensorSpec{u8("combined")},
+				Outputs: []pipeline.TensorSpec{{Name: "tokens", DType: "u32", Shape: seq}},
+				Ops:     []string{"MatMul"}, MaxBatch: 4, ContextMax: 1024},
+		},
+		Edges: []pipeline.Edge{
+			{From: "embed", To: "left"}, {From: "embed", To: "right"},
+			{From: "left", To: "join"}, {From: "right", To: "join"}, {From: "join", To: "head"},
+		},
+	}
+}
+
+func TestRequestPipelineSharedBranchingMultiTensorDAGOverTLSRelay(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+	desc := branchPipelineDescriptor()
+	stageIDs := []string{"embed", "left", "right", "join", "head"}
+	routes := make([]warmroute.RouteEntry, 0, len(stageIDs))
+	keys := make(map[string]ed25519.PrivateKey, len(stageIDs))
+	donorIDs := make(map[string]string, len(stageIDs))
+	for i, id := range stageIDs {
+		_, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[id] = key
+		donorIDs[id] = identity.NodeID(key.Public().(ed25519.PublicKey))
+		routes = append(routes, pipelineTestRoute(donorIDs[id], id, "session-branch-000"+string(rune('1'+i)), ts.URL, now))
+	}
+	svc := testService(t)
+	svc.Now = clock
+	svc.HTTP = ts.Client()
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "branch-ledger.json"), testNodeID(testKey(1)), reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 16,
+		Weights: map[string]float64{reciprocity.KindGenSteps: 1, reciprocity.KindStageSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ledger = ledger
+	log, err := activity.Open(filepath.Join(t.TempDir(), "branch-activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Activity = log
+	stageMemory := map[string]uint64{"embed": 8, "left": 8, "right": 8, "join": 8, "head": 8}
+	promptTokens := []uint64{7, 8, 9}
+
+	type donorRun struct{ id string }
+	ch := make(chan donorRun, len(stageIDs))
+	startDonor := func(id string, transform func([]sharednode.StageTensor) ([]sharednode.StageTensor, error), inputs map[string]sharedproto.TensorSpec) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			route := routes[0]
+			for _, r := range routes {
+				if r.Stage == id {
+					route = r
+					break
+				}
+			}
+			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
+				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
+				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+			})
+			if err != nil {
+				ch <- donorRun{id: "error: " + err.Error()}
+				return
+			}
+			defer peer.Close()
+			echoName, echoSpec := "", sharedproto.TensorSpec{}
+			for name, spec := range inputs {
+				echoName = name
+				echoSpec = sharedproto.TensorSpec{Name: name, DType: spec.DType, Shape: []uint64{1}}
+				break
+			}
+			_ = echoName
+			_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{
+				Manifest: manifest, Stage: id, Tensor: echoSpec, DonorKey: keys[id], Now: clock,
+				ValidateInputs: func(got []sharednode.StageTensor) error {
+					if len(got) != len(inputs) {
+						return sharednode.ErrInvalidConfig
+					}
+					seen := map[string]bool{}
+					for _, t := range got {
+						want, ok := inputs[t.Tensor.Name]
+						if !ok || seen[t.Tensor.Name] || t.Tensor.DType != want.DType || len(t.Tensor.Shape) != 1 || t.Tensor.Shape[0] != 3 {
+							return sharednode.ErrInvalidConfig
+						}
+						seen[t.Tensor.Name] = true
+					}
+					return nil
+				},
+				ExecuteTensors: sharednode.MultiStageExecutorFunc(func(_ context.Context, _ string, got []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+					return transform(got)
+				}),
+			})
+			if err != nil {
+				ch <- donorRun{id: "error " + id + ": " + err.Error()}
+				return
+			}
+			ch <- donorRun{id: id}
+		}()
+	}
+	inputByStage := map[string]map[string]sharedproto.TensorSpec{
+		"embed": {"input_ids": {Name: "input_ids", DType: "i64", Shape: []uint64{3}}},
+		"left":  {"hidden": {Name: "hidden", DType: "u8", Shape: []uint64{3}}},
+		"right": {"aux": {Name: "aux", DType: "u8", Shape: []uint64{3}}},
+		"join": {
+			"left_out":  {Name: "left_out", DType: "u8", Shape: []uint64{3}},
+			"right_out": {Name: "right_out", DType: "u8", Shape: []uint64{3}},
+		},
+		"head": {"combined": {Name: "combined", DType: "u8", Shape: []uint64{3}}},
+	}
+	startDonor("embed", func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		raw := in[0].Data
+		if len(raw) != 24 {
+			return nil, errors.New("bad embed input")
+		}
+		hidden := make([]byte, 3)
+		aux := make([]byte, 3)
+		for i := 0; i < 3; i++ {
+			v := byte(binary.LittleEndian.Uint64(raw[i*8:]))
+			hidden[i] = v
+			aux[i] = v + 1
+		}
+		return []sharednode.StageTensor{
+			{Tensor: sharedproto.TensorSpec{Name: "hidden", DType: "u8", Shape: []uint64{3}}, Data: hidden},
+			{Tensor: sharedproto.TensorSpec{Name: "aux", DType: "u8", Shape: []uint64{3}}, Data: aux},
+		}, nil
+	}, inputByStage["embed"])
+	startDonor("left", func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		out := make([]byte, len(in[0].Data))
+		for i, b := range in[0].Data {
+			out[i] = b + 1
+		}
+		return []sharednode.StageTensor{{Tensor: sharedproto.TensorSpec{Name: "left_out", DType: "u8", Shape: []uint64{3}}, Data: out}}, nil
+	}, inputByStage["left"])
+	startDonor("right", func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		out := make([]byte, len(in[0].Data))
+		for i, b := range in[0].Data {
+			out[i] = b + 2
+		}
+		return []sharednode.StageTensor{{Tensor: sharedproto.TensorSpec{Name: "right_out", DType: "u8", Shape: []uint64{3}}, Data: out}}, nil
+	}, inputByStage["right"])
+	startDonor("join", func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		byName := map[string][]byte{}
+		for _, t := range in {
+			byName[t.Tensor.Name] = t.Data
+		}
+		l, r := byName["left_out"], byName["right_out"]
+		if len(l) != 3 || len(r) != 3 {
+			return nil, errors.New("bad join inputs")
+		}
+		out := make([]byte, 3)
+		for i := range out {
+			out[i] = l[i] + r[i]
+		}
+		return []sharednode.StageTensor{{Tensor: sharedproto.TensorSpec{Name: "combined", DType: "u8", Shape: []uint64{3}}, Data: out}}, nil
+	}, inputByStage["join"])
+	startDonor("head", func(in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		out := make([]byte, 12)
+		for i := 0; i < 3; i++ {
+			binary.LittleEndian.PutUint32(out[i*4:], uint32(in[0].Data[i])+10)
+		}
+		return []sharednode.StageTensor{{Tensor: sharedproto.TensorSpec{Name: "tokens", DType: "u32", Shape: []uint64{3}}, Data: out}}, nil
+	}, inputByStage["head"])
+
+	resp, err := svc.RequestPipelineShared(context.Background(), PipelineRequest{
+		Manifest: manifest, TemplateHash: templateHash, PromptTokens: promptTokens,
+		Descriptor: desc, MaxContext: 1024, DeadlineMs: 5000,
+		StageMemory: stageMemory, Routes: routes,
+	})
+	if err != nil {
+		deadline := time.After(500 * time.Millisecond)
+		for {
+			select {
+			case got := <-ch:
+				t.Logf("donor result: %+v", got)
+			case <-deadline:
+				t.Fatalf("branch pipeline request: %v", err)
+			}
+		}
+	}
+	wantTokens := []uint64{28, 30, 32}
+	if len(resp.OutputTokens) != len(wantTokens) {
+		t.Fatalf("branch tokens = %v, want %v", resp.OutputTokens, wantTokens)
+	}
+	for i := range wantTokens {
+		if resp.OutputTokens[i] != wantTokens[i] {
+			t.Fatalf("branch tokens = %v, want %v", resp.OutputTokens, wantTokens)
+		}
+	}
+	if len(resp.Stages) != 5 || resp.Stages[0].Stage != "embed" || resp.Stages[4].Stage != "head" {
+		t.Fatalf("branch stages = %+v", resp.Stages)
+	}
+	seenDonors := map[string]bool{}
+	for _, sr := range resp.Stages {
+		if sr.Receipt == nil || sr.Receipt.Direction != "peer_served_us" || sr.LeaseID == "" || sr.ReceiptID == "" {
+			t.Fatalf("branch stage result = %+v", sr)
+		}
+		if seenDonors[sr.DonorID] {
+			t.Fatalf("branch reused donor %s", sr.DonorID)
+		}
+		seenDonors[sr.DonorID] = true
+	}
+	for i := 0; i < len(stageIDs); i++ {
+		select {
+		case got := <-ch:
+			if strings.HasPrefix(got.id, "error") {
+				t.Fatalf("branch donor: %s", got.id)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("branch donor did not finish")
+		}
+	}
+	events := log.List(5)
+	if len(events) != 1 || events[0].Outcome != "completed" || events[0].Tokens != 3 {
+		t.Fatalf("branch activity = %+v", events)
+	}
+	raw, err := os.ReadFile(log.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "7,8,9") || strings.Contains(string(raw), "28,30,32") {
+		t.Fatalf("branch activity leaked tokens: %s", raw)
 	}
 }

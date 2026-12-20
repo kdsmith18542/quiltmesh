@@ -28,7 +28,9 @@ const (
 	// overhead inside the 1 MiB data-frame bucket.
 	MaxStageChunkBytes = MaxDataFrameBytes - 8192
 	// MaxStageChunks bounds the number of frames used to stream one tensor.
-	MaxStageChunks         = 4096
+	MaxStageChunks = 4096
+	// MaxStageTensors bounds named input/output tensors in one stage step.
+	MaxStageTensors        = 64
 	MaxTokensPerFrame      = 8192
 	MaxReceiptMessageBytes = 32 << 10
 	MaxDeadlineMs          = 10 * 60 * 1000
@@ -173,6 +175,13 @@ type TopKEntry struct {
 	Logprobs []int64  `json:"logprobs"`
 }
 
+// StageTensor pairs one concrete tensor specification with its raw data for
+// multi-tensor stage execution and chunk reassembly.
+type StageTensor struct {
+	Tensor TensorSpec
+	Data   []byte
+}
+
 // Message is the strict union of Phase 3 wire message fields. Only fields
 // allowed for Type are encoded/decoded; unknown keys/fields are rejected.
 type Message struct {
@@ -214,6 +223,11 @@ type Message struct {
 	ChunkIndex uint64
 	Final      bool
 	Done       bool
+
+	// TensorIndex/TensorCount identify one named tensor within a multi-tensor
+	// stage step. Zero values mean the legacy single-tensor position (0/1).
+	TensorIndex uint64
+	TensorCount uint64
 
 	ReceiptDigest string
 	Tensor        TensorSpec
@@ -307,6 +321,30 @@ func ValidateTensorData(spec TensorSpec, data []byte) error {
 // chunk reassembly, up to MaxStageTensorBytes.
 func ValidateStageTensorData(spec TensorSpec, data []byte) error {
 	return validTensorDataBound(data, "", spec, MaxStageTensorBytes)
+}
+
+// StageTensorPosition returns the normalized (index,count) position for a
+// stage data message, treating absent legacy fields as (0,1).
+func StageTensorPosition(m *Message) (uint64, uint64) {
+	if m == nil {
+		return 0, 1
+	}
+	count := m.TensorCount
+	if count == 0 {
+		count = 1
+	}
+	return m.TensorIndex, count
+}
+
+func validStageTensorPosition(m *Message) error {
+	if m.TensorCount > MaxStageTensors {
+		return errors.New("invalid stage tensor count")
+	}
+	idx, count := StageTensorPosition(m)
+	if count == 0 || count > MaxStageTensors || idx >= count {
+		return errors.New("invalid stage tensor index")
+	}
+	return nil
 }
 
 func validTensorData(data []byte, compression string, spec TensorSpec) error {
@@ -489,6 +527,9 @@ func Validate(m *Message) error {
 	case TypeStageInput, TypeStageInputChunk, TypeStageOutput, TypeStageOutputChunk:
 		if !leaseRE.MatchString(m.Lease) || m.Step > (1<<40) {
 			return errors.New("invalid stage data message fields")
+		}
+		if err := validStageTensorPosition(m); err != nil {
+			return err
 		}
 		if !validCompression[m.Compression] {
 			return errors.New("unsupported compression")
@@ -714,6 +755,9 @@ func (m *Message) toMap() map[string]any {
 		}
 		if m.Type == TypeStageInputChunk || m.Type == TypeStageOutputChunk {
 			out["chunk_index"], out["final"] = m.ChunkIndex, m.Final
+		}
+		if m.TensorCount > 1 || m.TensorIndex > 0 {
+			out["tensor_count"], out["tensor_index"] = m.TensorCount, m.TensorIndex
 		}
 		if len(m.Routing) > 0 {
 			out["routing"] = uintArray(m.Routing)
@@ -1329,7 +1373,7 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 	case TypeStageInput, TypeStageInputChunk, TypeStageOutput, TypeStageOutputChunk:
-		if err := checkKeys(top, "lease", "step", "tensor_spec", "data", "sha256", "compression", "chunk_index", "final", "routing", "topk", "done"); err != nil {
+		if err := checkKeys(top, "lease", "step", "tensor_spec", "data", "sha256", "compression", "chunk_index", "final", "tensor_index", "tensor_count", "routing", "topk", "done"); err != nil {
 			return fail()
 		}
 		if m.Lease, err = getText(top, "lease", false); err != nil {
@@ -1357,6 +1401,12 @@ func Decode(raw []byte) (*Message, error) {
 			if m.Final, err = getBool(top, "final", false); err != nil {
 				return fail()
 			}
+		}
+		if m.TensorIndex, err = getUint(top, "tensor_index", true); err != nil {
+			return fail()
+		}
+		if m.TensorCount, err = getUint(top, "tensor_count", true); err != nil {
+			return fail()
 		}
 		if v, ok := top["routing"]; ok {
 			if m.Routing, err = getUintArray(v, true); err != nil {

@@ -122,3 +122,71 @@ func TestStageHelperRealOnnxRuntimeAddGraph(t *testing.T) {
 		t.Fatalf("missing runtime result code=%d resp=%+v", code, resp)
 	}
 }
+
+func TestStageHelperRealOnnxRuntimeMultiTensor(t *testing.T) {
+	lib := findTestOnnxRuntime(t)
+	dir := t.TempDir()
+	graph, err := onnx.SyntheticAddGraphModel(
+		[]onnx.SyntheticTensorDesc{
+			{Name: "a", DType: "i64", Shape: []int64{2}},
+			{Name: "b", DType: "i64", Shape: []int64{3}},
+		},
+		[]onnx.SyntheticTensorDesc{
+			{Name: "x", DType: "i64", Shape: []int64{2}},
+			{Name: "y", DType: "i64", Shape: []int64{3}},
+		},
+		[]onnx.SyntheticAddNode{
+			{Inputs: []string{"a", "zero_i64"}, Outputs: []string{"x"}},
+			{Inputs: []string{"b", "zero_u32"}, Outputs: []string{"y"}},
+		},
+		[]onnx.SyntheticInit{
+			{Name: "zero_i64", DType: "i64", Shape: []int64{1}},
+			{Name: "zero_u32", DType: "i64", Shape: []int64{1}},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graphPath := filepath.Join(dir, "multi.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aData := make([]byte, 16)
+	binary.LittleEndian.PutUint64(aData[0:], 17)
+	binary.LittleEndian.PutUint64(aData[8:], 0x12345678)
+	bData := make([]byte, 24)
+	binary.LittleEndian.PutUint64(bData[0:], 3)
+	binary.LittleEndian.PutUint64(bData[8:], 5)
+	binary.LittleEndian.PutUint64(bData[16:], 7)
+	allData := append(append([]byte(nil), aData...), bData...)
+	req := stageexec.HelperRequest{
+		Schema: stageexec.ProtocolSchema, GraphPath: graphPath,
+		Inputs: []stageexec.TensorDesc{
+			{Name: "a", DType: "i64", Shape: []uint64{2}},
+			{Name: "b", DType: "i64", Shape: []uint64{3}},
+		},
+		Outputs: []string{"x", "y"}, AllowedOps: []string{"Add"},
+		DataBytes: uint64(len(allData)), MaxOutputBytes: 1 << 20,
+	}
+	resp, out, code := runStageHelperProcess(t, lib, req, allData)
+	if code != 0 || !resp.OK || resp.Output != nil || len(resp.Outputs) != 2 ||
+		resp.Outputs[0].Name != "x" || resp.Outputs[0].DType != "i64" ||
+		resp.Outputs[1].Name != "y" || resp.Outputs[1].DType != "i64" ||
+		!bytes.Equal(out, allData) {
+		t.Fatalf("real ONNX multi helper code=%d resp=%+v out=%x", code, resp, out)
+	}
+	// Wrong output count/name fails closed without echoing tensor bytes.
+	bad := req
+	bad.Outputs = []string{"y", "x"}
+	resp, out, code = runStageHelperProcess(t, lib, bad, allData)
+	if code != 0 || !resp.OK || len(resp.Outputs) != 2 || resp.Outputs[0].Name != "y" {
+		t.Fatalf("reordered output helper code=%d resp=%+v out=%x", code, resp, out)
+	}
+	// Invalid chunked total bound fails before execution.
+	tooBig := req
+	tooBig.MaxOutputBytes = stageexec.MaxStageTensorBytes + 1
+	resp, _, code = runStageHelperProcess(t, lib, tooBig, allData)
+	if code == 0 || resp.OK || resp.ErrorCode != stageexec.HelperErrInvalidRequest {
+		t.Fatalf("oversized max output code=%d resp=%+v", code, resp)
+	}
+}

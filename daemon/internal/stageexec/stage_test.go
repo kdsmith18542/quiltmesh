@@ -50,6 +50,35 @@ func runFakeStageExec() {
 		_, _ = os.Stdout.Write([]byte{0})
 		os.Exit(0)
 	}
+	multi := len(req.Inputs) > 0 || len(req.Outputs) > 0
+	if multi {
+		if len(req.Outputs) > len(req.Inputs) {
+			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrOutputInvalid})
+			os.Exit(2)
+		}
+		offsets := make([]int, len(req.Inputs)+1)
+		for i := range req.Inputs {
+			sz, ok := TensorDescBytes(req.Inputs[i])
+			if !ok || sz == 0 {
+				_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInputInvalid})
+				os.Exit(2)
+			}
+			offsets[i+1] = offsets[i] + int(sz)
+		}
+		var out []byte
+		outs := make([]TensorDesc, 0, len(req.Outputs))
+		for i, name := range req.Outputs {
+			chunk := append([]byte(nil), data[offsets[i]:offsets[i+1]]...)
+			for j := range chunk {
+				chunk[j] ^= 0x5a
+			}
+			out = append(out, chunk...)
+			outs = append(outs, TensorDesc{Name: name, DType: req.Inputs[i].DType, Shape: append([]uint64(nil), req.Inputs[i].Shape...)})
+		}
+		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Outputs: outs, DataBytes: uint64(len(out))})
+		_, _ = os.Stdout.Write(out)
+		os.Exit(0)
+	}
 	out := TensorDesc{Name: req.OutputName, DType: req.Input.DType, Shape: req.Input.Shape}
 	for i := range data {
 		data[i] ^= 0x5a
@@ -279,5 +308,73 @@ func TestStageExecuteLargeTensorUpToStageLimit(t *testing.T) {
 	if _, err := New(Config{ExecutorPath: os.Args[0], MaxOutputBytes: MaxStageTensorBytes + 1}, "man:"+hex.EncodeToString(make([]byte, 32)), st,
 		map[string]File{"big.onnx": {Name: "big.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("oversized MaxOutputBytes error = %v", err)
+	}
+}
+
+func TestStageExecuteMultiTensorInputsAndOutputs(t *testing.T) {
+	dir := t.TempDir()
+	graph, err := onnx.SyntheticAddGraphModel(
+		[]onnx.SyntheticTensorDesc{{Name: "a", DType: "i64", Shape: []int64{2}}, {Name: "b", DType: "i64", Shape: []int64{2}}},
+		[]onnx.SyntheticTensorDesc{{Name: "x", DType: "i64", Shape: []int64{2}}, {Name: "y", DType: "i64", Shape: []int64{2}}},
+		[]onnx.SyntheticAddNode{
+			{Inputs: []string{"a", "zero"}, Outputs: []string{"x"}},
+			{Inputs: []string{"b", "zero"}, Outputs: []string{"y"}},
+		},
+		[]onnx.SyntheticInit{{Name: "zero", DType: "i64", Shape: []int64{1}}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graphPath := filepath.Join(dir, "multi.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(graph)
+	st := pipeline.Stage{
+		ID: "multi", GraphFile: "multi.onnx",
+		Inputs: []pipeline.TensorSpec{
+			{Name: "a", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 2}}},
+			{Name: "b", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 2}}},
+		},
+		Outputs: []pipeline.TensorSpec{
+			{Name: "x", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 2}}},
+			{Name: "y", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 2}}},
+		},
+		Ops: []string{"Add"}, MaxBatch: 1, ContextMax: 16,
+	}
+	t.Setenv("QM_FAKE_STAGE_EXEC", "1")
+	t.Setenv("QM_FAKE_STAGE_MODE", "")
+	stage, err := New(Config{ExecutorPath: os.Args[0], Timeout: 3 * time.Second},
+		"man:"+hex.EncodeToString(make([]byte, 32)), st,
+		map[string]File{"multi.onnx": {Name: "multi.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}})
+	if err != nil {
+		t.Fatalf("New multi stage: %v", err)
+	}
+	aData := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	bData := make([]byte, 16)
+	for i := range bData {
+		bData[i] = byte(100 + i)
+	}
+	inputs := []sharedproto.StageTensor{
+		{Tensor: sharedproto.TensorSpec{Name: "b", DType: "i64", Shape: []uint64{2}}, Data: bData}, // deliberately out of order
+		{Tensor: sharedproto.TensorSpec{Name: "a", DType: "i64", Shape: []uint64{2}}, Data: aData},
+	}
+	if err := stage.ValidateInputs(inputs); err != nil {
+		t.Fatalf("valid multi inputs rejected: %v", err)
+	}
+	if err := stage.ValidateInputs(inputs[:1]); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("incomplete multi inputs error = %v", err)
+	}
+	outs, err := stage.ExecuteStageTensors(context.Background(), "lease-stage-multi1", inputs)
+	if err != nil {
+		t.Fatalf("ExecuteStageTensors: %v", err)
+	}
+	if len(outs) != 2 || outs[0].Tensor.Name != "x" || outs[1].Tensor.Name != "y" {
+		t.Fatalf("multi outputs = %+v", outs)
+	}
+	for i := range aData {
+		if outs[0].Data[i] != aData[i]^0x5a || outs[1].Data[i] != bData[i]^0x5a {
+			t.Fatalf("multi output byte %d mismatch", i)
+		}
 	}
 }

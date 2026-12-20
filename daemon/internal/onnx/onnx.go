@@ -1415,3 +1415,133 @@ func shapeProto(shape []int64) []byte {
 	}
 	return out
 }
+
+// SyntheticTensorDesc describes a test tensor for SyntheticAddGraphModel.
+type SyntheticTensorDesc struct {
+	Name  string
+	DType string
+	Shape []int64
+}
+
+// SyntheticAddNode is one Add node in a synthetic test graph.
+type SyntheticAddNode struct {
+	Inputs  []string
+	Outputs []string
+}
+
+// SyntheticInit declares one zero-filled initializer in a synthetic test graph.
+type SyntheticInit struct {
+	Name  string
+	DType string
+	Shape []int64
+}
+
+func syntheticElemSize(dtype string) (uint64, bool) {
+	for k, v := range dtypeByName {
+		if v == dtype {
+			var size uint64 = 4
+			switch k {
+			case 1, 6, 12:
+				size = 4
+			case 2, 3:
+				size = 1
+			case 4, 5, 10, 16:
+				size = 2
+			case 7, 13:
+				size = 8
+			default:
+				return 0, false
+			}
+			return size, true
+		}
+	}
+	return 0, false
+}
+
+func syntheticElemType(dtype string) (uint64, bool) {
+	for k, v := range dtypeByName {
+		if v == dtype {
+			return k, true
+		}
+	}
+	return 0, false
+}
+
+func syntheticValueInfo(t SyntheticTensorDesc) ([]byte, error) {
+	elem, ok := syntheticElemType(t.DType)
+	if !ok || len(t.Shape) == 0 || !opNameRE.MatchString(t.Name) {
+		return nil, ErrUnsupportedTensor
+	}
+	typeProto := msgFieldBytes(1, concat(varintField(1, elem), msgFieldBytes(2, shapeProto(t.Shape))))
+	return concat(msgFieldBytes(1, []byte(t.Name)), msgFieldBytes(2, typeProto)), nil
+}
+
+// SyntheticAddGraphModel builds a minimal valid ONNX test graph containing
+// only Add nodes, fixed-shape numeric tensor inputs/outputs and zero-filled
+// embedded initializers. It is used by multi-tensor runtime tests.
+func SyntheticAddGraphModel(inputs []SyntheticTensorDesc, outputs []SyntheticTensorDesc,
+	nodes []SyntheticAddNode, inits []SyntheticInit) ([]byte, error) {
+	if len(inputs) == 0 || len(outputs) == 0 || len(nodes) == 0 {
+		return nil, ErrInvalidGraph
+	}
+	var graphParts [][]byte
+	for _, n := range nodes {
+		if len(n.Inputs) == 0 || len(n.Outputs) == 0 {
+			return nil, ErrInvalidGraph
+		}
+		var node []byte
+		for _, in := range n.Inputs {
+			if !opNameRE.MatchString(in) {
+				return nil, ErrInvalidGraph
+			}
+			node = append(node, msgFieldBytes(1, []byte(in))...)
+		}
+		for _, out := range n.Outputs {
+			if !opNameRE.MatchString(out) {
+				return nil, ErrInvalidGraph
+			}
+			node = append(node, msgFieldBytes(2, []byte(out))...)
+		}
+		node = append(node, msgFieldBytes(4, []byte("Add"))...)
+		graphParts = append(graphParts, msgFieldBytes(1, node))
+	}
+	graphParts = append(graphParts, msgFieldBytes(2, []byte("stage")))
+	for _, init := range inits {
+		elem, ok := syntheticElemType(init.DType)
+		if !ok || !opNameRE.MatchString(init.Name) || len(init.Shape) == 0 {
+			return nil, ErrUnsupportedTensor
+		}
+		esize, _ := syntheticElemSize(init.DType)
+		var elems uint64 = 1
+		for _, d := range init.Shape {
+			if d <= 0 {
+				return nil, ErrUnsupportedTensor
+			}
+			elems *= uint64(d)
+		}
+		var dims []byte
+		for _, d := range init.Shape {
+			dims = append(dims, varintField(1, uint64(d))...)
+		}
+		raw := make([]byte, elems*esize)
+		tensor := concat(dims, varintField(2, elem), msgFieldBytes(8, []byte(init.Name)), msgFieldBytes(9, raw))
+		graphParts = append(graphParts, msgFieldBytes(5, tensor))
+	}
+	for _, in := range inputs {
+		vi, err := syntheticValueInfo(in)
+		if err != nil {
+			return nil, err
+		}
+		graphParts = append(graphParts, msgFieldBytes(11, vi))
+	}
+	for _, out := range outputs {
+		vi, err := syntheticValueInfo(out)
+		if err != nil {
+			return nil, err
+		}
+		graphParts = append(graphParts, msgFieldBytes(12, vi))
+	}
+	graph := concat(graphParts...)
+	opset := varintField(2, 13)
+	return concat(varintField(1, 7), msgFieldBytes(7, graph), msgFieldBytes(8, opset)), nil
+}

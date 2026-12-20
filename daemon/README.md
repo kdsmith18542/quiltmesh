@@ -292,9 +292,9 @@ Go daemon behind the Tauri UI.
   tracker warm-route discovery is wired into donor announcing and requester
   selection, and the app has a Shared requester chat path (signed tokenizer
   assets tokenize/detokenize locally, with in-memory placeholder masking).
-  Advanced route/operator UI, branching/MoE/multi-tensor/>16 MiB/GPU ONNX
-  pipeline runtime, hosted request-board deployment, private-network runtime
-  and separate-host/real-OS Phase 2/3 gate evidence (08) remain pending
+  Advanced route/operator UI, MoE-expert/>16 MiB/GPU ONNX pipeline runtime,
+  hosted request-board deployment, private-network runtime and
+  separate-host/real-OS Phase 2/3 gate evidence (08) remain pending
   (06 #33–#37). The `qm-requests`
   maintainer console is implemented (`/admin` when an admin token is
   configured); hosted request-board deployment remains pending.
@@ -373,9 +373,9 @@ Go daemon behind the Tauri UI.
   stage mode and `qm-stage-exec` with receipt verification and tensor-canary
   scans. Separate-host packet-capture evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI,
-  branching/MoE/multi-tensor/>16 MiB/GPU ONNX pipeline runtime, real vendor
-  quote parsers/private-network runtime and update installer/key custody still
-  do not exist.
+  MoE-expert/>16 MiB/GPU ONNX pipeline runtime, real vendor quote
+  parsers/private-network runtime and update installer/key custody still do
+  not exist.
 - Catalogue/operations tooling added in `internal/catalog` and `cmd`:
   verified atomic `catalog.PublishSignedDir`, project/third-party
   `catalog.IndexPolicy` with explicit acknowledgement/Shared opt-in/warning,
@@ -886,10 +886,12 @@ namespace variables, slices, safe string methods/filters including `length`,
 closed on unsupported constructs. The built-in Qwen3 preview manifests
 reference pinned Hugging Face tokenizer assets. Optional manifest `pipeline`
 descriptors are validated against manifest files/ops and drive the sequential
-pipeline-stage requester; the daemon can now serve one signed stage slice as
-a governed donor via `-shared-donor-config` with a `"stage"` field and
-`-stage-executor`/`-stage-onnxruntime`. Branching DAGs, MoE expert groups,
-logits sampling, multi-tensor stages and >16 MiB streaming, GPU
+multi-tensor stage requester; the daemon can now serve a signed
+multi-input/multi-output stage slice as a governed donor via
+`-shared-donor-config` with a `"stage"` field and
+`-stage-executor`/`-stage-onnxruntime`. Descriptor-driven branching DAGs with
+a single prompt root, single token sink, multi-output stages and fan-in joins
+are supported. MoE expert groups, logits sampling, >16 MiB streaming, GPU
 execution-provider enforcement and warm session reuse remain pending.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
@@ -937,13 +939,14 @@ descriptor. The daemon then serves `sharednode.ServeStageDonor` over the
 relay-only TLS peer with descriptor-pattern input validation, dynamic output
 tensor specs, governor admission/duty/lease renew/revoke, and per-stage
 receipts; each stage execution runs in the separate `qm-stage-exec` process
-(CPU ONNX Runtime, single input/output tensor, stage data chunked over
-`stage_input_chunk`/`stage_output_chunk` up to 16 MiB with ≤1 MiB wire frames,
-output/timeout bounds, stderr discarded, content-free error codes and
-best-effort buffer zeroization). `-relay-config`/`-operator-roots` relay
-validation applies to both donor and requester paths. Warm session reuse,
-multi-tensor stage messages, >16 MiB streaming, GPU execution-provider
-enforcement and MoE routing remain open. Prompt/answer/tensor content is never logged or
+(CPU ONNX Runtime, up to 64 named input/output tensors using
+`tensor_index`/`tensor_count`, stage data chunked over
+`stage_input_chunk`/`stage_output_chunk` up to 16 MiB total per side with
+≤1 MiB wire frames, output/timeout bounds, stderr discarded, content-free
+error codes and best-effort buffer zeroization). `-relay-config`/
+`-operator-roots` relay validation applies to both donor and requester paths.
+Warm session reuse, >16 MiB streaming, GPU execution-provider enforcement
+and MoE expert-group routing remain open. Prompt/answer/tensor content is never logged or
 persisted; errors are content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local

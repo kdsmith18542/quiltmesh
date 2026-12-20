@@ -78,8 +78,8 @@ type Stage struct {
 	files     []verifiedFile
 	graph     File
 	weights   []File
-	input     pipeline.TensorSpec
-	output    pipeline.TensorSpec
+	inputs    []pipeline.TensorSpec
+	outputs   []pipeline.TensorSpec
 	ops       []string
 	echoInput sharedproto.TensorSpec
 
@@ -152,7 +152,8 @@ func hashVerifiedFile(path string, wantSize uint64, wantSHA string) (os.FileInfo
 // files and the ONNX graph's op/external-data policy, and returns a runnable
 // stage executor. cfg.ExecutorPath is resolved when empty.
 func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]File) (*Stage, error) {
-	if !validManifestRef(manifestRef) || len(st.Inputs) != 1 || len(st.Outputs) != 1 {
+	if !validManifestRef(manifestRef) || len(st.Inputs) == 0 || len(st.Outputs) == 0 ||
+		len(st.Inputs) > sharedproto.MaxStageTensors || len(st.Outputs) > sharedproto.MaxStageTensors {
 		return nil, ErrInvalidConfig
 	}
 	if st.ID == "" || st.GraphFile == "" {
@@ -161,11 +162,12 @@ func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]Fil
 	if st.Compression != "" && st.Compression != "none" {
 		return nil, fmt.Errorf("%w: compressed stage graph/weights not implemented", ErrUnsupportedStage)
 	}
-	if err := pipeline.ValidateTensor(st.Inputs[0]); err != nil {
-		return nil, ErrInvalidConfig
-	}
-	if err := pipeline.ValidateTensor(st.Outputs[0]); err != nil {
-		return nil, ErrInvalidConfig
+	allNames := map[string]bool{}
+	for _, ts := range append(append([]pipeline.TensorSpec(nil), st.Inputs...), st.Outputs...) {
+		if err := pipeline.ValidateTensor(ts); err != nil || allNames[ts.Name] {
+			return nil, ErrInvalidConfig
+		}
+		allNames[ts.Name] = true
 	}
 	resolved, err := ResolveExecutorPath(cfg.ExecutorPath)
 	if err != nil {
@@ -236,8 +238,7 @@ func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]Fil
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidFile, err)
 	}
-	if len(info.Inputs) != 1 || len(info.Outputs) != 1 ||
-		!matchGraphTensor(st.Inputs[0], info.Inputs[0]) || !matchGraphTensor(st.Outputs[0], info.Outputs[0]) {
+	if !matchGraphTensors(st.Inputs, info.Inputs) || !matchGraphTensors(st.Outputs, info.Outputs) {
 		return nil, fmt.Errorf("%w: graph input/output does not match signed stage descriptor", ErrInvalidConfig)
 	}
 	// The descriptor may not hide or omit external weights referenced by the
@@ -266,9 +267,31 @@ func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]Fil
 	}
 	return &Stage{
 		cfg: cfg, manifest: manifestRef, id: st.ID, files: verified,
-		graph: graphFile, weights: weights, input: st.Inputs[0], output: st.Outputs[0],
-		ops: append([]string(nil), st.Ops...), echoInput: echo,
+		graph: graphFile, weights: weights,
+		inputs:  append([]pipeline.TensorSpec(nil), st.Inputs...),
+		outputs: append([]pipeline.TensorSpec(nil), st.Outputs...),
+		ops:     append([]string(nil), st.Ops...), echoInput: echo,
 	}, nil
+}
+
+func matchGraphTensors(patterns []pipeline.TensorSpec, actuals []onnx.TensorType) bool {
+	if len(patterns) != len(actuals) {
+		return false
+	}
+	byName := make(map[string]onnx.TensorType, len(actuals))
+	for _, a := range actuals {
+		if _, dup := byName[a.Name]; dup {
+			return false
+		}
+		byName[a.Name] = a
+	}
+	for _, p := range patterns {
+		a, ok := byName[p.Name]
+		if !ok || !matchGraphTensor(p, a) {
+			return false
+		}
+	}
+	return true
 }
 
 func matchGraphTensor(pattern pipeline.TensorSpec, actual onnx.TensorType) bool {
@@ -331,14 +354,52 @@ func (s *Stage) EchoInput() sharedproto.TensorSpec {
 	return out
 }
 
-// ValidateInput checks a concrete input tensor spec against the signed
-// descriptor pattern and protocol bounds.
+// ValidateInput checks one concrete input tensor spec against any signed
+// descriptor input pattern and protocol bounds.
 func (s *Stage) ValidateInput(spec sharedproto.TensorSpec) error {
-	if s == nil || !matchConcreteTensor(s.input, spec) {
+	if s == nil {
 		return ErrInvalidInput
 	}
-	if _, err := sharedproto.ValidateTensorSpec(spec); err != nil {
+	for _, p := range s.inputs {
+		if p.Name != spec.Name {
+			continue
+		}
+		if !matchConcreteTensor(p, spec) {
+			return ErrInvalidInput
+		}
+		if _, err := sharedproto.ValidateTensorSpec(spec); err != nil {
+			return ErrInvalidInput
+		}
+		return nil
+	}
+	return ErrInvalidInput
+}
+
+// ValidateInputs checks the complete named input set against the signed stage
+// descriptor patterns and total payload bound.
+func (s *Stage) ValidateInputs(inputs []sharedproto.StageTensor) error {
+	if s == nil || len(inputs) != len(s.inputs) {
 		return ErrInvalidInput
+	}
+	byName := make(map[string]sharedproto.StageTensor, len(inputs))
+	for i := range inputs {
+		t := inputs[i]
+		if _, dup := byName[t.Tensor.Name]; dup {
+			return ErrInvalidInput
+		}
+		byName[t.Tensor.Name] = t
+	}
+	total := 0
+	for _, pattern := range s.inputs {
+		t, ok := byName[pattern.Name]
+		if !ok || !matchConcreteTensor(pattern, t.Tensor) ||
+			sharedproto.ValidateStageTensorData(t.Tensor, t.Data) != nil {
+			return ErrInvalidInput
+		}
+		total += len(t.Data)
+		if total > sharedproto.MaxStageTensorBytes {
+			return ErrInvalidInput
+		}
 	}
 	return nil
 }
@@ -369,46 +430,95 @@ func (s *Stage) recheckFiles() error {
 	return nil
 }
 
-// ExecuteStage runs one stage via the qm-stage-exec process boundary. It
-// verifies tensor specs/bounds before spawning and validates the returned
-// output spec/data against the signed descriptor before returning.
+// ExecuteStage runs a single-input/single-output stage via the process
+// boundary. It is retained for compatibility with sharednode.StageExecutor.
 func (s *Stage) ExecuteStage(ctx context.Context, leaseID string, input sharedproto.TensorSpec, inputData []byte) (sharedproto.TensorSpec, []byte, error) {
+	if s == nil || len(s.inputs) != 1 || len(s.outputs) != 1 {
+		return sharedproto.TensorSpec{}, nil, ErrUnsupportedStage
+	}
+	outputs, err := s.ExecuteStageTensors(ctx, leaseID, []sharedproto.StageTensor{{Tensor: input, Data: inputData}})
+	if err != nil {
+		return sharedproto.TensorSpec{}, nil, err
+	}
+	if len(outputs) != 1 {
+		return sharedproto.TensorSpec{}, nil, ErrInvalidOutput
+	}
+	return outputs[0].Tensor, outputs[0].Data, nil
+}
+
+func tensorDesc(spec sharedproto.TensorSpec) TensorDesc {
+	return TensorDesc{Name: spec.Name, DType: spec.DType, Shape: append([]uint64(nil), spec.Shape...)}
+}
+
+func (s *Stage) orderedInputs(inputs []sharedproto.StageTensor) ([]sharedproto.StageTensor, error) {
+	if err := s.ValidateInputs(inputs); err != nil {
+		return nil, err
+	}
+	byName := make(map[string]sharedproto.StageTensor, len(inputs))
+	for _, in := range inputs {
+		byName[in.Tensor.Name] = in
+	}
+	ordered := make([]sharedproto.StageTensor, len(s.inputs))
+	for i, pattern := range s.inputs {
+		ordered[i] = byName[pattern.Name]
+	}
+	return ordered, nil
+}
+
+// ExecuteStageTensors runs one stage with named input/output tensors through
+// the separate qm-stage-exec process boundary.
+func (s *Stage) ExecuteStageTensors(ctx context.Context, leaseID string, inputs []sharedproto.StageTensor) ([]sharedproto.StageTensor, error) {
 	if s == nil || ctx == nil || leaseID == "" {
-		return sharedproto.TensorSpec{}, nil, ErrInvalidConfig
+		return nil, ErrInvalidConfig
 	}
 	if err := ctx.Err(); err != nil {
-		return sharedproto.TensorSpec{}, nil, err
+		return nil, err
 	}
-	if err := s.ValidateInput(input); err != nil {
-		return sharedproto.TensorSpec{}, nil, err
-	}
-	if err := sharedproto.ValidateStageTensorData(input, inputData); err != nil || uint64(len(inputData)) > MaxStageInputBytes {
-		return sharedproto.TensorSpec{}, nil, ErrInvalidInput
+	orderedInputs, err := s.orderedInputs(inputs)
+	if err != nil {
+		if strings.Contains(err.Error(), "input") {
+			return nil, ErrInvalidInput
+		}
+		return nil, ErrInvalidInput
 	}
 	if err := s.recheckFiles(); err != nil {
-		return sharedproto.TensorSpec{}, nil, err
+		return nil, err
 	}
+	single := len(s.inputs) == 1 && len(s.outputs) == 1
 	req := HelperRequest{
 		Schema: ProtocolSchema, GraphPath: s.graph.Path,
-		Input:              TensorDesc{Name: input.Name, DType: input.DType, Shape: append([]uint64(nil), input.Shape...)},
-		OutputName:         s.output.Name,
 		AllowedOps:         append([]string(nil), s.ops...),
 		AllowedWeightFiles: make([]string, 0, len(s.weights)),
-		DataBytes:          uint64(len(inputData)),
 		MaxOutputBytes:     s.cfg.MaxOutputBytes,
+	}
+	var payloadData []byte
+	if single {
+		req.Input = tensorDesc(orderedInputs[0].Tensor)
+		req.OutputName = s.outputs[0].Name
+		req.DataBytes = uint64(len(orderedInputs[0].Data))
+		payloadData = orderedInputs[0].Data
+	} else {
+		for i := range orderedInputs {
+			req.Inputs = append(req.Inputs, tensorDesc(orderedInputs[i].Tensor))
+			payloadData = append(payloadData, orderedInputs[i].Data...)
+		}
+		for _, out := range s.outputs {
+			req.Outputs = append(req.Outputs, out.Name)
+		}
+		req.DataBytes = uint64(len(payloadData))
 	}
 	for _, w := range s.weights {
 		req.AllowedWeightFiles = append(req.AllowedWeightFiles, w.Name)
 	}
 	if err := ValidateHelperRequest(&req); err != nil {
-		return sharedproto.TensorSpec{}, nil, ErrInvalidConfig
+		return nil, ErrInvalidConfig
 	}
 	var payload bytes.Buffer
 	if err := WriteHeader(&payload, &req); err != nil {
-		return sharedproto.TensorSpec{}, nil, ErrProtocol
+		return nil, ErrProtocol
 	}
-	if _, err := payload.Write(inputData); err != nil {
-		return sharedproto.TensorSpec{}, nil, ErrProtocol
+	if _, err := payload.Write(payloadData); err != nil {
+		return nil, ErrProtocol
 	}
 	defer zeroBytes(payload.Bytes())
 	args := []string(nil)
@@ -425,64 +535,107 @@ func (s *Stage) ExecuteStage(ctx context.Context, leaseID string, input sharedpr
 	cmd.Stderr = io.Discard
 	runErr := cmd.Run()
 	if out.overflow {
-		return sharedproto.TensorSpec{}, nil, ErrOutputTooLarge
+		return nil, ErrOutputTooLarge
 	}
 	if runCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
-		return sharedproto.TensorSpec{}, nil, ErrTimeout
+		return nil, ErrTimeout
 	}
 	if ctx.Err() != nil {
-		return sharedproto.TensorSpec{}, nil, ctx.Err()
+		return nil, ctx.Err()
 	}
 	raw := out.buf.Bytes()
 	defer zeroBytes(raw)
 	reader := bytes.NewReader(raw)
 	var resp HelperResponse
 	headerErr := ReadHeader(reader, &resp)
-	if headerErr == nil {
-		if resp.Schema != ProtocolSchema {
-			return sharedproto.TensorSpec{}, nil, ErrProtocol
-		}
-		if resp.DataBytes > s.cfg.MaxOutputBytes {
-			return sharedproto.TensorSpec{}, nil, ErrOutputTooLarge
-		}
-		if !resp.OK {
-			if resp.Output != nil || resp.DataBytes != 0 || resp.ErrorCode == "" || len(resp.ErrorCode) > 64 {
-				return sharedproto.TensorSpec{}, nil, ErrProtocol
-			}
-			return sharedproto.TensorSpec{}, nil, fmt.Errorf("%w: %s", ErrHelperRejected, resp.ErrorCode)
-		}
+	if headerErr != nil {
 		if runErr != nil {
-			return sharedproto.TensorSpec{}, nil, ErrExecutor
+			if errors.Is(runErr, exec.ErrNotFound) {
+				return nil, ErrInvalidConfig
+			}
+			return nil, ErrExecutor
 		}
-		if resp.Output == nil || resp.ErrorCode != "" || uint64(reader.Len()) != resp.DataBytes || resp.DataBytes == 0 {
-			return sharedproto.TensorSpec{}, nil, ErrProtocol
+		return nil, ErrProtocol
+	}
+	if resp.Schema != ProtocolSchema {
+		return nil, ErrProtocol
+	}
+	if resp.DataBytes > s.cfg.MaxOutputBytes {
+		return nil, ErrOutputTooLarge
+	}
+	if !resp.OK {
+		if resp.Output != nil || len(resp.Outputs) != 0 || resp.DataBytes != 0 || resp.ErrorCode == "" || len(resp.ErrorCode) > 64 {
+			return nil, ErrProtocol
 		}
-		if resp.Output.Name != s.output.Name {
-			return sharedproto.TensorSpec{}, nil, ErrInvalidOutput
+		return nil, fmt.Errorf("%w: %s", ErrHelperRejected, resp.ErrorCode)
+	}
+	if runErr != nil {
+		return nil, ErrExecutor
+	}
+	if resp.ErrorCode != "" || resp.DataBytes == 0 {
+		return nil, ErrProtocol
+	}
+	if single {
+		if resp.Output == nil || len(resp.Outputs) != 0 || uint64(reader.Len()) != resp.DataBytes {
+			return nil, ErrProtocol
 		}
 		outData := make([]byte, int(resp.DataBytes))
 		if _, err := io.ReadFull(reader, outData); err != nil {
-			return sharedproto.TensorSpec{}, nil, ErrProtocol
+			return nil, ErrProtocol
 		}
 		actual := sharedproto.TensorSpec{Name: resp.Output.Name, DType: resp.Output.DType, Shape: append([]uint64(nil), resp.Output.Shape...)}
 		if _, err := sharedproto.ValidateTensorSpec(actual); err != nil {
-			return sharedproto.TensorSpec{}, nil, ErrInvalidOutput
+			return nil, ErrInvalidOutput
 		}
-		if !matchConcreteTensor(s.output, actual) {
-			return sharedproto.TensorSpec{}, nil, ErrInvalidOutput
+		if !matchConcreteTensor(s.outputs[0], actual) || sharedproto.ValidateStageTensorData(actual, outData) != nil {
+			return nil, ErrInvalidOutput
 		}
-		if err := sharedproto.ValidateStageTensorData(actual, outData); err != nil {
-			return sharedproto.TensorSpec{}, nil, ErrInvalidOutput
-		}
-		return actual, outData, nil
+		return []sharedproto.StageTensor{{Tensor: actual, Data: outData}}, nil
 	}
-	if runErr != nil {
-		if errors.Is(runErr, exec.ErrNotFound) {
-			return sharedproto.TensorSpec{}, nil, ErrInvalidConfig
-		}
-		return sharedproto.TensorSpec{}, nil, ErrExecutor
+	if resp.Output != nil || len(resp.Outputs) != len(s.outputs) || uint64(reader.Len()) != resp.DataBytes {
+		return nil, ErrInvalidOutput
 	}
-	return sharedproto.TensorSpec{}, nil, ErrProtocol
+	allData := make([]byte, int(resp.DataBytes))
+	if _, err := io.ReadFull(reader, allData); err != nil {
+		return nil, ErrProtocol
+	}
+	patterns := make(map[string]pipeline.TensorSpec, len(s.outputs))
+	for _, p := range s.outputs {
+		patterns[p.Name] = p
+	}
+	byName := make(map[string]sharedproto.StageTensor, len(resp.Outputs))
+	offset := 0
+	for _, outDesc := range resp.Outputs {
+		pattern, ok := patterns[outDesc.Name]
+		if !ok {
+			return nil, ErrInvalidOutput
+		}
+		if _, dup := byName[outDesc.Name]; dup {
+			return nil, ErrInvalidOutput
+		}
+		actual := sharedproto.TensorSpec{Name: outDesc.Name, DType: outDesc.DType, Shape: append([]uint64(nil), outDesc.Shape...)}
+		if _, err := sharedproto.ValidateTensorSpec(actual); err != nil || !matchConcreteTensor(pattern, actual) {
+			return nil, ErrInvalidOutput
+		}
+		size, ok := TensorDescBytes(outDesc)
+		if !ok || size == 0 || uint64(offset) > uint64(len(allData)) || size > uint64(len(allData)-offset) {
+			return nil, ErrInvalidOutput
+		}
+		chunk := append([]byte(nil), allData[offset:offset+int(size)]...)
+		if sharedproto.ValidateStageTensorData(actual, chunk) != nil {
+			return nil, ErrInvalidOutput
+		}
+		byName[outDesc.Name] = sharedproto.StageTensor{Tensor: actual, Data: chunk}
+		offset += int(size)
+	}
+	if offset != len(allData) || len(byName) != len(s.outputs) {
+		return nil, ErrInvalidOutput
+	}
+	ordered := make([]sharedproto.StageTensor, len(s.outputs))
+	for i, pattern := range s.outputs {
+		ordered[i] = byName[pattern.Name]
+	}
+	return ordered, nil
 }
 
 func zeroBytes(b []byte) {

@@ -616,8 +616,7 @@ Blocking before Phase 0 development starts:
   pipeline descriptors drive a sequential token-ID pipeline-stage requester
   over relay-only `stage_*` sessions (separate-host packet capture, iroh
   relay/rendezvous deployment, advanced route/operator requester UI, and
-  branching-MoE runtime/multi-tensor/>16 MiB stage tensors/GPU provider
-  enforcement remain pending);
+  MoE-expert/>16 MiB stage tensors/GPU provider enforcement remain pending);
   cache-backed seeding (StorageCache consent required, immediate stop, and
   verified donor-slice subsets seeded from populated slice entries) +
   automatic donor-slice cache population after successful Shared execution
@@ -675,17 +674,20 @@ Blocking before Phase 0 development starts:
   receipts. `sharednode.StageDonor` supports lease-aware dynamic executors.
   Tests cover hostile/oversize ONNX graphs, forged/mismatched ops and
   external-data paths, stage file tamper, helper protocol/timeout/output
-  bounds, real ONNX Runtime Add execution, stage config validation and a real
+  bounds, real ONNX Runtime Add execution, stage config validation and real
   daemon TLS-relay stage execution with receipt verification and tensor
-  canary scans of logs/activity/state. Chunked stage framing is now
-  implemented: `stage_input_chunk`/`stage_output_chunk` split/reassemble
-  single tensors up to 16 MiB over ≤1 MiB wire frames with per-chunk hashes,
-  sequence checks and final full-tensor validation (covered by protocol,
-  sharednode relay, stageexec and real-daemon >1 MiB ONNX tests). Remaining:
+  canary scans of logs/activity/state. Multi-tensor and chunked stage framing
+  are now implemented: `tensor_index`/`tensor_count` name up to 64 inputs/
+  outputs per step and `stage_input_chunk`/`stage_output_chunk` split/
+  reassemble tensors up to 16 MiB total per side over ≤1 MiB wire frames with
+  per-chunk hashes, sequence checks and full-tensor validation. Descriptor-
+  driven branching DAG orchestration (single prompt root, single token sink,
+  multi-output stages, fan-in joins) is implemented with relay tests and a
+  real-daemon multi-input ONNX join stage in a branching pipeline. Remaining:
   real-model accuracy vs llama.cpp, explicit KV/checkpoint tensors across
-  steps, multi-tensor stage messages and >16 MiB streaming, GPU
-  execution-provider fail-closed enforcement, warm session reuse and general
-  branching/MoE orchestration (Phase 3 gates in 05 still unpassed).
+  steps, >16 MiB streaming, GPU execution-provider fail-closed enforcement,
+  warm session reuse and MoE expert-group routing (Phase 3 gates in 05 still
+  unpassed).
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);

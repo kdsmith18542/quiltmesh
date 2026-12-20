@@ -86,21 +86,25 @@ type Machine struct {
 	now         func() time.Time
 	maxLeaseTTL time.Duration
 
-	phase        Phase
-	man          string
-	req          string
-	lease        string
-	stage        string
-	leaseExpires time.Time
-	nextOutStep  uint64
-	nextInStep   uint64
-	outChunk     uint64
-	inChunk      uint64
-	inputTokens  uint64
-	outputTokens uint64
-	queuePos     uint64
-	queueETAMs   uint64
-	receiptMsgs  int
+	phase          Phase
+	man            string
+	req            string
+	lease          string
+	stage          string
+	leaseExpires   time.Time
+	nextOutStep    uint64
+	nextInStep     uint64
+	outChunk       uint64
+	inChunk        uint64
+	inTensor       uint64
+	inTensorCount  uint64
+	outTensor      uint64
+	outTensorCount uint64
+	inputTokens    uint64
+	outputTokens   uint64
+	queuePos       uint64
+	queueETAMs     uint64
+	receiptMsgs    int
 }
 
 // New validates cfg and returns an idle session machine.
@@ -337,6 +341,7 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 		m.phase, m.lease = PhaseAccepted, msg.Lease
 		m.leaseExpires = m.leaseDeadline(msg.ExpiresMs)
 		m.nextInStep, m.nextOutStep, m.inChunk, m.outChunk = 0, 0, 0, 0
+		m.inTensor, m.inTensorCount, m.outTensor, m.outTensorCount = 0, 0, 0, 0
 		return nil
 	case sharedproto.TypeGenDecline, sharedproto.TypeStageDecline:
 		if m.phase != PhaseOffered {
@@ -377,26 +382,41 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 		if m.phase != PhaseAccepted && m.phase != PhaseInput {
 			return ErrInvalidState
 		}
+		if msg.Step != m.nextInStep {
+			return ErrStepGap
+		}
+		idx, count := sharedproto.StageTensorPosition(msg)
+		if m.inTensorCount != 0 && m.inTensorCount != count {
+			return ErrInvalidState
+		}
+		if idx != m.inTensor {
+			return ErrStepGap
+		}
+		if m.inTensorCount == 0 {
+			m.inTensorCount = count
+		}
 		if msg.Type == sharedproto.TypeStageInputChunk {
-			if msg.Step != m.nextInStep || msg.ChunkIndex != m.inChunk {
-				if msg.ChunkIndex != m.inChunk {
-					return ErrChunkGap
-				}
-				return ErrStepGap
+			if msg.ChunkIndex != m.inChunk {
+				return ErrChunkGap
 			}
 			m.inChunk++
 			if msg.Final {
-				m.nextInStep++
 				m.inChunk = 0
+				m.inTensor++
+				if m.inTensor == count {
+					m.nextInStep++
+					m.inTensor, m.inTensorCount = 0, 0
+				}
 			}
 		} else {
 			if m.inChunk != 0 {
 				return ErrChunkGap
 			}
-			if msg.Step != m.nextInStep {
-				return ErrStepGap
+			m.inTensor++
+			if m.inTensor == count {
+				m.nextInStep++
+				m.inTensor, m.inTensorCount = 0, 0
 			}
-			m.nextInStep++
 		}
 		m.phase = PhaseInput
 		m.inputTokens++
@@ -439,26 +459,44 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 		if msg.Done && msg.Type == sharedproto.TypeStageOutputChunk && !msg.Final {
 			return ErrInvalidState
 		}
+		if msg.Step != m.nextOutStep {
+			return ErrStepGap
+		}
+		idx, count := sharedproto.StageTensorPosition(msg)
+		if m.outTensorCount != 0 && m.outTensorCount != count {
+			return ErrInvalidState
+		}
+		if idx != m.outTensor {
+			return ErrStepGap
+		}
+		if msg.Done && idx != count-1 {
+			return ErrInvalidState
+		}
+		if m.outTensorCount == 0 {
+			m.outTensorCount = count
+		}
 		if msg.Type == sharedproto.TypeStageOutputChunk {
-			if msg.Step != m.nextOutStep || msg.ChunkIndex != m.outChunk {
-				if msg.ChunkIndex != m.outChunk {
-					return ErrChunkGap
-				}
-				return ErrStepGap
+			if msg.ChunkIndex != m.outChunk {
+				return ErrChunkGap
 			}
 			m.outChunk++
 			if msg.Final {
-				m.nextOutStep++
 				m.outChunk = 0
+				m.outTensor++
+				if m.outTensor == count {
+					m.nextOutStep++
+					m.outTensor, m.outTensorCount = 0, 0
+				}
 			}
 		} else {
 			if m.outChunk != 0 {
 				return ErrChunkGap
 			}
-			if msg.Step != m.nextOutStep {
-				return ErrStepGap
+			m.outTensor++
+			if m.outTensor == count {
+				m.nextOutStep++
+				m.outTensor, m.outTensorCount = 0, 0
 			}
-			m.nextOutStep++
 		}
 		m.outputTokens++
 		m.phase = PhaseStreaming

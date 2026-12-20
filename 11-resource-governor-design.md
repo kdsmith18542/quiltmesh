@@ -393,10 +393,11 @@ attribution).
   fail closed. The helper discards stderr, forwards only fixed metadata error
   codes and validates ONNX ops/external data against the signed stage
   descriptor; a real-daemon loopback TLS test covers Local-mode zero-relay
-  behavior, stage execution (including chunked >1 MiB tensors up to 16 MiB),
-  receipts and tensor-canary scans of logs/activity/state. Explicit hidden/KV
-  multi-tensor state, >16 MiB/multi-tensor streaming, GPU-provider
-  verification and automated stage-slice cache population remain open.
+  behavior, stage execution (including multi-input/multi-output named tensors
+  and chunked >1 MiB payloads up to 16 MiB total per side), branching DAG
+  orchestration and receipts/canary scans of logs/activity/state. Explicit
+  hidden/KV state, >16 MiB streaming, GPU-provider verification and automated
+  stage-slice cache population remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst

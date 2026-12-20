@@ -268,3 +268,34 @@ func TestStageChunkValidationAndCompleteTensorBounds(t *testing.T) {
 		t.Fatalf("valid single stage input rejected: %v", err)
 	}
 }
+
+func TestStageTensorPositionValidationAndRoundTrip(t *testing.T) {
+	spec := TensorSpec{Name: "a", DType: "i64", Shape: []uint64{2}}
+	data := make([]byte, 16)
+	msg := &Message{
+		Type: TypeStageInput, Lease: testLease, Step: 0, Tensor: spec, Data: data,
+		SHA256: HashBytes(data), TensorIndex: 1, TensorCount: 2,
+	}
+	if err := Validate(msg); err != nil {
+		t.Fatalf("valid multi-tensor position rejected: %v", err)
+	}
+	raw, err := Encode(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := Decode(raw)
+	if err != nil || dec.TensorIndex != 1 || dec.TensorCount != 2 {
+		t.Fatalf("multi-tensor roundtrip = %+v err=%v", dec, err)
+	}
+	for name, mutate := range map[string]func(*Message){
+		"index missing count": func(m *Message) { m.TensorIndex = 1; m.TensorCount = 0 },
+		"index out of range":  func(m *Message) { m.TensorIndex = 2; m.TensorCount = 2 },
+		"count too large":     func(m *Message) { m.TensorIndex = 0; m.TensorCount = MaxStageTensors + 1 },
+	} {
+		bad := *msg
+		mutate(&bad)
+		if err := Validate(&bad); err == nil {
+			t.Fatalf("accepted %s", name)
+		}
+	}
+}

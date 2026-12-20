@@ -59,14 +59,15 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	}
 	nowFn := time.Now
 	_, err = sharednode.ServeStageDonor(parentCtx, peer, sharednode.StageDonor{
-		Manifest:      plan.Manifest,
-		Stage:         plan.Stage,
-		Tensor:        plan.StageRunner.EchoInput(),
-		ValidateInput: plan.StageRunner.ValidateInput,
-		MaxBatch:      maxBatch,
-		Budget:        sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
-		Now:           nowFn,
-		DonorKey:      donorKey,
+		Manifest:       plan.Manifest,
+		Stage:          plan.Stage,
+		Tensor:         plan.StageRunner.EchoInput(),
+		ValidateInput:  plan.StageRunner.ValidateInput,
+		ValidateInputs: plan.StageRunner.ValidateInputs,
+		MaxBatch:       maxBatch,
+		Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
+		Now:            nowFn,
+		DonorKey:       donorKey,
 		Admit: func(offer *sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
 			if offer.ContextLen > plan.MaxContextTokens {
 				return nil, sharedproto.ErrCodeContextExceeded
@@ -94,7 +95,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 				DonorCapsClass: "cpu-small", ExpiresMs: ttlMs,
 			}, ""
 		},
-		Execute: sharednode.StageExecutorFunc(func(execCtx context.Context, lease string, input sharedproto.TensorSpec, inputData []byte) (sharedproto.TensorSpec, []byte, error) {
+		ExecuteTensors: sharednode.MultiStageExecutorFunc(func(execCtx context.Context, lease string, inputs []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
 			spec := plan.specFor(lease, 1)
 			decision := gov.Admit(spec.Request, spec.Limits, guards(), nowFn())
 			if !decision.Admitted {
@@ -104,13 +105,13 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 					reason = "denied"
 				}
 				if decision.Queued {
-					return sharedproto.TensorSpec{}, nil, fmt.Errorf("shared execution queued: %s", reason)
+					return nil, fmt.Errorf("shared execution queued: %s", reason)
 				}
-				return sharedproto.TensorSpec{}, nil, fmt.Errorf("shared execution denied: %s", reason)
+				return nil, fmt.Errorf("shared execution denied: %s", reason)
 			}
 			if ok, reason := gov.CanStartQuantum(lease, spec.Request.Resource, guards(), nowFn(), spec.Request.FirstQuantum); !ok {
 				gov.RevokeLease(lease)
-				return sharedproto.TensorSpec{}, nil, fmt.Errorf("shared execution paused: %s", reason)
+				return nil, fmt.Errorf("shared execution paused: %s", reason)
 			}
 			runCtx, cancel := context.WithCancel(execCtx)
 			defer cancel()
@@ -133,7 +134,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 				}
 			}()
 			start := nowFn()
-			outSpec, outData, execErr := plan.StageRunner.ExecuteStage(runCtx, lease, input, inputData)
+			outputs, execErr := plan.StageRunner.ExecuteStageTensors(runCtx, lease, inputs)
 			close(done)
 			elapsed := nowFn().Sub(start)
 			if elapsed > 0 {
@@ -141,9 +142,9 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			}
 			gov.RevokeLease(lease)
 			if execErr != nil {
-				return sharedproto.TensorSpec{}, nil, execErr
+				return nil, execErr
 			}
-			return outSpec, outData, nil
+			return outputs, nil
 		}),
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
 			if ledger != nil {
