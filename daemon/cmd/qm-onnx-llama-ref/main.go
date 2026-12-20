@@ -58,6 +58,8 @@ func main() {
 	dump := flag.String("dump-layers", "", "write per-layer hidden (L0..Ln) to this file and exit")
 	eps := flag.Float64("rms-eps", 1e-6, "RMSNorm epsilon")
 	list := flag.Bool("list-tensors", false, "print all tensor names and exit")
+	q8in := flag.Bool("q8-input", true, "round-trip activations through Q8_0 before matmul (ggml Q8_0 gemv parity)")
+	blk := flag.Int("dump-block", -1, "dump intermediates for one block and exit")
 	rows := flag.String("dump-emb-rows", "", "comma-separated token ids; print their embedding rows as JSON and exit")
 	flag.Parse()
 	if *model == "" {
@@ -65,6 +67,90 @@ func main() {
 		os.Exit(2)
 	}
 	rmsNormEps = float32(*eps)
+	q8InputRoundTrip = *q8in
+	if *blk >= 0 {
+		f, err := os.Open(*model)
+		if err != nil { panic(err) }
+		defer f.Close()
+		st, _ := f.Stat()
+		g, err := gguf.Parse(f, uint64(st.Size()))
+		if err != nil { panic(err) }
+		tensors := tensorMap{}
+		for i := range g.Tensors { tensors[g.Tensors[i].Name] = &g.Tensors[i] }
+		embT := tensors["token_embd.weight"]
+		dim := int(embT.Dims[0])
+		emb, err := readF32(f, g, embT)
+		if err != nil { panic(err) }
+		qT := tensors["blk.0.attn_q.weight"]; kT := tensors["blk.0.attn_k.weight"]; qN := tensors["blk.0.attn_q_norm.weight"]
+		headDim := int(qN.Dims[0]); nHead := int(qT.Dims[1])/headDim; nKV := int(kT.Dims[1])/headDim
+		h := make([]float32, dim)
+		copy(h, emb[*token*dim:(*token+1)*dim])
+		for layer := 0; layer < *blk; layer++ {
+			h, err = forwardBlock(f, g, tensors, layer, h, dim, nHead, nKV, headDim)
+			if err != nil { panic(err) }
+		}
+		// intermediates of block *blk
+		get := func(name string) []float32 {
+			v, err := readF32(f, g, tensors[name]); if err != nil { panic(err) }
+			return v
+		}
+		ln := rmsNorm(h, get(fmt.Sprintf("blk.%d.attn_norm.weight", *blk)))
+		writeLine := func(name string, v []float32) {
+			fmt.Printf("%s", name)
+			for _, x := range v { fmt.Printf(" %.6f", x) }
+			fmt.Println()
+		}
+		writeLine("IN", h)
+		writeLine("attn_norm", ln)
+		wq2 := get(fmt.Sprintf("blk.%d.attn_q.weight", *blk))
+		wk2 := get(fmt.Sprintf("blk.%d.attn_k.weight", *blk))
+		wv2 := get(fmt.Sprintf("blk.%d.attn_v.weight", *blk))
+		wo2 := get(fmt.Sprintf("blk.%d.attn_output.weight", *blk))
+		qNw := get(fmt.Sprintf("blk.%d.attn_q_norm.weight", *blk))
+		kNw := get(fmt.Sprintf("blk.%d.attn_k_norm.weight", *blk))
+		q := matVec(ln, wq2, dim, nHead*headDim)
+		k := matVec(ln, wk2, dim, nKV*headDim)
+		v := matVec(ln, wv2, dim, nKV*headDim)
+		writeLine("Q_pre", q)
+		for hh := 0; hh < nHead; hh++ {
+			off := hh * headDim
+			copy(q[off:off+headDim], rmsNorm(q[off:off+headDim], qNw))
+		}
+		for hh := 0; hh < nKV; hh++ {
+			off := hh * headDim
+			copy(k[off:off+headDim], rmsNorm(k[off:off+headDim], kNw))
+		}
+		writeLine("Q_post", q)
+		writeLine("K_post", k)
+		writeLine("V", v)
+		ctx := make([]float32, nHead*headDim)
+		for hh := 0; hh < nHead; hh++ {
+			kvh := hh * nKV / nHead
+			copy(ctx[hh*headDim:(hh+1)*headDim], v[kvh*headDim:(kvh+1)*headDim])
+		}
+		attnOut := matVec(ctx, wo2, nHead*headDim, dim)
+		writeLine("attn_out", attnOut)
+		sa := make([]float32, dim)
+		for i := range sa { sa[i] = h[i] + attnOut[i] }
+		writeLine("ffn_inp", sa)
+		wg := get(fmt.Sprintf("blk.%d.ffn_gate.weight", *blk))
+		wu := get(fmt.Sprintf("blk.%d.ffn_up.weight", *blk))
+		wd := get(fmt.Sprintf("blk.%d.ffn_down.weight", *blk))
+		fn := rmsNorm(sa, get(fmt.Sprintf("blk.%d.ffn_norm.weight", *blk)))
+		writeLine("ffn_norm", fn)
+		hidden := int(tensors[fmt.Sprintf("blk.%d.ffn_gate.weight", *blk)].Dims[1])
+		gate := matVec(fn, wg, dim, hidden)
+		up := matVec(fn, wu, dim, hidden)
+		writeLine("ffn_gate", gate)
+		writeLine("ffn_up", up)
+		for i := range gate { gate[i] = silu(gate[i]) * up[i] }
+		writeLine("ffn_swiglu", gate)
+		down := matVec(gate, wd, hidden, dim)
+		writeLine("ffn_out", down)
+		for i := range sa { sa[i] += down[i] }
+		writeLine("l_out", sa)
+		return
+	}
 	if *rows != "" {
 		f, err := os.Open(*model)
 		if err != nil {
@@ -429,7 +515,52 @@ func f16ToF32(h uint16) float32 {
 
 // matVec computes y = Wᵀ x for a GGUF weight packed as [n_in, n_out] with
 // n_in contiguous: W[i + j*n_in] multiplies x[i] into y[j].
+// quantizeQ8 packs x into Q8_0 blocks the way quantize_row_q8_0_ref does.
+func quantizeQ8(x []float32) (d []float32, qs []int8) {
+	const qk = 32
+	nb := (len(x) + qk - 1) / qk
+	d = make([]float32, nb)
+	qs = make([]int8, nb*qk)
+	for b := 0; b < nb; b++ {
+		amax := float32(0)
+		for j := 0; j < qk && b*qk+j < len(x); j++ {
+			v := x[b*qk+j]
+			if v < 0 {
+				v = -v
+			}
+			if v > amax {
+				amax = v
+			}
+		}
+		scale := amax / 127
+		var id float32
+		if scale != 0 {
+			id = 1 / scale
+		}
+		d[b] = scale
+		for j := 0; j < qk && b*qk+j < len(x); j++ {
+			qs[b*qk+j] = int8(math.Round(float64(x[b*qk+j] * id)))
+		}
+	}
+	return d, qs
+}
+
+// quantizeQ8RoundTrip quantizes and dequantizes x like a Q8_0 gemm input.
+func quantizeQ8RoundTrip(x []float32) []float32 {
+	d, qs := quantizeQ8(x)
+	out := make([]float32, len(x))
+	for i := range x {
+		out[i] = d[i/32] * float32(qs[i])
+	}
+	return out
+}
+
+var q8InputRoundTrip = false
+
 func matVec(x, w []float32, nIn, nOut int) []float32 {
+	if q8InputRoundTrip {
+		x = quantizeQ8RoundTrip(x)
+	}
 	y := make([]float32, nOut)
 	for j := 0; j < nOut; j++ {
 		var s float32

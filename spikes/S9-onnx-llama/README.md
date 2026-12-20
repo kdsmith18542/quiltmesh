@@ -64,6 +64,27 @@ python3 compare-layers.py /tmp/s9-layers.txt /tmp/s9-ours-layers.txt
 
 Min aligned cosine: **0.999818**. Offset scan: ours `L_i` ≡ llama `L_i`.
 
+## Q8_0 gemv parity (20 Dec 2026)
+
+**Root cause of the logprob drift:** llama.cpp’s Q8_0 `mul_mat` **quantizes
+the activation to Q8_0** per 32-block before the weight dot (not a plain
+f32×dequant-f32 product). Our exact f32×dequant path matched L0 (one lookup)
+and early layers (small activations) but drifted as the residual grew.
+
+With `-q8-input` (now the default): quantize each activation vector to
+Q8_0 (`amax/127`, round) then dequant-reconstruct before the weight gemv.
+
+| Check | before | after Q8 input |
+|---|---|---|
+| logprob mean \|Δ\| | 0.41 | **0.019** |
+| logprob max \|Δ\| | 1.26 | **0.046** |
+| top-1 | 1479 | 1479 |
+| `NORM` vs llama `FINAL` cos | 0.972 | **0.999997** |
+| block-27 `ffn_out` cos | 0.998 | **1.000** |
+
+Still not bit-exact (weight-side Q8_0 integer dots vs dequant-f32); max
+\|Δ logprob\| 0.046 is well inside a Q8_0 tolerance.
+
 ## Q8_0 dequant and output.weight (20 Dec 2026)
 
 **No separate `output.weight`.** The GGUF has `token_embd.weight`
@@ -97,10 +118,9 @@ post-norm hidden once the FINAL tap is identified.
 
 ## Open (05 Phase 3b real-model hidden/KV gate)
 
-1. **Logprob calibration (residual)** — mean 0.41 Δ after eps sweep and
-   exact Q8_0/f16; the remaining gap is the last-block hidden vs llama
-   `FINAL` (cos 0.485). Not the tied head (LLama `FINAL` through our
-   embedding ranks correctly).
+1. **Logprob calibration (residual)** — mean 0.019 / max 0.046 after Q8
+   activation quantization. Optional next: full Q8_0 integer weight dots
+   for bit-exactness.
 2. **Per-layer K/V** — hidden layer *inputs* are compared; raw K/V tensors
    still need a dump (eval callback) if the gate wants cache equality.
 3. **Multi-token / RoPE** — pos > 0 needs the real RoPE. Only pos 0 is
