@@ -29,6 +29,13 @@ const (
 	MaxOps             = 128
 	MaxContribOps      = 64
 	MaxDescriptorBytes = 256 << 10
+	// MaxDecodeSteps bounds requester-driven decode steps for stateful
+	// pipeline requests.
+	MaxDecodeSteps = 8
+	// MaxStageStateBytes bounds the sum of fixed-shape explicit state tensors
+	// (hidden/KV) declared by one stage, leaving protocol headroom for data
+	// tensors.
+	MaxStageStateBytes = 32 << 20
 )
 
 var (
@@ -40,6 +47,7 @@ var (
 	ErrInvalidExpert     = errors.New("pipeline: invalid expert slicing")
 	ErrCompression       = errors.New("pipeline: unsupported compression")
 	ErrMissingFile       = errors.New("pipeline: referenced file missing")
+	ErrInvalidState      = errors.New("pipeline: invalid state tensor binding")
 )
 
 var (
@@ -47,6 +55,12 @@ var (
 	fileRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	opRE     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	tensorRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}$`)
+	stateRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
+
+const (
+	StateKindHidden = "hidden"
+	StateKindKV     = "kv"
 )
 
 var dtypeBytes = map[string]uint64{
@@ -102,6 +116,20 @@ type Stage struct {
 	Compression string       `json:"compression,omitempty"`
 	MaxBatch    uint32       `json:"max_batch"`
 	ContextMax  uint32       `json:"context_max"`
+	// States declares explicit fixed-shape hidden/KV state tensor pairs that
+	// the requester carries across decode steps by mapping each output tensor
+	// back into the same binding's input on the next step. State tensors are
+	// not DAG edge-wired and are zero-initialized for step 1.
+	States []StateBinding `json:"states,omitempty"`
+}
+
+// StateBinding pairs one explicit stage state input with the state output
+// that replaces it on the next decode step. Kind is "hidden" or "kv".
+type StateBinding struct {
+	Key    string `json:"key"`
+	Kind   string `json:"kind"`
+	Input  string `json:"input"`
+	Output string `json:"output"`
 }
 
 type Edge struct {
@@ -227,6 +255,63 @@ func validFileName(name string) bool {
 	return true
 }
 
+func fixedShape(shape []ShapeDim) bool {
+	for _, d := range shape {
+		if d.Sequence || d.Fixed == 0 {
+			return false
+		}
+	}
+	return len(shape) > 0
+}
+
+// ValidateStageStates validates one stage's explicit fixed-shape hidden/KV
+// state bindings against its declared inputs/outputs.
+func ValidateStageStates(st *Stage) error {
+	if len(st.States) == 0 {
+		return nil
+	}
+	if len(st.States) > MaxTensors {
+		return ErrInvalidState
+	}
+	inputs := make(map[string]TensorSpec, len(st.Inputs))
+	for _, t := range st.Inputs {
+		inputs[t.Name] = t
+	}
+	outputs := make(map[string]TensorSpec, len(st.Outputs))
+	for _, t := range st.Outputs {
+		outputs[t.Name] = t
+	}
+	seenKeys := map[string]bool{}
+	usedInputs := map[string]bool{}
+	usedOutputs := map[string]bool{}
+	totalBytes := uint64(0)
+	for _, b := range st.States {
+		if !stateRE.MatchString(b.Key) || strings.Contains(b.Key, "..") || seenKeys[b.Key] {
+			return ErrInvalidState
+		}
+		if b.Kind != StateKindHidden && b.Kind != StateKindKV {
+			return ErrInvalidState
+		}
+		in, okIn := inputs[b.Input]
+		out, okOut := outputs[b.Output]
+		if !okIn || !okOut || usedInputs[b.Input] || usedOutputs[b.Output] || !tensorsCompatible(in, out) {
+			return ErrInvalidState
+		}
+		if !fixedShape(in.Shape) || !fixedShape(out.Shape) {
+			return ErrInvalidState
+		}
+		bytes, err := validateTensor(in)
+		if err != nil || bytes == 0 || bytes > MaxStageStateBytes || totalBytes > MaxStageStateBytes-bytes {
+			return ErrInvalidState
+		}
+		totalBytes += bytes
+		seenKeys[b.Key] = true
+		usedInputs[b.Input] = true
+		usedOutputs[b.Output] = true
+	}
+	return nil
+}
+
 // Validate checks descriptor structure, op allowlist, file presence, DAG
 // acyclicity and edge tensor compatibility, compression allowlist and MoE
 // expert coverage.
@@ -321,8 +406,25 @@ func Validate(d *Descriptor, opts ValidateOptions) error {
 			}
 			seenT[t.Name] = true
 		}
+		if err := ValidateStageStates(st); err != nil {
+			return err
+		}
 	}
 	// Edges: unique, no self-loops, endpoints exist; tensor compatibility.
+	// State-bound tensor names are excluded: state flows across decode steps
+	// via a stage's own binding, not along DAG edges.
+	stateInputs := make(map[string]map[string]bool, len(d.Stages))
+	stateOutputs := make(map[string]map[string]bool, len(d.Stages))
+	for _, st := range d.Stages {
+		inSet := map[string]bool{}
+		outSet := map[string]bool{}
+		for _, b := range st.States {
+			inSet[b.Input] = true
+			outSet[b.Output] = true
+		}
+		stateInputs[st.ID] = inSet
+		stateOutputs[st.ID] = outSet
+	}
 	seenEdges := map[string]bool{}
 	adj := map[string][]string{}
 	indeg := map[string]int{}
@@ -346,7 +448,13 @@ func Validate(d *Descriptor, opts ValidateOptions) error {
 		// At least one output tensor of From must feed a matching input of To.
 		matched := false
 		for _, out := range from.Outputs {
+			if stateOutputs[e.From][out.Name] {
+				continue
+			}
 			for _, in := range to.Inputs {
+				if stateInputs[e.To][in.Name] {
+					continue
+				}
 				if out.Name == in.Name {
 					if !tensorsCompatible(out, in) {
 						return ErrTensorMismatch

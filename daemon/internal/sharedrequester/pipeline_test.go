@@ -74,17 +74,22 @@ func TestRequestPipelineSharedValidationAndUnsupportedShapes(t *testing.T) {
 		},
 	}
 	for name, mutate := range map[string]func(*PipelineRequest){
-		"no descriptor":        func(r *PipelineRequest) { r.Descriptor = nil },
-		"bad manifest":         func(r *PipelineRequest) { r.Manifest = "bad" },
-		"bad template":         func(r *PipelineRequest) { r.TemplateHash = "bad" },
-		"no prompt":            func(r *PipelineRequest) { r.PromptTokens = nil },
-		"too many tokens":      func(r *PipelineRequest) { r.PromptTokens = make([]uint64, sharedproto.MaxTokensPerFrame+1) },
-		"token out of range":   func(r *PipelineRequest) { r.PromptTokens = []uint64{1 << 33} },
-		"no routes":            func(r *PipelineRequest) { r.Routes = nil },
-		"no stage memory":      func(r *PipelineRequest) { r.StageMemory = nil },
-		"missing stage memory": func(r *PipelineRequest) { r.StageMemory = map[string]uint64{"embed": 8} },
-		"context too small":    func(r *PipelineRequest) { r.MaxContext = 2 },
-		"deadline too large":   func(r *PipelineRequest) { r.DeadlineMs = sharedproto.MaxDeadlineMs + 1 },
+		"no descriptor":         func(r *PipelineRequest) { r.Descriptor = nil },
+		"bad manifest":          func(r *PipelineRequest) { r.Manifest = "bad" },
+		"bad template":          func(r *PipelineRequest) { r.TemplateHash = "bad" },
+		"no prompt":             func(r *PipelineRequest) { r.PromptTokens = nil },
+		"too many tokens":       func(r *PipelineRequest) { r.PromptTokens = make([]uint64, sharedproto.MaxTokensPerFrame+1) },
+		"token out of range":    func(r *PipelineRequest) { r.PromptTokens = []uint64{1 << 33} },
+		"no routes":             func(r *PipelineRequest) { r.Routes = nil },
+		"no stage memory":       func(r *PipelineRequest) { r.StageMemory = nil },
+		"missing stage memory":  func(r *PipelineRequest) { r.StageMemory = map[string]uint64{"embed": 8} },
+		"context too small":     func(r *PipelineRequest) { r.MaxContext = 2 },
+		"deadline too large":    func(r *PipelineRequest) { r.DeadlineMs = sharedproto.MaxDeadlineMs + 1 },
+		"too many decode steps": func(r *PipelineRequest) { r.DecodeSteps = pipeline.MaxDecodeSteps + 1 },
+		"decode context overflow": func(r *PipelineRequest) {
+			r.DecodeSteps = 2
+			r.MaxContext = uint64(len(r.PromptTokens))
+		},
 	} {
 		req := base
 		mutate(&req)
@@ -986,5 +991,290 @@ func TestRequestPipelineSharedRetriesFailedStageWithCheckpointRef(t *testing.T) 
 	second := <-checkpoints
 	if first == "" || first != second || !strings.HasPrefix(first, "ckpt:") {
 		t.Fatalf("head attempt checkpoint refs = %q / %q", first, second)
+	}
+}
+
+func statefulPipelineDescriptor() *pipeline.Descriptor {
+	seq := []pipeline.ShapeDim{{Sequence: true}}
+	fixed := func(n uint64) []pipeline.ShapeDim { return []pipeline.ShapeDim{{Fixed: n}} }
+	return &pipeline.Descriptor{
+		Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat,
+		Stages: []pipeline.Stage{
+			{
+				ID: "embed", Order: 0, GraphFile: "embed.onnx",
+				Inputs: []pipeline.TensorSpec{
+					{Name: "input_ids", DType: "i64", Shape: seq},
+					{Name: "hidden_state", DType: "u8", Shape: fixed(1)},
+				},
+				Outputs: []pipeline.TensorSpec{
+					{Name: "hidden", DType: "u8", Shape: seq},
+					{Name: "hidden_state_out", DType: "u8", Shape: fixed(1)},
+				},
+				Ops: []string{"Gather", "Add"}, MaxBatch: 4, ContextMax: 1024,
+				States: []pipeline.StateBinding{{Key: "hidden0", Kind: pipeline.StateKindHidden, Input: "hidden_state", Output: "hidden_state_out"}},
+			},
+			{
+				ID: "head", Order: 1, GraphFile: "head.onnx",
+				Inputs: []pipeline.TensorSpec{
+					{Name: "hidden", DType: "u8", Shape: seq},
+					{Name: "kv_cache", DType: "u8", Shape: fixed(2)},
+				},
+				Outputs: []pipeline.TensorSpec{
+					{Name: "tokens", DType: "u32", Shape: seq},
+					{Name: "kv_cache_out", DType: "u8", Shape: fixed(2)},
+				},
+				Ops: []string{"MatMul"}, MaxBatch: 4, ContextMax: 1024,
+				States: []pipeline.StateBinding{{Key: "kv0", Kind: pipeline.StateKindKV, Input: "kv_cache", Output: "kv_cache_out"}},
+			},
+		},
+		Edges: []pipeline.Edge{{From: "embed", To: "head"}},
+	}
+}
+
+func TestRequestPipelineSharedCarriesExplicitStateAcrossDecodeSteps(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+
+	_, key1, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key2, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1 := identity.NodeID(key1.Public().(ed25519.PublicKey))
+	id2 := identity.NodeID(key2.Public().(ed25519.PublicKey))
+	embedRoute := pipelineTestRoute(id1, "embed", "session-state-embed1", ts.URL, now)
+	headRoute := pipelineTestRoute(id2, "head", "session-state-head01", ts.URL, now)
+
+	svc := testService(t)
+	svc.Now = clock
+	svc.HTTP = ts.Client()
+	localKey := testKey(1)
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "state-ledger.json"), testNodeID(localKey), reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 32,
+		Weights: map[string]float64{reciprocity.KindGenSteps: 1, reciprocity.KindStageSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ledger = ledger
+
+	const steps = 3
+	startLoopDonor := func(route warmroute.RouteEntry, key ed25519.PrivateKey, validate func([]sharednode.StageTensor) error,
+		exec func(int, []sharednode.StageTensor) ([]sharednode.StageTensor, error)) <-chan error {
+		ch := make(chan error, 1)
+		echo := sharedproto.TensorSpec{Name: "input_ids", DType: "i64", Shape: []uint64{1}}
+		go func() {
+			for step := 0; step < steps; step++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+					RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
+					Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
+					HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+				})
+				if err != nil {
+					cancel()
+					ch <- err
+					return
+				}
+				_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{
+					Manifest: manifest, Stage: route.Stage, Tensor: echo, DonorKey: key, Now: clock,
+					ValidateInputs: validate,
+					ExecuteTensors: sharednode.MultiStageExecutorFunc(func(_ context.Context, _ string, in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+						return exec(step, in)
+					}),
+				})
+				peer.Close()
+				cancel()
+				if err != nil {
+					ch <- err
+					return
+				}
+			}
+			ch <- nil
+		}()
+		return ch
+	}
+	seenEmbedState := make(chan []byte, steps)
+	seenHeadKV := make(chan []byte, steps)
+	embedErr := startLoopDonor(embedRoute, key1, func(got []sharednode.StageTensor) error {
+		if len(got) != 2 {
+			return errors.New("embed input count")
+		}
+		byName := map[string]sharednode.StageTensor{}
+		for _, in := range got {
+			byName[in.Tensor.Name] = in
+		}
+		in, ok1 := byName["input_ids"]
+		state, ok2 := byName["hidden_state"]
+		if !ok1 || !ok2 || in.Tensor.DType != "i64" || len(in.Tensor.Shape) != 1 || in.Tensor.Shape[0] == 0 ||
+			state.Tensor.DType != "u8" || len(state.Tensor.Shape) != 1 || state.Tensor.Shape[0] != 1 || len(state.Data) != 1 {
+			return errors.New("embed input specs")
+		}
+		return nil
+	}, func(step int, in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		byName := map[string]sharednode.StageTensor{}
+		for _, tensor := range in {
+			byName[tensor.Tensor.Name] = tensor
+		}
+		ids := byName["input_ids"]
+		state := byName["hidden_state"]
+		tokenCount := len(ids.Data) / 8
+		if tokenCount == 0 || len(ids.Data)%8 != 0 || len(state.Data) != 1 {
+			return nil, errors.New("bad embed input")
+		}
+		wantState := byte(step)
+		if state.Data[0] != wantState {
+			return nil, errors.New("unexpected embed state input")
+		}
+		seenEmbedState <- append([]byte(nil), state.Data...)
+		hidden := make([]byte, tokenCount)
+		for i := 0; i < tokenCount; i++ {
+			tok := binary.LittleEndian.Uint64(ids.Data[i*8:])
+			hidden[i] = byte(tok) + wantState + 1
+		}
+		return []sharednode.StageTensor{
+			{Tensor: sharedproto.TensorSpec{Name: "hidden", DType: "u8", Shape: []uint64{uint64(tokenCount)}}, Data: hidden},
+			{Tensor: sharedproto.TensorSpec{Name: "hidden_state_out", DType: "u8", Shape: []uint64{1}}, Data: []byte{wantState + 1}},
+		}, nil
+	})
+	headErr := startLoopDonor(headRoute, key2, func(got []sharednode.StageTensor) error {
+		if len(got) != 2 {
+			return errors.New("head input count")
+		}
+		byName := map[string]sharednode.StageTensor{}
+		for _, in := range got {
+			byName[in.Tensor.Name] = in
+		}
+		hidden, ok1 := byName["hidden"]
+		kv, ok2 := byName["kv_cache"]
+		if !ok1 || !ok2 || hidden.Tensor.DType != "u8" || len(hidden.Tensor.Shape) != 1 || hidden.Tensor.Shape[0] == 0 ||
+			kv.Tensor.DType != "u8" || len(kv.Tensor.Shape) != 1 || kv.Tensor.Shape[0] != 2 || len(kv.Data) != 2 {
+			return errors.New("head input specs")
+		}
+		return nil
+	}, func(step int, in []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
+		byName := map[string]sharednode.StageTensor{}
+		for _, tensor := range in {
+			byName[tensor.Tensor.Name] = tensor
+		}
+		hidden := byName["hidden"]
+		kv := byName["kv_cache"]
+		if len(hidden.Data) == 0 || len(kv.Data) != 2 {
+			return nil, errors.New("bad head input")
+		}
+		wantKV := [2]byte{byte(step), 0}
+		switch step {
+		case 1:
+			wantKV = [2]byte{1, 9}
+		case 2:
+			wantKV = [2]byte{2, 12}
+		}
+		if kv.Data[0] != wantKV[0] || kv.Data[1] != wantKV[1] {
+			return nil, errors.New("unexpected kv state input")
+		}
+		seenHeadKV <- append([]byte(nil), kv.Data...)
+		tokens := make([]byte, len(hidden.Data)*4)
+		for i, h := range hidden.Data {
+			binary.LittleEndian.PutUint32(tokens[i*4:], uint32(h)+uint32(kv.Data[0])+1)
+		}
+		kvOut := []byte{kv.Data[0] + 1, hidden.Data[len(hidden.Data)-1]}
+		return []sharednode.StageTensor{
+			{Tensor: sharedproto.TensorSpec{Name: "tokens", DType: "u32", Shape: []uint64{uint64(len(hidden.Data))}}, Data: tokens},
+			{Tensor: sharedproto.TensorSpec{Name: "kv_cache_out", DType: "u8", Shape: []uint64{2}}, Data: kvOut},
+		}, nil
+	})
+
+	resp, err := svc.RequestPipelineShared(context.Background(), PipelineRequest{
+		Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{7, 8},
+		Descriptor: statefulPipelineDescriptor(), MaxContext: 1024, DeadlineMs: 12000,
+		StageMemory: map[string]uint64{"embed": 8, "head": 16},
+		Routes:      []warmroute.RouteEntry{embedRoute, headRoute},
+		DecodeSteps: steps, MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("stateful pipeline request: %v", err)
+	}
+	waitDonor := func(name string, ch <-chan error) {
+		t.Helper()
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("%s donor: %v", name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s donor timed out", name)
+		}
+	}
+	waitDonor("embed", embedErr)
+	waitDonor("head", headErr)
+
+	if resp.DecodeSteps != steps || len(resp.StepOutputs) != steps {
+		t.Fatalf("decode metadata = steps=%d stepOutputs=%v", resp.DecodeSteps, resp.StepOutputs)
+	}
+	wantSteps := [][]uint64{{9, 10}, {14}, {20}}
+	for i := range wantSteps {
+		if len(resp.StepOutputs[i]) != len(wantSteps[i]) {
+			t.Fatalf("step %d outputs = %v, want %v", i+1, resp.StepOutputs[i], wantSteps[i])
+		}
+		for j := range wantSteps[i] {
+			if resp.StepOutputs[i][j] != wantSteps[i][j] {
+				t.Fatalf("step %d outputs = %v, want %v", i+1, resp.StepOutputs[i], wantSteps[i])
+			}
+		}
+	}
+	if len(resp.OutputTokens) != 1 || resp.OutputTokens[0] != 20 {
+		t.Fatalf("final output tokens = %v, want [20]", resp.OutputTokens)
+	}
+	if len(resp.Stages) != 2*steps {
+		t.Fatalf("stage result count = %d, want %d", len(resp.Stages), 2*steps)
+	}
+	checkpoints := map[string]bool{}
+	for i, sr := range resp.Stages {
+		wantStage := "embed"
+		wantStep := uint32(i/2 + 1)
+		if i%2 == 1 {
+			wantStage = "head"
+		}
+		if sr.Stage != wantStage || sr.Step != wantStep || sr.Receipt == nil || sr.Attempts != 1 {
+			t.Fatalf("stage result %d = %+v", i, sr)
+		}
+		if !strings.HasPrefix(sr.CheckpointRef, "ckpt:") || len(sr.CheckpointRef) != len("ckpt:")+64 {
+			t.Fatalf("stage result %d checkpoint = %q", i, sr.CheckpointRef)
+		}
+		if checkpoints[sr.CheckpointRef] {
+			t.Fatalf("duplicate checkpoint ref %q at stage result %d", sr.CheckpointRef, i)
+		}
+		checkpoints[sr.CheckpointRef] = true
+	}
+	for i, want := range [][]byte{{0}, {1}, {2}} {
+		select {
+		case got := <-seenEmbedState:
+			if len(got) != 1 || got[0] != want[0] {
+				t.Fatalf("embed state step %d = %v, want %v", i+1, got, want)
+			}
+		default:
+			t.Fatalf("embed state step %d was not observed", i+1)
+		}
+	}
+	wantKV := [][]byte{{0, 0}, {1, 9}, {2, 12}}
+	for i, want := range wantKV {
+		select {
+		case got := <-seenHeadKV:
+			if !bytes.Equal(got, want) {
+				t.Fatalf("head kv step %d = %v, want %v", i+1, got, want)
+			}
+		default:
+			t.Fatalf("head kv step %d was not observed", i+1)
+		}
 	}
 }

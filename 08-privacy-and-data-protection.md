@@ -201,7 +201,11 @@ MUST:
     OS allows (Linux `RLIMIT_CORE=0`/prctl; macOS `setrlimit`; Windows
     process mitigation/Windows Error Reporting suppression);
   - wipe session buffers/KV state at conversation end on a best-effort
-    basis (zeroing allocator limitations are documented, not hidden).
+    basis (zeroing allocator limitations are documented, not hidden). The
+    pipeline requester carries declared hidden/KV state tensors only in
+    memory, never writes them to disk/logs, and zeroes state buffers when a
+    request returns; transport frames still need the separate memory-wipe
+    acceptance evidence below.
 - Relay processes never persist encrypted payloads beyond forwarding and
   never decrypt them; operator private-network images keep no prompts/
   answers beyond the session.

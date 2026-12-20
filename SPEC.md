@@ -565,12 +565,18 @@ the Phase 3 spike plan are in
   routing selections fail closed. Stages carry metadata `checkpoint_ref`
   hashes derived from verified input/output tensors and failed stage attempts
   retry/recompute on another distinct donor within the deadline (receipts
-  only for successful attempts). Stage config/helper requests enforce an
-  explicit CPU-only execution-provider policy and reject non-CPU/GPU provider
-  names before graph/runtime use. >64 MiB continuation/preemption-safe
-  streaming, explicit hidden/KV tensor state across decode steps, real GPU
-  execution-provider support and real-model DeepSeek-class MoE scale/placement
-  remain open.
+  only for successful attempts). Stage descriptors may declare fixed-shape
+  explicit hidden/KV `states` bindings (bounded to 32 MiB per stage); the
+  requester zero-initializes state on step 1, transports state tensors as
+  verified named stage inputs/outputs across `decodeSteps` (default 1, max 8,
+  feeding the previous sink last token into the root token input for later
+  steps), and wipes in-memory state buffers on return. Each step uses a fresh
+  stage lease/session with no donor-side state persistence/migration. Stage
+  config/helper requests enforce an explicit CPU-only execution-provider
+  policy and reject non-CPU/GPU provider names before graph/runtime use.
+  >64 MiB continuation/preemption-safe streaming, real-model transformer
+  hidden/KV validation, real GPU execution-provider support and real-model
+  DeepSeek-class MoE scale/placement remain open.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
   deadline) → `stage_accept` (lease id) / `stage_decline`;
   `stage_input` / `stage_output` (lease, step, tensor whose dtype and
@@ -659,8 +665,8 @@ Open:
   index trust policy (06 #35; workflow/acceptance tests in
   [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
 - Detailed Shared inference open items (pipeline
-  manifest schema vNext, explicit hidden/KV tensor checkpoint state,
-  relay transport,
+  manifest schema vNext, real-model hidden/KV state behavior and KV
+  migration policy, relay transport,
   blind-token crypto selection, DeepSeek partition sizes/throughput) are
   tracked in [09-shared-inference-routing.md](09-shared-inference-routing.md) §9;
   identity/credit open items in

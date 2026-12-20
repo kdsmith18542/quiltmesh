@@ -119,12 +119,13 @@ tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host
 packet-capture P4/P5 evidence, advanced route/operator requester UI and
 >64 MiB continuation/preemption-safe and real GPU-provider ONNX pipeline
 runtime (stage config/helper requests enforce CPU-only fail-closed provider
-policy), explicit hidden/KV tensor stage state and real-model MoE scale remain
-pending (metadata checkpoint refs and stage retry/recompute on churn are
-implemented); public blind-token issuer deployment/persistent caps remain
-pending; signed denylist publication by auditors and real-model stage
-hidden-state spot checks also remain pending), vendor attestation quote
-parsers/daemon
+policy), real-model transformer hidden/KV validation and real-model MoE
+scale remain pending (metadata checkpoint refs, stage retry/recompute on
+churn and explicit fixed-shape hidden/KV state bindings across
+requester-driven decode steps are implemented); public blind-token issuer
+deployment/persistent caps remain pending; signed denylist publication by
+auditors and real-model stage hidden-state spot checks also remain pending),
+vendor attestation quote parsers/daemon
 private-route wiring and attested image deployment, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are

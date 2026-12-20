@@ -50,12 +50,16 @@ Descriptor `experts` groups execute MoE routing: the router stage's signed
 integer `routing_tensor` (`top_k` IDs per token) selects covering expert-slice
 stages, only selected slices fan out to their distinct donors, unselected
 slices are zero-filled for the multi-input combine stage, and malformed/
-out-of-range routing fails closed. Real relay/iroh rendezvous deployment,
+out-of-range routing fails closed. Stage descriptors may also declare
+explicit fixed-shape hidden/KV `states` bindings; the requester carries
+those state tensors across `DecodeSteps` (default 1, max 8), zero-initializes
+step 1, verifies outputs and wipes state buffers on return. Real relay/iroh
+rendezvous deployment,
 advanced route/operator requester UI, stage logits sampling, >64 MiB
 continuation/preemption-safe
 streaming, real GPU-provider execution (CPU-only provider policy is
-enforced fail-closed) and real DeepSeek-class MoE
-scale/placement remain pending.
+enforced fail-closed), real-model transformer KV validation and real
+DeepSeek-class MoE scale/placement remain pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -145,7 +149,7 @@ Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, private-network vendor quote
 parsers/daemon route wiring/attested image deployment, real-model
-explicit hidden/KV tensor stage state, >64 MiB continuation and real
+transformer hidden/KV state validation, >64 MiB continuation and real
 GPU-provider stage runtime,
 real-model hidden-state/logit capture for stage spot checks and real-model
 tolerance calibration, real-model DeepSeek-class MoE scale/placement and the
@@ -228,7 +232,11 @@ A tiler-produced `format: "onnx"` variant (SPEC §10.3) contains:
 - stage descriptors mapping stage IDs to graph files, weight files, input/
   output tensor names, dtypes and fixed shapes (plus sequence axes), and
   execution order/edges. The descriptor is part of the signed manifest
-  payload (schema bump/known version; unknown descriptor version rejected);
+  payload (schema bump/known version; unknown descriptor version rejected).
+  Optional per-stage `states` bindings (`key`, `kind` `hidden`/`kv`, `input`,
+  `output`) mark fixed-shape input/output tensor pairs that carry state
+  across decode steps rather than through DAG edges; state payloads are
+  bounded to 32 MiB per stage;
 - MoE metadata: for expert-parallel layers, stage IDs for attention/shared
   layers and expert groups, the routing tensor entry point
   (`routing_tensor`, an integer router-stage output), optional `top_k`
@@ -457,9 +465,17 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   route within the request deadline, reusing the same input checkpoint ref
   and recomputing from the last confirmed completed stages; receipts are
   applied only for successful attempts. The requester keeps prompt/output
-  token IDs and rank-ordered checkpoint refs in memory. Explicit hidden/KV
-  state tensor transport, storage/zeroization bounds and KV migration policy
-  across decode steps remain open; recompute is the default on churn.
+  token IDs and rank-ordered checkpoint refs in memory. Explicit fixed-shape
+  hidden/KV `states` bindings are transported as ordinary named stage input/
+  output tensors on every step: the requester zero-initializes state on
+  decode step 1, validates output specs/digests, carries each binding output
+  into the same binding input on the next step, feeds the previous sink
+  output's last token into the root token input for steps > 1, and zeroes
+  in-memory state buffers when the request returns. Each decode step uses a
+  fresh stage lease/session; state is never persisted or migrated donor-side
+  (no disk state, no donor KV cache retention/migration), MoE expert-group
+  stages with state bindings are rejected, and real-model KV correctness/
+  tolerance remains to validate. Recompute is the default on churn.
 
 ### 5.4 Queue and discovery hints
 
@@ -654,10 +670,12 @@ specs:
    support (non-CPU provider requests are rejected fail closed) and real
    DeepSeek-class MoE scale/placement remain open.
 3. **KV/checkpoint representation** at stage boundaries: metadata
-   checkpoint refs and stage retry/recompute from last confirmed completed
-   stages are implemented; explicit hidden/KV tensor state transport,
-   requester/donor storage rules (memory/disk cap, zeroization) and optional
-   KV migration policy remain open.
+   checkpoint refs, stage retry/recompute from last confirmed completed
+   stages, and explicit fixed-shape hidden/KV `states` bindings carried by
+   the requester across `DecodeSteps` (zero-init step 1, verified tensor
+   transport, in-memory zeroization, fresh lease per step) are implemented;
+   donor-side persistence/storage caps, cross-donor KV migration policy and
+   real-model KV validation remain open.
 4. **Warm-route discovery format** for stage availability/tickets across
    trackers/rendezvous without exposing prompts or stable identities; relay
    ticket rotation/expiry. The metadata-only signed tracker hint schema and
@@ -703,10 +721,12 @@ Before Phase 3 claims Shared mode inference:
    strict graph policy and hostile/oversize tensor/graph tests pass, and real
    daemon tests execute ONNX stages (including >1 MiB chunked tensors and a
    branching DAG with a real daemon multi-input join stage) through the TLS
-   relay with receipts and privacy canaries. Still required: explicit
-   explicit hidden-state + KV tensors across steps (metadata checkpoint
-   refs and stage retry/recompute are implemented), matching
-   llama.cpp/reference output within tolerance on a real model, OS sandbox
+   relay with receipts and privacy canaries, and fixed-shape hidden/KV
+   state bindings are carried across requester decode steps with state
+   wipe tests. Still required: real-model explicit hidden-state/KV
+   behavior validation (metadata checkpoint refs and stage retry/recompute
+   are implemented), matching llama.cpp/reference output within tolerance
+   on a real model, OS sandbox
    confinement of the helper, real GPU-provider execution (CPU-only provider
    policy enforced) and hostile real-model/oversize tensor gates.
 2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;

@@ -274,6 +274,9 @@ func TestStageFileTamperAndGraphPolicyRejected(t *testing.T) {
 		"compression": func(s *pipeline.Stage) { s.Compression = "zstd" },
 		"bad output":  func(s *pipeline.Stage) { s.Outputs[0].Shape = []pipeline.ShapeDim{{Fixed: 4}} },
 		"multi input": func(s *pipeline.Stage) { s.Inputs = append(s.Inputs, s.Inputs[0]) },
+		"bad state": func(s *pipeline.Stage) {
+			s.States = []pipeline.StateBinding{{Key: "s", Kind: pipeline.StateKindHidden, Input: "missing", Output: "y"}}
+		},
 	} {
 		st := base
 		st.Inputs = append([]pipeline.TensorSpec(nil), base.Inputs...)
@@ -453,5 +456,89 @@ func TestStageWarmHelperProcessReuseAndClose(t *testing.T) {
 	lines = strings.Split(strings.TrimSpace(string(raw)), "\n")
 	if len(lines) != 3 || lines[2] == firstPID {
 		t.Fatalf("post-close helper pids = %q (first %s)", raw, firstPID)
+	}
+}
+
+func TestStageExplicitStateBindingsValidatedAndExecuted(t *testing.T) {
+	dir := t.TempDir()
+	graph, err := onnx.SyntheticAddGraphModel(
+		[]onnx.SyntheticTensorDesc{
+			{Name: "state_in", DType: "u8", Shape: []int64{2}},
+			{Name: "x", DType: "i64", Shape: []int64{3}},
+		},
+		[]onnx.SyntheticTensorDesc{
+			{Name: "state_out", DType: "u8", Shape: []int64{2}},
+			{Name: "y", DType: "i64", Shape: []int64{3}},
+		},
+		[]onnx.SyntheticAddNode{
+			{Inputs: []string{"state_in", "zero_u8"}, Outputs: []string{"state_out"}},
+			{Inputs: []string{"x", "zero_i64"}, Outputs: []string{"y"}},
+		},
+		[]onnx.SyntheticInit{
+			{Name: "zero_u8", DType: "u8", Shape: []int64{1}},
+			{Name: "zero_i64", DType: "i64", Shape: []int64{1}},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graphPath := filepath.Join(dir, "state.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(graph)
+	st := pipeline.Stage{
+		ID: "state-stage", GraphFile: "state.onnx",
+		Inputs: []pipeline.TensorSpec{
+			{Name: "state_in", DType: "u8", Shape: []pipeline.ShapeDim{{Fixed: 2}}},
+			{Name: "x", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}},
+		},
+		Outputs: []pipeline.TensorSpec{
+			{Name: "state_out", DType: "u8", Shape: []pipeline.ShapeDim{{Fixed: 2}}},
+			{Name: "y", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: 3}}},
+		},
+		States: []pipeline.StateBinding{{Key: "h", Kind: pipeline.StateKindHidden, Input: "state_in", Output: "state_out"}},
+		Ops:    []string{"Add"}, MaxBatch: 1, ContextMax: 16,
+	}
+	t.Setenv("QM_FAKE_STAGE_EXEC", "1")
+	t.Setenv("QM_FAKE_STAGE_MODE", "")
+	stage, err := New(Config{ExecutorPath: os.Args[0], Timeout: 2 * time.Second},
+		"man:"+hex.EncodeToString(make([]byte, 32)), st,
+		map[string]File{"state.onnx": {Name: "state.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}})
+	if err != nil {
+		t.Fatalf("New state stage: %v", err)
+	}
+	t.Cleanup(stage.Close)
+	// EchoInput picks the non-state tensor even when a state input is first.
+	if echo := stage.EchoInput(); echo.Name != "x" || echo.DType != "i64" || len(echo.Shape) != 1 || echo.Shape[0] != 3 {
+		t.Fatalf("state stage echo = %+v, want non-state x", echo)
+	}
+	stateIn := sharedproto.StageTensor{
+		Tensor: sharedproto.TensorSpec{Name: "state_in", DType: "u8", Shape: []uint64{2}},
+		Data:   []byte{7, 9},
+	}
+	xIn := sharedproto.StageTensor{
+		Tensor: sharedproto.TensorSpec{Name: "x", DType: "i64", Shape: []uint64{3}},
+		Data:   make([]byte, 24),
+	}
+	for i := range xIn.Data {
+		xIn.Data[i] = byte(i + 1)
+	}
+	outputs, err := stage.ExecuteStageTensors(context.Background(), "lease-state-0001", []sharedproto.StageTensor{xIn, stateIn})
+	if err != nil {
+		t.Fatalf("execute state stage: %v", err)
+	}
+	if len(outputs) != 2 || outputs[0].Tensor.Name != "state_out" || outputs[1].Tensor.Name != "y" {
+		t.Fatalf("state stage outputs = %+v", outputs)
+	}
+	for i := range stateIn.Data {
+		if outputs[0].Data[i] != stateIn.Data[i]^0x5a {
+			t.Fatalf("state_out[%d] = %x want %x", i, outputs[0].Data[i], stateIn.Data[i]^0x5a)
+		}
+	}
+	for i := range xIn.Data {
+		if outputs[1].Data[i] != xIn.Data[i]^0x5a {
+			t.Fatalf("y[%d] = %x want %x", i, outputs[1].Data[i], xIn.Data[i]^0x5a)
+		}
 	}
 }

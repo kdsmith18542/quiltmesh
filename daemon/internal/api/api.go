@@ -834,6 +834,7 @@ type sharedChatTextRequest struct {
 	Sampling       sharedrequester.Sampling `json:"sampling,omitempty"`
 	EnableThinking *bool                    `json:"enableThinking,omitempty"`
 	Routes         []warmroute.RouteEntry   `json:"routes,omitempty"`
+	DecodeSteps    uint64                   `json:"decodeSteps,omitempty"`
 }
 
 type sharedChatTextResponse struct {
@@ -976,7 +977,7 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 			Manifest: manifestDigest, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
 			PromptTokens: promptTokens, Descriptor: entry.Manifest.Pipeline,
 			MaxContext: maxContext, DeadlineMs: deadlineMs, Routes: req.Routes,
-			StageMemory: stageMemory, ManifestSigned: manifestSigned,
+			StageMemory: stageMemory, ManifestSigned: manifestSigned, DecodeSteps: req.DecodeSteps,
 		})
 		if err != nil {
 			writeSharedRequestError(w, err)

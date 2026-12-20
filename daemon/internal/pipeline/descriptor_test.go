@@ -256,3 +256,109 @@ func TestPipelineExpertGroupValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPipelineStateTensorBindingsValidationAndDigest(t *testing.T) {
+	withStates := func() *Descriptor {
+		d := baseDescriptor()
+		fixed := []ShapeDim{{Fixed: 8}}
+		d.Stages[0].Inputs = append(d.Stages[0].Inputs, TensorSpec{Name: "hidden_state", DType: "f16", Shape: fixed})
+		d.Stages[0].Outputs = append(d.Stages[0].Outputs, TensorSpec{Name: "hidden_state_out", DType: "f16", Shape: fixed})
+		d.Stages[0].States = []StateBinding{{Key: "h0", Kind: StateKindHidden, Input: "hidden_state", Output: "hidden_state_out"}}
+		d.Stages[2].Inputs = append(d.Stages[2].Inputs, TensorSpec{Name: "kv_in", DType: "f16", Shape: fixed})
+		d.Stages[2].Outputs = append(d.Stages[2].Outputs, TensorSpec{Name: "kv_out", DType: "f16", Shape: fixed})
+		d.Stages[2].States = []StateBinding{{Key: "kv0", Kind: StateKindKV, Input: "kv_in", Output: "kv_out"}}
+		return d
+	}
+	d := withStates()
+	if err := Validate(d, baseOpts()); err != nil {
+		t.Fatalf("valid stateful descriptor rejected: %v", err)
+	}
+	baseDigest, err := Digest(baseDescriptor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDigest, err := Digest(d)
+	if err != nil || stateDigest == baseDigest {
+		t.Fatalf("state bindings not bound into digest: base=%s state=%s err=%v", baseDigest, stateDigest, err)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil || len(decoded.Stages[0].States) != 1 || decoded.Stages[0].States[0].Kind != StateKindHidden ||
+		decoded.Stages[2].States[0].Key != "kv0" {
+		t.Fatalf("stateful descriptor decode = %+v err=%v", decoded, err)
+	}
+
+	badCases := map[string]func(*Descriptor){
+		"duplicate key": func(d *Descriptor) {
+			d.Stages[0].Inputs = append(d.Stages[0].Inputs, TensorSpec{Name: "dup_in", DType: "f16", Shape: []ShapeDim{{Fixed: 8}}})
+			d.Stages[0].Outputs = append(d.Stages[0].Outputs, TensorSpec{Name: "dup_out", DType: "f16", Shape: []ShapeDim{{Fixed: 8}}})
+			d.Stages[0].States = append(d.Stages[0].States, StateBinding{Key: "h0", Kind: StateKindKV, Input: "dup_in", Output: "dup_out"})
+		},
+		"bad key":        func(d *Descriptor) { d.Stages[0].States[0].Key = "../bad" },
+		"bad kind":       func(d *Descriptor) { d.Stages[0].States[0].Kind = "activation" },
+		"missing input":  func(d *Descriptor) { d.Stages[0].States[0].Input = "missing" },
+		"missing output": func(d *Descriptor) { d.Stages[0].States[0].Output = "missing" },
+		"dtype mismatch": func(d *Descriptor) { d.Stages[0].Outputs[len(d.Stages[0].Outputs)-1].DType = "f32" },
+		"shape mismatch": func(d *Descriptor) {
+			d.Stages[0].Outputs[len(d.Stages[0].Outputs)-1].Shape = []ShapeDim{{Fixed: 4}}
+		},
+		"sequence state": func(d *Descriptor) {
+			d.Stages[0].Inputs[len(d.Stages[0].Inputs)-1].Shape = seqShape(ShapeDim{Fixed: 8})
+			d.Stages[0].Outputs[len(d.Stages[0].Outputs)-1].Shape = seqShape(ShapeDim{Fixed: 8})
+		},
+		"duplicate output binding": func(d *Descriptor) {
+			d.Stages[0].Inputs = append(d.Stages[0].Inputs, TensorSpec{Name: "state_in2", DType: "f16", Shape: []ShapeDim{{Fixed: 8}}})
+			d.Stages[0].Outputs = append(d.Stages[0].Outputs, TensorSpec{Name: "state_out2", DType: "f16", Shape: []ShapeDim{{Fixed: 8}}})
+			d.Stages[0].States = append(d.Stages[0].States, StateBinding{Key: "h1", Kind: StateKindHidden, Input: "state_in2", Output: "hidden_state_out"})
+		},
+		"duplicate input binding": func(d *Descriptor) {
+			d.Stages[0].Inputs = append(d.Stages[0].Inputs, TensorSpec{Name: "state_in2", DType: "f16", Shape: []ShapeDim{{Fixed: 8}}})
+			d.Stages[0].Outputs = append(d.Stages[0].Outputs, TensorSpec{Name: "state_out2", DType: "f16", Shape: []ShapeDim{{Fixed: 8}}})
+			d.Stages[0].States = append(d.Stages[0].States, StateBinding{Key: "h1", Kind: StateKindHidden, Input: "hidden_state", Output: "state_out2"})
+		},
+		"duplicate key binding": func(d *Descriptor) {
+			d.Stages[0].Inputs = append(d.Stages[0].Inputs, TensorSpec{Name: "state_in2", DType: "f16", Shape: []ShapeDim{{Fixed: 8}}})
+			d.Stages[0].Outputs = append(d.Stages[0].Outputs, TensorSpec{Name: "state_out2", DType: "f16", Shape: []ShapeDim{{Fixed: 8}}})
+			d.Stages[0].States = append(d.Stages[0].States, StateBinding{Key: "h0", Kind: StateKindKV, Input: "state_in2", Output: "state_out2"})
+		},
+		"state cap exceeded": func(d *Descriptor) {
+			shape := []ShapeDim{{Fixed: 8_388_609}}
+			d.Stages[0].Inputs[len(d.Stages[0].Inputs)-1] = TensorSpec{Name: "hidden_state", DType: "f32", Shape: shape}
+			d.Stages[0].Outputs[len(d.Stages[0].Outputs)-1] = TensorSpec{Name: "hidden_state_out", DType: "f32", Shape: shape}
+		},
+	}
+	for name, mutate := range badCases {
+		bad := withStates()
+		mutate(bad)
+		if err := Validate(bad, baseOpts()); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("%s error = %v, want ErrInvalidState", name, err)
+		}
+	}
+
+	// An edge that only matches state-bound tensor names is not a data edge.
+	stateEdge := &Descriptor{
+		Schema: SchemaVersion, VariantFormat: VariantFormat,
+		Stages: []Stage{
+			{ID: "a", GraphFile: "a.onnx", Ops: []string{"Add"}, MaxBatch: 1, ContextMax: 8,
+				Inputs: []TensorSpec{
+					{Name: "x", DType: "u8", Shape: []ShapeDim{{Fixed: 1}}},
+					{Name: "sa_in", DType: "u8", Shape: []ShapeDim{{Fixed: 1}}},
+				},
+				Outputs: []TensorSpec{{Name: "sa_out", DType: "u8", Shape: []ShapeDim{{Fixed: 1}}}},
+				States:  []StateBinding{{Key: "s", Kind: StateKindHidden, Input: "sa_in", Output: "sa_out"}},
+			},
+			{ID: "b", GraphFile: "b.onnx", Ops: []string{"Add"}, MaxBatch: 1, ContextMax: 8,
+				Inputs:  []TensorSpec{{Name: "sa_out", DType: "u8", Shape: []ShapeDim{{Fixed: 1}}}},
+				Outputs: []TensorSpec{{Name: "sb_out", DType: "u8", Shape: []ShapeDim{{Fixed: 1}}}},
+				States:  []StateBinding{{Key: "s", Kind: StateKindHidden, Input: "sa_out", Output: "sb_out"}},
+			},
+		},
+		Edges: []Edge{{From: "a", To: "b"}},
+	}
+	if err := Validate(stateEdge, ValidateOptions{AllowedFiles: map[string]uint64{"a.onnx": 1, "b.onnx": 1}}); !errors.Is(err, ErrTensorMismatch) {
+		t.Fatalf("state-only edge error = %v, want ErrTensorMismatch", err)
+	}
+}

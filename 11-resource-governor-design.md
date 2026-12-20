@@ -409,11 +409,13 @@ attribution).
   issuance/redemption and donor `queue_join` priority verification
   (`internal/blindtoken` + `-shared-priority-issuers`). Warm persistent
   `qm-stage-exec` process/session reuse (bounded LRU of 4 CPU ONNX Runtime
-  sessions re-validated per request) is implemented. Explicit hidden/KV
-  state (metadata checkpoint refs and stage retry/recompute are implemented),
-  >64 MiB continuation/preemption-safe streaming, real GPU-provider
-  execution (non-CPU provider requests fail closed), stage hidden-state spot checks and public issuer
-  deployment/persistent caps remain open.
+  sessions re-validated per request) is implemented. Fixed-shape explicit
+  hidden/KV state bindings and requester-driven decode steps are implemented
+  (metadata checkpoint refs and stage retry/recompute on churn also
+  implemented); real-model KV validation, >64 MiB continuation/preemption-safe
+  streaming, real GPU-provider execution (non-CPU provider requests fail
+  closed), stage hidden-state spot checks and public issuer deployment/
+  persistent caps remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst

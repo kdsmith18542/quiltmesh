@@ -174,6 +174,9 @@ func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]Fil
 		}
 		allNames[ts.Name] = true
 	}
+	if err := pipeline.ValidateStageStates(&st); err != nil {
+		return nil, ErrInvalidConfig
+	}
 	resolved, err := ResolveExecutorPath(cfg.ExecutorPath)
 	if err != nil {
 		return nil, err
@@ -267,8 +270,21 @@ func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]Fil
 			}
 		}
 	}
-	echo := sharedproto.TensorSpec{Name: st.Inputs[0].Name, DType: st.Inputs[0].DType}
-	for _, d := range st.Inputs[0].Shape {
+	echoPattern := st.Inputs[0]
+	if len(st.States) > 0 {
+		stateInputs := make(map[string]bool, len(st.States))
+		for _, b := range st.States {
+			stateInputs[b.Input] = true
+		}
+		for _, t := range st.Inputs {
+			if !stateInputs[t.Name] {
+				echoPattern = t
+				break
+			}
+		}
+	}
+	echo := sharedproto.TensorSpec{Name: echoPattern.Name, DType: echoPattern.DType}
+	for _, d := range echoPattern.Shape {
 		if d.Sequence {
 			echo.Shape = append(echo.Shape, 1)
 		} else {

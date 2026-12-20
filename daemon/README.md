@@ -907,8 +907,13 @@ namespace variables, slices, safe string methods/filters including `length`,
 closed on unsupported constructs. The built-in Qwen3 preview manifests
 reference pinned Hugging Face tokenizer assets. Optional manifest `pipeline`
 descriptors are validated against manifest files/ops and drive the sequential
-multi-tensor stage requester; the daemon can now serve a signed
-multi-input/multi-output stage slice as a governed donor via
+multi-tensor stage requester. Optional per-stage fixed-shape `states` bindings
+(`kind` `hidden`/`kv`) are carried across requester `decodeSteps` (default 1,
+max 8): step 1 zero-initializes state, later steps carry each verified state
+output into its input and feed the previous final token back to the root
+token tensor, and in-memory state is zeroed on return; each step uses a fresh
+stage lease with no donor-side state persistence or KV migration. The daemon
+can now serve a signed multi-input/multi-output stage slice as a governed donor via
 `-shared-donor-config` with a `"stage"` field and
 `-stage-executor`/`-stage-onnxruntime`. Descriptor-driven branching DAGs with
 a single prompt root, single token sink, multi-output stages and fan-in joins
@@ -934,11 +939,15 @@ issuer public-key JSON to give donor queues a concrete `PriorityVerifier`.
 Stage offers send metadata-only `checkpoint_ref` hashes derived from verified
 tensor inputs/outputs; failed stage attempts retry/recompute up to
 `MaxAttempts` (default 2) on another distinct donor within the request
-deadline and only successful attempts apply receipts. Stage config/helper
-requests enforce an explicit CPU-only execution-provider policy and reject
-non-CPU/GPU providers before graph/runtime use. Logits sampling, >64 MiB
-continuation/preemption-safe streaming, real GPU execution-provider support,
-explicit hidden/KV tensor state across decode steps, public
+deadline and only successful attempts apply receipts. Optional descriptor
+`states` bindings carry explicit fixed-shape hidden/KV tensors across
+`DecodeSteps` (zero-initialized, transported over stage input/output frames
+with digests, wiped from memory on return; no donor-side persistence/migration
+and MoE expert-group stages with state bindings are rejected). Stage
+config/helper requests enforce an explicit CPU-only execution-provider policy
+and reject non-CPU/GPU providers before graph/runtime use. Logits sampling,
+>64 MiB continuation/preemption-safe streaming, real GPU execution-provider
+support, real-model transformer hidden/KV validation, public
 blind-token issuer deployment/persistent caps, real-model stage hidden-state
 spot checks/signed denylist publication and real-model DeepSeek-class MoE
 scale remain pending.
@@ -1231,7 +1240,8 @@ returns `runtime_unavailable`.
   optional `pipeline` descriptor run the sequential pipeline-stage requester
   instead (i64 token-ID input tensor -> distinct relay-only stage donors ->
   integer token-ID final output tensor -> local detokenize), with per-stage
-  receipts/credit and multi-stage metadata. Both paths return reply text plus
+  receipts/credit and multi-stage metadata; optional `decodeSteps`
+  (1–8) drives stateful multi-step pipeline decode using descriptor `states`. Both paths return reply text plus
   metadata-only receipt/stage fields and daemon-derived route labels, never
   logging/persisting prompt/reply/token content. Catalog entries with signed
   tokenizer assets report `sharedReady: true`
