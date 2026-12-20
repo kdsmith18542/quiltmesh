@@ -328,6 +328,21 @@ connections. There is no central scheduler.
 - Per-node rate limits, per-conversation max tokens/deadline, and global
   fair-use budgets are enforced at the donor/operator. Burst tolerance is
   bounded by the duty bucket (06 #34).
+- **Runtime queue implementation (`sharednode` + daemon):** the donor
+  `QueueController` bounds total entries (`max_entries`), per-session entries
+  (`max_per_session`), active/ready reservations (`max_active`), entry
+  deadline (`max_wait_ms`), ready-offer reservation (`ready_timeout_ms`), and
+  optional sliding-window admissions (`rate_limit` per `rate_window_ms`).
+  `queue_join` enqueues metadata only, `queue_pos` reports advisory
+  position/ETA/expiry (0/0 when a reservation is ready), and `queue_leave`
+  removes queued/ready entries. Priority ranks come from an optional
+  `PriorityVerifier` hook (invalid supplied proofs fail closed; absent proofs
+  are never blocked), with fair round-robin across equal-priority sessions.
+  Offers without a matching ready queue entry are declined while queue mode
+  is enabled. The daemon configures the controller via a strict optional
+  `queue` object in `-shared-donor-config` JSON and can join donor queues
+  before offers with `-shared-request-queue`. Blind-token issuance/redemption
+  remains pending.
 
 ## 5. Wire messages
 
@@ -415,6 +430,15 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
 - `queue_pos` (donor→requester): `req`, `position` (advisory), `eta_ms`
   (advisory), `expires_ms`; no chat content.
 - `queue_leave`: `req`.
+
+**Runtime handling (implemented in `sharednode`/`qm-daemon`):** donors with
+queue mode enabled validate the manifest/stage-bound `queue_join`, reply
+with bounded `queue_pos` updates until a ready reservation (`position:0`)
+is granted, accept the requester's offer only for that matching request id
+while reserving one active slot, and release/re-plan on completion,
+`queue_leave`, expiry or cancellation. Requesters wait for `queue_pos`
+position 0 before sending the offer and send best-effort `queue_leave` on
+cancellation.
 - `stage_have`/`have` announcements and tracker/index records carry only
   public model/stage IDs, capability classes, relay tickets/URLs and optional
   donor session IDs; no prompt, request ID or user identity. No stable
@@ -584,6 +608,9 @@ specs:
 6. **Blind-token credit crypto/parameters** and queue priority issuance/
    spending rules (Privacy Pass-style) across devices/identities (design and
    open items: [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md) §8).
+   Runtime bounded queueing, rate limits, fairness and the optional priority
+   verifier hook are implemented in `sharednode`/daemon; concrete blind-token
+   proof issuance/redemption remain open.
 7. **DeepSeek MoE partition sizes, router/combine model architecture and
    stage placement** validated against RAM/VRAM caps and measured home-link
    bandwidth/latency; descriptor-driven top-k slice routing/fan-out/combine

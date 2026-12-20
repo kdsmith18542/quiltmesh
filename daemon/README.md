@@ -894,9 +894,13 @@ multi-input/multi-output stage slice as a governed donor via
 a single prompt root, single token sink, multi-output stages and fan-in joins
 are supported, and descriptor `experts` groups drive MoE router-stage
 selection, selected slice fan-out to distinct donors, zero-filled unselected
-slices, combine aggregation and executed-stage receipts. Logits sampling,
->16 MiB streaming, GPU execution-provider enforcement, warm session reuse
-and real-model DeepSeek-class MoE scale remain pending.
+slices, combine aggregation and executed-stage receipts. Optional `queue`
+config enables bounded donor queue/rate/fairness control
+(`queue_join`/`queue_pos`/`queue_leave`); `-shared-request-queue` makes the
+daemon requester wait for a donor queue reservation before offers. Logits
+sampling, >16 MiB streaming, GPU execution-provider enforcement, warm session
+reuse, blind-token proof issuance/redemption and real-model DeepSeek-class
+MoE scale remain pending.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
@@ -926,7 +930,17 @@ for Shared relay TLS connections (private/test relays); it applies to both
 
 `donor-session.json` is strict JSON (`schema:0`) containing the HTTPS
 `relay_url`/`relay_ticket`/`session_id`, downloaded `model_id`/`manifest`/
-`template_hash`, admission bounds and KV dimensions. Route hints handed to a
+`template_hash`, admission bounds and KV dimensions. Optional strict `queue`
+object fields set bounded donor queue/rate/fairness behavior: `max_entries`
+(default 32), `max_per_session` (default 4), `max_active` (default 1),
+optional sliding-window `rate_limit` + `rate_window_ms`, `max_wait_ms`
+(default 30000), `ready_timeout_ms` (default 5000), `estimated_service_ms`
+(default 1000) and `poll_interval_ms` (default 50). Queue mode accepts
+`queue_join`/`queue_pos`/`queue_leave` before offers, declines direct offers
+with `busy`, reserves ready slots for at most `ready_timeout_ms`, and keeps
+queue state metadata-only. Priority proof verifier injection exists in
+sharednode (`PriorityVerifier`); daemon config has no concrete blind-token
+verifier yet. Route hints handed to a
 requester carry that `sessionId` alongside the relay URL/ticket so it contacts
 the configured donor session without out-of-band session setup. `qm-daemon` validates it
 at startup, reports guards and requests/renews/revokes watchdog leases, and
@@ -1042,7 +1056,9 @@ downlink for the separate 10% peer-fetch/HTTPS-fallback download cap).
 Pipeline stage donor flags: `-stage-executor FILE` (or
 `QUILTMESH_STAGE_EXECUTOR`, default `qm-stage-exec` on `PATH`) and
 `-stage-onnxruntime FILE` (or `QUILTMESH_ONNXRUNTIME`, optionally pinning the
-ONNX Runtime shared library loaded by the helper). Operator route labels use
+ONNX Runtime shared library loaded by the helper). Queue requester flag:
+`-shared-request-queue` (or `QUILTMESH_SHARED_REQUEST_QUEUE=1`) joins the
+selected donor's bounded queue before sending a whole/stage offer. Operator route labels use
 `-operator-roots FILE` (or `QUILTMESH_OPERATOR_ROOTS`) with optional `-operator-cert FILE`
 `QUILTMESH_OPERATOR_CERT`) and repeatable `-operator-revocation FILE`
 (`QUILTMESH_OPERATOR_REVOCATIONS`, comma-separated); `qm-tracker` accepts

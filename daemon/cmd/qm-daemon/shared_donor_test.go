@@ -133,6 +133,41 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 			t.Fatalf("accepted invalid shared donor config %q", name)
 		}
 	}
+	// Optional queue config creates a bounded per-donor queue controller.
+	queued := map[string]any{}
+	for k, v := range base {
+		queued[k] = v
+	}
+	queued["queue"] = map[string]any{
+		"max_entries": 8, "max_per_session": 2, "max_active": 1,
+		"rate_limit": 2, "rate_window_ms": 1000, "max_wait_ms": 5000,
+		"ready_timeout_ms": 1000, "estimated_service_ms": 100, "poll_interval_ms": 10,
+	}
+	writeSharedDonorTestConfig(t, cfgPath, queued)
+	qplan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{})
+	if err != nil || qplan.Queue == nil || qplan.Queue.Stats().Total != 0 {
+		t.Fatalf("queued shared donor plan = %+v err=%v", qplan, err)
+	}
+	for name, qcfg := range map[string]map[string]any{
+		"unknown queue field": {"bogus": 1},
+		"max entries huge":    {"max_entries": 100000},
+		"per session > max":   {"max_entries": 2, "max_per_session": 3},
+		"negative wait":       {"max_wait_ms": -1},
+		"rate window huge":    {"rate_limit": 1, "rate_window_ms": 1 << 40},
+		"poll negative":       {"poll_interval_ms": -1, "estimated_service_ms": 100, "max_wait_ms": 1000},
+	} {
+		badQueue := map[string]any{}
+		for k, v := range base {
+			badQueue[k] = v
+		}
+		badQueue["queue"] = qcfg
+		writeSharedDonorTestConfig(t, cfgPath, badQueue)
+		if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{}); err == nil {
+			t.Fatalf("accepted invalid queue config %q", name)
+		}
+	}
+	// Restore base config for the remaining checks.
+	writeSharedDonorTestConfig(t, cfgPath, base)
 	// Missing/not-downloaded model file fails startup validation.
 	if err := os.Remove(modelPath); err != nil {
 		t.Fatal(err)

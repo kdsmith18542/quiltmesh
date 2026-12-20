@@ -623,7 +623,8 @@ above (must not be claimed as shipped):
   credits, and full cross-host P4/P5 acceptance evidence
   (loopback TLS transport/requester/donor drivers, over-wire receipt
   exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
-  are implemented and tested);
+  are implemented and tested; donor queue entries/positions/rate windows hold
+  metadata only and never prompts/tensors);
 - swap/runtime-wipe tests beyond the implemented daemon/API/infer/watchdog/
   governor/sidecar canaries and Unix core-dump limit;
 - full OS crash/temp/swap memory-wipe tests beyond the implemented in-memory

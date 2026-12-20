@@ -67,6 +67,20 @@ type sharedDonorFile struct {
 	// Stage optionally runs one signed pipeline stage via the ONNX stage
 	// executor instead of the whole-model llama-server path.
 	Stage string `json:"stage,omitempty"`
+	// Queue optionally enables the bounded donor queue/rate/fairness limiter.
+	Queue *sharedDonorQueueFile `json:"queue,omitempty"`
+}
+
+type sharedDonorQueueFile struct {
+	MaxEntries         int   `json:"max_entries,omitempty"`
+	MaxPerSession      int   `json:"max_per_session,omitempty"`
+	MaxActive          int   `json:"max_active,omitempty"`
+	RateLimit          int   `json:"rate_limit,omitempty"`
+	RateWindowMs       int64 `json:"rate_window_ms,omitempty"`
+	MaxWaitMs          int64 `json:"max_wait_ms,omitempty"`
+	ReadyTimeoutMs     int64 `json:"ready_timeout_ms,omitempty"`
+	EstimatedServiceMs int64 `json:"estimated_service_ms,omitempty"`
+	PollIntervalMs     int64 `json:"poll_interval_ms,omitempty"`
 }
 
 type sharedDonorPlan struct {
@@ -91,6 +105,7 @@ type sharedDonorPlan struct {
 	MaxBatchOutputTokens int
 	Stage                string
 	StageRunner          *stageexec.Stage
+	Queue                *sharednode.QueueController
 }
 
 func (p *sharedDonorPlan) routeStage() string {
@@ -274,6 +289,27 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	if batchOut < 1 || batchOut > 256 {
 		return nil, errors.New("invalid shared donor output batch size")
 	}
+	var queueController *sharednode.QueueController
+	if cfg.Queue != nil {
+		for _, ms := range []int64{cfg.Queue.RateWindowMs, cfg.Queue.MaxWaitMs, cfg.Queue.ReadyTimeoutMs, cfg.Queue.EstimatedServiceMs, cfg.Queue.PollIntervalMs} {
+			if ms < 0 {
+				return nil, errors.New("invalid shared donor queue timing config")
+			}
+		}
+		controller, qerr := sharednode.NewQueueController(sharednode.QueueConfig{
+			MaxEntries: cfg.Queue.MaxEntries, MaxPerSession: cfg.Queue.MaxPerSession,
+			MaxActive: cfg.Queue.MaxActive, RateLimit: cfg.Queue.RateLimit,
+			RateWindow:       time.Duration(cfg.Queue.RateWindowMs) * time.Millisecond,
+			MaxWait:          time.Duration(cfg.Queue.MaxWaitMs) * time.Millisecond,
+			ReadyTimeout:     time.Duration(cfg.Queue.ReadyTimeoutMs) * time.Millisecond,
+			EstimatedService: time.Duration(cfg.Queue.EstimatedServiceMs) * time.Millisecond,
+			PollInterval:     time.Duration(cfg.Queue.PollIntervalMs) * time.Millisecond,
+		})
+		if qerr != nil {
+			return nil, errors.New("invalid shared donor queue config")
+		}
+		queueController = controller
+	}
 	return &sharedDonorPlan{
 		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID,
 		ModelID: cfg.ModelID, ModelPath: local.Path, Manifest: digest, TemplateHash: cfg.TemplateHash,
@@ -283,7 +319,7 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		FirstQuantum:    time.Duration(cfg.FirstQuantumMs) * time.Millisecond,
 		WaitDeadline:    time.Duration(cfg.WaitDeadlineMs) * time.Millisecond,
 		WeightsBytes:    weights, KV: kv, ActivationPeakBytes: activation, RuntimeOverheadBytes: runtime,
-		MaxBatchOutputTokens: batchOut, Stage: cfg.Stage, StageRunner: stageRunner,
+		MaxBatchOutputTokens: batchOut, Stage: cfg.Stage, StageRunner: stageRunner, Queue: queueController,
 	}, nil
 }
 
@@ -428,6 +464,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 		}),
 		MaxBatchTokens: plan.MaxBatchOutputTokens,
 		DonorKey:       donorKey,
+		Queue:          plan.Queue,
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
 			if ledger != nil {
 				_, _ = ledger.Apply(sr, time.Now())

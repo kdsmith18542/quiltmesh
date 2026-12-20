@@ -94,6 +94,7 @@ type WholeRequest struct {
 	// selected warm route.
 	RequesterKey ed25519.PrivateKey
 	DonorID      string
+	Queue        *QueueRequest
 	Now          func() time.Time
 }
 
@@ -158,6 +159,11 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 	limit := req.MaxOutputRows
 	if limit <= 0 || limit > maxOutputFrames {
 		limit = maxOutputFrames
+	}
+	if req.Queue != nil {
+		if err := waitInQueue(ctx, link, req.Manifest, "model", requestID, req.SessionID, maxTokens, deadline, req.Queue); err != nil {
+			return nil, err
+		}
 	}
 	offer := &sharedproto.Message{
 		Type: sharedproto.TypeGenOffer, Man: req.Manifest, Req: requestID,
@@ -281,7 +287,10 @@ type WholeDonor struct {
 	// dual-signed receipt. OnReceipt is invoked after successful verification.
 	DonorKey  ed25519.PrivateKey
 	OnReceipt func(reciprocity.SignedReceipt)
-	Now       func() time.Time
+	// Queue optionally enables bounded queue_join/queue_pos/queue_leave and
+	// per-donor rate/fairness admission before the offer.
+	Queue *QueueController
+	Now   func() time.Time
 }
 
 // WholeDonorResult is metadata and output for one donor-side session.
@@ -335,9 +344,20 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	if cfg.TemplateHash != "" && !validSafeHash(cfg.TemplateHash) {
 		return nil, ErrInvalidConfig
 	}
-	offer, err := link.RecvMessage(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: receive gen_offer: %v", ErrProtocol, err)
+	var offer *sharedproto.Message
+	var err error
+	var queueTicket *QueueTicket
+	if cfg.Queue != nil {
+		offer, queueTicket, err = awaitQueuedOffer(ctx, link, cfg.Queue, sharedflow.ModeWhole, cfg.Manifest, "model")
+		if err != nil {
+			return nil, err
+		}
+		defer cfg.Queue.Release(queueTicket)
+	} else {
+		offer, err = link.RecvMessage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%w: receive gen_offer: %v", ErrProtocol, err)
+		}
 	}
 	if offer.Type != sharedproto.TypeGenOffer {
 		return nil, fmt.Errorf("%w: expected gen_offer, got %s", ErrProtocol, offer.Type)
@@ -499,6 +519,7 @@ type StageRequest struct {
 	MaxOutputRows    int
 	RequesterKey     ed25519.PrivateKey
 	DonorID          string
+	Queue            *QueueRequest
 	Now              func() time.Time
 }
 
@@ -572,6 +593,11 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 	batch := req.Batch
 	if batch == 0 {
 		batch = 1
+	}
+	if req.Queue != nil {
+		if err := waitInQueue(ctx, link, req.Manifest, req.Stage, requestID, req.SessionID, 1, deadline, req.Queue); err != nil {
+			return nil, err
+		}
 	}
 	offer := &sharedproto.Message{
 		Type: sharedproto.TypeStageOffer, Man: req.Manifest, Stage: req.Stage, Req: requestID,
@@ -885,12 +911,15 @@ type StageDonor struct {
 	// multi-tensor stage (names/count/patterns).
 	ValidateInputs func([]StageTensor) error
 	ErrorCode      func(err error) sharedproto.ErrorCode
-	MaxBatch       uint64
-	Budget         sharedproto.Budget
-	LeaseTTLMs     uint64
-	Now            func() time.Time
-	DonorKey       ed25519.PrivateKey
-	OnReceipt      func(reciprocity.SignedReceipt)
+	// Queue optionally enables bounded queue_join/queue_pos/queue_leave and
+	// per-donor rate/fairness admission before the offer.
+	Queue      *QueueController
+	MaxBatch   uint64
+	Budget     sharedproto.Budget
+	LeaseTTLMs uint64
+	Now        func() time.Time
+	DonorKey   ed25519.PrivateKey
+	OnReceipt  func(reciprocity.SignedReceipt)
 }
 
 // StageDonorResult is metadata and output for one donor-side stage session.
@@ -932,9 +961,20 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	if len(cfg.DonorKey) > 0 && len(cfg.DonorKey) != ed25519.PrivateKeySize {
 		return nil, ErrInvalidConfig
 	}
-	offer, err := link.RecvMessage(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%w: receive stage_offer: %v", ErrProtocol, err)
+	var offer *sharedproto.Message
+	var err error
+	var queueTicket *QueueTicket
+	if cfg.Queue != nil {
+		offer, queueTicket, err = awaitQueuedOffer(ctx, link, cfg.Queue, sharedflow.ModePipeline, cfg.Manifest, cfg.Stage)
+		if err != nil {
+			return nil, err
+		}
+		defer cfg.Queue.Release(queueTicket)
+	} else {
+		offer, err = link.RecvMessage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%w: receive stage_offer: %v", ErrProtocol, err)
+		}
 	}
 	if offer.Type != sharedproto.TypeStageOffer {
 		return nil, fmt.Errorf("%w: expected stage_offer, got %s", ErrProtocol, offer.Type)

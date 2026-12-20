@@ -690,11 +690,17 @@ Blocking before Phase 0 development starts:
   selection (fail closed on out-of-range/duplicate/invalid routing), selected
   expert-slice fan-out to distinct donors, zero-fill synthesis for unselected
   slices, combine-stage aggregation and per-executed-stage receipts, covered
-  by a TLS relay MoE routing test. Remaining: real-model accuracy vs
-  llama.cpp, explicit KV/checkpoint tensors across steps, >16 MiB streaming,
-  GPU execution-provider fail-closed enforcement, warm session reuse and
-  real DeepSeek-class MoE scale/placement measurements (Phase 3 gates in 05
-  still unpassed).
+  by a TLS relay MoE routing test. Runtime donor queue/priority control is
+  also implemented: bounded `queue_join`/`queue_pos`/`queue_leave` handshakes
+  in `sharednode`, per-donor/per-session caps, active/ready reservations,
+  optional priority verifier with fair round-robin, sliding-window rate
+  limits, `Queue` wiring in whole/stage donors and daemon donor config,
+  daemon requester `-shared-request-queue`, and TLS relay/unit tests;
+  blind-token issuance/redemption remains pending. Remaining: real-model
+  accuracy vs llama.cpp, explicit KV/checkpoint tensors across steps, >16 MiB
+  streaming, GPU execution-provider fail-closed enforcement, warm session
+  reuse and real DeepSeek-class MoE scale/placement measurements (Phase 3
+  gates in 05 still unpassed).
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);

@@ -68,6 +68,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 		Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
 		Now:            nowFn,
 		DonorKey:       donorKey,
+		Queue:          plan.Queue,
 		Admit: func(offer *sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
 			if offer.ContextLen > plan.MaxContextTokens {
 				return nil, sharedproto.ErrCodeContextExceeded

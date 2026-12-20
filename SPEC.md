@@ -570,10 +570,16 @@ the Phase 3 spike plan are in
 - **Shared mode execution limits (06 #34):** work runs in preemptible
   chunks under the donor's sliding-window duty caps with bounded
   burst/overshoot and foreground/lease eviction; a request queues when
-  budget is unavailable. Local inference is not donation and runs at
-  the user's chosen rate/settings. Memory must fit caps; Shared mode
-  throughput is not full-GPU speed, while operator boost/premium nodes
-  are outside the volunteer 10% envelope.
+  budget is unavailable. The donor runtime queue is bounded
+  (entries/per-session/active reservations), exposes advisory `queue_pos`
+  position/ETA/expiry updates, handles `queue_leave`, prioritizes verified
+  optional priority ranks with fair round-robin among equal ranks, and
+  enforces a sliding-window donor admission rate limit; queue state is
+  metadata-only and holds no prompts/tensors. Blind-token proof issuance/
+  redemption remains open (verifier hook only). Local inference is not
+  donation and runs at the user's chosen rate/settings. Memory must fit
+  caps; Shared mode throughput is not full-GPU speed, while operator
+  boost/premium nodes are outside the volunteer 10% envelope.
 - **Receipts:** deterministic CBOR signed by both node keys:
   `{ v, man, stage, lease, steps: [from, to], in_hash, out_hash,
   requester, donor, start, end }`, where `requester` is the

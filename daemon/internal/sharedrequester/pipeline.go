@@ -911,7 +911,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 			Inputs:          inputs,
 			InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
 			MaxSteps: 1, DeadlineMs: deadlineMs, ContextLen: uint64(ctxLen), Batch: 1,
-			RequesterKey: reqKey, DonorID: route.DonorID, Now: nowFn,
+			RequesterKey: reqKey, DonorID: route.DonorID, Queue: s.Queue, Now: nowFn,
 		})
 		peer.Close()
 		if reqErr != nil {

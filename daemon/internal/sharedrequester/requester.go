@@ -105,6 +105,9 @@ type Service struct {
 	// operator config. Routes whose relay URL does not match a currently valid
 	// relay role certificate/revocation state are excluded.
 	RelayAllowed func(relayURL string, now time.Time) bool
+	// Queue optionally joins the donor's bounded queue before sending an
+	// offer (required when the selected donor enforces queue/rate admission).
+	Queue *sharednode.QueueRequest
 }
 
 func randomSessionID() (string, error) {
@@ -428,7 +431,7 @@ func (s *Service) requestShared(ctx context.Context, req Request) (*Response, er
 		Manifest: req.Manifest, TemplateHash: req.TemplateHash, SessionID: sessionID,
 		RelayTicket: chosen.RelayTicket, PromptTokens: req.PromptTokens,
 		MaxTokens: maxTokens, MaxContext: maxContext, DeadlineMs: deadlineMs,
-		Sampling: sampling, RequesterKey: reqKey, DonorID: chosen.DonorID, Now: nowFn,
+		Sampling: sampling, RequesterKey: reqKey, DonorID: chosen.DonorID, Queue: s.Queue, Now: nowFn,
 	})
 	if err != nil {
 		if reqCtx.Err() != nil {

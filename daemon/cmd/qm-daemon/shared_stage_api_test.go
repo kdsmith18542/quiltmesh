@@ -212,6 +212,11 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 		"resource": "cpu", "max_context_tokens": 16, "max_batch_tokens": 4, "max_output_tokens": 4,
 		"max_first_quantum_ms": 500, "first_quantum_ms": 2, "wait_deadline_ms": 0,
 		"kv_layers": 1, "kv_heads": 1, "kv_head_dim": 8, "kv_dtype": "f16",
+		"queue": map[string]any{
+			"max_entries": 4, "max_per_session": 2, "max_active": 1,
+			"max_wait_ms": 5000, "ready_timeout_ms": 2000,
+			"estimated_service_ms": 100, "poll_interval_ms": 10,
+		},
 	})
 
 	govExe := buildGovernorBinary(t, dir)
@@ -313,6 +318,7 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 		Input: inSpec, InputData: body, InputSpecDigest: specDigest, OutputSpecDigest: specDigest,
 		MaxSteps: 1, DeadlineMs: 8000, ContextLen: 16, Batch: 1,
 		RequesterKey: reqKey, DonorID: hint.DonorID,
+		Queue: &sharednode.QueueRequest{},
 	})
 	if err != nil {
 		t.Fatalf("request stage: %v output=%s", err, output.String())
