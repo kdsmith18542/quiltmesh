@@ -237,9 +237,9 @@ Go daemon behind the Tauri UI.
   Shared donor execution runs directly inside the daemon's capped scope
   (Linux cgroup / Windows Job / macOS watchdog-managed tree) and never uses
   the uncapped Local executor helper or cgroup. Manual cross-OS dialog
-  validation and the requester UI remain pending; the Shared protocol,
-  tracker warm-route discovery and daemon requester API are implemented at the
-  loopback-tested level. The
+  validation remains pending; the Shared protocol, tracker warm-route
+  discovery, daemon requester API, signed tokenizer assets and app Shared
+  requester chat are implemented at the loopback-tested level. The
   separate
   `qm-governor` watchdog owns the persisted envelope/
   lease authority and native token; `internal/governor` is wired into seeding
@@ -259,7 +259,9 @@ Go daemon behind the Tauri UI.
   donor execution are implemented and loopback-tested (sharednet/sharednode +
   governed `ChatSharedTokens` + over-wire receipt exchange/credit); signed
   tracker warm-route discovery is wired into donor announcing and requester
-  selection. Requester UI, ONNX stage runtime, hosted request-board
+  selection, and the app has a Shared requester chat path (signed tokenizer
+  assets tokenize/detokenize locally, with in-memory placeholder masking).
+  Advanced route/operator UI, ONNX stage runtime, hosted request-board
   deployment, private-network runtime and separate-host/real-OS Phase 2/3
   gate evidence (08) remain pending (06 #33–#37). The `qm-requests`
   maintainer console is implemented (`/admin` when an admin token is
@@ -327,9 +329,9 @@ Go daemon behind the Tauri UI.
   governor+fake-llama executor path; a real two-daemon loopback TLS test
   covers `POST /api/shared/chat`, over-wire signed receipt credit and denylist
   lease voiding. Separate-host packet-capture evidence, iroh relay/rendezvous
-  integration/deployment, requester UI, ONNX stage executor runtime, real
-  vendor quote parsers/private-network runtime and update installer/key
-  custody still do not exist.
+  integration/deployment, advanced route/operator requester UI, ONNX stage
+  executor runtime, real vendor quote parsers/private-network runtime and
+  update installer/key custody still do not exist.
 - Catalogue/operations tooling added in `internal/catalog` and `cmd`:
   verified atomic `catalog.PublishSignedDir`, project/third-party
   `catalog.IndexPolicy` with explicit acknowledgement/Shared opt-in/warning,
@@ -825,6 +827,15 @@ distinct/adjacent-donor pipeline constraints, and on churn excludes failed
 donors and previous donors of failed stages. It never contacts donors/relays
 or handles prompt content.
 
+Signed manifest tokenizer assets (`tokenizer` field; format
+`hf-tokenizer-json-bpe/0`) pin hashed tokenizer.json/tokenizer_config.json
+files and the chat-template SHA-256. `qm-tile` can add them with
+`-tokenizer-json FILE -tokenizer-json-source URL -tokenizer-config FILE
+-tokenizer-config-source URL`; the daemon caches verified assets under
+`<state-dir>/tokenizer-cache` (0700, files 0600, SHA-256/size checked) using
+the same HTTPS source allowlist as model files. The built-in Qwen3 preview
+manifests reference pinned Hugging Face tokenizer assets.
+
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
 ```bash
@@ -869,7 +880,8 @@ session remains dormant with no relay connection while Local; with configured
 publishes/withdraws signed warm-route hints per session, and cancels the relay
 session when Shared mode/resources are disabled. The requester API discovers
 those hints when explicit `routes` are omitted. iroh rendezvous deployment,
-concurrent/operator multi-session scheduling and requester UI remain pending.
+concurrent/operator multi-session scheduling and advanced route/operator
+requester UI remain pending.
 
 Inputs are raw JSON payloads; outputs are DSSE envelopes ready for
 `-signed-catalog` (or operator role-certificate consumers). `keygen` writes
@@ -997,6 +1009,16 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
   receipt exchange, and applies inbound credit via `Ledger.ApplyAsRequester`;
   returns output tokens + metadata-only receipt result, never prompt/reply
   content in logs/storage
+- `POST /api/models/{id}/shared-chat` — Shared-mode-only text requester
+  endpoint for the app (409 in Local mode): strict JSON messages plus optional
+  limits/sampling. Fetches/verifies signed manifest tokenizer assets, tokenizes
+  locally (multi-turn messages flattened into one transcript for the current
+  single-prompt donor executor; single user messages pass through unchanged),
+  calls `RequestShared` with the manifest's tokenizer `template_hash`, and
+  detokenizes the returned output tokens locally; returns reply text plus
+  metadata-only receipt fields, never logging/persisting prompt/reply/token
+  content. Catalog entries with signed tokenizer assets report
+  `sharedReady: true`
 - `POST /api/reciprocity/receipts` — accept a dual-signed metadata-only
   receipt (`{"receipt":"<base64 CBOR>"}` or raw `application/cbor`) and apply
   it to the local ledger; duplicate/voided/over-cap receipts return 409,

@@ -479,7 +479,8 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   unknown/non-canonical fields so content cannot be smuggled in; local ledger
   stores only peer node ids, units, balances/timestamps and bounded receipt ids
   in a 0600 file (canary tests scan receipts/ledger for prompt content).
-  Protocol/UI wiring, full I2–I7 and portable/blind credits remain pending;
+  Advanced route/operator UI, full I2–I7 and portable/blind credits remain
+  pending (requester tokenizer/chat path and placeholder restore are wired);
 - **Local inference / Shared mode master switch (daemon/store/API + UI):**
   Local inference default (`sharedMode:false`), explicit UI opt-in warning,
   leaving Shared mode clears contribution flags and stops seeds/sidecar
@@ -521,9 +522,11 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   full governor+infer executor path. `internal/sharedrun` remains the
   in-process two-party harness (padded frames, receipts/ledger/spot-check
   wiring). These are loopback/primitive-level evidence: separate-host packet
-  capture P4/P5, iroh relay/rendezvous deployment, requester UI, ONNX stage
-  executor runtime and vendor/real-attestation runtime integration remain
-  pending; signed metadata-only tracker warm-route discovery is implemented
+  capture P4/P5, iroh relay/rendezvous deployment, advanced route/operator
+  requester UI, ONNX stage executor runtime and vendor/real-attestation
+  runtime integration remain pending; signed metadata-only tracker warm-route
+  discovery, signed tokenizer assets with local tokenize/detokenize, and the
+  Shared requester chat UI with in-memory placeholder restore are implemented,
   with withdrawal on Shared-mode leave/session end. Best-effort session key
   zeroization (`internal/privacy.Zero*`, relaywire `Close`) and relay
   split-trust config validation (`internal/relayconfig`, `qm-sign
@@ -541,8 +544,12 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   and keeps the in-memory chat as the only app storage. Tests cover both paths
   and Web Storage/console canaries. The local placeholder-swap helper
   (`app/src/lib/placeholder.ts`, SPEC §10.2) replaces e-mail/phone/card/IBAN/
-  introduced-name items with in-memory placeholders and restores them locally;
-  Shared requester UI integration is still pending. Native OS save-dialog
+  introduced-name items with in-memory placeholders before Shared requester
+  chat requests and restores them in the displayed reply; the vault is
+  memory-only and cleared on New chat, unmount or leaving Shared mode.
+  Shared tokenizer assets are public hashed manifest files cached 0700/0600
+  under `<state-dir>/tokenizer-cache`; prompts/replies and token values are
+  never persisted or logged. Native OS save-dialog
   validation and full OS crash/temp/swap memory-wipe tests remain pending.
 - **P2/P8/P10 privacy acceptance coverage (19 Dec 2026):** P2 is covered by a
   real daemon process test that sends unique Local chat canaries, exits

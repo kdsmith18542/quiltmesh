@@ -45,6 +45,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tokenizer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/transparency"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/update"
@@ -730,6 +731,16 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			return download.AllowHost(h) || allowed[h]
 		}
 	}
+	tokenizerHTTP := *sharedClient
+	tokenizerHTTP.Timeout = 2 * time.Minute
+	sharedTokenizer, err := tokenizer.NewService(tokenizer.Config{
+		CacheDir:  filepath.Join(stateDir, "tokenizer-cache"),
+		HTTP:      &tokenizerHTTP,
+		AllowHost: allowHost,
+	})
+	if err != nil {
+		return fmt.Errorf("shared tokenizer: %w", err)
+	}
 	dl, err := download.New(download.Config{
 		Entries:   entries,
 		Store:     st,
@@ -810,6 +821,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		Receipts:        ledger,
 		Denylist:        denyStore,
 		SharedRequester: sharedService,
+		SharedTokenizer: sharedTokenizer,
 		Updates:         updateController,
 	})
 	if err != nil {

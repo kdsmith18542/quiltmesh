@@ -23,6 +23,7 @@ export interface Model {
   source: string;
   trust: string;
   tags: string[];
+  sharedReady?: boolean;
 }
 
 export type DownloadStatus = 'downloading' | 'paused' | 'done' | 'error';

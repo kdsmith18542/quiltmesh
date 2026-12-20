@@ -11,9 +11,10 @@ interface ModelDetailProps {
   onGetAndRun: (model: Model) => void;
   onOpenChat: (modelId: string) => void;
   onOpenDownloads: () => void;
+  sharedMode?: boolean;
 }
 
-export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpenChat, onOpenDownloads }: ModelDetailProps) {
+export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpenChat, onOpenDownloads, sharedMode = false }: ModelDetailProps) {
   const fit = getFit(model);
   const activeJob = job && (job.status === 'downloading' || job.status === 'paused') ? job : undefined;
   const remainingBytes = model.sizeBytes * (1 - (activeJob?.progress ?? 0) / 100);
@@ -45,6 +46,10 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
           {downloaded ? (
             <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
               Open chat <Icon name="arrow-right" size={17} />
+            </button>
+          ) : sharedMode && model.sharedReady ? (
+            <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
+              Open Shared chat <Icon name="arrow-right" size={17} />
             </button>
           ) : activeJob ? (
             <button type="button" className="btn btn-secondary btn-lg" onClick={onOpenDownloads}>

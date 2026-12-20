@@ -578,7 +578,7 @@ Open:
 - Model request/vote anti-abuse policy and optional third-party curated
   index trust policy (06 #35; workflow/acceptance tests in
   [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
-- Detailed Shared inference open items (tokenizer assets, pipeline
+- Detailed Shared inference open items (pipeline
   manifest schema vNext, KV/checkpoint representation, relay transport,
   blind-token crypto selection, DeepSeek partition sizes/throughput) are
   tracked in [09-shared-inference-routing.md](09-shared-inference-routing.md) §9;
@@ -635,9 +635,10 @@ close or a value to re-decide in 06 with evidence.
   unavailable, RAM used/total, disk free/total and session peer-download
   meters plus the recent metadata-only activity list on Share & donate, a
   non-blocking local sensitive-content warning (fixed category labels only,
-  never transmitted/stored), a local placeholder-swap helper for future
-  Shared-requester UI (in-memory placeholders restored locally) and explicit
-  per-conversation export to a
+  never transmitted/stored), the Shared requester chat UI (signed manifest
+  tokenizer assets tokenize/detokenize locally, with in-memory placeholder
+  swapping/restoration and clearing on New chat/unmount/leaving Shared) and
+  explicit per-conversation export to a
   browser-downloaded file after a plain warning (still memory-only in the app).
   The donor cache manager
   (`internal/cache`) enforces the envelope `disk.maxBytes`/`maxFreePct` quota
@@ -736,7 +737,11 @@ close or a value to re-decide in 06 with evidence.
   tokenize via llama-server, with admission/lease/duty/PID tracking and
   optional daemon `-shared-donor-config` single-session donor wiring that
   reports guards, grants/renews/revokes watchdog leases and executes through
-  `sharednode`), relay
+  `sharednode`), signed manifest tokenizer assets (`internal/tokenizer`:
+  `hf-tokenizer-json-bpe/0` tokenizer.json/tokenizer_config.json hashes,
+  template hash verification, cached HTTPS fetch under the source allowlist,
+  local BPE encode/detokenize) with `POST /api/models/{id}/shared-chat` and
+  the app Shared requester chat path, relay
   config/role-cert/split-trust validation (`internal/relayconfig`, plus
   `qm-sign verify-relay-config`) and best-effort key/buffer wipe
   (`internal/privacy.Zero*`, relaywire Close) are implemented with tests.
@@ -770,9 +775,9 @@ close or a value to re-decide in 06 with evidence.
   (`/v0/routes/announce`, `/v0/routes/withdraw`, `/v0/routes`) published and
   withdrawn by configured Shared donors and consumed by requester discovery.
   Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
-  integration/deployment, requester UI, ONNX stage executor runtime, real
-  vendor quote parsers/private-network runtime integration, and
-  installer/production key custody remain pending.
+  integration/deployment, advanced route/operator requester UI, ONNX stage
+  executor runtime, real vendor quote parsers/private-network runtime
+  integration, and installer/production key custody remain pending.
 - **Publication/operations tooling:** `internal/transparency.LocalLog` +
   `qm-sign log-append`/`log-proof` produce append-only local log checkpoints
   and inclusion-proof bundles verifiable by `verify-inclusion` (public Rekor

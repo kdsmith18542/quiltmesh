@@ -594,14 +594,17 @@ Blocking before Phase 0 development starts:
   token only in page memory) and metadata-only reciprocity meter
   (`/api/reciprocity` + Share & donate UI) are implemented with tests;
   in-process encrypted whole-model/pipeline protocol harness
-  (`internal/sharedrun`) and app placeholder-swap helper are implemented with
-  tests; loopback TLS network P4/P5 tests cover `internal/sharednet`/`sharednode`
+  (`internal/sharedrun`), signed manifest tokenizer assets/local
+  tokenize-detokenize (`internal/tokenizer`, `/api/models/{id}/shared-chat`)
+  and the app Shared requester chat UI with placeholder protect/restore are
+  implemented with tests; loopback TLS network P4/P5 tests cover
+  `internal/sharednet`/`sharednode`
   and the governed llama-server `ChatSharedTokens` path; `POST /api/shared/chat`
   exposes over-wire signed receipt exchange and inbound ledger/denylist
   integration; signed tracker warm-route discovery is wired into donor
   announcing and requester selection (separate-host packet capture, iroh
-  relay/rendezvous deployment, requester UI and ONNX stage runtime remain
-  pending);
+  relay/rendezvous deployment, advanced route/operator requester UI and ONNX
+  stage runtime remain pending);
   cache-backed seeding (StorageCache consent required
   and immediate stop) + `qm-cache` CLI (including `prune` retention),
   recipient receipt collection at `POST /api/reciprocity/receipts`, pinned-

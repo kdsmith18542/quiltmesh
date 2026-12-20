@@ -32,12 +32,15 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tokenizer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/update"
 )
 
@@ -119,9 +122,17 @@ type DenylistController interface {
 }
 
 // SharedRequester executes a relay-only Shared-mode request through explicit
-// route hints and applies the verified receipt to the local ledger.
+// route hints or configured tracker discovery and applies the verified
+// receipt to the local ledger.
 type SharedRequester interface {
 	RequestShared(ctx context.Context, req sharedrequester.Request) (*sharedrequester.Response, error)
+}
+
+// SharedTokenizer tokenizes prompts and detokenizes replies locally from
+// signed manifest tokenizer assets; prompts/replies stay in memory.
+type SharedTokenizer interface {
+	Encode(ctx context.Context, m manifest.Manifest, text string) ([]uint64, error)
+	Decode(ctx context.Context, m manifest.Manifest, tokens []uint64) (string, error)
 }
 
 // UpdateController exposes threshold-signed update observation/installation
@@ -183,6 +194,10 @@ type Config struct {
 	Denylist DenylistController
 	// SharedRequester enables POST /api/shared/chat over sharednet.
 	SharedRequester SharedRequester
+	// SharedTokenizer enables requester-side text tokenization/detokenization
+	// for POST /api/models/{id}/shared-chat when signed manifest tokenizer
+	// assets are present.
+	SharedTokenizer SharedTokenizer
 	// Updates is the optional update verification state controller.
 	Updates UpdateController
 }
@@ -216,6 +231,7 @@ type Server struct {
 	receipts        ReceiptCollector
 	denylist        DenylistController
 	sharedRequester SharedRequester
+	sharedTokenizer SharedTokenizer
 	updates         UpdateController
 }
 
@@ -254,6 +270,7 @@ func New(cfg Config) (*Server, error) {
 		receipts:        cfg.Receipts,
 		denylist:        cfg.Denylist,
 		sharedRequester: cfg.SharedRequester,
+		sharedTokenizer: cfg.SharedTokenizer,
 		updates:         cfg.Updates,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
@@ -314,6 +331,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/governor", s.handleGovernorPut)
 	mux.HandleFunc("PUT /api/governor/native", s.handleGovernorNativePut)
 	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
+	mux.HandleFunc("POST /api/models/{id}/shared-chat", s.handleSharedChatText)
 	mux.HandleFunc("PUT /api/idle", s.handleIdlePut)
 	mux.HandleFunc("PUT /api/power", s.handlePowerPut)
 	mux.HandleFunc("GET /api/requests", s.handleRequestsList)
@@ -410,6 +428,7 @@ type ModelView struct {
 	Tags        []string      `json:"tags"`
 	Downloaded  bool          `json:"downloaded"`
 	Job         *download.Job `json:"job,omitempty"`
+	SharedReady bool          `json:"sharedReady,omitempty"`
 }
 
 func (s *Server) modelView(e catalog.Entry) ModelView {
@@ -431,6 +450,7 @@ func (s *Server) modelView(e catalog.Entry) ModelView {
 		Source:      e.Source,
 		Trust:       e.Trust,
 		Tags:        e.Tags,
+		SharedReady: s.sharedRequester != nil && s.sharedTokenizer != nil && e.Manifest.Tokenizer != nil,
 	}
 	if v.Tags == nil {
 		v.Tags = []string{}
@@ -724,26 +744,195 @@ func (s *Server) handleSharedChat(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := s.sharedRequester.RequestShared(r.Context(), req)
 	if err != nil {
-		switch {
-		case errors.Is(err, sharedrequester.ErrInvalidRequest), errors.Is(err, sharedrequester.ErrNoRoute),
-			errors.Is(err, sharednode.ErrInvalidConfig):
-			writeError(w, http.StatusBadRequest, "no eligible shared route")
-		case errors.Is(err, sharedrequester.ErrReceiptRejected),
-			errors.Is(err, reciprocity.ErrReceiptVoided),
-			errors.Is(err, reciprocity.ErrDuplicateReceipt):
-			writeError(w, http.StatusConflict, "shared receipt rejected")
-		case errors.Is(err, sharednode.ErrDeclined):
-			writeError(w, http.StatusConflict, "shared request declined")
-		case errors.Is(err, sharedrequester.ErrDiscoveryUnavailable):
-			writeError(w, http.StatusBadGateway, "shared tracker discovery failed")
-		case errors.Is(err, context.DeadlineExceeded):
-			writeError(w, http.StatusGatewayTimeout, "shared request timed out")
-		default:
-			writeError(w, http.StatusBadGateway, "shared relay request failed")
-		}
+		writeSharedRequestError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func writeSharedRequestError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, sharedrequester.ErrInvalidRequest), errors.Is(err, sharedrequester.ErrNoRoute),
+		errors.Is(err, sharednode.ErrInvalidConfig):
+		writeError(w, http.StatusBadRequest, "no eligible shared route")
+	case errors.Is(err, sharedrequester.ErrReceiptRejected),
+		errors.Is(err, reciprocity.ErrReceiptVoided),
+		errors.Is(err, reciprocity.ErrDuplicateReceipt):
+		writeError(w, http.StatusConflict, "shared receipt rejected")
+	case errors.Is(err, sharednode.ErrDeclined):
+		writeError(w, http.StatusConflict, "shared request declined")
+	case errors.Is(err, sharedrequester.ErrDiscoveryUnavailable):
+		writeError(w, http.StatusBadGateway, "shared tracker discovery failed")
+	case errors.Is(err, context.DeadlineExceeded):
+		writeError(w, http.StatusGatewayTimeout, "shared request timed out")
+	default:
+		writeError(w, http.StatusBadGateway, "shared relay request failed")
+	}
+}
+
+type sharedChatTextRequest struct {
+	Messages   []infer.Message          `json:"messages"`
+	MaxTokens  uint64                   `json:"maxTokens,omitempty"`
+	MaxContext uint64                   `json:"maxContext,omitempty"`
+	DeadlineMs uint64                   `json:"deadlineMs,omitempty"`
+	Sampling   sharedrequester.Sampling `json:"sampling,omitempty"`
+}
+
+type sharedChatTextResponse struct {
+	Reply     string                   `json:"reply"`
+	Manifest  string                   `json:"manifest"`
+	RequestID string                   `json:"requestId"`
+	LeaseID   string                   `json:"leaseId"`
+	DonorID   string                   `json:"donorId"`
+	ReceiptID string                   `json:"receiptId"`
+	Receipt   *reciprocity.ApplyResult `json:"receipt"`
+}
+
+func flattenSharedChatPrompt(messages []infer.Message) string {
+	if len(messages) == 1 && messages[0].Role == "user" {
+		return messages[0].Content
+	}
+	var b strings.Builder
+	for _, m := range messages {
+		label := "User"
+		switch m.Role {
+		case "system":
+			label = "System"
+		case "assistant":
+			label = "Assistant"
+		}
+		b.WriteString(label)
+		b.WriteString(": ")
+		b.WriteString(m.Content)
+		b.WriteByte('\n')
+	}
+	b.WriteString("Assistant:")
+	return b.String()
+}
+
+// handleSharedChatText tokenizes text locally with signed manifest tokenizer
+// assets, requests Shared-mode completion, and detokenizes the reply locally.
+// Prompts/replies are never logged or persisted.
+func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
+	if s.sharedRequester == nil || s.sharedTokenizer == nil {
+		writeError(w, http.StatusNotFound, "shared requester not enabled")
+		return
+	}
+	if !s.store.Donation().SharedMode {
+		writeError(w, http.StatusConflict, "Shared mode is not enabled")
+		return
+	}
+	id := r.PathValue("id")
+	entry, ok := s.entries[id]
+	if !ok {
+		writeError(w, http.StatusNotFound, "model not found")
+		return
+	}
+	if entry.Manifest.Tokenizer == nil {
+		writeError(w, http.StatusBadRequest, "model has no shared tokenizer assets")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, 128<<10)
+	var req sharedChatTextRequest
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad shared chat JSON")
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad shared chat JSON")
+		return
+	}
+	if len(req.Messages) == 0 || len(req.Messages) > 100 {
+		writeError(w, http.StatusBadRequest, "messages must be 1..100")
+		return
+	}
+	total := 0
+	for _, m := range req.Messages {
+		switch m.Role {
+		case "system", "user", "assistant":
+		default:
+			writeError(w, http.StatusBadRequest, "invalid message role")
+			return
+		}
+		if strings.TrimSpace(m.Content) == "" {
+			writeError(w, http.StatusBadRequest, "empty message content")
+			return
+		}
+		total += len(m.Content)
+	}
+	if total > 64<<10 {
+		writeError(w, http.StatusBadRequest, "messages too large")
+		return
+	}
+	if req.Messages[len(req.Messages)-1].Role != "user" {
+		writeError(w, http.StatusBadRequest, "last message must be user")
+		return
+	}
+	prompt := flattenSharedChatPrompt(req.Messages)
+	promptTokens, err := s.sharedTokenizer.Encode(r.Context(), entry.Manifest, prompt)
+	if err != nil {
+		switch {
+		case errors.Is(err, tokenizer.ErrAssetUnavailable):
+			writeError(w, http.StatusBadGateway, "shared tokenizer assets unavailable")
+		case errors.Is(err, tokenizer.ErrInvalidFormat), errors.Is(err, tokenizer.ErrUnsupported),
+			errors.Is(err, tokenizer.ErrTemplateMismatch), errors.Is(err, tokenizer.ErrInvalidText):
+			writeError(w, http.StatusBadRequest, "shared tokenizer failed")
+		default:
+			writeError(w, http.StatusBadGateway, "shared tokenizer failed")
+		}
+		return
+	}
+	if len(promptTokens) == 0 || len(promptTokens) > sharedproto.MaxTokensPerFrame {
+		writeError(w, http.StatusBadRequest, "prompt too long for Shared mode")
+		return
+	}
+	manifestDigest, err := manifest.Digest(&entry.Manifest)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "model manifest unavailable")
+		return
+	}
+	maxTokens := req.MaxTokens
+	if maxTokens == 0 {
+		maxTokens = 256
+	}
+	if maxTokens > sharedproto.MaxTokensPerFrame {
+		writeError(w, http.StatusBadRequest, "maxTokens too large")
+		return
+	}
+	maxContext := req.MaxContext
+	if maxContext == 0 {
+		maxContext = 1024
+	}
+	deadlineMs := req.DeadlineMs
+	if deadlineMs == 0 {
+		deadlineMs = 60000
+	}
+	resp, err := s.sharedRequester.RequestShared(r.Context(), sharedrequester.Request{
+		Manifest: manifestDigest, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
+		PromptTokens: promptTokens, MaxTokens: maxTokens, MaxContext: maxContext,
+		DeadlineMs: deadlineMs, Sampling: req.Sampling,
+	})
+	if err != nil {
+		writeSharedRequestError(w, err)
+		return
+	}
+	if resp == nil {
+		writeError(w, http.StatusBadGateway, "shared relay request failed")
+		return
+	}
+	reply, err := s.sharedTokenizer.Decode(r.Context(), entry.Manifest, resp.OutputTokens)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "shared tokenizer failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, sharedChatTextResponse{
+		Reply: reply, Manifest: resp.Manifest, RequestID: resp.RequestID,
+		LeaseID: resp.LeaseID, DonorID: resp.DonorID, ReceiptID: resp.ReceiptID,
+		Receipt: resp.Receipt,
+	})
 }
 
 func (s *Server) handleDenylistList(w http.ResponseWriter, r *http.Request) {

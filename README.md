@@ -95,11 +95,13 @@ tests; loopback TLS production transport/requester/donor drivers, governed
 llama-server token executor (Shared execution remains in the daemon's capped
 scope and never uses the uncapped Local executor helper/cgroup), daemon
 requester API and over-wire signed receipt ledger/denylist wiring are
-implemented and loopback-tested; signed tracker warm-route discovery and
-sequential donor session rotation are wired into donor announcing and
-requester selection, while iroh relay/rendezvous deployment, separate-host
-packet-capture P4/P5 evidence, requester UI and ONNX stage executor remain
-pending), runtime private network mode/vendor
+implemented and loopback-tested; signed tracker warm-route discovery,
+sequential donor session rotation, signed manifest tokenizer assets with
+local tokenize/detokenize and the app Shared requester chat with in-memory
+placeholder protect/restore are wired, while iroh relay/rendezvous
+deployment, separate-host packet-capture P4/P5 evidence, advanced
+route/operator requester UI and ONNX stage executor remain pending), runtime
+private network mode/vendor
 attestation quote parsers, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are

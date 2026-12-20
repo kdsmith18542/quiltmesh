@@ -19,9 +19,14 @@ attestation policy/image verification primitives are in `internal/attest`, and
 operator role-certificate/revocation/possession primitives plus daemon-derived
 route labels are implemented in `internal/rolecert`, `qm-sign` and
 `qm-daemon`. Signed metadata-only tracker warm-route discovery is wired into
-donor announcing and requester route selection. Real relay/iroh rendezvous
-deployment, requester UI, ONNX stage executor runtime and role-certificate
-handshake binding remain pending.
+donor announcing and requester route selection. Signed manifest tokenizer
+assets (`tokenizer` field, format `hf-tokenizer-json-bpe/0`) are parsed and
+cached by `internal/tokenizer` for local requester tokenization and
+detokenization; `POST /api/models/{id}/shared-chat` and the app Shared
+requester chat (with local in-memory placeholder protect/restore) are wired.
+Real relay/iroh rendezvous deployment, advanced route/operator requester UI,
+ONNX stage executor runtime and role-certificate handshake binding remain
+pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -82,8 +87,8 @@ so later receipts fail closed.
 
 Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
-requester UI, ONNX stage executor/pipeline runtime and the Phase 3
-spikes/gates (including DeepSeek-class MoE pipeline).
+advanced route/operator requester UI, ONNX stage executor/pipeline runtime and
+the Phase 3 spikes/gates (including DeepSeek-class MoE pipeline).
 Production transport/executor/requester wiring now exists at the
 loopback-tested level: `internal/sharednet` TLS relay transport,
 `internal/sharednode` requester/donor drivers with over-wire signed receipt
@@ -199,10 +204,19 @@ connections. There is no central scheduler.
 1. **Catalogue:** requester verifies manifest + log proof + trust policy.
 2. **Tokenizer:** requester obtains/verifies tiny tokenizer assets from
    allowlisted HTTPS/mirror (or uses already-cached copies) and tokenizes
-   locally; no model weights are downloaded. If tokenizer assets are
-   unavailable, a whole-model donor may tokenize text inside the Shared mode
-   session (the donor already sees content), but the pipeline route SHOULD
-   tokenize locally.
+   locally; no model weights are downloaded. Implemented signed schema:
+   manifest `tokenizer` is `{format:"hf-tokenizer-json-bpe/0",
+   tokenizer_path, template_path, template_hash, files:[...]}` where files are
+   hashed model-style assets (bounded total 64 MiB, HTTPS sources under the
+   catalogue allowlist), `template_hash` is `sha256:<hex>` over the
+   `chat_template` string in `tokenizer_config.json`, and assets are cached
+   content-addressed under `<state-dir>/tokenizer-cache` (0700/0600). The
+   requester verifies file sizes/hashes and template hash before use; the
+   daemon's `POST /api/models/{id}/shared-chat` tokenizes text (flattening
+   multi-turn messages into one transcript for the current single-prompt
+   donor executor) and detokenizes reply tokens locally. Pipeline tokenizer
+   handling and full chat-template application on the requester remain future
+   work; if tokenizer assets are unavailable the requester fails closed.
 3. **Availability:** stage availability comes from index/tracker/rendezvous
    hints (manifest-scoped tickets with optional stage IDs/capability
    classes), LAN/local hints (only if Shared mode enabled) and peer exchange.
@@ -461,6 +475,10 @@ specs:
 
 1. **Tokenizer/config asset schema** in the manifest (`tokenizer` file list,
    template/version hashes) and exact client flow when assets are missing.
+   The v0 `hf-tokenizer-json-bpe/0` signed schema, verified asset cache,
+   local byte-level BPE encode/decode, template hash check and fail-closed
+   missing-assets flow are implemented; pipeline tokenizer flow and arbitrary
+   tokenizer formats remain open.
 2. **Pipeline manifest schema version bump**: exact stage DAG/descriptor
    fields, MoE expert-group metadata, allowed compression codecs, tensor
    shape/dtype constraints and op allowlist list (SPEC §12).

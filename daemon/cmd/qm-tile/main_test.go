@@ -220,3 +220,36 @@ func TestRunRequiresMetadataAndSources(t *testing.T) {
 		t.Fatalf("version: err=%v out=%q", err, stdout.String())
 	}
 }
+
+func TestQMTileBuildTokenizerSpec(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "tokenizer.json")
+	cfgPath := filepath.Join(dir, "tokenizer_config.json")
+	if err := os.WriteFile(tokPath, []byte(`{"model":{"type":"BPE"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"chat_template":"{{ messages }}"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := buildTokenizerSpec(tokPath, cfgPath,
+		[]string{"https://huggingface.co/example/tokenizer.json"},
+		[]string{"https://huggingface.co/example/tokenizer_config.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Format != manifest.TokenizerFormatHFBPE || spec.TokenizerPath != "tokenizer.json" ||
+		spec.TemplatePath != "tokenizer_config.json" || len(spec.Files) != 2 ||
+		spec.TemplateHash != manifest.TemplateHashForChatTemplate("{{ messages }}") {
+		t.Fatalf("tokenizer spec = %+v", spec)
+	}
+	if _, err := buildTokenizerSpec(tokPath, cfgPath, nil, []string{"https://huggingface.co/x"}); err == nil {
+		t.Fatal("accepted missing tokenizer source")
+	}
+	badCfg := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(badCfg, []byte(`{"no_template":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildTokenizerSpec(tokPath, badCfg, []string{"https://huggingface.co/t"}, []string{"https://huggingface.co/c"}); err == nil {
+		t.Fatal("accepted tokenizer config without chat_template")
+	}
+}

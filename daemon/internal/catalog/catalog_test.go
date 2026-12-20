@@ -45,3 +45,22 @@ func TestGet(t *testing.T) {
 		t.Fatal("unexpected model found")
 	}
 }
+
+func TestBuiltInCatalogueHasSignedTokenizerAssets(t *testing.T) {
+	entries, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		tok := e.Manifest.Tokenizer
+		if tok == nil || tok.Format != manifest.TokenizerFormatHFBPE || len(tok.Files) != 2 ||
+			tok.TemplateHash != "sha256:a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8" {
+			t.Fatalf("%s tokenizer spec = %+v", e.ID, tok)
+		}
+		for _, f := range tok.Files {
+			if len(f.Sources) != 1 || !strings.HasPrefix(f.Sources[0], "https://huggingface.co/Qwen/") {
+				t.Fatalf("%s tokenizer file sources = %+v", e.ID, f.Sources)
+			}
+		}
+	}
+}

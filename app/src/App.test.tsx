@@ -770,4 +770,69 @@ describe('Quiltmesh app with daemon API', () => {
     expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
   });
 
+
+  it('shared requester chat works without a local model and protects/restores placeholders locally', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[0].sharedReady = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    const sharedBodies: string[] = [];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/models/qwen3-0.6b-q8/shared-chat')) {
+        sharedBodies.push(String(init?.body ?? ''));
+        return jsonResponse({
+          reply: 'Hello __QM_NAME_2__ at __QM_EMAIL_1__',
+          manifest: `man:${'ab'.repeat(32)}`,
+          requestId: 'req-shared-1',
+          leaseId: 'lease-shared-1',
+          donorId: 'ed25519:donor',
+          receiptId: 'rcpt-shared-1',
+          receipt: null,
+        });
+      }
+      if (url.endsWith('/api/models/qwen3-0.6b-q8/chat')) {
+        throw new Error('local chat must not be used in Shared mode for a shared-ready model');
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(await screen.findByRole('button', { name: /Open Shared chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    expect(screen.getByText('Shared mode · donor-readable · relay-only')).toBeTruthy();
+    expect(screen.queryByText(/isn’t on this PC yet/)).toBeNull();
+
+    const sensitivePrompt = 'My password is hunter2. Contact alice@example.com from Alice Smith';
+    fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: sensitivePrompt } });
+    expect((await screen.findByText(/Shared mode donors can read prompts/)).textContent).toContain('masked locally');
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    await screen.findByText('Hello Alice Smith at alice@example.com');
+    expect(screen.getByText(sensitivePrompt)).toBeTruthy();
+    expect(sharedBodies).toHaveLength(1);
+    expect(sharedBodies[0]).toContain('__QM_EMAIL_1__');
+    expect(sharedBodies[0]).toContain('__QM_NAME_2__');
+    expect(sharedBodies[0]).not.toContain('alice@example.com');
+    expect(sharedBodies[0]).not.toContain('Alice Smith');
+    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+
+    // New chat clears the in-memory vault so numbering and mappings restart,
+    // and no prompt/reply/placeholder content persists in Web Storage.
+    fireEvent.click(screen.getByRole('button', { name: /New chat/ }));
+    expect(screen.queryByText(sensitivePrompt)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: 'Contact bob@example.com from Bob Jones' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    await screen.findByText('Hello Bob Jones at bob@example.com');
+    expect(sharedBodies).toHaveLength(2);
+    expect(sharedBodies[1]).toContain('__QM_EMAIL_1__');
+    expect(sharedBodies[1]).toContain('__QM_NAME_2__');
+    expect(sharedBodies[1]).not.toContain('bob@example.com');
+    expect(sharedBodies[1]).not.toContain('Bob Jones');
+    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+    expect(storageDump()).not.toContain('QM-');
+    expect(storageDump()).not.toContain('alice@example.com');
+    expect(storageDump()).not.toContain('bob@example.com');
+  });
 });

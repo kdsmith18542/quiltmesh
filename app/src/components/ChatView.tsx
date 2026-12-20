@@ -38,7 +38,8 @@ const PROVENANCE_LABELS: Record<string, string> = {
   'third-party-relay': 'Third-party relay',
 };
 
-function trustLabelText(labels?: ApiTrustLabels): string {
+function trustLabelText(labels: ApiTrustLabels | undefined, sharedMode: boolean): string {
+  if (sharedMode) return 'Shared mode · donor-readable · relay-only';
   if (!labels) return 'Local · private on this device';
   const readability = READABILITY_LABELS[labels.contentReadability];
   if (!readability) return 'Trust label unavailable';
@@ -82,7 +83,7 @@ export function ChatView({ model, downloaded, messages, labels, sharedMode = fal
     );
   }
 
-  if (!downloaded) {
+  if (!downloaded && !sharedMode) {
     return (
       <div className="page">
         <div className="empty-card">
@@ -114,7 +115,7 @@ export function ChatView({ model, downloaded, messages, labels, sharedMode = fal
     }
   };
 
-  const trustLabel = trustLabelText(labels);
+  const trustLabel = trustLabelText(labels, sharedMode);
 
   const exportChat = () => {
     if (messages.length === 0) return;
@@ -137,7 +138,7 @@ export function ChatView({ model, downloaded, messages, labels, sharedMode = fal
 
   const sensitiveNotice = sensitive.length > 0
     ? sharedMode
-      ? `This message looks like it may contain ${sensitiveCategoryLabel(sensitive)}. Shared mode donors can read prompts — use Local inference or private network mode for sensitive details.`
+      ? `This message looks like it may contain ${sensitiveCategoryLabel(sensitive)}. Shared mode donors can read prompts; detected personal details are masked locally, but use Local inference or private network mode for sensitive details.`
       : `This message looks like it may contain ${sensitiveCategoryLabel(sensitive)}. Local inference keeps it on this PC; use private network mode for attested Shared use.`
     : null;
 
@@ -182,7 +183,11 @@ export function ChatView({ model, downloaded, messages, labels, sharedMode = fal
           <div className="chat-welcome">
             <div className="welcome-orb"><Icon name="sparkle" size={25} /></div>
             <h2>{model.name} is ready.</h2>
-            <p>It runs on this computer. Nothing you type is sent anywhere. If the daemon cannot start the executor, the reason appears here in plain language.</p>
+            <p>
+              {sharedMode
+                ? 'Shared mode sends this message over an encrypted relay to a donor that can read the prompt. Detected personal details are masked locally and restored in the reply.'
+                : 'It runs on this computer. Nothing you type is sent anywhere. If the daemon cannot start the executor, the reason appears here in plain language.'}
+            </p>
             <div className="suggestion-row">
               {suggestions.map((suggestion) => (
                 <button
@@ -265,7 +270,9 @@ export function ChatView({ model, downloaded, messages, labels, sharedMode = fal
           <p className="chat-export-notice" role="status">{exportNotice}</p>
         )}
         <p className="chat-fineprint">
-          Replies stream from the local daemon. Prompts stay on this PC, are never logged, and this chat clears from memory when you close the app or start a new chat. Export only downloads a file when you ask. Press Enter to send, Shift+Enter for a new line.
+          {sharedMode
+            ? 'Shared mode replies come from a donor that can read the prompt. Detected personal details are replaced with local in-memory placeholders and restored in the reply; prompts and replies are never logged or stored. New chat clears this conversation and its placeholders from memory. Export only downloads a file when you ask.'
+            : 'Replies stream from the local daemon. Prompts stay on this PC, are never logged, and this chat clears from memory when you close the app or start a new chat. Export only downloads a file when you ask.'} Press Enter to send, Shift+Enter for a new line.
         </p>
       </div>
     </div>

@@ -12,6 +12,7 @@ interface DiscoverProps {
   device: DeviceProfile | null;
   onOpenModel: (modelId: string) => void;
   onOpenChat: (modelId: string) => void;
+  sharedMode?: boolean;
 }
 
 const filters: { id: CatalogueFilter; label: string }[] = [
@@ -22,7 +23,7 @@ const filters: { id: CatalogueFilter; label: string }[] = [
   { id: 'downloaded', label: 'Downloaded' },
 ];
 
-export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onOpenChat }: DiscoverProps) {
+export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onOpenChat, sharedMode = false }: DiscoverProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<CatalogueFilter>('all');
 
@@ -145,6 +146,10 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
                   {downloaded ? (
                     <button type="button" className="btn btn-primary" onClick={() => onOpenChat(model.id)}>
                       Open chat <Icon name="arrow-right" size={16} />
+                    </button>
+                  ) : sharedMode && model.sharedReady ? (
+                    <button type="button" className="btn btn-primary" onClick={() => onOpenChat(model.id)}>
+                      Open Shared chat <Icon name="arrow-right" size={16} />
                     </button>
                   ) : job && job.status !== 'done' ? (
                     <button type="button" className="btn btn-secondary" onClick={() => onOpenModel(model.id)}>

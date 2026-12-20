@@ -40,6 +40,7 @@ export interface ApiModel {
   trust: string;
   tags: string[];
   downloaded: boolean;
+  sharedReady?: boolean;
   job?: ApiJob;
 }
 
@@ -256,6 +257,16 @@ export interface ApiChatMessage {
   content: string;
 }
 
+export interface ApiSharedChatResult {
+  reply: string;
+  manifest: string;
+  requestId: string;
+  leaseId: string;
+  donorId: string;
+  receiptId: string;
+  receipt?: unknown;
+}
+
 export type ApiRequestStatus =
   | 'open'
   | 'duplicate'
@@ -463,6 +474,18 @@ export const daemonApi = {
         }
       }
     }
+  },
+  sharedChat: async (
+    id: string,
+    messages: ApiChatMessage[],
+    signal?: AbortSignal,
+  ): Promise<ApiSharedChatResult> => {
+    const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/shared-chat`, {
+      method: 'POST',
+      body: JSON.stringify({ messages }),
+      signal,
+    });
+    return (await res.json()) as ApiSharedChatResult;
   },
   requests: async (params: ApiRequestQuery = {}, signal?: AbortSignal): Promise<ApiRequestList> => {
     const qs = new URLSearchParams();

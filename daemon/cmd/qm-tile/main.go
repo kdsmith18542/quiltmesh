@@ -7,6 +7,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -40,6 +42,62 @@ func main() {
 	}
 }
 
+func readTokenizerAsset(path, label string, sources []string) (manifest.File, string, error) {
+	if strings.TrimSpace(path) == "" || len(sources) == 0 {
+		return manifest.File{}, "", fmt.Errorf("tokenizer: both -%s and a -%s-source are required", label, label)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return manifest.File{}, "", fmt.Errorf("tokenizer %s: %w", label, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > manifest.MaxTokenizerAssetBytes {
+		return manifest.File{}, "", fmt.Errorf("tokenizer %s must be a bounded regular file", label)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return manifest.File{}, "", fmt.Errorf("tokenizer %s: %w", label, err)
+	}
+	sum := sha256.Sum256(raw)
+	name := filepath.Base(path)
+	if err := manifest.ValidateFileName(name); err != nil {
+		return manifest.File{}, "", fmt.Errorf("tokenizer %s: %w", label, err)
+	}
+	return manifest.File{
+		Path:    name,
+		Size:    uint64(len(raw)),
+		SHA256:  hex.EncodeToString(sum[:]),
+		Sources: append([]string(nil), sources...),
+	}, string(raw), nil
+}
+
+func buildTokenizerSpec(jsonPath, configPath string, jsonSources, configSources []string) (*manifest.TokenizerSpec, error) {
+	tokFile, _, err := readTokenizerAsset(jsonPath, "tokenizer-json", jsonSources)
+	if err != nil {
+		return nil, err
+	}
+	cfgFile, cfgRaw, err := readTokenizerAsset(configPath, "tokenizer-config", configSources)
+	if err != nil {
+		return nil, err
+	}
+	var cfg struct {
+		ChatTemplate string `json:"chat_template"`
+	}
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil || strings.TrimSpace(cfg.ChatTemplate) == "" {
+		return nil, errors.New("tokenizer: invalid tokenizer_config.json chat_template")
+	}
+	if tokFile.Path == cfgFile.Path {
+		return nil, errors.New("tokenizer: tokenizer.json and tokenizer_config.json need distinct file names")
+	}
+	spec := &manifest.TokenizerSpec{
+		Format:        manifest.TokenizerFormatHFBPE,
+		TokenizerPath: tokFile.Path,
+		TemplatePath:  cfgFile.Path,
+		TemplateHash:  manifest.TemplateHashForChatTemplate(cfg.ChatTemplate),
+		Files:         []manifest.File{tokFile, cfgFile},
+	}
+	return spec, nil
+}
+
 func run(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("qm-tile", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -59,10 +117,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 	base := fs.String("base", "", "base model manifest digest (fine-tunes, optional)")
 	draft := fs.String("draft", "", "draft model manifest digest (optional)")
 	expertsGroupSize := fs.Int("experts-group-size", 0, "MoE expert tensors per experts/<i>/<g> tile group (0 = one tile per contiguous expert run)")
-	var sources, labels, trackers stringList
+	tokenizerJSON := fs.String("tokenizer-json", "", "optional HuggingFace tokenizer.json asset for Shared-mode requesters")
+	tokenizerConfig := fs.String("tokenizer-config", "", "optional HuggingFace tokenizer_config.json asset (chat template) for Shared-mode requesters")
+	var sources, labels, trackers, tokenizerJSONSources, tokenizerConfigSources stringList
 	fs.Var(&sources, "source", "HTTPS source URL for the file (repeatable, required)")
 	fs.Var(&labels, "content-label", "content label (repeatable; default general)")
 	fs.Var(&trackers, "tracker", "tracker base URL hint (repeatable)")
+	fs.Var(&tokenizerJSONSources, "tokenizer-json-source", "HTTPS source URL for -tokenizer-json (repeatable)")
+	fs.Var(&tokenizerConfigSources, "tokenizer-config-source", "HTTPS source URL for -tokenizer-config (repeatable)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -134,6 +196,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	if *expertsGroupSize > 0 {
 		opts.Experts = &manifest.ExpertSpec{GroupSize: *expertsGroupSize}
+	}
+	if strings.TrimSpace(*tokenizerJSON) != "" || strings.TrimSpace(*tokenizerConfig) != "" ||
+		len(tokenizerJSONSources) > 0 || len(tokenizerConfigSources) > 0 {
+		tok, err := buildTokenizerSpec(*tokenizerJSON, *tokenizerConfig, tokenizerJSONSources, tokenizerConfigSources)
+		if err != nil {
+			return err
+		}
+		opts.Tokenizer = tok
 	}
 	m, err := gguf.BuildManifest(f, fileSHA, tiles, opts)
 	if err != nil {

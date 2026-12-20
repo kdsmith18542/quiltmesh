@@ -100,3 +100,65 @@ func TestCanonicalJSONAndDigestStable(t *testing.T) {
 		t.Fatalf("digest unstable or malformed: %q %q %v", d1, d2, err)
 	}
 }
+
+func validTokenizerSpec() *TokenizerSpec {
+	return &TokenizerSpec{
+		Format:        TokenizerFormatHFBPE,
+		TokenizerPath: "tokenizer.json",
+		TemplatePath:  "tokenizer_config.json",
+		TemplateHash:  "sha256:" + strings.Repeat("b", 64),
+		Files: []File{
+			{Path: "tokenizer.json", Size: 128, SHA256: strings.Repeat("c", 64), Sources: []string{"https://huggingface.co/qwen/tokenizer.json"}},
+			{Path: "tokenizer_config.json", Size: 64, SHA256: strings.Repeat("d", 64), Sources: []string{"https://huggingface.co/qwen/tokenizer_config.json"}},
+		},
+	}
+}
+
+func TestValidateAcceptsValidTokenizerSchema(t *testing.T) {
+	m := validManifest()
+	m.Tokenizer = validTokenizerSpec()
+	if err := Validate(m); err != nil {
+		t.Fatalf("valid tokenizer manifest rejected: %v", err)
+	}
+	d1, err := Digest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2 := validManifest()
+	m2.Tokenizer = validTokenizerSpec()
+	m2.Tokenizer.TemplateHash = "sha256:" + strings.Repeat("e", 64)
+	d2, err := Digest(m2)
+	if err != nil || d1 == d2 {
+		t.Fatalf("tokenizer template hash not covered by signed manifest digest: %q %q %v", d1, d2, err)
+	}
+}
+
+func TestValidateRejectsBadTokenizerSchemas(t *testing.T) {
+	cases := map[string]func(*TokenizerSpec){
+		"bad format": func(t *TokenizerSpec) { t.Format = "other/0" },
+		"no files":   func(t *TokenizerSpec) { t.Files = nil },
+		"too many files": func(t *TokenizerSpec) {
+			for len(t.Files) <= MaxTokenizerFiles {
+				t.Files = append(t.Files, t.Files[0])
+			}
+		},
+		"bad template hash":      func(t *TokenizerSpec) { t.TemplateHash = "sha256:short" },
+		"missing tokenizer path": func(t *TokenizerSpec) { t.TokenizerPath = "missing.json" },
+		"same paths":             func(t *TokenizerSpec) { t.TemplatePath = t.TokenizerPath },
+		"bad file sha":           func(t *TokenizerSpec) { t.Files[0].SHA256 = "abc" },
+		"bad file source":        func(t *TokenizerSpec) { t.Files[0].Sources = []string{"http://huggingface.co/t"} },
+		"zero file size":         func(t *TokenizerSpec) { t.Files[0].Size = 0 },
+		"duplicate path":         func(t *TokenizerSpec) { t.Files[1].Path = t.Files[0].Path },
+		"oversized total":        func(t *TokenizerSpec) { t.Files[0].Size = MaxTokenizerAssetBytes + 1 },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := validManifest()
+			m.Tokenizer = validTokenizerSpec()
+			mutate(m.Tokenizer)
+			if err := Validate(m); err == nil {
+				t.Fatal("accepted invalid tokenizer schema")
+			}
+		})
+	}
+}

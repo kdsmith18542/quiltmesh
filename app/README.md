@@ -83,10 +83,15 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   storing, transmitting or repeating matched text and never blocking send).
   **Export** is an explicit per-conversation action after a plain
   confirmation warning that downloads a Markdown file; it leaves no app-side
-  copy and keeps Web Storage untouched. A local placeholder-swap helper
+  copy and keeps Web Storage untouched. In Shared mode, models whose daemon
+  entry reports `sharedReady` open a Shared requester chat (no local model
+  download needed) through `POST /api/models/{id}/shared-chat`, with the reply
+  computed by a relay-connected donor and tokenized/detokenized locally by the
+  daemon. Before sending, the local placeholder-swap helper
   (`src/lib/placeholder.ts`) replaces e-mail/phone/card/IBAN/introduced-name
-  items with in-memory placeholders and restores them locally, ready for the
-  future Shared requester UI (not yet wired into chat).
+  items with in-memory placeholders and restores them locally in the reply;
+  the vault is cleared on New chat, unmount or leaving Shared mode and never
+  touches Web Storage or logs.
 - **Model requests page:** searchable/filterable/sortable request list, advisory
   voting, private abuse/license reports and a metadata-only request form. It
   talks only to the daemon proxy under `/api/requests` (which forwards to a
@@ -108,8 +113,9 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   toggles. The Model requests page is wired to the metadata-only
   `qm-requests` backend through the daemon proxy. The embedded maintainer
   console is served by `qm-requests` at `/admin` when an admin token is
-  configured; hosted project-index deployment and Shared mode warm-route UI
-  are not implemented in the Phase 0 MVP yet.
+  configured; Shared mode requester chat is wired to the daemon tokenizer and
+  encrypted relay path, while hosted project-index deployment and advanced
+  route/operator controls remain pending.
 
 ## Still pending
 

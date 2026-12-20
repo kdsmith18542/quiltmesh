@@ -18,6 +18,7 @@ import {
   type ApiTrustLabels,
 } from './lib/daemon';
 import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
+import { createPlaceholderVault, type PlaceholderVault } from './lib/placeholder';
 import type { ChatMessage, DownloadJob, Model, View } from './types';
 
 const STORAGE_ONBOARDED = 'qm.preview.onboarded';
@@ -63,6 +64,7 @@ export default function App() {
   const [chatEpoch, setChatEpoch] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const abortRef = useRef<Map<string, AbortController>>(new Map());
+  const placeholderVaults = useRef<Map<string, PlaceholderVault>>(new Map());
 
   const load = useCallback(async (showLoading: boolean) => {
     if (showLoading) setLoading(true);
@@ -103,6 +105,8 @@ export default function App() {
     return () => {
       abortRef.current.forEach((controller) => controller.abort());
       abortRef.current.clear();
+      placeholderVaults.current.forEach((vault) => vault.clear());
+      placeholderVaults.current.clear();
     };
   }, []);
 
@@ -151,6 +155,8 @@ export default function App() {
   }, [models, view]);
 
   const lastDownloaded = downloadedIds.length > 0 ? downloadedIds[downloadedIds.length - 1] : undefined;
+  const sharedChatIds = useMemo(() => models.filter((m) => m.sharedReady).map((m) => m.id), [models]);
+  const preferredChatModel = lastDownloaded ?? (settings.sharedMode ? sharedChatIds[sharedChatIds.length - 1] : undefined);
   const sharingState: 'off' | 'paused' | 'on' = !settings.sharedMode
     ? 'off'
     : settings.paused
@@ -159,10 +165,30 @@ export default function App() {
 
   const navigate = (next: View) => {
     if (next.name === 'chat' && !next.modelId) {
-      setView(lastDownloaded ? { name: 'chat', modelId: lastDownloaded } : { name: 'discover' });
+      setView(preferredChatModel ? { name: 'chat', modelId: preferredChatModel } : { name: 'discover' });
       return;
     }
     setView(next);
+  };
+
+  const placeholderVaultFor = (modelId: string): PlaceholderVault => {
+    let vault = placeholderVaults.current.get(modelId);
+    if (!vault) {
+      vault = createPlaceholderVault();
+      placeholderVaults.current.set(modelId, vault);
+    }
+    return vault;
+  };
+
+  const clearPlaceholderVault = (modelId: string) => {
+    const vault = placeholderVaults.current.get(modelId);
+    vault?.clear();
+    placeholderVaults.current.delete(modelId);
+  };
+
+  const clearAllPlaceholderVaults = () => {
+    placeholderVaults.current.forEach((vault) => vault.clear());
+    placeholderVaults.current.clear();
   };
 
   const finishOnboarding = () => {
@@ -226,6 +252,7 @@ export default function App() {
   const removeModel = async (modelId: string) => {
     try {
       await daemonApi.removeModel(modelId);
+      clearPlaceholderVault(modelId);
       setSessions((prev) => {
         const next = { ...prev };
         delete next[modelId];
@@ -254,6 +281,7 @@ export default function App() {
           saved = await daemonApi.settings();
         }
         setSettings(saved);
+        if (!saved.sharedMode) clearAllPlaceholderVaults();
         setStatus((current) =>
           current ? { ...current, sharing: saved, mode: saved.sharedMode ? 'shared' : 'local' } : current,
         );
@@ -262,6 +290,7 @@ export default function App() {
       }
       const saved = await daemonApi.updateSettings(next);
       setSettings(saved);
+      if (!saved.sharedMode) clearAllPlaceholderVaults();
       setStatus((current) =>
         current ? { ...current, sharing: saved, mode: saved.sharedMode ? 'shared' : 'local' } : current,
       );
@@ -276,6 +305,8 @@ export default function App() {
   };
 
   const sendMessage = (modelId: string, text: string) => {
+    const model = models.find((item) => item.id === modelId);
+    const useShared = settings.sharedMode && Boolean(model?.sharedReady);
     const existing = sessions[modelId] ?? [];
     const apiMessages: ApiChatMessage[] = [
       ...existing
@@ -296,71 +327,107 @@ export default function App() {
     setStreamingModel(modelId);
     const controller = new AbortController();
     abortRef.current.set(modelId, controller);
+
+    const appendDelta = (delta: string) => {
+      setSessions((prev) => ({
+        ...prev,
+        [modelId]: (prev[modelId] ?? []).map((message) =>
+          message.id === assistantId ? { ...message, content: message.content + delta } : message,
+        ),
+      }));
+    };
+    const finishCompleted = (content?: string) => {
+      setSessions((prev) => {
+        if (!prev[modelId]) return prev;
+        return {
+          ...prev,
+          [modelId]: prev[modelId].map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  streaming: false,
+                  content: content !== undefined
+                    ? (content || 'The model returned an empty reply.')
+                    : (message.content || 'The model returned an empty reply.'),
+                }
+              : message,
+          ),
+        };
+      });
+    };
+    const finishAborted = () => {
+      setSessions((prev) => {
+        if (!prev[modelId]) return prev;
+        return {
+          ...prev,
+          [modelId]: prev[modelId].map((message) =>
+            message.id === assistantId ? { ...message, streaming: false } : message,
+          ),
+        };
+      });
+    };
+    const finishError = (err: unknown) => {
+      const msg = errorMessage(err);
+      setSessions((prev) => {
+        if (!prev[modelId]) return prev;
+        return {
+          ...prev,
+          [modelId]: prev[modelId].map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  streaming: false,
+                  content: message.content
+                    ? `${message.content}\n\n[Stopped: ${msg}]`
+                    : `Could not complete the reply: ${msg}`,
+                }
+              : message,
+          ),
+        };
+      });
+      setNotice(msg);
+    };
+    const finalize = () => {
+      if (abortRef.current.get(modelId) === controller) abortRef.current.delete(modelId);
+      setStreamingModel((current) => (current === modelId ? null : current));
+    };
+
+    if (useShared) {
+      const vault = placeholderVaultFor(modelId);
+      const protectedMessages = apiMessages.map((message) => ({
+        role: message.role,
+        content: vault.protect(message.content),
+      }));
+      daemonApi
+        .sharedChat(modelId, protectedMessages, controller.signal)
+        .then((result) => {
+          const restored = vault.restore(typeof result.reply === 'string' ? result.reply : '');
+          finishCompleted(restored);
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) {
+            finishAborted();
+            return;
+          }
+          finishError(err);
+        })
+        .finally(finalize);
+      return;
+    }
+
     daemonApi
-      .chat(
-        modelId,
-        apiMessages,
-        (delta) => {
-          setSessions((prev) => ({
-            ...prev,
-            [modelId]: (prev[modelId] ?? []).map((message) =>
-              message.id === assistantId ? { ...message, content: message.content + delta } : message,
-            ),
-          }));
-        },
-        controller.signal,
-        (labels) => setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
+      .chat(modelId, apiMessages, appendDelta, controller.signal, (labels) =>
+        setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
       )
-      .then(() => {
-        setSessions((prev) => {
-          if (!prev[modelId]) return prev;
-          return {
-            ...prev,
-            [modelId]: prev[modelId].map((message) =>
-              message.id === assistantId
-                ? { ...message, streaming: false, content: message.content || 'The model returned an empty reply.' }
-                : message,
-            ),
-          };
-        });
-      })
+      .then(() => finishCompleted())
       .catch((err: unknown) => {
         if (controller.signal.aborted) {
-          setSessions((prev) => {
-            if (!prev[modelId]) return prev;
-            return {
-              ...prev,
-              [modelId]: prev[modelId].map((message) =>
-                message.id === assistantId ? { ...message, streaming: false } : message,
-              ),
-            };
-          });
+          finishAborted();
           return;
         }
-        const msg = errorMessage(err);
-        setSessions((prev) => {
-          if (!prev[modelId]) return prev;
-          return {
-            ...prev,
-            [modelId]: prev[modelId].map((message) =>
-              message.id === assistantId
-                ? {
-                    ...message,
-                    streaming: false,
-                    content: message.content
-                      ? `${message.content}\n\n[Stopped: ${msg}]`
-                      : `Could not complete the reply: ${msg}`,
-                  }
-                : message,
-            ),
-          };
-        });
-        setNotice(msg);
+        finishError(err);
       })
-      .finally(() => {
-        if (abortRef.current.get(modelId) === controller) abortRef.current.delete(modelId);
-        setStreamingModel((current) => (current === modelId ? null : current));
-      });
+      .finally(finalize);
   };
 
   const stopStreaming = (modelId: string) => {
@@ -385,6 +452,7 @@ export default function App() {
       delete next[modelId];
       return next;
     });
+    clearPlaceholderVault(modelId);
     setStreamingModel((current) => (current === modelId ? null : current));
     setPendingChatModel((current) => (current === modelId ? null : current));
     // Remount the chat view so the local draft/copy state is wiped too.
@@ -438,6 +506,8 @@ export default function App() {
   const activeDownloadCount = models.filter(
     (model) => model.job?.status === 'downloading' || model.job?.status === 'paused',
   ).length;
+  const hasChatModel = downloadedIds.length > 0 || (settings.sharedMode && sharedChatIds.length > 0);
+  const chatUsesShared = settings.sharedMode && Boolean(featuredModel?.sharedReady);
 
   return (
     <div className="app-shell">
@@ -445,7 +515,7 @@ export default function App() {
         view={view}
         onNavigate={navigate}
         activeDownloads={activeDownloadCount}
-        hasLocalModel={downloadedIds.length > 0}
+        hasLocalModel={hasChatModel}
         sharingState={sharingState}
       />
       <main className="main">
@@ -457,6 +527,7 @@ export default function App() {
             device={status?.device ?? null}
             onOpenModel={(id) => setView({ name: 'model', id })}
             onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
+            sharedMode={settings.sharedMode}
           />
         )}
         {view.name === 'model' &&
@@ -469,6 +540,7 @@ export default function App() {
               onGetAndRun={(model) => void startDownload(model)}
               onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
               onOpenDownloads={() => setView({ name: 'downloads' })}
+              sharedMode={settings.sharedMode}
             />
           ) : (
             <div className="page">
@@ -503,7 +575,7 @@ export default function App() {
             downloaded={featuredModel?.downloaded ?? false}
             messages={featuredModel ? sessions[featuredModel.id] ?? [] : []}
             labels={featuredModel ? trustLabels[featuredModel.id] : undefined}
-            sharedMode={settings.sharedMode}
+            sharedMode={chatUsesShared}
             streaming={featuredModel ? streamingModel === featuredModel.id : false}
             onSend={(text) => {
               if (featuredModel) sendMessage(featuredModel.id, text);

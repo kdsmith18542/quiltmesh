@@ -16,18 +16,19 @@ import (
 // Manifest is the product v0 manifest shape (SPEC §4). Signature envelopes are
 // added by the provenance layer; this struct is the signed payload.
 type Manifest struct {
-	Schema        int         `json:"schema"`
-	Tiler         string      `json:"tiler"`
-	Model         ModelInfo   `json:"model"`
-	Variant       VariantInfo `json:"variant"`
-	Files         []File      `json:"files"`
-	Tiles         []Tile      `json:"tiles"`
-	Experts       *ExpertSpec `json:"experts"`
-	Base          *string     `json:"base,omitempty"`
-	Draft         *string     `json:"draft,omitempty"`
-	License       LicenseInfo `json:"license"`
-	ContentLabels []string    `json:"content_labels"`
-	Trackers      []string    `json:"trackers,omitempty"`
+	Schema        int            `json:"schema"`
+	Tiler         string         `json:"tiler"`
+	Model         ModelInfo      `json:"model"`
+	Variant       VariantInfo    `json:"variant"`
+	Files         []File         `json:"files"`
+	Tiles         []Tile         `json:"tiles"`
+	Experts       *ExpertSpec    `json:"experts"`
+	Base          *string        `json:"base,omitempty"`
+	Draft         *string        `json:"draft,omitempty"`
+	License       LicenseInfo    `json:"license"`
+	ContentLabels []string       `json:"content_labels"`
+	Trackers      []string       `json:"trackers,omitempty"`
+	Tokenizer     *TokenizerSpec `json:"tokenizer,omitempty"`
 }
 
 type ModelInfo struct {
@@ -69,6 +70,29 @@ type ExpertSpec struct {
 	GroupSize int `json:"group_size"`
 }
 
+// TokenizerFormatHFBPE is the signed tokenizer asset format supported by the
+// requester tokenizer: a HuggingFace tokenizer.json byte-level BPE model plus
+// a tokenizer_config.json carrying the chat template whose SHA-256 is pinned
+// in TemplateHash (09 §2.2/§3/§9).
+const TokenizerFormatHFBPE = "hf-tokenizer-json-bpe/0"
+
+const (
+	MaxTokenizerFiles      = 8
+	MaxTokenizerAssetBytes = 64 << 20
+)
+
+// TokenizerSpec pins the small hashed tokenizer/config assets a Shared-mode
+// requester downloads to tokenize prompts and detokenize replies locally
+// without downloading model weights. Files are covered by the signed manifest
+// digest like model files.
+type TokenizerSpec struct {
+	Format        string `json:"format"`
+	TokenizerPath string `json:"tokenizer_path"`
+	TemplatePath  string `json:"template_path"`
+	TemplateHash  string `json:"template_hash"`
+	Files         []File `json:"files"`
+}
+
 // TilerVersion is the current cutting-rule version. Clients also accept
 // older supported versions until their published end-of-life.
 const TilerVersion = "qm-tile/0.3.0"
@@ -87,8 +111,9 @@ type LicenseInfo struct {
 }
 
 var (
-	sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	tileIDRE = regexp.MustCompile(`^tile:[0-9a-f]{64}$`)
+	sha256RE     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	sha256HashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	tileIDRE     = regexp.MustCompile(`^tile:[0-9a-f]{64}$`)
 )
 
 // Validate checks the structural invariants clients MUST enforce before
@@ -117,28 +142,16 @@ func Validate(m *Manifest) error {
 	}
 	seenPaths := map[string]bool{}
 	for i, f := range m.Files {
-		if err := validateFileName(f.Path); err != nil {
-			return fmt.Errorf("file %d: %w", i, err)
+		if err := validateAssetFile(f, fmt.Sprintf("file %d", i)); err != nil {
+			return err
 		}
 		if seenPaths[strings.ToLower(f.Path)] {
 			return fmt.Errorf("file %d: duplicate path %q", i, f.Path)
 		}
 		seenPaths[strings.ToLower(f.Path)] = true
-		if f.Size == 0 {
-			return fmt.Errorf("file %d: zero size", i)
-		}
-		if !sha256RE.MatchString(f.SHA256) {
-			return fmt.Errorf("file %d: bad sha256 %q", i, f.SHA256)
-		}
-		if len(f.Sources) == 0 {
-			return fmt.Errorf("file %d: no HTTPS sources", i)
-		}
-		for _, source := range f.Sources {
-			u, err := url.Parse(source)
-			if err != nil || u.Scheme != "https" || u.Host == "" {
-				return fmt.Errorf("file %d: source %q is not an https URL", i, source)
-			}
-		}
+	}
+	if err := validateTokenizerSpec(m.Tokenizer); err != nil {
+		return err
 	}
 	byFile := make([][]Tile, len(m.Files))
 	seenTiles := map[string]bool{}
@@ -179,6 +192,75 @@ func Validate(m *Manifest) error {
 		}
 	}
 	return nil
+}
+
+func validateAssetFile(f File, label string) error {
+	if err := validateFileName(f.Path); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	if f.Size == 0 {
+		return fmt.Errorf("%s: zero size", label)
+	}
+	if !sha256RE.MatchString(f.SHA256) {
+		return fmt.Errorf("%s: bad sha256 %q", label, f.SHA256)
+	}
+	if len(f.Sources) == 0 {
+		return fmt.Errorf("%s: no HTTPS sources", label)
+	}
+	for _, source := range f.Sources {
+		u, err := url.Parse(source)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return fmt.Errorf("%s: source %q is not an https URL", label, source)
+		}
+	}
+	return nil
+}
+
+func validateTokenizerSpec(t *TokenizerSpec) error {
+	if t == nil {
+		return nil
+	}
+	if t.Format != TokenizerFormatHFBPE {
+		return fmt.Errorf("tokenizer: unsupported format %q", t.Format)
+	}
+	if len(t.Files) == 0 || len(t.Files) > MaxTokenizerFiles {
+		return errors.New("tokenizer: files must be 1..8")
+	}
+	if !sha256HashRE.MatchString(t.TemplateHash) {
+		return errors.New("tokenizer: invalid template_hash")
+	}
+	seen := map[string]bool{}
+	paths := map[string]bool{}
+	var total uint64
+	for i, f := range t.Files {
+		if err := validateAssetFile(f, fmt.Sprintf("tokenizer file %d", i)); err != nil {
+			return err
+		}
+		lower := strings.ToLower(f.Path)
+		if seen[lower] {
+			return fmt.Errorf("tokenizer file %d: duplicate path %q", i, f.Path)
+		}
+		seen[lower] = true
+		paths[f.Path] = true
+		if f.Size > MaxTokenizerAssetBytes || total > MaxTokenizerAssetBytes-f.Size {
+			return errors.New("tokenizer: asset total exceeds size bound")
+		}
+		total += f.Size
+	}
+	if t.TokenizerPath == "" || t.TemplatePath == "" || t.TokenizerPath == t.TemplatePath {
+		return errors.New("tokenizer: tokenizer_path and template_path are required and distinct")
+	}
+	if !paths[t.TokenizerPath] || !paths[t.TemplatePath] {
+		return errors.New("tokenizer: paths must reference tokenizer files")
+	}
+	return nil
+}
+
+// TemplateHashForChatTemplate computes the pinned sha256 hash used for
+// tokenizer_config.json's chat_template field.
+func TemplateHashForChatTemplate(template string) string {
+	sum := sha256.Sum256([]byte(template))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // ValidateFileName enforces the plain-file-name rule from SPEC §5 step 6.

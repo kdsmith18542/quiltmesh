@@ -30,6 +30,7 @@ type ManifestOptions struct {
 	Base            *string
 	Draft           *string
 	Experts         *manifest.ExpertSpec
+	Tokenizer       *manifest.TokenizerSpec
 }
 
 // BuildManifest constructs and validates a v0 GGUF manifest from a parsed
@@ -121,6 +122,7 @@ func BuildManifest(f *File, fileSHA string, tiles []Tile, opts ManifestOptions) 
 		License:       manifest.LicenseInfo{SPDX: opts.LicenseSPDX, Redistribute: opts.Redistribute},
 		ContentLabels: labels,
 		Trackers:      append([]string(nil), opts.Trackers...),
+		Tokenizer:     opts.Tokenizer,
 	}
 	for i, t := range tiles {
 		if !strings.HasPrefix(t.ID, "tile:") {
