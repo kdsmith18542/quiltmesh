@@ -125,8 +125,10 @@ session-bound possession verification on Shared warm-route hints with
 per-route labels and on daemon seeding tracker announces verified by pinned
 tracker roots; cross-host P4 relay-only transport evidence passed on 20 Dec
 2026 (`spikes/results/P4.md`) and cross-host P5 padding/cadence/steady-stream
-evidence passed 7/7 the same day (`spikes/results/P5.md`); meanwhile iroh relay/rendezvous deployment,
-advanced route/operator requester UI and
+evidence passed 7/7 the same day (`spikes/results/P5.md`) and the iroh
+connection-setup relay is deployed at `https://relay1.quiltmesh.com/iroh/`
+(`infra/server/quiltmesh-iroh-relay.toml`; a second independent iroh relay
+is still open); meanwhile advanced route/operator requester UI and
 real GPU-provider ONNX pipeline runtime (stage config/helper requests enforce
 CPU-only fail-closed provider
 policy), real-model transformer hidden/KV validation and real-model MoE
