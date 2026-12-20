@@ -152,6 +152,20 @@ func TestSelectRouteSkipsDeniedAndRequiresRelayOnly(t *testing.T) {
 	if chosen.DonorID != allowedID {
 		t.Fatalf("chosen donor = %s, want %s", chosen.DonorID, allowedID)
 	}
+	// A warm route tied to a donor session id must match an explicit request
+	// session id; missing route session ids remain compatible for legacy hints.
+	withSession := req
+	withSession.Routes = []warmroute.RouteEntry{allowedRoute}
+	withSession.Routes[0].SessionID = "session-warm-0001"
+	withSession.SessionID = "session-request-0001"
+	if _, err := svc.selectRoute(withSession, "model", 1024, 1, now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("mismatched route session error = %v, want ErrNoRoute", err)
+	}
+	withSession.SessionID = ""
+	chosen, err = svc.selectRoute(withSession, "model", 1024, 1, now)
+	if err != nil || chosen.SessionID != "session-warm-0001" {
+		t.Fatalf("matching route session chosen=%+v err=%v", chosen, err)
+	}
 
 	direct := testRoute(allowedID, manifest, now)
 	direct.Direct = true

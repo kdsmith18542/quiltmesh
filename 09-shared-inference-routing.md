@@ -190,7 +190,8 @@ KV state would exceed memory cap.
 ## 3. Warm routes and placement
 
 A **warm route** is a cached, requester-owned plan that maps a signed model's
-stages/slices to donor session endpoints (through relays) that already have
+stages/slices to donor session endpoints (through relays; the entry carries
+the relay URL/ticket and optional per-session `sessionId`) that already have
 the stage files loaded or locally cached, with live leases and pre-warmed
 connections. There is no central scheduler.
 
@@ -327,9 +328,9 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   (advisory), `expires_ms`; no chat content.
 - `queue_leave`: `req`.
 - `stage_have`/`have` announcements and tracker/index records carry only
-  public model/stage IDs, capability classes and relay tickets; no prompt,
-  request ID or user identity. No stable node ID appears in a Shared mode
-  conversation request.
+  public model/stage IDs, capability classes, relay tickets/URLs and optional
+  donor session IDs; no prompt, request ID or user identity. No stable
+  requester identity appears in a Shared mode conversation request.
 
 ### 5.5 Receipts, spot checks, denylist
 

@@ -796,10 +796,11 @@ go build -p 8 -o qm-route ./cmd/qm-route
   -out replanned.json
 ```
 
-`qm-route` reads strict metadata-only JSON request/route hints, enforces
-relay-only paths/leases/fit/TTL and distinct/adjacent-donor pipeline
-constraints, and on churn excludes failed donors and previous donors of
-failed stages. It never contacts donors/relays or handles prompt content.
+`qm-route` reads strict metadata-only JSON request/route hints (route entries
+may carry the donor's relay `sessionId`), enforces relay-only
+paths/leases/fit/TTL and distinct/adjacent-donor pipeline constraints, and on
+churn excludes failed donors and previous donors of failed stages. It never
+contacts donors/relays or handles prompt content.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
@@ -828,7 +829,9 @@ for Shared relay TLS connections (private/test relays); it applies to both
 
 `donor-session.json` is strict JSON (`schema:0`) containing the HTTPS
 `relay_url`/`relay_ticket`/`session_id`, downloaded `model_id`/`manifest`/
-`template_hash`, admission bounds and KV dimensions. `qm-daemon` validates it
+`template_hash`, admission bounds and KV dimensions. Route hints handed to a
+requester carry that `sessionId` alongside the relay URL/ticket so it contacts
+the configured donor session without out-of-band session setup. `qm-daemon` validates it
 at startup, reports guards and requests/renews/revokes watchdog leases, and
 runs `sharednode.ServeWholeDonor` through `infer.Manager.ChatSharedTokens`
 (llama-server `/detokenize` → governed `/v1/chat/completions` stream →
@@ -957,12 +960,15 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
   lease-void verification
 - `POST /api/shared/chat` — Shared-mode-only requester API (409 in Local
   mode); strict JSON with manifest/templateHash/promptTokens/limits/sampling
-  and explicit relay-only `routes` hints. Selects a warm route via
-  `warmroute.Build` (excluding locally denied donors), opens `sharednet` peer
-  with a fresh conversation key, runs `sharednode.RequestWhole` with over-wire
-  signed receipt exchange, and applies inbound credit via
-  `Ledger.ApplyAsRequester`; returns output tokens + metadata-only receipt
-  result, never prompt/reply content in logs/storage
+  and explicit relay-only `routes` hints (optional route `sessionId`; a
+  request `sessionId` must match a route's session when both are set, and a
+  request deadline bounds the whole relay handshake/execution). Validates
+  request/offer fields and selects a warm route via `warmroute.Build`
+  (excluding locally denied donors), opens `sharednet` peer with a fresh
+  conversation key, runs `sharednode.RequestWhole` with over-wire signed
+  receipt exchange, and applies inbound credit via `Ledger.ApplyAsRequester`;
+  returns output tokens + metadata-only receipt result, never prompt/reply
+  content in logs/storage
 - `POST /api/reciprocity/receipts` — accept a dual-signed metadata-only
   receipt (`{"receipt":"<base64 CBOR>"}` or raw `application/cbor`) and apply
   it to the local ledger; duplicate/voided/over-cap receipts return 409,

@@ -337,13 +337,14 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 
 	route := map[string]any{
 		"manifest": digest, "donorId": donorID, "relayUrl": relayServer.URL, "relayTicket": relayTicket,
-		"stage": "model", "loaded": true, "memoryBytes": 1024, "contextMax": 2048, "maxBatch": 8,
+		"sessionId": sessionID,
+		"stage":     "model", "loaded": true, "memoryBytes": 1024, "contextMax": 2048, "maxBatch": 8,
 		"rttMs": 10, "bandwidthMbps": 50,
 		"leaseExpires": time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
 		"expiresAt":    time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339),
 	}
 	requestBody, _ := json.Marshal(map[string]any{
-		"manifest": digest, "templateHash": template, "sessionId": sessionID,
+		"manifest": digest, "templateHash": template,
 		"promptTokens": encodeTestTokens(promptText), "maxTokens": 32, "maxContext": 1024,
 		"deadlineMs": 5000, "stage": "model", "requiredContextLen": 1024, "requiredBatch": 1,
 		"sampling": map[string]any{"temperatureMilli": 300, "topPMilli": 900, "topK": 40, "seed": 7},

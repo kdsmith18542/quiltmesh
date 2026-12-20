@@ -99,6 +99,9 @@ func (s *Service) selectRoute(req Request, stage string, contextLen uint32, batc
 		if s.Denied != nil && s.Denied(entry.DonorID) {
 			continue
 		}
+		if req.SessionID != "" && entry.SessionID != "" && entry.SessionID != req.SessionID {
+			continue
+		}
 		entries = append(entries, entry)
 	}
 	if len(entries) == 0 {
@@ -171,6 +174,9 @@ func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, er
 		return nil, err
 	}
 	sessionID := req.SessionID
+	if sessionID == "" {
+		sessionID = chosen.SessionID
+	}
 	if sessionID == "" {
 		sessionID, err = randomSessionID()
 		if err != nil {

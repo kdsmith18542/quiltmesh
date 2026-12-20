@@ -50,6 +50,7 @@ jobs:
       - run: go build -p 8 -o /tmp/qm-cache ./cmd/qm-cache
       - run: go build -p 8 -o /tmp/qm-route ./cmd/qm-route
       - run: go build -p 8 -o /tmp/qm-relay ./cmd/qm-relay
+      - run: go build -p 8 -o /tmp/qm-plan ./cmd/qm-plan
       - name: Cross-build Windows and macOS targets
         run: |
           GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests ./cmd/qm-requests-admin ./cmd/qm-cache ./cmd/qm-route ./cmd/qm-relay ./cmd/qm-plan

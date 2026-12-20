@@ -3,6 +3,7 @@ package warmroute
 import (
 	"crypto/ed25519"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -271,5 +272,23 @@ func TestReplanChurnExcludesFailedDonorStageAndDropsStaleCache(t *testing.T) {
 	other.Manifest = "man:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	if _, err := Replan(&other, req, entries, nil, nil, now); !errors.Is(err, ErrInvalidPlan) {
 		t.Fatalf("mismatched previous error = %v", err)
+	}
+}
+
+func TestRouteEntrySessionIDValidation(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	req := PlanRequest{Manifest: wMan, Mode: ModeWhole, Stages: []StageRequirement{{ID: "model", MemoryBytes: 1, ContextLen: 1, Batch: 1}}}
+	d := donorID(t)
+	good := route(now, d, "model", true, 10, 10, 10)
+	good.SessionID = "session-01234567"
+	if _, err := Build(req, []RouteEntry{good}, now); err != nil {
+		t.Fatalf("valid route session id rejected: %v", err)
+	}
+	for _, bad := range []string{"short", "has space", "bad/slash", "x" + strings.Repeat("a", 128)} {
+		entry := good
+		entry.SessionID = bad
+		if _, err := Build(req, []RouteEntry{entry}, now); !errors.Is(err, ErrNoRoute) {
+			t.Fatalf("bad session id %q error = %v, want ErrNoRoute", bad, err)
+		}
 	}
 }
