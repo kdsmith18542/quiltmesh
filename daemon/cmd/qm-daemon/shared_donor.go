@@ -499,6 +499,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 			return err
 		}),
 		MaxBatchTokens: plan.MaxBatchOutputTokens,
+		TopKWidth:      sharedTopKWidth,
 		DonorKey:       donorKey,
 		Queue:          plan.Queue,
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
@@ -670,6 +671,10 @@ func sharedHTTPClient(caPath string) (*http.Client, error) {
 		}},
 	}, nil
 }
+
+// sharedTopKWidth is the number of top-k alternatives a donor sends per
+// output step (the executor asks llama-server for this many).
+const sharedTopKWidth = 8
 
 // sharedProtocolLeaseMs is the lease lifetime a donor grants on the wire
 // (expires_ms in gen_accept and stage_accept). The protocol has no renewal

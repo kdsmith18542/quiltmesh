@@ -41,95 +41,6 @@ func seqTokens(n int) []uint64 {
 	return out
 }
 
-type wholeRun struct {
-	res      *WholeResponse
-	err      error
-	donorErr error
-	sends    []time.Time
-	receipt  *reciprocity.SignedReceipt
-}
-
-func runPaced(t *testing.T, session string, output []uint64, batch int, cadence time.Duration) wholeRun {
-	t.Helper()
-	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
-	ts := httptest.NewTLSServer(relay.Handler())
-	defer ts.Close()
-	defer relay.Close()
-	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, session, nodeTicket)
-	defer reqPeer.Close()
-	defer donorPeer.Close()
-	_, reqKey, _ := ed25519.GenerateKey(nil)
-	_, donorKey, _ := ed25519.GenerateKey(nil)
-	link := &timedLink{Link: donorPeer}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	var run wholeRun
-	done := make(chan error, 1)
-	go func() {
-		_, err := ServeWholeDonor(ctx, link, WholeDonor{
-			Manifest: nodeManifest,
-			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
-				return append([]uint64(nil), output...), nil
-			}),
-			MaxBatchTokens: batch, Cadence: cadence, DonorKey: donorKey,
-		})
-		done <- err
-	}()
-	run.res, run.err = RequestWhole(ctx, reqPeer, WholeRequest{
-		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: session, RelayTicket: nodeTicket,
-		PromptTokens: []uint64{1, 2, 3}, MaxTokens: 64, MaxContext: 1024, RequesterKey: reqKey,
-		DonorID: identity.NodeID(donorKey.Public().(ed25519.PublicKey)),
-	})
-	run.donorErr = <-done
-	link.mu.Lock()
-	run.sends = append([]time.Time(nil), link.times...)
-	link.mu.Unlock()
-	if run.res != nil {
-		run.receipt = run.res.Receipt
-	}
-	return run
-}
-
-func TestWholeOutputPaddedToBucketOnCadence(t *testing.T) {
-	output := seqTokens(48)
-	run := runPaced(t, "session-node-cad1", output, 8, 20*time.Millisecond)
-	if run.err != nil || run.donorErr != nil {
-		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
-	}
-	if len(run.res.OutputTokens) != 48 {
-		t.Fatalf("output tokens = %d, want 48", len(run.res.OutputTokens))
-	}
-	for i, tok := range run.res.OutputTokens {
-		if tok != output[i] {
-			t.Fatalf("output[%d] = %d, want %d", i, tok, output[i])
-		}
-	}
-	// 48 tokens pad to the 64-token bucket: 8 frames of 8.
-	if run.res.Batches != 8 || len(run.sends) != 8 {
-		t.Fatalf("frames: requester %d, donor sent %d, want 8", run.res.Batches, len(run.sends))
-	}
-	// Frames follow a fixed schedule from the first one: frame i never goes
-	// out before first + i*cadence (a late send shortens only the next gap).
-	for i := 1; i < len(run.sends); i++ {
-		if at := run.sends[i].Sub(run.sends[0]); at < time.Duration(i)*20*time.Millisecond-time.Millisecond {
-			t.Fatalf("frame %d sent %v after the first, want >= %v", i, at, time.Duration(i)*20*time.Millisecond)
-		}
-	}
-	if run.receipt == nil || run.receipt.Receipt.Units != 48 || run.receipt.Receipt.OutHash != tokenDigest(output) {
-		t.Fatalf("receipt must cover the 48 real tokens: %+v", run.receipt)
-	}
-}
-
-func TestWholeOutputExactBucketNoPadding(t *testing.T) {
-	run := runPaced(t, "session-node-cad2", seqTokens(8), 8, time.Millisecond)
-	if run.err != nil || run.donorErr != nil {
-		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
-	}
-	if len(run.res.OutputTokens) != 8 || run.res.Batches != 1 {
-		t.Fatalf("output %d tokens in %d frames, want 8 in 1", len(run.res.OutputTokens), run.res.Batches)
-	}
-}
-
 func TestDonorCadenceHonoursCancel(t *testing.T) {
 	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
 	ts := httptest.NewTLSServer(relay.Handler())
@@ -215,42 +126,6 @@ func (l *scriptLink) RecvMessage(context.Context) (*sharedproto.Message, error) 
 	return l.frames[i], nil
 }
 
-func outFrame(from uint64, tokens []uint64, done bool, outLen uint64, topk []sharedproto.TopKEntry) *sharedproto.Message {
-	return &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: "lease-node-pad1",
-		StepRange: sharedproto.StepRange{From: from, To: from + uint64(len(tokens))},
-		Tokens:    tokens, Done: done, OutLen: outLen, TopK: topk}
-}
-
-func TestRequesterRejectsBadPadding(t *testing.T) {
-	real3 := []uint64{7, 8, 9}
-	cases := map[string][]*sharedproto.Message{
-		// 3 real tokens pad to the 4-token bucket.
-		"missing out_len":     {outFrame(0, append(real3, 0), true, 0, nil)},
-		"non-zero padding":    {outFrame(0, []uint64{7, 8, 9, 5}, true, 3, nil)},
-		"total is not bucket": {outFrame(0, append(append(real3, 0), 0, 0, 0, 0), true, 3, nil)},
-		"top-k past out_len": {outFrame(0, append(real3, 0), true, 3,
-			[]sharedproto.TopKEntry{{Step: 3, Tokens: []uint64{0}, Logprobs: []int64{0}}})},
-	}
-	for name, frames := range cases {
-		res, err := RequestWhole(context.Background(), &scriptLink{frames: frames}, WholeRequest{
-			Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-pad1", RelayTicket: nodeTicket,
-			PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
-		})
-		if !errors.Is(err, ErrProtocol) || res != nil {
-			t.Errorf("%s: res=%v err=%v, want ErrProtocol and no output", name, res, err)
-		}
-	}
-	// The same script with a valid done frame is accepted and trimmed.
-	res, err := RequestWhole(context.Background(), &scriptLink{frames: []*sharedproto.Message{
-		outFrame(0, append(append([]uint64(nil), real3...), 0), true, 3, nil)}}, WholeRequest{
-		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-pad1", RelayTicket: nodeTicket,
-		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
-	})
-	if err != nil || len(res.OutputTokens) != 3 {
-		t.Fatalf("valid padded output: res=%+v err=%v", res, err)
-	}
-}
-
 // padLink records each gen_output frame's PadTo and encoded size.
 type padLink struct {
 	Link
@@ -295,9 +170,11 @@ func TestWholeOutputFramesShareOneWireFloor(t *testing.T) {
 		_, err := ServeWholeDonor(ctx, link, WholeDonor{
 			Manifest: nodeManifest,
 			Execute: TokenLogprobExecutorFunc(func(context.Context, string, []uint64, uint64) (TokenLogprobOutput, error) {
+				// Finish after the first beat, so frame 0 is filler.
+				time.Sleep(30 * time.Millisecond)
 				return TokenLogprobOutput{Tokens: append([]uint64(nil), output...), TopK: topk}, nil
 			}),
-			MaxBatchTokens: 2, Cadence: time.Millisecond,
+			MaxBatchTokens: 8, Cadence: 20 * time.Millisecond, TopKWidth: 8,
 		})
 		done <- err
 	}()
@@ -313,10 +190,10 @@ func TestWholeOutputFramesShareOneWireFloor(t *testing.T) {
 	}
 	link.mu.Lock()
 	defer link.mu.Unlock()
-	// 5 tokens pad to 8: frames 1-2 carry top-k, frame 3 is half real,
-	// frame 4 is padding only. All must share one floor that fits the largest.
-	if len(link.padTo) != 4 {
-		t.Fatalf("sent %d output frames, want 4", len(link.padTo))
+	// Frame 0 is filler; the 5 real tokens and their top-k follow. Both
+	// must share one floor that fits the largest.
+	if len(link.padTo) < 2 {
+		t.Fatalf("sent %d output frames, want at least 2", len(link.padTo))
 	}
 	largest := 0
 	for _, n := range link.encoded {
@@ -329,79 +206,8 @@ func TestWholeOutputFramesShareOneWireFloor(t *testing.T) {
 			t.Fatalf("frame %d PadTo %d (frames %v, encoded %v): want one floor >= %d", i, p, link.padTo, link.encoded, largest)
 		}
 	}
-	if link.encoded[3] >= link.encoded[0] {
-		t.Fatalf("test needs a padding frame smaller than a real one: %v", link.encoded)
-	}
-}
-
-// runPadded serves one whole-model request and returns the donor's
-// per-frame PadTo values.
-func runPadded(t *testing.T, session string, out TokenLogprobOutput, batch int) (*WholeResponse, []int) {
-	t.Helper()
-	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
-	ts := httptest.NewTLSServer(relay.Handler())
-	defer ts.Close()
-	defer relay.Close()
-	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, session, nodeTicket)
-	defer reqPeer.Close()
-	defer donorPeer.Close()
-	link := &padLink{Link: donorPeer}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := ServeWholeDonor(ctx, link, WholeDonor{
-			Manifest: nodeManifest,
-			Execute: TokenLogprobExecutorFunc(func(context.Context, string, []uint64, uint64) (TokenLogprobOutput, error) {
-				return out, nil
-			}),
-			MaxBatchTokens: batch, Cadence: time.Millisecond,
-		})
-		done <- err
-	}()
-	res, err := RequestWhole(ctx, reqPeer, WholeRequest{
-		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: session, RelayTicket: nodeTicket,
-		PromptTokens: []uint64{1}, MaxTokens: 4096, MaxContext: 8192,
-	})
-	if derr := <-done; err != nil || derr != nil {
-		t.Fatalf("requester=%v donor=%v", err, derr)
-	}
-	link.mu.Lock()
-	defer link.mu.Unlock()
-	return res, append([]int(nil), link.padTo...)
-}
-
-func logprobOutput(n, k int) TokenLogprobOutput {
-	var out TokenLogprobOutput
-	for i := 0; i < n; i++ {
-		out.Tokens = append(out.Tokens, uint64(151000+i))
-		e := sharedproto.TopKEntry{Step: uint64(i)}
-		for j := 0; j < k; j++ {
-			e.Tokens = append(e.Tokens, uint64(150000+j))
-			e.Logprobs = append(e.Logprobs, int64(-100000*j))
-		}
-		out.TopK = append(out.TopK, e)
-	}
-	return out
-}
-
-func TestOutputWireFloorIndependentOfLengthWithinBucket(t *testing.T) {
-	// 33 and 60 tokens share the 64 bucket: one frame of batch 64 each.
-	_, short := runPadded(t, "session-node-cad5", logprobOutput(33, 8), 64)
-	_, long := runPadded(t, "session-node-cad6", logprobOutput(60, 8), 64)
-	if len(short) != 1 || len(long) != 1 || short[0] != long[0] {
-		t.Fatalf("PadTo for 33 tokens %v, for 60 tokens %v: want one equal floor", short, long)
-	}
-}
-
-func TestOutputFrameCountBoundedForSmallBatch(t *testing.T) {
-	// 300 tokens pad to 512; batch 1 would take 512 frames (25 s at 50 ms).
-	res, pads := runPadded(t, "session-node-cad7", TokenLogprobOutput{Tokens: seqTokens(300)}, 1)
-	if len(res.OutputTokens) != 300 {
-		t.Fatalf("output tokens = %d, want 300", len(res.OutputTokens))
-	}
-	if len(pads) > maxPacedFrames {
-		t.Fatalf("sent %d output frames, want at most %d", len(pads), maxPacedFrames)
+	if link.encoded[0] >= largest {
+		t.Fatalf("test needs a filler frame smaller than a real one: %v", link.encoded)
 	}
 }
 
@@ -505,22 +311,6 @@ func TestRequesterCancelStopsPacedDonor(t *testing.T) {
 	defer link.mu.Unlock()
 	if len(link.times) > 10 {
 		t.Fatalf("donor sent %d frames after the cancel", len(link.times))
-	}
-}
-
-func TestRequesterRejectsOutLenAboveGrant(t *testing.T) {
-	// The scripted accept grants 64 tokens; 65 real tokens pad to 128.
-	tokens := make([]uint64, 128)
-	for i := 0; i < 65; i++ {
-		tokens[i] = uint64(100 + i)
-	}
-	res, err := RequestWhole(context.Background(), &scriptLink{frames: []*sharedproto.Message{
-		outFrame(0, tokens, true, 65, nil)}}, WholeRequest{
-		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-pad2", RelayTicket: nodeTicket,
-		PromptTokens: []uint64{1}, MaxTokens: 512, MaxContext: 1024,
-	})
-	if !errors.Is(err, ErrProtocol) || res != nil {
-		t.Fatalf("res=%v err=%v, want ErrProtocol for out_len above the granted 64", res, err)
 	}
 }
 
@@ -661,4 +451,466 @@ func TestPacedSendNeverOverlapsAReceive(t *testing.T) {
 
 func (l *overlapLink) PollMessage(ctx context.Context) (*sharedproto.Message, error) {
 	return l.Link.(Poller).PollMessage(ctx)
+}
+
+// streamLink records, for each gen_output the donor sends, when it left,
+// its real token count and its PadTo, plus when gen_input arrived.
+type streamLink struct {
+	Link
+	mu      sync.Mutex
+	inputAt time.Time
+	sends   []time.Time
+	reals   []int
+	padTo   []int
+	encoded []int
+	sent    chan struct{}
+}
+
+func (l *streamLink) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
+	msg, err := l.Link.RecvMessage(ctx)
+	if err == nil && msg.Type == sharedproto.TypeGenInput {
+		l.mu.Lock()
+		l.inputAt = time.Now()
+		l.mu.Unlock()
+	}
+	return msg, err
+}
+
+func (l *streamLink) SendMessage(ctx context.Context, msg *sharedproto.Message) error {
+	if msg.Type == sharedproto.TypeGenOutput {
+		raw, err := sharedproto.Encode(msg)
+		if err != nil {
+			return err
+		}
+		l.mu.Lock()
+		l.sends = append(l.sends, time.Now())
+		l.reals = append(l.reals, int(msg.StepRange.To-msg.StepRange.From))
+		l.padTo = append(l.padTo, msg.PadTo)
+		l.encoded = append(l.encoded, len(raw))
+		l.mu.Unlock()
+	}
+	err := l.Link.SendMessage(ctx, msg)
+	if msg.Type == sharedproto.TypeGenOutput && l.sent != nil {
+		select {
+		case l.sent <- struct{}{}:
+		default:
+		}
+	}
+	return err
+}
+
+func (l *streamLink) PollMessage(ctx context.Context) (*sharedproto.Message, error) {
+	return l.Link.(Poller).PollMessage(ctx)
+}
+
+// countingLink cancels the requester after it has received n output frames.
+type countingLink struct {
+	Link
+	n      int
+	got    int
+	cancel context.CancelFunc
+}
+
+func (l *countingLink) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
+	msg, err := l.Link.RecvMessage(ctx)
+	if err == nil && msg.Type == sharedproto.TypeGenOutput {
+		l.got++
+		if l.got == l.n {
+			l.cancel()
+		}
+	}
+	return msg, err
+}
+
+type streamRun struct {
+	res      *WholeResponse
+	err      error
+	donorErr error
+	link     *streamLink
+	donorAt  time.Time // when ServeWholeDonor returned
+}
+
+// runStream serves one whole-model request over a local relay with
+// receipts. cfg.Manifest and DonorKey and the request's identity fields
+// are filled in; reqLink, if set, wraps the requester's link.
+func runStream(t *testing.T, session string, cfg WholeDonor, req WholeRequest, wrap func(Link) Link) streamRun {
+	t.Helper()
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, session, nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	_, reqKey, _ := ed25519.GenerateKey(nil)
+	_, donorKey, _ := ed25519.GenerateKey(nil)
+	link := &streamLink{Link: donorPeer, sent: make(chan struct{}, 1)}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cfg.Manifest, cfg.DonorKey = nodeManifest, donorKey
+	run := streamRun{link: link}
+	done := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(ctx, link, cfg)
+		run.donorAt = time.Now()
+		done <- err
+	}()
+	req.Manifest, req.TemplateHash, req.SessionID, req.RelayTicket = nodeManifest, nodeHash, session, nodeTicket
+	req.PromptTokens, req.RequesterKey = []uint64{1, 2, 3}, reqKey
+	req.DonorID = identity.NodeID(donorKey.Public().(ed25519.PublicKey))
+	if req.MaxTokens == 0 {
+		req.MaxTokens = 64
+	}
+	req.MaxContext = 1024
+	var reqLink Link = reqPeer
+	if wrap != nil {
+		reqLink = wrap(reqPeer)
+	}
+	run.res, run.err = RequestWhole(ctx, reqLink, req)
+	run.donorErr = <-done
+	return run
+}
+
+// emitAll returns a stream executor that emits ids, waiting gap before each.
+func emitAll(ids []uint64, gap time.Duration) TokenStreamExecutorFunc {
+	return func(ctx context.Context, _ string, _ []uint64, _ uint64, emit func(StreamedToken) error) error {
+		for _, id := range ids {
+			if gap > 0 {
+				if err := waitUntil(ctx, time.Now().Add(gap)); err != nil {
+					return err
+				}
+			}
+			if err := emit(StreamedToken{ID: id}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+func isPowerOfTwo(n int) bool { return n > 0 && n&(n-1) == 0 }
+
+func sameTokens(a, b []uint64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestStreamFirstFrameLeavesBeforeGeneration(t *testing.T) {
+	run := runStream(t, "session-stream-01", WholeDonor{
+		Execute: TokenStreamExecutorFunc(func(ctx context.Context, l string, in []uint64, max uint64, emit func(StreamedToken) error) error {
+			if err := waitUntil(ctx, time.Now().Add(300*time.Millisecond)); err != nil {
+				return err
+			}
+			return emitAll(seqTokens(3), 0)(ctx, l, in, max, emit)
+		}),
+		MaxBatchTokens: 8, Cadence: 20 * time.Millisecond,
+	}, WholeRequest{}, nil)
+	if run.err != nil || run.donorErr != nil {
+		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
+	}
+	if !sameTokens(run.res.OutputTokens, seqTokens(3)) {
+		t.Fatalf("output = %v", run.res.OutputTokens)
+	}
+	if d := run.link.sends[0].Sub(run.link.inputAt); d >= 60*time.Millisecond {
+		t.Fatalf("first frame left %v after gen_input, want < 60ms", d)
+	}
+}
+
+func TestStreamFramesOnBeatPowerOfTwo(t *testing.T) {
+	const cadence = 20 * time.Millisecond
+	run := runStream(t, "session-stream-02", WholeDonor{
+		Execute: emitAll(seqTokens(20), 0), MaxBatchTokens: 8, Cadence: cadence,
+	}, WholeRequest{}, nil)
+	if run.err != nil || run.donorErr != nil {
+		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
+	}
+	if !sameTokens(run.res.OutputTokens, seqTokens(20)) || run.res.Batches != 4 {
+		t.Fatalf("output %v in %d frames, want 20 tokens in 4", run.res.OutputTokens, run.res.Batches)
+	}
+	sends := run.link.sends
+	for i := 1; i < len(sends); i++ {
+		if at := sends[i].Sub(sends[0]); at < time.Duration(i)*cadence-time.Millisecond {
+			t.Fatalf("frame %d sent %v after the first, want >= %v", i, at, time.Duration(i)*cadence)
+		}
+	}
+	if run.res.Receipt == nil || run.res.Receipt.Receipt.Units != 20 {
+		t.Fatalf("receipt must cover the 20 real tokens: %+v", run.res.Receipt)
+	}
+}
+
+func TestStreamSlowExecutorFiller(t *testing.T) {
+	run := runStream(t, "session-stream-03", WholeDonor{
+		Execute: emitAll(seqTokens(3), 70*time.Millisecond), MaxBatchTokens: 8, Cadence: 20 * time.Millisecond,
+	}, WholeRequest{}, nil)
+	if run.err != nil || run.donorErr != nil {
+		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
+	}
+	if !sameTokens(run.res.OutputTokens, seqTokens(3)) {
+		t.Fatalf("output = %v", run.res.OutputTokens)
+	}
+	if !isPowerOfTwo(run.res.Batches) || run.res.Batches < 8 {
+		t.Fatalf("frames = %d, want a power of two >= 8", run.res.Batches)
+	}
+	fillers := 0
+	for _, n := range run.link.reals {
+		if n == 0 {
+			fillers++
+		}
+	}
+	if fillers == 0 || len(run.link.reals) != run.res.Batches {
+		t.Fatalf("real counts per frame %v: want filler frames", run.link.reals)
+	}
+}
+
+func TestStreamFastExecutorQueues(t *testing.T) {
+	run := runStream(t, "session-stream-04", WholeDonor{
+		Execute: emitAll(seqTokens(40), 0), MaxBatchTokens: 8, Cadence: 5 * time.Millisecond,
+	}, WholeRequest{}, nil)
+	if run.err != nil || run.donorErr != nil {
+		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
+	}
+	if !sameTokens(run.res.OutputTokens, seqTokens(40)) || run.res.Batches != 8 {
+		t.Fatalf("output %v in %d frames, want 40 tokens in order in 8", run.res.OutputTokens, run.res.Batches)
+	}
+}
+
+func TestStreamCapEndsAtFmax(t *testing.T) {
+	const cadence = 10 * time.Millisecond
+	var mu sync.Mutex
+	execCancelled := false
+	exec := TokenStreamExecutorFunc(func(ctx context.Context, _ string, _ []uint64, _ uint64, emit func(StreamedToken) error) error {
+		for i := 0; ; i++ {
+			if err := waitUntil(ctx, time.Now().Add(15*time.Millisecond)); err != nil {
+				mu.Lock()
+				execCancelled = true
+				mu.Unlock()
+				return err
+			}
+			if err := emit(StreamedToken{ID: uint64(100 + i)}); err != nil {
+				return err
+			}
+		}
+	})
+	run := runStream(t, "session-stream-05", WholeDonor{Execute: exec, MaxBatchTokens: 8, Cadence: cadence},
+		WholeRequest{DeadlineMs: 5080, Cadence: cadence}, nil)
+	if run.err != nil || run.donorErr != nil {
+		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
+	}
+	if run.res.Batches != 8 {
+		t.Fatalf("frames = %d, want Fmax 8", run.res.Batches)
+	}
+	n := len(run.res.OutputTokens)
+	if n == 0 || !sameTokens(run.res.OutputTokens, seqTokens(n)) {
+		t.Fatalf("output = %v", run.res.OutputTokens)
+	}
+	if run.res.Receipt == nil || run.res.Receipt.Receipt.Units != uint64(n) {
+		t.Fatalf("receipt must cover the %d tokens sent: %+v", n, run.res.Receipt)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !execCancelled {
+		t.Fatal("executor still running after the stream reached Fmax")
+	}
+}
+
+func TestStreamRequesterCancelInFillerTail(t *testing.T) {
+	const cadence = 200 * time.Millisecond
+	// Generation starts after frame 0 and finishes within frame 5: frame 0
+	// is filler, frames 1-4 carry 8 tokens, frame 5 the last one, and
+	// frames 6-7 would be filler up to the power of two 8.
+	var link *streamLink
+	exec := TokenStreamExecutorFunc(func(ctx context.Context, l string, in []uint64, max uint64, emit func(StreamedToken) error) error {
+		select {
+		case <-link.sent:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return emitAll(seqTokens(33), 0)(ctx, l, in, max, emit)
+	})
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-stream-06", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	_, reqKey, _ := ed25519.GenerateKey(nil)
+	_, donorKey, _ := ed25519.GenerateKey(nil)
+	link = &streamLink{Link: donorPeer, sent: make(chan struct{}, 1)}
+	var receipts int
+	donorDone := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(context.Background(), link, WholeDonor{
+			Manifest: nodeManifest, Execute: exec, MaxBatchTokens: 8, Cadence: cadence, DonorKey: donorKey,
+			OnReceipt: func(reciprocity.SignedReceipt) { receipts++ },
+		})
+		donorDone <- err
+	}()
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+	var cancelledAt time.Time
+	counting := &countingLink{Link: reqPeer, n: 6, cancel: func() { cancelledAt = time.Now(); cancelReq() }}
+	_, err := RequestWhole(reqCtx, counting, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-stream-06", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024, RequesterKey: reqKey,
+		DonorID: identity.NodeID(donorKey.Public().(ed25519.PublicKey)),
+	})
+	if err == nil {
+		t.Fatal("cancelled requester returned output")
+	}
+	select {
+	case derr := <-donorDone:
+		if derr == nil {
+			t.Fatal("donor finished normally after the requester cancelled")
+		}
+		if took := time.Since(cancelledAt); took > 400*time.Millisecond {
+			t.Fatalf("donor stopped %v after the cancel, want within 400ms", took)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("donor kept streaming after the requester cancelled")
+	}
+	if receipts != 0 {
+		t.Fatalf("donor recorded %d receipts after a cancel", receipts)
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	if len(link.sends) >= 8 {
+		t.Fatalf("donor sent all %d frames despite the cancel", len(link.sends))
+	}
+}
+
+func TestStreamPartialTopKKeepsSize(t *testing.T) {
+	topFor := func(id uint64) *sharedproto.TopKEntry {
+		e := &sharedproto.TopKEntry{}
+		for j := 0; j < 8; j++ {
+			e.Tokens = append(e.Tokens, id+uint64(j)*1000)
+			e.Logprobs = append(e.Logprobs, int64(-100000*j))
+		}
+		return e
+	}
+	exec := TokenStreamExecutorFunc(func(ctx context.Context, _ string, _ []uint64, _ uint64, emit func(StreamedToken) error) error {
+		for i, id := range []uint64{151000, 151001, 151002, 151003} {
+			tok := StreamedToken{ID: id}
+			if i < 2 {
+				tok.TopK = topFor(id)
+			}
+			if err := emit(tok); err != nil {
+				return err
+			}
+			if err := waitUntil(ctx, time.Now().Add(15*time.Millisecond)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	run := runStream(t, "session-stream-07", WholeDonor{Execute: exec, MaxBatchTokens: 8, Cadence: 10 * time.Millisecond,
+		TopKWidth: 8}, WholeRequest{}, nil)
+	if run.err != nil || run.donorErr != nil {
+		t.Fatalf("requester=%v donor=%v", run.err, run.donorErr)
+	}
+	if len(run.res.TopK) != 2 || run.res.TopK[0].Step != 0 || run.res.TopK[1].Step != 1 {
+		t.Fatalf("response top-k = %+v, want steps 0 and 1", run.res.TopK)
+	}
+	pads, enc := run.link.padTo, run.link.encoded
+	for i := range pads {
+		if pads[i] != pads[0] || pads[i] < enc[i] {
+			t.Fatalf("frame PadTo %v encoded %v: want one floor that fits every frame", pads, enc)
+		}
+	}
+}
+
+func TestStreamExecutorErrorMidStream(t *testing.T) {
+	var receipts int
+	exec := TokenStreamExecutorFunc(func(ctx context.Context, _ string, _ []uint64, _ uint64, emit func(StreamedToken) error) error {
+		if err := emit(StreamedToken{ID: 100}); err != nil {
+			return err
+		}
+		if err := waitUntil(ctx, time.Now().Add(50*time.Millisecond)); err != nil {
+			return err
+		}
+		return errors.New("executor out of memory")
+	})
+	run := runStream(t, "session-stream-08", WholeDonor{Execute: exec, MaxBatchTokens: 8, Cadence: 10 * time.Millisecond,
+		OnReceipt: func(reciprocity.SignedReceipt) { receipts++ }}, WholeRequest{}, nil)
+	if !errors.Is(run.err, ErrProtocol) || !strings.Contains(run.err.Error(), string(sharedproto.ErrCodeMemoryExceeded)) {
+		t.Fatalf("requester error = %v, want the executor's memory_exceeded", run.err)
+	}
+	if run.res != nil || run.donorErr == nil || receipts != 0 {
+		t.Fatalf("res=%v donorErr=%v receipts=%d: want no output and no receipt", run.res, run.donorErr, receipts)
+	}
+}
+
+// sframe builds a stream frame with the given real tokens in slots slots.
+func sframe(from uint64, real []uint64, slots int, done bool, outLen uint64, topk ...sharedproto.TopKEntry) *sharedproto.Message {
+	toks := make([]uint64, slots)
+	copy(toks, real)
+	return &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: "lease-node-pad1",
+		StepRange: sharedproto.StepRange{From: from, To: from + uint64(len(real))},
+		Tokens:    toks, Done: done, OutLen: outLen, TopK: topk}
+}
+
+func TestRequesterRejectsBadStream(t *testing.T) {
+	top1 := sharedproto.TopKEntry{Step: 1, Tokens: []uint64{5}, Logprobs: []int64{-1}}
+	badFiller := sframe(0, []uint64{7}, 8, true, 1)
+	badFiller.Tokens[5] = 9
+	big := make([]uint64, 65)
+	for i := range big {
+		big[i] = uint64(100 + i)
+	}
+	cases := map[string]struct {
+		frames   []*sharedproto.Message
+		deadline uint64
+	}{
+		"slot count change":            {frames: []*sharedproto.Message{sframe(0, []uint64{7}, 8, false, 0), sframe(1, []uint64{8}, 16, true, 2)}},
+		"too few slots":                {frames: []*sharedproto.Message{sframe(0, []uint64{7, 8}, 4, true, 2)}},
+		"non-zero filler":              {frames: []*sharedproto.Message{badFiller}},
+		"step gap":                     {frames: []*sharedproto.Message{sframe(0, []uint64{7}, 8, false, 0), sframe(2, []uint64{8}, 8, true, 3)}},
+		"top-k outside the real steps": {frames: []*sharedproto.Message{sframe(0, []uint64{7}, 8, true, 1, top1)}},
+		"count not a power of two": {frames: []*sharedproto.Message{sframe(0, []uint64{7}, 8, false, 0),
+			sframe(1, nil, 8, false, 0), sframe(1, nil, 8, true, 1)}},
+		"count above Fmax": {frames: []*sharedproto.Message{sframe(0, []uint64{7}, 8, false, 0),
+			sframe(1, nil, 8, true, 1)}, deadline: 1000},
+		"out_len not the real total": {frames: []*sharedproto.Message{sframe(0, []uint64{7, 8}, 8, true, 1)}},
+		"out_len above the grant":    {frames: []*sharedproto.Message{sframe(0, big, 128, true, 65)}},
+	}
+	for name, c := range cases {
+		res, err := RequestWhole(context.Background(), &scriptLink{frames: c.frames}, WholeRequest{
+			Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-pad1", RelayTicket: nodeTicket,
+			PromptTokens: []uint64{1}, MaxTokens: 512, MaxContext: 1024, DeadlineMs: c.deadline,
+		})
+		if !errors.Is(err, ErrProtocol) || res != nil {
+			t.Errorf("%s: res=%v err=%v, want ErrProtocol and no output", name, res, err)
+		}
+	}
+	res, err := RequestWhole(context.Background(), &scriptLink{frames: []*sharedproto.Message{
+		sframe(0, []uint64{7, 8, 9}, 8, false, 0), sframe(3, nil, 8, true, 3)}}, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-pad1", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
+	})
+	if err != nil || !sameTokens(res.OutputTokens, []uint64{7, 8, 9}) || res.Batches != 2 {
+		t.Fatalf("valid stream: res=%+v err=%v", res, err)
+	}
+}
+
+func TestFmaxFor(t *testing.T) {
+	for _, c := range []struct {
+		deadline uint64
+		cadence  time.Duration
+		want     int
+	}{
+		{60000, 50 * time.Millisecond, 1024},
+		{5080, 10 * time.Millisecond, 8},
+		{1000, 50 * time.Millisecond, 1},
+	} {
+		if got := fmaxFor(c.deadline, c.cadence); got != c.want {
+			t.Errorf("fmaxFor(%d, %v) = %d, want %d", c.deadline, c.cadence, got, c.want)
+		}
+	}
 }

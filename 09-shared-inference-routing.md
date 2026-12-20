@@ -451,24 +451,32 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   its step range: the first `to − from` are real and the rest are filler
   token 0, and a frame with an empty step range (`from = to`) is all
   filler. Step ranges, `out_len` and receipts count real tokens only.
-  Frames are padded with token 0 to
-  `PadOutputTokens(out_len)` and sent on the fixed cadence (default 50 ms).
-  The donor builds every frame before sending and seals each one padded to
-  at least the size the frame would have with full-width token ids and,
-  when top-k is sent, k alternatives on every step, so a frame's wire size
-  does not depend on how much of it is real. The batch is widened when
-  needed so one output takes at most 128 frames (about 6.4 s of sending).
-  Frame count, size and spacing reveal only the output bucket, the batch
-  size and whether top-k is sent. The donor does not stream: it sends the
-  first frame only after the whole generation, so the time from `gen_input`
-  to the first frame still reflects prompt length, output length and donor
-  load. Top-k entries cover only steps below `out_len`. After each paced
-  frame but the last, the donor checks the relay once without waiting, on
-  the same connection as the uploads, and stops on `gen_cancel`; a
-  requester that gives up sends `gen_cancel`, and a donor cancelled mid-send
-  sends `gen_error` `cancelled`. `out_len` above the granted `max_tokens`
-  is a protocol error. Streaming chunks are bounded and
-  sequenced; gaps/duplicates detected by step range.
+  The donor streams: frame *i* leaves at `t_input + i × cadence`
+  (default 50 ms, absolute schedule), starting as soon as `gen_input`
+  arrives, and carries exactly B token slots (the configured batch, at
+  least 8): the tokens generated since the last frame, up to B, then
+  filler. Tokens generated faster than B per beat queue for later frames.
+  Once generation has finished and its tokens are sent, filler frames
+  continue until the frame count is a power of two; that frame is `done`.
+  The count is capped at Fmax, the largest power of two with
+  Fmax × cadence ≤ the offer's `deadline` − 5 s (at most 1024, at least 1); at Fmax
+  the donor stops generation and ends with the tokens sent. Top-k on/off
+  and its width k are fixed before frame 0; a step whose top-k the
+  executor cannot supply goes without it. Every frame is sealed padded to
+  the size of the largest possible frame for B slots and k, so frame size
+  does not depend on what a frame holds. Time to the first frame, frame
+  size and spacing reveal nothing about the prompt or output; the frame
+  count reveals only the power-of-two bucket of how many beats generation
+  and sending took. After
+  each frame but the last, the donor checks the relay once without
+  waiting, on the same connection as the uploads, and stops on
+  `gen_cancel`; a requester that gives up sends `gen_cancel`, and a donor
+  cancelled mid-stream sends `gen_error` `cancelled`. An executor failure
+  after frame 0 ends the stream with `gen_error` and no receipt. The
+  requester rejects a changed slot count, fewer than 8 slots, non-zero
+  filler, a step gap, top-k outside a frame's real steps, a frame count
+  that is not a power of two or exceeds Fmax, and an `out_len` that differs
+  from the real total or exceeds the granted `max_tokens`.
 - `gen_cancel` (both): `lease`, `reason` (`user_cancel`, `timeout`,
   `foreground`, `cap`, `relay_lost`). Donor stops work promptly at next
   preemptible boundary and emits no further tokens for the lease.

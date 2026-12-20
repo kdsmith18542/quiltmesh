@@ -34,9 +34,6 @@ const (
 	DefaultMaxBatchTokens = 16
 	DefaultCapsClass      = "cpu-small"
 	maxOutputFrames       = 1024
-	// maxPacedFrames bounds paced output to 128 frames (6.35 s at the
-	// default 50 ms cadence), so sending fits within the wire lease.
-	maxPacedFrames = 128
 )
 
 var (
@@ -103,6 +100,9 @@ type WholeRequest struct {
 	DeadlineMs    uint64
 	Sampling      sharedproto.Sampling
 	MaxOutputRows int // optional upper bound on output messages (default 1024)
+	// Cadence is the donor's output cadence used to bound the frame count
+	// (zero means sharedflow.DefaultBatchCadence).
+	Cadence time.Duration
 	// RequesterKey enables over-wire receipt exchange and must use a fresh
 	// per-conversation Ed25519 key. DonorID is the donor's node ID from the
 	// selected warm route.
@@ -217,16 +217,13 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 	var lastTopKStep uint64
 	haveTopK := false
 	var expectedStep uint64
-	batches := 0
+	batches, slots := 0, 0
+	fmax := fmaxFor(deadline, req.Cadence)
 	for {
 		msg, err := link.RecvMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				reason := "user_cancel"
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					reason = "timeout"
-				}
-				sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenCancel, Lease: got.Lease, Reason: reason})
+				cancelOutput(ctx, link, got.Lease)
 			}
 			return nil, fmt.Errorf("%w: receive output: %v", ErrProtocol, err)
 		}
@@ -240,12 +237,29 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 		if msg.Lease != got.Lease {
 			return nil, fmt.Errorf("%w: lease mismatch", ErrProtocol)
 		}
-		if msg.StepRange.From != expectedStep || msg.StepRange.To <= msg.StepRange.From ||
-			uint64(len(msg.Tokens)) != msg.StepRange.To-msg.StepRange.From {
+		// Every frame has the same number of token slots: the real tokens
+		// of its step range first, then filler token 0.
+		if slots == 0 {
+			slots = len(msg.Tokens)
+			if slots < minStreamSlots {
+				return nil, fmt.Errorf("%w: too few output slots", ErrProtocol)
+			}
+		}
+		if len(msg.Tokens) != slots {
+			return nil, fmt.Errorf("%w: output slot count changed", ErrProtocol)
+		}
+		if msg.StepRange.From != expectedStep || msg.StepRange.To < msg.StepRange.From ||
+			msg.StepRange.To-msg.StepRange.From > uint64(slots) {
 			return nil, fmt.Errorf("%w: output step gap", ErrProtocol)
 		}
+		real := int(msg.StepRange.To - msg.StepRange.From)
+		for _, tok := range msg.Tokens[real:] {
+			if tok != 0 {
+				return nil, fmt.Errorf("%w: non-zero output filler", ErrProtocol)
+			}
+		}
 		batches++
-		if batches > limit {
+		if batches > limit || batches > fmax {
 			return nil, fmt.Errorf("%w: too many output frames", ErrProtocol)
 		}
 		if len(msg.TopK) > 0 {
@@ -261,24 +275,18 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 			lastTopKStep = msg.TopK[len(msg.TopK)-1].Step
 			haveTopK = true
 		}
-		out = append(out, msg.Tokens...)
+		out = append(out, msg.Tokens[:real]...)
+		if uint64(len(out)) > got.MaxTokens {
+			return nil, fmt.Errorf("%w: output above the granted max_tokens", ErrProtocol)
+		}
 		expectedStep = msg.StepRange.To
 		if msg.Done {
-			// The donor pads output to its bucket with zero tokens; out_len
-			// is the real length. Check the padding, then drop it.
-			bucket, err := sharedflow.PadOutputTokens(msg.OutLen)
-			if msg.OutLen == 0 || msg.OutLen > got.MaxTokens || err != nil || uint64(len(out)) != bucket {
-				return nil, fmt.Errorf("%w: output not padded to its bucket", ErrProtocol)
+			if !isPow2(batches) {
+				return nil, fmt.Errorf("%w: output frame count not a power of two", ErrProtocol)
 			}
-			for _, tok := range out[msg.OutLen:] {
-				if tok != 0 {
-					return nil, fmt.Errorf("%w: non-zero output padding", ErrProtocol)
-				}
+			if msg.OutLen == 0 || msg.OutLen != uint64(len(out)) {
+				return nil, fmt.Errorf("%w: out_len does not match the output", ErrProtocol)
 			}
-			if haveTopK && lastTopKStep >= msg.OutLen {
-				return nil, fmt.Errorf("%w: output topk past out_len", ErrProtocol)
-			}
-			out = out[:msg.OutLen:msg.OutLen]
 			var receipt *reciprocity.SignedReceipt
 			if len(req.RequesterKey) > 0 {
 				end := nowFn().UTC()
@@ -309,9 +317,19 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 			}, nil
 		}
 		if ctx.Err() != nil {
+			cancelOutput(ctx, link, got.Lease)
 			return nil, ctx.Err()
 		}
 	}
+}
+
+// cancelOutput tells the donor the requester gave up on lease.
+func cancelOutput(ctx context.Context, link Link, lease string) {
+	reason := "user_cancel"
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason = "timeout"
+	}
+	sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenCancel, Lease: lease, Reason: reason})
 }
 
 // DonorGrant is the donor's accepted lease terms for one request.
@@ -330,14 +348,20 @@ type WholeDonor struct {
 	Manifest string
 	// TemplateHash, if set, rejects gen_input requests whose prompt template
 	// hash/version differs from the donor's configured model template.
-	TemplateHash   string
-	Admit          func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode)
-	Execute        TokenExecutor
-	ErrorCode      func(err error) sharedproto.ErrorCode
+	TemplateHash string
+	Admit        func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode)
+	Execute      TokenExecutor
+	ErrorCode    func(err error) sharedproto.ErrorCode
+	// MaxBatchTokens is the number of token slots per output frame
+	// (default 16, at least 8).
 	MaxBatchTokens int
 	// Cadence is the fixed interval between gen_output frames. Zero means
-	// sharedflow.DefaultBatchCadence. The first frame is sent immediately.
+	// sharedflow.DefaultBatchCadence. The first frame is sent as soon as
+	// gen_input arrives.
 	Cadence time.Duration
+	// TopKWidth is the number of top-k alternatives sent per real step; 0
+	// sends no top-k. It is fixed for the whole stream.
+	TopKWidth int
 	// DonorKey enables over-wire receipt exchange; the donor verifies the
 	// requester's signed receipt proposal, countersigns it and returns the
 	// dual-signed receipt. OnReceipt is invoked after successful verification.
@@ -486,140 +510,11 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: invalid gen_input", ErrProtocol)
 	}
-	var output []uint64
-	var topk []sharedproto.TopKEntry
-	var execErr error
-	if detailed, ok := cfg.Execute.(TokenLogprobExecutor); ok {
-		out, derr := detailed.ExecuteSharedTokensLogprobs(ctx, grant.LeaseID, append([]uint64(nil), input.Tokens...), grant.MaxTokens)
-		output, topk, execErr = out.Tokens, out.TopK, derr
-	} else {
-		output, execErr = cfg.Execute.ExecuteSharedTokens(ctx, grant.LeaseID, append([]uint64(nil), input.Tokens...), grant.MaxTokens)
-	}
-	if execErr != nil {
-		code := defaultErrorCode(execErr)
-		if cfg.ErrorCode != nil {
-			code = cfg.ErrorCode(execErr)
-		}
-		if code == "" {
-			code = sharedproto.ErrCodeCap
-		}
-		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
-		return nil, fmt.Errorf("%w: executor: %s", ErrProtocol, code)
-	}
-	if len(output) == 0 {
-		code := sharedproto.ErrCodeBadTensor
-		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
-		return nil, fmt.Errorf("%w: empty output", ErrProtocol)
-	}
-	topk, err = normalizeExecutorTopK(topk, uint64(len(output)))
+	stream, err := streamOutput(ctx, link, cfg, grant.LeaseID, input.Tokens, grant.MaxTokens, offer.DeadlineMs)
 	if err != nil {
-		code := sharedproto.ErrCodeBadTensor
-		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
-		return nil, fmt.Errorf("%w: invalid executor topk", ErrProtocol)
+		return nil, err
 	}
-	batchSize := cfg.MaxBatchTokens
-	if batchSize <= 0 {
-		batchSize = DefaultMaxBatchTokens
-	}
-	if len(topk) > 0 && batchSize > maxFrameTopKEntries {
-		batchSize = maxFrameTopKEntries
-	}
-	// Pad the real output to its token bucket and send it on a fixed
-	// cadence, so frame count and timing reveal only the bucket.
-	padded, err := sharedflow.PadTokenPayload(output)
-	if err != nil {
-		code := sharedproto.ErrCodeBadTensor
-		sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
-		return nil, fmt.Errorf("%w: pad output: %v", ErrProtocol, err)
-	}
-	batchSize = pacedBatchSize(batchSize, len(padded), len(topk) > 0)
-	batches, err := sharedflow.SplitTokenBatches(padded, batchSize)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
-	}
-	cadence := cfg.Cadence
-	if cadence <= 0 {
-		cadence = sharedflow.DefaultBatchCadence
-	}
-	// Build every frame first so all of them can be padded to the size of
-	// the largest: padding frames carry no top-k and only zero tokens, and
-	// would otherwise seal into a smaller wire bucket.
-	msgs := make([]*sharedproto.Message, len(batches))
-	padTo := 0
-	var step uint64
-	for i, batch := range batches {
-		done := i == len(batches)-1
-		toStep := step + uint64(len(batch))
-		msg := &sharedproto.Message{
-			Type: sharedproto.TypeGenOutput, Lease: grant.LeaseID,
-			StepRange: sharedproto.StepRange{From: step, To: toStep},
-			Tokens:    batch, Done: done,
-		}
-		if done {
-			msg.OutLen = uint64(len(output))
-		}
-		if len(topk) > 0 {
-			var frameTopK []sharedproto.TopKEntry
-			for _, entry := range topk {
-				if entry.Step >= step && entry.Step < toStep {
-					frameTopK = append(frameTopK, cloneTopKEntry(entry))
-				}
-			}
-			if len(frameTopK) > 0 {
-				msg.TopK = frameTopK
-			}
-		}
-		raw, err := sharedproto.Encode(msg)
-		if err != nil {
-			return nil, fmt.Errorf("%w: encode gen_output: %v", ErrProtocol, err)
-		}
-		worst, err := worstCaseOutputSize(msg, topKWidth(topk))
-		if err != nil {
-			return nil, fmt.Errorf("%w: encode gen_output: %v", ErrProtocol, err)
-		}
-		padTo = max(padTo, len(raw), worst)
-		msgs[i] = msg
-		step = toStep
-	}
-	sendAt, err := sharedflow.CadenceTimes(time.Now(), len(batches), cadence)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
-	}
-	// Between frames, check for a requester message without waiting, on
-	// the same relay connection as the uploads: a gen_cancel stops the
-	// send. Nothing reads while a frame is in flight, and the last frame is
-	// not followed by a check, so the receipt is left for the exchange.
-	poller, _ := link.(Poller)
-	for i, msg := range msgs {
-		if err := waitUntil(ctx, sendAt[i]); err != nil {
-			sendBestEffort(ctx, link, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID,
-				Code: sharedproto.ErrCodeCancelled})
-			return nil, err
-		}
-		msg.PadTo = padTo
-		// A frame send is never cut off by cancellation: a sealed frame that
-		// is not delivered breaks the encrypted stream's sequence, and the
-		// requester could then not even read the gen_error. Cancellation is
-		// checked between frames instead.
-		if err := sendDetached(ctx, link, msg); err != nil {
-			return nil, fmt.Errorf("%w: send gen_output: %v", ErrProtocol, err)
-		}
-		if poller == nil || i == len(msgs)-1 {
-			continue
-		}
-		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		got, err := poller.PollMessage(pctx)
-		cancel()
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("%w: check during output: %v", ErrProtocol, err)
-		case got == nil:
-		case got.Type == sharedproto.TypeGenCancel:
-			return nil, fmt.Errorf("%w: requester cancelled", ErrProtocol)
-		default:
-			return nil, fmt.Errorf("%w: unexpected %s during output", ErrProtocol, got.Type)
-		}
-	}
+	output, topk := stream.output, stream.topk
 	var receipt *reciprocity.SignedReceipt
 	if len(cfg.DonorKey) > 0 {
 		nowFn := cfg.Now
@@ -646,7 +541,7 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	}
 	return &WholeDonorResult{
 		Manifest: offer.Man, RequestID: offer.Req, LeaseID: grant.LeaseID,
-		InputTokens: append([]uint64(nil), input.Tokens...), OutputTokens: output, Batches: len(batches),
+		InputTokens: append([]uint64(nil), input.Tokens...), OutputTokens: output, Batches: stream.frames,
 		TopK: topkCopy, Receipt: receipt,
 	}, nil
 }
@@ -1512,29 +1407,6 @@ func sendDetached(ctx context.Context, link Link, msg *sharedproto.Message) erro
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	return link.SendMessage(sctx, msg)
-}
-
-// pacedBatchSize widens the output batch so a padded output of total tokens
-// takes at most maxPacedFrames frames. It depends only on the bucket, the
-// configured batch and whether top-k is sent, never on the content.
-func pacedBatchSize(batch, total int, withTopK bool) int {
-	limit := sharedflow.MaxBatchTokensLimit
-	if withTopK {
-		limit = maxFrameTopKEntries
-	}
-	if need := (total + maxPacedFrames - 1) / maxPacedFrames; need > batch {
-		batch = need
-	}
-	return min(batch, limit)
-}
-
-// topKWidth is the number of alternatives per top-k step, 0 without top-k.
-func topKWidth(topk []sharedproto.TopKEntry) int {
-	k := 0
-	for _, e := range topk {
-		k = max(k, len(e.Tokens))
-	}
-	return k
 }
 
 // worstCaseOutputSize is the encoded size msg would have if every token

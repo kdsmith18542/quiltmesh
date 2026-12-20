@@ -131,7 +131,10 @@ func TestP4P5LoopbackTLSProductionWholeSessionWithInferStyleExecutor(t *testing.
 	if dres.err != nil {
 		t.Fatalf("ServeWholeDonor: %v", dres.err)
 	}
-	if len(res.OutputTokens) != len(outputTokens) || res.Batches != 4 || res.LeaseID != "lease-node-0001" ||
+	// 5 tokens in 8-slot frames: one real frame, plus a filler frame first
+	// when the executor had not finished by the first beat.
+	if len(res.OutputTokens) != len(outputTokens) || (res.Batches != 1 && res.Batches != 2) ||
+		dres.res.Batches != res.Batches || res.LeaseID != "lease-node-0001" ||
 		dres.res.LeaseID != "lease-node-0001" || dres.res.RequestID != res.RequestID || executedLease != res.LeaseID {
 		t.Fatalf("requester=%+v donor=%+v", res, dres.res)
 	}
@@ -542,6 +545,7 @@ func TestWholeSessionTopKLogprobsAndValidation(t *testing.T) {
 				return TokenLogprobOutput{Tokens: []uint64{11, 22, 33}, TopK: topk}, nil
 			}),
 			MaxBatchTokens: 2,
+			TopKWidth:      8,
 			DonorKey:       donorKey,
 		})
 		donorCh <- struct {

@@ -460,7 +460,7 @@ func TestDialRunsWholeAndStageMessagesInsideAttestedSession(t *testing.T) {
 	res, err := sharednode.RequestWhole(ctx, dialed.Peer, sharednode.WholeRequest{
 		Manifest: "man:" + strings.Repeat("c", 64), TemplateHash: "sha256:" + strings.Repeat("d", 64),
 		SessionID: wholeSession, RelayTicket: ticket, PromptTokens: []uint64{1, 2},
-		MaxTokens: 8, MaxContext: 128, DeadlineMs: 5000, Now: func() time.Time { return f.now },
+		MaxTokens: 8, MaxContext: 128, DeadlineMs: 10000, Now: func() time.Time { return f.now },
 	})
 	if err != nil {
 		t.Fatalf("RequestWhole over attested peer: %v", err)

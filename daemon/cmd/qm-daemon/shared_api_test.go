@@ -410,7 +410,7 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	requestBody, _ := json.Marshal(map[string]any{
 		"manifest": digest, "templateHash": template,
 		"promptTokens": encodeTestTokens(promptText), "maxTokens": 32, "maxContext": 1024,
-		"deadlineMs": 5000, "stage": "model", "requiredContextLen": 1024, "requiredBatch": 1,
+		"deadlineMs": 10000, "stage": "model", "requiredContextLen": 1024, "requiredBatch": 1,
 		"sampling": map[string]any{"temperatureMilli": 300, "topPMilli": 900, "topK": 40, "seed": 7},
 	})
 	resp := daemonRequest(t, client, reqDaemon.cfg, http.MethodPost, "/api/shared/chat", string(requestBody), nil)

@@ -57,6 +57,7 @@ func startSpotWholeDonor(t *testing.T, relayURL string, client *http.Client, ses
 				}, nil
 			}),
 			MaxBatchTokens: 2,
+			TopKWidth:      8,
 			DonorKey:       donorKey,
 		})
 		ch <- err
@@ -138,7 +139,7 @@ func TestRequestSharedSchedulesAndReplaysSpotCheckPass(t *testing.T) {
 	promptTokens := []uint64{0xCAFEBABE, 0xFEEDFACE, 7}
 	resp, err := svc.RequestShared(context.Background(), Request{
 		Manifest: manifest, TemplateHash: templateHash, PromptTokens: promptTokens,
-		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 5000, Stage: "model",
+		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 10000, Stage: "model",
 		Sampling: Sampling{TemperatureMilli: 300, TopPMilli: 900, TopK: 40, Seed: 7},
 		Routes:   []warmroute.RouteEntry{routeA},
 	})
@@ -233,7 +234,7 @@ func TestRequestSharedSpotCheckFailureVoidsLease(t *testing.T) {
 	}
 	resp, err := svc.RequestShared(context.Background(), Request{
 		Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{1, 2, 3},
-		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 5000, Stage: "model",
+		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 10000, Stage: "model",
 		Routes: []warmroute.RouteEntry{routeA},
 	})
 	if err != nil {
@@ -294,7 +295,7 @@ func TestRequestSharedSpotCheckUsesAlternateDonorAndNoTopKIsSkipped(t *testing.T
 	}
 	resp, err := svc.RequestShared(context.Background(), Request{
 		Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{1, 2},
-		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 5000, Stage: "model",
+		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 10000, Stage: "model",
 		Routes: []warmroute.RouteEntry{routeA},
 	})
 	if err != nil || resp == nil || len(resp.OutputTokens) != 2 {
@@ -334,7 +335,7 @@ func TestRequestSharedSpotCheckUsesAlternateDonorAndNoTopKIsSkipped(t *testing.T
 	}
 	resp2, err := svc2.RequestShared(context.Background(), Request{
 		Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{1, 2},
-		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 5000, Stage: "model",
+		MaxTokens: 32, MaxContext: 1024, DeadlineMs: 10000, Stage: "model",
 		Routes: []warmroute.RouteEntry{routeA2},
 	})
 	if err != nil || resp2 == nil {
