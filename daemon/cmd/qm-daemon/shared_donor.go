@@ -454,7 +454,10 @@ func sharedHTTPClient(caPath string) (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	pool := x509.NewCertPool()
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
 	if !pool.AppendCertsFromPEM(raw) {
 		return nil, errors.New("invalid PEM CA certificate file")
 	}

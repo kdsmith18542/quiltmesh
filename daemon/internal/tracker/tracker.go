@@ -239,17 +239,20 @@ func (t *Tracker) Handler() http.Handler {
 }
 
 type Stats struct {
-	Manifests  int    `json:"manifests"`
-	Peers      int    `json:"peers"`
-	Nodes      int    `json:"nodes"`
-	TTL        string `json:"ttl"`
-	TTLSeconds int64  `json:"ttlSeconds"`
-	Interval   int    `json:"interval"`
-	RateLimit  struct {
+	Manifests      int    `json:"manifests"`
+	Peers          int    `json:"peers"`
+	Nodes          int    `json:"nodes"`
+	RouteManifests int    `json:"routeManifests"`
+	RouteHints     int    `json:"routeHints"`
+	TTL            string `json:"ttl"`
+	TTLSeconds     int64  `json:"ttlSeconds"`
+	Interval       int    `json:"interval"`
+	RateLimit      struct {
 		Burst     float64 `json:"burst"`
 		PerMinute float64 `json:"perMinute"`
 	} `json:"rateLimit"`
 	MaxPeersPerManifest int `json:"maxPeersPerManifest"`
+	MaxRouteHints       int `json:"maxRouteHints"`
 	MaxManifests        int `json:"maxManifests"`
 }
 
@@ -268,14 +271,23 @@ func (t *Tracker) handleStats(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	routeHints := 0
+	now := t.now().UTC()
+	for man := range t.routes {
+		t.pruneRoutesLocked(man, now)
+		routeHints += len(t.routes[man])
+	}
 	st := Stats{
 		Manifests:           len(t.byMan),
 		Peers:               peers,
 		Nodes:               len(nodes),
+		RouteManifests:      len(t.routes),
+		RouteHints:          routeHints,
 		TTL:                 t.ttl.String(),
 		TTLSeconds:          int64(t.ttl.Seconds()),
 		Interval:            t.interval,
 		MaxPeersPerManifest: t.maxPeersPerManifest,
+		MaxRouteHints:       t.maxRouteHintsPerManifest,
 		MaxManifests:        t.maxManifests,
 	}
 	st.RateLimit.Burst = t.announceBurst

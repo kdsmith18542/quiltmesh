@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -82,6 +83,18 @@ func TestRouteAnnounceQueryVerifyAndWithdraw(t *testing.T) {
 	if len(got.Routes) != 1 || got.Routes[0].Hint.DonorID != donorID ||
 		got.Routes[0].Hint.SessionID != "session-donor-0001" || got.Routes[0].Hint.CapsClass != "cpu-small" {
 		t.Fatalf("routes = %+v", got.Routes)
+	}
+	statsResp, err := srv.Client().Get(srv.URL + "/v0/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stats Stats
+	if err := json.NewDecoder(statsResp.Body).Decode(&stats); err != nil {
+		t.Fatal(err)
+	}
+	statsResp.Body.Close()
+	if stats.RouteManifests != 1 || stats.RouteHints != 1 || stats.MaxRouteHints != maxRouteHintsPerMan {
+		t.Fatalf("route stats = %+v", stats)
 	}
 	entry := got.Routes[0].Hint.WarmRouteEntry()
 	if entry.Manifest != testMan() || entry.SessionID != "session-donor-0001" || entry.CapsClass != "cpu-small" ||
