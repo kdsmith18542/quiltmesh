@@ -2103,3 +2103,75 @@ func TestCacheSeedFilesSupportsVerifiedDonorSliceSubset(t *testing.T) {
 		t.Fatalf("full cacheSeedFiles = %+v ok=%v", files, ok)
 	}
 }
+
+func TestOperatorEffectiveCapsAndUnlimitedMonthlyUpload(t *testing.T) {
+	if got := effectiveRateMbitFor(100, nil, 1000, false); got != 100 {
+		t.Fatalf("volunteer 100%% of 1000 Mbit = %v, want clamp 100", got)
+	}
+	if got := effectiveRateMbitFor(100, nil, 1000, true); got != 1000 {
+		t.Fatalf("operator 100%% of 1000 Mbit = %v, want 1000", got)
+	}
+	override := int64(400000)
+	if got := effectiveRateMbitFor(10, &override, 1000, true); got != 400 {
+		t.Fatalf("operator override = %v, want 400", got)
+	}
+	env := governor.DefaultEnvelope()
+	if got := effectiveUploadCapBytes(env, 0); got != governor.MaxMonthlyUploadBytes {
+		t.Fatalf("volunteer fallback cap = %d", got)
+	}
+	env.Resources.UploadBytesMonth = 1000
+	if got := effectiveUploadCapBytes(env, 0); got != 1000 {
+		t.Fatalf("volunteer explicit cap = %d", got)
+	}
+	env.Resources.UploadBytesMonth = 0
+	if got := effectiveUploadCapBytes(env, 1000); got != 1000 {
+		t.Fatalf("volunteer zero cap fallback = %d", got)
+	}
+	env.Operator = true
+	if got := effectiveUploadCapBytes(env, 1000); got != 0 {
+		t.Fatalf("operator unlimited cap = %d, want 0(unlimited)", got)
+	}
+	env.Resources.UploadBytesMonth = 2 << 40
+	if got := effectiveUploadCapBytes(env, 1000); got != 2<<40 {
+		t.Fatalf("operator explicit cap = %d", got)
+	}
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opEnv := governor.DefaultEnvelope()
+	opEnv.Operator = true
+	opEnv.SharedMode = true
+	opEnv.Resources.Network.Enabled = true
+	opEnv.Resources.Network.UpPct = 100
+	opEnv.Resources.Network.DownPct = 100
+	opEnv.Resources.Network.UpKbpsOverride = &override
+	opEnv.Resources.Network.DownKbpsOverride = &override
+	opEnv.Resources.UploadBytesMonth = 0
+	opEnv.Guards = governor.Guards{IdleThresholdSec: 300}
+	gov, err := governor.New(opEnv, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Store: st, Governor: gov, OnMetered: func() bool { return false },
+		OnIdle: func() bool { return true }, Now: func() time.Time { return now },
+		Logf: func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := store.DonationFromEnvelope(opEnv, false)
+	svc.ApplyGovernorEnvelope(opEnv, settings)
+	svc.handleUploadBytes(60 << 30)
+	svc.mu.Lock()
+	capBytes := svc.uploadCapBytes
+	allowed := svc.shouldSeedLocked()
+	svc.mu.Unlock()
+	if capBytes != 0 {
+		t.Fatalf("operator service upload cap = %d, want unlimited(0)", capBytes)
+	}
+	if !allowed {
+		t.Fatal("operator seeding paused after 60 GiB with unlimited monthly cap")
+	}
+}

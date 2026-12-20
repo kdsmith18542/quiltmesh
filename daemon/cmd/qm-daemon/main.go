@@ -243,8 +243,12 @@ func httpsRateBytesPerSec(env governor.Envelope, downlinkMbit float64) uint64 {
 		if pct <= 0 || downlinkMbit <= 0 {
 			return 0
 		}
-		if pct > governor.MaxDutyPct {
-			pct = governor.MaxDutyPct
+		maxPct := governor.MaxDutyPct
+		if env.Operator {
+			maxPct = governor.MaxOperatorDutyPct
+		}
+		if pct > maxPct {
+			pct = maxPct
 		}
 		mbit = downlinkMbit * pct / 100.0
 	}

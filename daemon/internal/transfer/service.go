@@ -117,20 +117,21 @@ type Service struct {
 	cache         *cache.Manager
 	operatorTrust *rolecert.RouteVerifier
 
-	mu             sync.Mutex
-	settings       store.DonationSettings
-	leaseID        string
-	seeds          map[string]*seedState
-	closed         bool
-	reseedAttempt  int
-	uploadMonth    string
-	uploadBytes    uint64
-	uploadCapBytes uint64
-	quotaNotified  bool
-	guardPaused    bool
-	stopWatch      chan struct{}
-	stopWatchOnce  sync.Once
-	downloadBytes  atomic.Uint64
+	mu                sync.Mutex
+	settings          store.DonationSettings
+	leaseID           string
+	seeds             map[string]*seedState
+	closed            bool
+	reseedAttempt     int
+	uploadMonth       string
+	uploadBytes       uint64
+	uploadCapBytes    uint64
+	uploadCapFallback uint64
+	quotaNotified     bool
+	guardPaused       bool
+	stopWatch         chan struct{}
+	stopWatchOnce     sync.Once
+	downloadBytes     atomic.Uint64
 }
 
 func findSidecar(explicit string) string {
@@ -205,28 +206,29 @@ func New(cfg Config) *Service {
 		settings = cfg.Store.Donation()
 	}
 	s := &Service{
-		entries:        map[string]catalog.Entry{},
-		store:          cfg.Store,
-		trackers:       nil,
-		uplink:         u,
-		downlink:       d,
-		p2pPort:        cfg.P2PPort,
-		onBattery:      onBattery,
-		userIdle:       userIdle,
-		userMetered:    userMetered,
-		onForeground:   cfg.OnForeground,
-		guardState:     cfg.GuardState,
-		nodeKey:        nodeKey,
-		logf:           logf,
-		now:            now,
-		reciprocity:    cfg.Reciprocity,
-		planFor:        cfg.PlanFor,
-		activity:       cfg.Activity,
-		cache:          cfg.Cache,
-		operatorTrust:  cfg.OperatorTrust,
-		settings:       settings,
-		seeds:          map[string]*seedState{},
-		uploadCapBytes: capBytes,
+		entries:           map[string]catalog.Entry{},
+		store:             cfg.Store,
+		trackers:          nil,
+		uplink:            u,
+		downlink:          d,
+		p2pPort:           cfg.P2PPort,
+		onBattery:         onBattery,
+		userIdle:          userIdle,
+		userMetered:       userMetered,
+		onForeground:      cfg.OnForeground,
+		guardState:        cfg.GuardState,
+		nodeKey:           nodeKey,
+		logf:              logf,
+		now:               now,
+		reciprocity:       cfg.Reciprocity,
+		planFor:           cfg.PlanFor,
+		activity:          cfg.Activity,
+		cache:             cfg.Cache,
+		operatorTrust:     cfg.OperatorTrust,
+		settings:          settings,
+		seeds:             map[string]*seedState{},
+		uploadCapBytes:    capBytes,
+		uploadCapFallback: capBytes,
 	}
 	if cfg.Governor != nil {
 		s.gov = cfg.Governor
@@ -248,6 +250,7 @@ func New(cfg Config) *Service {
 		}
 		s.gov = gov
 	}
+	s.uploadCapBytes = effectiveUploadCapBytes(s.gov.Envelope(), capBytes)
 	for _, e := range cfg.Entries {
 		s.entries[e.ID] = e
 	}
@@ -289,20 +292,48 @@ func uploadRateMbit(pct int, uplink float64) float64 {
 	return effectiveRateMbit(float64(pct), nil, uplink)
 }
 
-// effectiveRateMbit resolves the envelope's per-direction speed cap: an
-// explicit Kbit/s override wins; otherwise pct% of the configured link
-// capacity, clamped to the 10% hard ceiling. 0 means no cap / disabled.
+// effectiveRateMbit resolves the volunteer envelope's per-direction speed
+// cap: an explicit Kbit/s override wins; otherwise pct% of the configured
+// link capacity, clamped to the 10% volunteer hard ceiling.
 func effectiveRateMbit(pct float64, kbpsOverride *int64, capacityMbit float64) float64 {
+	return effectiveRateMbitFor(pct, kbpsOverride, capacityMbit, false)
+}
+
+func effectiveRateMbitFor(pct float64, kbpsOverride *int64, capacityMbit float64, operator bool) float64 {
 	if kbpsOverride != nil && *kbpsOverride > 0 {
 		return float64(*kbpsOverride) / 1000.0
 	}
 	if pct <= 0 || capacityMbit <= 0 {
 		return 0
 	}
-	if pct > governor.MaxDutyPct {
-		pct = governor.MaxDutyPct
+	maxPct := governor.MaxDutyPct
+	if operator {
+		maxPct = governor.MaxOperatorDutyPct
+	}
+	if pct > maxPct {
+		pct = maxPct
 	}
 	return capacityMbit * pct / 100.0
+}
+
+// effectiveUploadCapBytes resolves the monthly seeding cap from the
+// authoritative envelope. Operator envelopes use their explicit value (0
+// means unlimited); volunteer envelopes keep the 50 GiB default when unset.
+func effectiveUploadCapBytes(env governor.Envelope, fallback uint64) uint64 {
+	if env.Operator {
+		return env.Resources.UploadBytesMonth
+	}
+	if env.Resources.UploadBytesMonth > 0 && env.Resources.UploadBytesMonth <= governor.MaxMonthlyUploadBytes {
+		return env.Resources.UploadBytesMonth
+	}
+	if fallback > 0 && fallback <= governor.MaxMonthlyUploadBytes {
+		return fallback
+	}
+	return store.MonthlyUploadLimitBytes
+}
+
+func (s *Service) uploadCapReachedLocked() bool {
+	return s.uploadCapBytes > 0 && s.uploadBytes >= s.uploadCapBytes
 }
 
 func (s *Service) refreshUploadLocked(now time.Time) {
@@ -354,7 +385,7 @@ func (s *Service) shouldSeedLockedWithGuardLocked(guard governor.GuardState, now
 		return false
 	}
 	s.refreshUploadLocked(now)
-	if s.uploadBytes >= s.uploadCapBytes {
+	if s.uploadCapReachedLocked() {
 		return false
 	}
 	if s.leaseID == "" {
@@ -417,9 +448,9 @@ func (s *Service) pushSidecarRate(settings store.DonationSettings) {
 		net := env.Resources.Network
 		if env.SharedMode && net.Enabled {
 			if settings.SharedMode && settings.Seeding && !settings.Paused {
-				upMbit = effectiveRateMbit(net.UpPct, net.UpKbpsOverride, s.uplink)
+				upMbit = effectiveRateMbitFor(net.UpPct, net.UpKbpsOverride, s.uplink, env.Operator)
 			}
-			downMbit = effectiveRateMbit(net.DownPct, net.DownKbpsOverride, s.downlink)
+			downMbit = effectiveRateMbitFor(net.DownPct, net.DownKbpsOverride, s.downlink, env.Operator)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -500,7 +531,7 @@ func (s *Service) handleUploadBytes(n uint64) {
 	} else {
 		s.uploadBytes += n
 	}
-	reached := s.uploadBytes >= s.uploadCapBytes && !s.quotaNotified
+	reached := s.uploadCapReachedLocked() && !s.quotaNotified
 	if reached {
 		s.quotaNotified = true
 	}
@@ -604,7 +635,7 @@ func (s *Service) guardTick() {
 		return
 	}
 	baseAllowed := s.settings.Seeding && !s.settings.Paused && s.settings.UploadCapPct > 0 &&
-		s.uploadBytes < s.uploadCapBytes
+		!s.uploadCapReachedLocked()
 	if !baseAllowed {
 		s.revokeLeaseLocked()
 		s.mu.Unlock()
@@ -655,7 +686,7 @@ func (s *Service) ApplySettings(settings store.DonationSettings) {
 	if s == nil {
 		return
 	}
-	s.applySettingsWithEnvelope(settings, envelopeFromDonation(settings, s.uploadCapBytes))
+	s.applySettingsWithEnvelope(settings, envelopeFromDonation(settings, s.uploadCapFallback))
 }
 
 // ApplyGovernorEnvelope applies an already-validated persisted envelope
@@ -677,6 +708,7 @@ func (s *Service) applySettingsWithEnvelope(settings store.DonationSettings, env
 	if err := s.gov.SyncEnvelope(env, now); err != nil {
 		s.logf("transfer: governor envelope update failed: %v", err)
 	}
+	s.uploadCapBytes = effectiveUploadCapBytes(env, s.uploadCapFallback)
 	shared := settings.SharedMode
 	guardOK := false
 	if shared {
@@ -697,7 +729,7 @@ func (s *Service) applySettingsWithEnvelope(settings store.DonationSettings, env
 		return
 	}
 	baseAllowed := guardOK && settings.Seeding && !settings.Paused && settings.UploadCapPct > 0 &&
-		s.uploadBytes < s.uploadCapBytes
+		!s.uploadCapReachedLocked()
 	if !baseAllowed {
 		s.revokeLeaseLocked()
 		s.mu.Unlock()

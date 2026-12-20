@@ -209,23 +209,31 @@ func EnvelopeFromDonation(settings DonationSettings, uploadCapBytes uint64) gove
 // displayed cap never exceeds the real envelope.
 func DonationFromEnvelope(env governor.Envelope, paused bool) DonationSettings {
 	shared := env.SharedMode
+	maxPct := 10
+	if env.Operator {
+		maxPct = 100
+	}
 	pct := int(math.Floor(env.Resources.Network.UpPct))
 	if pct < 0 {
 		pct = 0
 	}
-	if pct > 10 {
-		pct = 10
+	if pct > maxPct {
+		pct = maxPct
 	}
 	downPct := int(math.Floor(env.Resources.Network.DownPct))
 	if downPct < 0 {
 		downPct = 0
 	}
-	if downPct > 10 {
-		downPct = 10
+	if downPct > maxPct {
+		downPct = maxPct
 	}
 	diskGb := int(env.Resources.Disk.MaxBytes >> 30)
-	if diskGb > 50 {
-		diskGb = 50
+	maxDiskGb := int(governor.MaxDiskBytes >> 30)
+	if env.Operator {
+		maxDiskGb = int(governor.MaxOperatorDiskBytes >> 30)
+	}
+	if diskGb > maxDiskGb {
+		diskGb = maxDiskGb
 	}
 	seeding := shared && env.Resources.Network.Enabled
 	storage := shared && env.Resources.Disk.Enabled

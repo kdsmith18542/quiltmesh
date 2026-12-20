@@ -87,6 +87,15 @@ func TestHTTPSRateBytesPerSecResolution(t *testing.T) {
 	if got := httpsRateBytesPerSec(env, 100); got != 0 {
 		t.Fatalf("zero pct rate = %d, want 0", got)
 	}
+	// Operator profile can use its explicit 100% cap and override.
+	op := governor.DefaultEnvelope()
+	op.Operator = true
+	op.SharedMode = true
+	op.Resources.Network.Enabled = true
+	op.Resources.Network.DownPct = 100
+	if got := httpsRateBytesPerSec(op, 100); got != 12_500_000 {
+		t.Fatalf("operator 100%% of 100 Mbit/s = %d, want 12500000 B/s", got)
+	}
 }
 
 func TestMergedActivityReaderCombinesAndFallsBack(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 func i64(v int64) *int64 { return &v }
@@ -297,5 +298,75 @@ func TestApplyNativeUpdateCanEnableAndRaiseWithinCeilings(t *testing.T) {
 	}
 	if _, err := ApplyNativeUpdate(cur, func() Envelope { v := cur; v.V = 1; return v }()); err == nil {
 		t.Fatal("accepted version change")
+	}
+}
+
+func TestOperatorEnvelopeProfileCapsAndImmutability(t *testing.T) {
+	op := DefaultEnvelope()
+	op.Operator = true
+	op.SharedMode = true
+	op.Resources.CPU.DutyPct = 100
+	op.Resources.GPU.DutyPct = 100
+	op.Resources.Disk.MaxBytes = 500 << 30
+	op.Resources.Network.Enabled = true
+	op.Resources.Network.UpPct = 100
+	op.Resources.Network.DownPct = 100
+	op.Resources.Network.UpKbpsOverride = i64(400000)
+	op.Resources.Network.DownKbpsOverride = i64(400000)
+	op.Resources.UploadBytesMonth = 0 // operator unlimited monthly upload
+	op.Guards = Guards{IdleOnly: false, IdleThresholdSec: 300, PauseOnBattery: false, PauseOnMetered: false, ForegroundEvict: false}
+	if err := op.Validate(); err != nil {
+		t.Fatalf("operator envelope rejected: %v", err)
+	}
+	raw, err := json.Marshal(op)
+	if err != nil || !strings.Contains(string(raw), `"operator":true`) {
+		t.Fatalf("operator JSON = %s err=%v", raw, err)
+	}
+	var decoded Envelope
+	if err := json.Unmarshal(raw, &decoded); err != nil || !decoded.Operator || decoded.Resources.UploadBytesMonth != 0 {
+		t.Fatalf("operator roundtrip = %+v err=%v", decoded, err)
+	}
+	// Operator ceilings are finite and still validated.
+	for name, mutate := range map[string]func(*Envelope){
+		"duty over 100":    func(e *Envelope) { e.Resources.CPU.DutyPct = 100.1 },
+		"network pct over": func(e *Envelope) { e.Resources.Network.UpPct = 100.1 },
+		"disk over":        func(e *Envelope) { e.Resources.Disk.MaxBytes = MaxOperatorDiskBytes + 1 },
+		"monthly over":     func(e *Envelope) { e.Resources.UploadBytesMonth = MaxOperatorMonthlyUploadBytes + 1 },
+	} {
+		bad := op
+		mutate(&bad)
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("accepted invalid operator envelope %s: %+v", name, bad)
+		}
+	}
+	// The same high caps remain rejected for volunteer envelopes.
+	vol := op
+	vol.Operator = false
+	if err := vol.Validate(); err == nil {
+		t.Fatal("volunteer envelope accepted operator duty caps")
+	}
+	// Profile changes are not allowed through UI or native update paths.
+	changed := op
+	changed.Operator = false
+	changed.Resources.CPU.DutyPct = 10
+	changed.Resources.GPU.DutyPct = 10
+	changed.Resources.Network.UpPct = 10
+	changed.Resources.Network.DownPct = 10
+	changed.Resources.Disk.MaxBytes = 50 << 30
+	changed.Resources.UploadBytesMonth = MaxMonthlyUploadBytes
+	if _, err := ApplyUIUpdate(op, changed); !errors.Is(err, ErrNativeApprovalRequired) {
+		t.Fatalf("UI operator profile change error = %v", err)
+	}
+	if _, err := ApplyNativeUpdate(op, changed); err == nil {
+		t.Fatal("native update changed operator profile")
+	}
+	// Operator DutyBucket accepts the 100% profile while volunteer buckets
+	// retain the 10% hard ceiling.
+	now := time.Unix(1700000000, 0)
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100, WindowMs: 1000, BurstMs: 100, Operator: true}, now); err != nil {
+		t.Fatalf("operator duty bucket rejected: %v", err)
+	}
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100, WindowMs: 1000, BurstMs: 100}, now); err == nil {
+		t.Fatal("volunteer duty bucket accepted 100%")
 	}
 }

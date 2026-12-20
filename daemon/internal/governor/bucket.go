@@ -13,11 +13,18 @@ type DutyLimit struct {
 	DutyPct  float64
 	WindowMs int64
 	BurstMs  int64
+	// Operator selects the operator cap ceiling (100%) instead of the
+	// volunteer 10% envelope ceiling.
+	Operator bool
 }
 
 func validateDutyLimit(limit DutyLimit) error {
-	if math.IsNaN(limit.DutyPct) || math.IsInf(limit.DutyPct, 0) || limit.DutyPct < 0 || limit.DutyPct > MaxDutyPct {
-		return fmt.Errorf("dutyPct must be between 0 and %g", MaxDutyPct)
+	maxPct := MaxDutyPct
+	if limit.Operator {
+		maxPct = MaxOperatorDutyPct
+	}
+	if math.IsNaN(limit.DutyPct) || math.IsInf(limit.DutyPct, 0) || limit.DutyPct < 0 || limit.DutyPct > maxPct {
+		return fmt.Errorf("dutyPct must be between 0 and %g", maxPct)
 	}
 	if limit.WindowMs <= 0 || limit.WindowMs > maxDutyWindowMs {
 		return fmt.Errorf("windowMs must be between 1 and %d", maxDutyWindowMs)

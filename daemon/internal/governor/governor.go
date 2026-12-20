@@ -52,11 +52,11 @@ func New(env Envelope, now time.Time) (*Governor, error) {
 		return nil, err
 	}
 	env = env.Normalized()
-	cpu, err := NewDutyBucket(env.Resources.CPU.DutyLimit(), now)
+	cpu, err := NewDutyBucket(env.Resources.CPU.DutyLimitFor(env.Operator), now)
 	if err != nil {
 		return nil, err
 	}
-	gpu, err := NewDutyBucket(env.Resources.GPU.DutyLimit(), now)
+	gpu, err := NewDutyBucket(env.Resources.GPU.DutyLimitFor(env.Operator), now)
 	if err != nil {
 		return nil, err
 	}
@@ -91,10 +91,10 @@ func (g *Governor) SyncEnvelope(env Envelope, now time.Time) error {
 func (g *Governor) ReportGuards(GuardState) error { return nil }
 
 func (g *Governor) applyLocked(next Envelope, now time.Time) error {
-	if err := g.cpu.UpdateLimit(next.Resources.CPU.DutyLimit(), now); err != nil {
+	if err := g.cpu.UpdateLimit(next.Resources.CPU.DutyLimitFor(next.Operator), now); err != nil {
 		return err
 	}
-	if err := g.gpu.UpdateLimit(next.Resources.GPU.DutyLimit(), now); err != nil {
+	if err := g.gpu.UpdateLimit(next.Resources.GPU.DutyLimitFor(next.Operator), now); err != nil {
 		return err
 	}
 	leaseTTL := time.Duration(next.LeaseMs) * time.Millisecond

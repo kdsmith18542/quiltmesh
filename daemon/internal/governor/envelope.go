@@ -18,15 +18,25 @@ import (
 const (
 	EnvelopeVersion = 0
 
-	// MaxDutyPct is the hard 10% duty ceiling (06 #4/#33/#34).
+	// MaxDutyPct is the hard 10% volunteer duty ceiling (06 #4/#33/#34).
 	MaxDutyPct = 10.0
-	// MaxMonthlyUploadBytes is the 50 GiB monthly upload ceiling.
+	// MaxOperatorDutyPct is the operator/boost node duty ceiling. Operator
+	// nodes are separate maintainer capacity outside the volunteer envelope
+	// (11 §1); they still have a finite 0-100% hard bound.
+	MaxOperatorDutyPct = 100.0
+	// MaxMonthlyUploadBytes is the 50 GiB volunteer monthly upload ceiling.
 	MaxMonthlyUploadBytes uint64 = 50 << 30
-	// MaxDiskBytes is the default 50 GiB disk-cache ceiling.
-	MaxDiskBytes        uint64 = 50 << 30
-	maxLeaseMs                 = 60000
-	maxIdleThresholdSec        = 86400
-	maxDutyWindowMs            = 24 * 60 * 60 * 1000
+	// MaxOperatorMonthlyUploadBytes bounds positive operator monthly caps;
+	// zero means no monthly upload cap for an operator envelope.
+	MaxOperatorMonthlyUploadBytes uint64 = 1 << 50
+	// MaxDiskBytes is the default 50 GiB volunteer disk-cache ceiling.
+	MaxDiskBytes uint64 = 50 << 30
+	// MaxOperatorDiskBytes allows operator-owned storage profiles while
+	// keeping a finite validation bound.
+	MaxOperatorDiskBytes uint64 = 1 << 40
+	maxLeaseMs                  = 60000
+	maxIdleThresholdSec         = 86400
+	maxDutyWindowMs             = 24 * 60 * 60 * 1000
 )
 
 // ErrNativeApprovalRequired indicates a change that a webview/UI must not be
@@ -36,11 +46,16 @@ var ErrNativeApprovalRequired = errors.New("change requires governor native appr
 
 // Envelope is the versioned Shared mode governance envelope (11 §2).
 type Envelope struct {
-	V          int       `json:"v"`
-	SharedMode bool      `json:"sharedMode"`
-	Resources  Resources `json:"resources"`
-	Guards     Guards    `json:"guards"`
-	LeaseMs    int64     `json:"leaseMs"`
+	V          int  `json:"v"`
+	SharedMode bool `json:"sharedMode"`
+	// Operator marks an operator/boost node envelope governed by its own
+	// explicit caps rather than the volunteer 10%/50 GiB profile. The profile
+	// is set in the governor-owned state file at startup and cannot be changed
+	// through UI or native updates.
+	Operator  bool      `json:"operator,omitempty"`
+	Resources Resources `json:"resources"`
+	Guards    Guards    `json:"guards"`
+	LeaseMs   int64     `json:"leaseMs"`
 }
 
 type Resources struct {
@@ -158,9 +173,16 @@ func finiteInRange(name string, v, lo, hi float64) error {
 	return nil
 }
 
-func validateDuty(name string, enabled bool, pct float64, windowMs, burstMs int64) error {
+func maxDutyPctFor(operator bool) float64 {
+	if operator {
+		return MaxOperatorDutyPct
+	}
+	return MaxDutyPct
+}
+
+func validateDuty(name string, enabled bool, pct float64, windowMs, burstMs int64, operator bool) error {
 	_ = enabled
-	if err := finiteInRange(name+".dutyPct", pct, 0, MaxDutyPct); err != nil {
+	if err := finiteInRange(name+".dutyPct", pct, 0, maxDutyPctFor(operator)); err != nil {
 		return err
 	}
 	if windowMs <= 0 || windowMs > maxDutyWindowMs {
@@ -182,10 +204,10 @@ func (e Envelope) Validate() error {
 	if e.LeaseMs <= 0 || e.LeaseMs > maxLeaseMs {
 		return fmt.Errorf("leaseMs must be between 1 and %d", maxLeaseMs)
 	}
-	if err := validateDuty("cpu", e.Resources.CPU.Enabled, e.Resources.CPU.DutyPct, e.Resources.CPU.WindowMs, e.Resources.CPU.BurstMs); err != nil {
+	if err := validateDuty("cpu", e.Resources.CPU.Enabled, e.Resources.CPU.DutyPct, e.Resources.CPU.WindowMs, e.Resources.CPU.BurstMs, e.Operator); err != nil {
 		return err
 	}
-	if err := validateDuty("gpu", e.Resources.GPU.Enabled, e.Resources.GPU.DutyPct, e.Resources.GPU.WindowMs, e.Resources.GPU.BurstMs); err != nil {
+	if err := validateDuty("gpu", e.Resources.GPU.Enabled, e.Resources.GPU.DutyPct, e.Resources.GPU.WindowMs, e.Resources.GPU.BurstMs, e.Operator); err != nil {
 		return err
 	}
 	if e.Resources.GPU.VRAMBytes == 0 {
@@ -194,16 +216,21 @@ func (e Envelope) Validate() error {
 	if e.Resources.RAM.MaxBytes == 0 {
 		return errors.New("ram.maxBytes must be positive")
 	}
-	if e.Resources.Disk.MaxBytes == 0 || e.Resources.Disk.MaxBytes > MaxDiskBytes {
-		return fmt.Errorf("disk.maxBytes must be between 1 and %d", MaxDiskBytes)
+	maxDisk := MaxDiskBytes
+	if e.Operator {
+		maxDisk = MaxOperatorDiskBytes
+	}
+	if e.Resources.Disk.MaxBytes == 0 || e.Resources.Disk.MaxBytes > maxDisk {
+		return fmt.Errorf("disk.maxBytes must be between 1 and %d", maxDisk)
 	}
 	if e.Resources.Disk.MaxFreePct < 0 || e.Resources.Disk.MaxFreePct > 100 {
 		return errors.New("disk.maxFreePct must be between 0 and 100")
 	}
-	if err := finiteInRange("network.upPct", e.Resources.Network.UpPct, 0, MaxDutyPct); err != nil {
+	maxNetPct := maxDutyPctFor(e.Operator)
+	if err := finiteInRange("network.upPct", e.Resources.Network.UpPct, 0, maxNetPct); err != nil {
 		return err
 	}
-	if err := finiteInRange("network.downPct", e.Resources.Network.DownPct, 0, MaxDutyPct); err != nil {
+	if err := finiteInRange("network.downPct", e.Resources.Network.DownPct, 0, maxNetPct); err != nil {
 		return err
 	}
 	if o := e.Resources.Network.UpKbpsOverride; o != nil && *o <= 0 {
@@ -212,7 +239,11 @@ func (e Envelope) Validate() error {
 	if o := e.Resources.Network.DownKbpsOverride; o != nil && *o <= 0 {
 		return errors.New("network.downKbpsOverride must be positive or null")
 	}
-	if e.Resources.UploadBytesMonth > MaxMonthlyUploadBytes {
+	if e.Operator {
+		if e.Resources.UploadBytesMonth > MaxOperatorMonthlyUploadBytes {
+			return fmt.Errorf("uploadBytesMonth exceeds %d", MaxOperatorMonthlyUploadBytes)
+		}
+	} else if e.Resources.UploadBytesMonth > MaxMonthlyUploadBytes {
 		return fmt.Errorf("uploadBytesMonth exceeds %d", MaxMonthlyUploadBytes)
 	}
 	if e.Guards.IdleThresholdSec < 0 || e.Guards.IdleThresholdSec > maxIdleThresholdSec {
@@ -257,6 +288,9 @@ func ApplyUIUpdate(cur, next Envelope) (Envelope, error) {
 	next = next.Normalized()
 	if next.V != cur.V {
 		return Envelope{}, errors.New("envelope version cannot change")
+	}
+	if next.Operator != cur.Operator {
+		return Envelope{}, fmt.Errorf("%w: operator profile cannot change through UI", ErrNativeApprovalRequired)
 	}
 	if next.SharedMode && !cur.SharedMode {
 		return Envelope{}, fmt.Errorf("%w: enabling Shared mode requires native confirmation", ErrNativeApprovalRequired)
@@ -366,15 +400,28 @@ func ApplyNativeUpdate(cur, next Envelope) (Envelope, error) {
 	if next.V != cur.V {
 		return Envelope{}, errors.New("envelope version cannot change")
 	}
+	if next.Operator != cur.Operator {
+		return Envelope{}, errors.New("operator profile cannot change through updates")
+	}
 	return next.Normalized(), nil
 }
 
-// DutyLimit returns the DutyBucket limit for the CPU resource.
+// DutyLimit returns the volunteer DutyBucket limit for the CPU resource.
 func (r DutyResource) DutyLimit() DutyLimit {
-	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs}
+	return r.DutyLimitFor(false)
 }
 
-// DutyLimit returns the DutyBucket limit for the GPU resource.
+// DutyLimitFor returns the DutyBucket limit for the CPU resource profile.
+func (r DutyResource) DutyLimitFor(operator bool) DutyLimit {
+	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs, Operator: operator}
+}
+
+// DutyLimit returns the volunteer DutyBucket limit for the GPU resource.
 func (r GPUResource) DutyLimit() DutyLimit {
-	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs}
+	return r.DutyLimitFor(false)
+}
+
+// DutyLimitFor returns the DutyBucket limit for the GPU resource profile.
+func (r GPUResource) DutyLimitFor(operator bool) DutyLimit {
+	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs, Operator: operator}
 }

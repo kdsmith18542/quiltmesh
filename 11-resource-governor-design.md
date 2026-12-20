@@ -43,7 +43,12 @@ sandboxed executors (03). It enforces **Shared mode contribution only**:
   Shared mode stops all donated work immediately (06 #33).
 - Operator boost/premium nodes are separate operator-owned capacity outside
   the volunteer envelope; they use the same protocol/labels and are not
-  governed by a volunteer's 10% ceiling.
+  governed by a volunteer's 10% ceiling. The governor envelope carries an
+  explicit `operator: true` profile (set in the governor-owned state file at
+  startup, immutable through UI/native updates) with finite 0–100% duty caps,
+  explicit network/storage/monthly settings (durable `uploadBytesMonth: 0`
+  means no monthly upload cap for operators), and separate public role
+  certificate/labels. Volunteer envelopes retain the hard 10%/50 GiB caps.
 
 ## 2. Envelope model
 
