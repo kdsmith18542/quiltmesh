@@ -2,6 +2,7 @@ package infer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -131,7 +132,7 @@ func (m *Manager) Embed(ctx context.Context, req EmbedRequest) (*EmbedResult, er
 	default:
 		return nil, fmt.Errorf("embed: unsupported pooling %q", req.Pooling)
 	}
-	proc, err := m.ensure(req.ModelID, req.ModelPath, true)
+	proc, err := m.ensure(req.ModelID, req.ModelPath, true, true)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +183,9 @@ func (m *Manager) EmbedSharedTokens(ctx context.Context, modelID, modelPath stri
 		return nil, fmt.Errorf("shared embed: unsupported pooling %q", req.Pooling)
 	}
 	var out []float32
-	err := m.runShared(ctx, modelID, modelPath, req.Spec, func(proc *serverProc, beforeDelta func() error, maxTokens uint64) error {
+	spec := req.Spec
+	spec.Embedding = true
+	err := m.runShared(ctx, modelID, modelPath, spec, func(proc *serverProc, beforeDelta func() error, maxTokens uint64) error {
 		if err := beforeDelta(); err != nil {
 			return err
 		}
@@ -213,22 +216,17 @@ func (m *Manager) EmbedSharedTokens(ctx context.Context, modelID, modelPath stri
 // hidden sequence. Shared and Local both funnel through here so pooling and
 // normalize behave identically.
 func embedViaProc(ctx context.Context, m *Manager, proc *serverProc, text, pool string, maxSeq uint32, truncate, normalize bool) ([]float32, error) {
-	var raw struct {
-		Embedding  [][]float32 `json:"embedding"`
-		Embeddings [][]float32 `json:"embeddings"`
-	}
 	payload := map[string]any{
 		"content": text,
 		"input":   text,
 	}
-	if err := m.llamaRPC(ctx, proc, "/embeddings", payload, &raw); err != nil {
-		if err2 := m.llamaRPC(ctx, proc, "/v1/embeddings", payload, &raw); err2 != nil {
+	seq, err := embedRPCSeq(ctx, m, proc, "/embeddings", payload)
+	if err != nil {
+		seq2, err2 := embedRPCSeq(ctx, m, proc, "/v1/embeddings", payload)
+		if err2 != nil {
 			return nil, fmt.Errorf("embed: %v", err)
 		}
-	}
-	seq := raw.Embedding
-	if len(seq) == 0 {
-		seq = raw.Embeddings
+		seq = seq2
 	}
 	if len(seq) == 0 {
 		return nil, errors.New("embed: empty embedding response")
@@ -245,4 +243,86 @@ func embedViaProc(ctx context.Context, m *Manager, proc *serverProc, text, pool 
 		L2Normalize(v)
 	}
 	return v, nil
+}
+
+// embedRPCSeq calls one llama-server embeddings route and normalizes the
+// response to a token-hidden sequence. llama.cpp has shipped several shapes:
+// a top-level array of rows, an object with embedding/embeddings, and the
+// OpenAI data[].embedding list. A single flat vector is one hidden state.
+func embedRPCSeq(ctx context.Context, m *Manager, proc *serverProc, path string, payload any) ([][]float32, error) {
+	var raw json.RawMessage
+	if err := m.llamaRPC(ctx, proc, path, payload, &raw); err != nil {
+		return nil, err
+	}
+	return parseEmbedResponse(raw)
+}
+
+type embedRow struct {
+	Embedding  json.RawMessage `json:"embedding"`
+	Embeddings json.RawMessage `json:"embeddings"`
+}
+
+func (r embedRow) seq() ([][]float32, bool) {
+	for _, part := range []json.RawMessage{r.Embeddings, r.Embedding} {
+		if len(part) == 0 {
+			continue
+		}
+		var nested [][]float32
+		if err := json.Unmarshal(part, &nested); err == nil && len(nested) > 0 {
+			return nested, true
+		}
+		var flat []float32
+		if err := json.Unmarshal(part, &flat); err == nil && len(flat) > 0 {
+			return [][]float32{flat}, true
+		}
+	}
+	return nil, false
+}
+
+func parseEmbedResponse(raw json.RawMessage) ([][]float32, error) {
+	var arr []embedRow
+	if err := json.Unmarshal(raw, &arr); err == nil {
+		return rowsToSeq(arr)
+	}
+	var obj struct {
+		Embedding  json.RawMessage `json:"embedding"`
+		Embeddings json.RawMessage `json:"embeddings"`
+		Data       []embedRow      `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, errors.New("embed: unhandled embedding response")
+	}
+	if len(obj.Data) > 0 {
+		return rowsToSeq(obj.Data)
+	}
+	for _, part := range []json.RawMessage{obj.Embedding, obj.Embeddings} {
+		if len(part) == 0 {
+			continue
+		}
+		var nested [][]float32
+		if err := json.Unmarshal(part, &nested); err == nil {
+			if len(nested) > 0 {
+				return nested, nil
+			}
+			continue
+		}
+		var flat []float32
+		if err := json.Unmarshal(part, &flat); err == nil && len(flat) > 0 {
+			return [][]float32{flat}, nil
+		}
+	}
+	return nil, errors.New("embed: empty embedding response")
+}
+
+func rowsToSeq(rows []embedRow) ([][]float32, error) {
+	var seq [][]float32
+	for _, r := range rows {
+		if part, ok := r.seq(); ok {
+			seq = append(seq, part...)
+		}
+	}
+	if len(seq) == 0 {
+		return nil, errors.New("embed: empty embedding response")
+	}
+	return seq, nil
 }

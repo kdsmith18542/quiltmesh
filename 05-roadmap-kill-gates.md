@@ -269,8 +269,10 @@ decision 06 #44. SPEC §10.4.
   vectors; P5 padding on the sealed vector frame. **Runtime + daemon
   wiring built** (`mode: "embedding"` donor, `ServeEmbedDonor`/`RequestEmbed`
   with queue + sealed `output_dim` frames); the warning covers embedding
-  work. Alternate-donor re-embed spot check and cross-host P-style capture
-  still open before the user-facing Shared gate.
+  work. Alternate-donor re-embed spot check is implemented
+  (`audit.EmbedSpotRuntime`, cosine ≥ 0.999) and a cross-host P-style
+  capture passed 6/6 (`spikes/results/EP1.md`). A second independent embed
+  donor host is still open.
 - Local + Shared embed runtime built; the **user-facing** gate stays with
   the rest of post-v2 (Phase 3 chat gates first). Depends on nothing in
   v1/v2 except keeping manifest `class` backward compatible (`chat` default).

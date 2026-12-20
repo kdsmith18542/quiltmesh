@@ -79,6 +79,9 @@ type SharedSpec struct {
 	LeaseID string
 	Request governor.AdmissionRequest
 	Limits  governor.AdmissionLimits
+	// Embedding starts llama-server with --embedding so /embeddings is
+	// served (09 §5.3.1). Chat Shared sessions leave it false.
+	Embedding bool
 }
 
 // sharedProcessTracker is implemented by the governor watchdog client (and an
@@ -133,6 +136,7 @@ type serverProc struct {
 	socket    string
 	dir       string
 	modelID   string
+	embedding bool
 	client    *http.Client
 	done      chan struct{}
 	waitErr   error
@@ -211,13 +215,17 @@ func randomKey() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func (m *Manager) buildArgs(socket, modelPath string) []string {
+func (m *Manager) buildArgs(socket, modelPath string, embedding bool) []string {
 	args := []string{
 		"--host", socket,
 		"--no-webui",
 		"--log-disable",
 		"-m", modelPath,
 		"-c", strconv.Itoa(m.cfg.ContextSize),
+	}
+	if embedding {
+		// llama-server serves /embeddings only with --embedding (501 otherwise).
+		args = append(args, "--embedding")
 	}
 	if !m.cfg.GPU {
 		args = append(args, "-ngl", "0")
@@ -233,7 +241,7 @@ func (m *Manager) slot(local bool) **serverProc {
 	return &m.shared
 }
 
-func (m *Manager) ensure(modelID, modelPath string, local bool) (*serverProc, error) {
+func (m *Manager) ensure(modelID, modelPath string, local, embedding bool) (*serverProc, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	slot := m.slot(local)
@@ -242,13 +250,15 @@ func (m *Manager) ensure(modelID, modelPath string, local bool) (*serverProc, er
 		case <-(*slot).done:
 			m.cleanupSlotLocked(local)
 		default:
-			if (*slot).modelID == modelID {
+			// Reuse only when the model and the embedding-mode flag match;
+			// --embedding changes the served routes.
+			if (*slot).modelID == modelID && (*slot).embedding == embedding {
 				return *slot, nil
 			}
 			m.stopSlotLocked(local)
 		}
 	}
-	proc, err := m.startLocked(modelID, modelPath, local)
+	proc, err := m.startLocked(modelID, modelPath, local, embedding)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +316,7 @@ func (m *Manager) localExecutorClientLocked() (*localexec.Client, error) {
 	return c, nil
 }
 
-func (m *Manager) startLocked(modelID, modelPath string, local bool) (*serverProc, error) {
+func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) (*serverProc, error) {
 	llamaPath, err := m.llamaPath()
 	if err != nil {
 		return nil, err
@@ -329,12 +339,13 @@ func (m *Manager) startLocked(modelID, modelPath string, local bool) (*serverPro
 	socket := filepath.Join(socketDir, "llama.sock")
 	logBuf := &tailBuffer{}
 	proc := &serverProc{
-		key:     key,
-		socket:  socket,
-		dir:     socketDir,
-		modelID: modelID,
-		done:    make(chan struct{}),
-		log:     logBuf,
+		key:       key,
+		socket:    socket,
+		dir:       socketDir,
+		modelID:   modelID,
+		embedding: embedding,
+		done:      make(chan struct{}),
+		log:       logBuf,
 	}
 	useBroker := local && m.cfg.LocalExecutorEndpoint != ""
 	if useBroker {
@@ -343,7 +354,7 @@ func (m *Manager) startLocked(modelID, modelPath string, local bool) (*serverPro
 			_ = os.RemoveAll(socketDir)
 			return nil, err
 		}
-		pid, err := client.Spawn(llamaPath, m.buildArgs(socket, modelPath), key)
+		pid, err := client.Spawn(llamaPath, m.buildArgs(socket, modelPath, embedding), key)
 		if err != nil {
 			_ = os.RemoveAll(socketDir)
 			return nil, fmt.Errorf("local executor helper spawn: %w", err)
@@ -357,7 +368,7 @@ func (m *Manager) startLocked(modelID, modelPath string, local bool) (*serverPro
 			close(proc.done)
 		}()
 	} else {
-		cmd := exec.Command(llamaPath, m.buildArgs(socket, modelPath)...)
+		cmd := exec.Command(llamaPath, m.buildArgs(socket, modelPath, embedding)...)
 		cmd.Env = append(os.Environ(), "LLAMA_API_KEY="+key)
 		cmd.Stdout = logBuf
 		cmd.Stderr = logBuf
@@ -470,7 +481,7 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 	if len(messages) == 0 {
 		return errors.New("no messages")
 	}
-	proc, err := m.ensure(modelID, modelPath, true)
+	proc, err := m.ensure(modelID, modelPath, true, false)
 	if err != nil {
 		return err
 	}
@@ -514,7 +525,7 @@ func (m *Manager) runShared(ctx context.Context, modelID, modelPath string, spec
 		}
 		return fmt.Errorf("shared admission denied: %s", decision.Reason)
 	}
-	proc, err := m.ensure(modelID, modelPath, false)
+	proc, err := m.ensure(modelID, modelPath, false, spec.Embedding)
 	if err != nil {
 		return err
 	}

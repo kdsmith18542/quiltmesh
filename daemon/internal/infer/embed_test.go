@@ -1,6 +1,7 @@
 package infer
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -69,5 +70,31 @@ func TestL2Normalize(t *testing.T) {
 	L2Normalize(z)
 	if z[0] != 0 || z[1] != 0 {
 		t.Fatalf("zero vector changed: %v", z)
+	}
+}
+
+func TestParseEmbedResponseShapes(t *testing.T) {
+	cases := map[string]struct {
+		raw  string
+		want int // hidden states
+		dim  int
+	}{
+		"top-level array rows": {`[{"index":0,"embedding":[[1,2,3]]}]`, 1, 3},
+		"object flat vector":   {`{"embedding":[1,2,3]}`, 1, 3},
+		"object nested":        {`{"embedding":[[1,2],[3,4]]}`, 2, 2},
+		"openai data":          {`{"object":"list","data":[{"embedding":[1,2,3,4]}]}`, 1, 4},
+		"embeddings plural":    {`{"embeddings":[[1,2],[3,4],[5,6]]}`, 3, 2},
+	}
+	for name, tc := range cases {
+		seq, err := parseEmbedResponse(json.RawMessage(tc.raw))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(seq) != tc.want || len(seq[0]) != tc.dim {
+			t.Fatalf("%s: seq=%v want %d x %d", name, seq, tc.want, tc.dim)
+		}
+	}
+	if _, err := parseEmbedResponse(json.RawMessage(`{"object":"list","data":[]}`)); err == nil {
+		t.Fatal("accepted empty openai data")
 	}
 }
