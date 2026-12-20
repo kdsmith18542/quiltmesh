@@ -598,9 +598,10 @@ Blocking before Phase 0 development starts:
   tests; loopback TLS network P4/P5 tests cover `internal/sharednet`/`sharednode`
   and the governed llama-server `ChatSharedTokens` path; `POST /api/shared/chat`
   exposes over-wire signed receipt exchange and inbound ledger/denylist
-  integration (separate-host packet capture, iroh relay deployment,
-  tracker/rendezvous route discovery, requester UI and ONNX stage runtime
-  remain pending);
+  integration; signed tracker warm-route discovery is wired into donor
+  announcing and requester selection (separate-host packet capture, iroh
+  relay/rendezvous deployment, requester UI and ONNX stage runtime remain
+  pending);
   cache-backed seeding (StorageCache consent required
   and immediate stop) + `qm-cache` CLI (including `prune` retention),
   recipient receipt collection at `POST /api/reciprocity/receipts`, pinned-

@@ -3,6 +3,7 @@ package sharedrequester
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
 
@@ -207,5 +209,75 @@ func TestRequestSharedEnforcesDeadline(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("request took %v, deadline not enforced", elapsed)
+	}
+}
+
+func TestDiscoverRoutesVerifiesHintsAndFiltersDenied(t *testing.T) {
+	now := time.Now().UTC()
+	svc := testService(t)
+	manifest := "man:" + strings.Repeat("a", 64)
+	key := testKey(7)
+	donorID := testNodeID(key)
+	hint := tracker.RouteHint{
+		Manifest: manifest, Stage: "model",
+		RelayURL: "https://relay.example:443", RelayTicket: "relay-ticket-0123456789",
+		SessionID: "session-warm-0001", CapsClass: "cpu-small", Loaded: true,
+		MemoryBytes: 4096, ContextMax: 4096, MaxBatch: 8, RTTMs: 10, BandwidthMbps: 50,
+		LeaseExpiresMs: now.Add(time.Minute).UnixMilli(),
+		ExpiresAtMs:    now.Add(2 * time.Minute).UnixMilli(),
+	}
+	signed, err := tracker.SignRouteAnnounce(hint, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trackerSrv := httptest.NewServer(tracker.New(time.Hour, 1800).Handler())
+	defer trackerSrv.Close()
+	trackerClient := tracker.NewClient(trackerSrv.URL, trackerSrv.Client())
+	if _, err := trackerClient.AnnounceRoute(context.Background(), signed); err != nil {
+		t.Fatal(err)
+	}
+	svc.TrackerURLs = []string{trackerSrv.URL}
+	svc.HTTP = trackerSrv.Client()
+	routes, err := svc.discoverRoutes(context.Background(), manifest, "model", now)
+	if err != nil {
+		t.Fatalf("discover routes: %v", err)
+	}
+	if len(routes) != 1 || routes[0].DonorID != donorID || routes[0].SessionID != "session-warm-0001" ||
+		routes[0].CapsClass != "cpu-small" || routes[0].MemoryBytes != 4096 {
+		t.Fatalf("discovered routes = %+v", routes)
+	}
+	// Denied donors are filtered during discovery and never reach selection.
+	svc.Denied = func(id string) bool { return id == donorID }
+	if _, err := svc.discoverRoutes(context.Background(), manifest, "model", now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("denied discovery error = %v, want ErrNoRoute", err)
+	}
+	svc.Denied = nil
+
+	// A tracker response with a tampered hint signature fails closed.
+	tampered := signed
+	tampered.Hint.RelayTicket = "relay-ticket-evil-0001"
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v0/routes" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tracker.RouteResponse{Routes: []tracker.RouteAnnounceRequest{tampered}, Interval: 1800})
+	}))
+	defer badSrv.Close()
+	svc.TrackerURLs = []string{badSrv.URL}
+	svc.HTTP = badSrv.Client()
+	if _, err := svc.discoverRoutes(context.Background(), manifest, "model", now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("tampered discovery error = %v, want ErrNoRoute", err)
+	}
+
+	// Unreachable trackers fail closed with a discovery-unavailable error.
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := closed.URL
+	closed.Close()
+	svc.TrackerURLs = []string{closedURL}
+	svc.HTTP = &http.Client{Timeout: 500 * time.Millisecond}
+	if _, err := svc.discoverRoutes(context.Background(), manifest, "model", now); !errors.Is(err, ErrDiscoveryUnavailable) {
+		t.Fatalf("unreachable discovery error = %v, want ErrDiscoveryUnavailable", err)
 	}
 }

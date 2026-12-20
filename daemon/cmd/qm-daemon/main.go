@@ -666,7 +666,10 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	deniedDonor := func(donorID string) bool {
 		return denyStore != nil && denyStore.IsDenied(donorID)
 	}
-	sharedService := &sharedrequester.Service{Ledger: ledger, Denied: deniedDonor, HTTP: sharedClient}
+	sharedService := &sharedrequester.Service{
+		Ledger: ledger, Denied: deniedDonor, HTTP: sharedClient,
+		TrackerURLs: append([]string(nil), trackerURLs...),
+	}
 	var tilePlans *plan.File
 	if strings.TrimSpace(tilePlanPath) != "" {
 		tilePlans, err = plan.LoadFile(tilePlanPath)
@@ -828,7 +831,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if sharedDonor != nil {
-		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, sharedClient)
+		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, sharedClient, trackerURLs)
 	}
 	if watchStdin {
 		go func() {

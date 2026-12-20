@@ -1,0 +1,170 @@
+package tracker
+
+import (
+	"context"
+	"crypto/ed25519"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+)
+
+func testRouteHint(now time.Time) RouteHint {
+	return RouteHint{
+		Manifest: testMan(), Stage: "model",
+		RelayURL: "https://relay.example:443", RelayTicket: "relay-ticket-0123456789",
+		SessionID: "session-donor-0001", CapsClass: "cpu-small", Loaded: true,
+		MemoryBytes: 4096, ContextMax: 4096, MaxBatch: 8, RTTMs: 15, BandwidthMbps: 25,
+		LeaseExpiresMs: now.Add(time.Minute).UnixMilli(),
+		ExpiresAtMs:    now.Add(2 * time.Minute).UnixMilli(),
+	}
+}
+
+func TestRouteAnnounceQueryVerifyAndWithdraw(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	tr := New(time.Hour, 1800)
+	tr.now = func() time.Time { return now }
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	cli := NewClient(srv.URL, srv.Client())
+	ctx := context.Background()
+	key := testKey(t)
+	donorID := identity.NodeID(key.Public().(ed25519.PublicKey))
+
+	signed, err := SignRouteAnnounce(testRouteHint(now), key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signed.Hint.DonorID != donorID || len(signed.Sig) == 0 {
+		t.Fatalf("signed route = %+v", signed)
+	}
+	if err := VerifyRouteAnnounce(signed, now); err != nil {
+		t.Fatalf("verify signed route: %v", err)
+	}
+	tampered := signed
+	tampered.Hint.RelayTicket = "relay-ticket-evil-0001"
+	if err := VerifyRouteAnnounce(tampered, now); err == nil {
+		t.Fatal("accepted tampered route ticket")
+	}
+	stale, err := SignRouteAnnounce(testRouteHint(now), key, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyRouteAnnounce(stale, now); err == nil {
+		t.Fatal("accepted stale route announce")
+	}
+	expired := testRouteHint(now)
+	expired.LeaseExpiresMs = now.Add(-time.Second).UnixMilli()
+	if _, err := SignRouteAnnounce(expired, key, now); err == nil {
+		t.Fatal("signed expired route hint")
+	}
+	far := testRouteHint(now)
+	far.ExpiresAtMs = now.Add(48 * time.Hour).UnixMilli()
+	if _, err := SignRouteAnnounce(far, key, now); err == nil {
+		t.Fatal("signed route hint beyond max horizon")
+	}
+	badSession := testRouteHint(now)
+	badSession.SessionID = "bad session"
+	if _, err := SignRouteAnnounce(badSession, key, now); err == nil {
+		t.Fatal("signed route hint with bad session id")
+	}
+
+	ann, err := cli.AnnounceRoute(ctx, signed)
+	if err != nil || ann.Interval != 1800 {
+		t.Fatalf("announce route = %+v err=%v", ann, err)
+	}
+	got, err := cli.Routes(ctx, testMan(), "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Routes) != 1 || got.Routes[0].Hint.DonorID != donorID ||
+		got.Routes[0].Hint.SessionID != "session-donor-0001" || got.Routes[0].Hint.CapsClass != "cpu-small" {
+		t.Fatalf("routes = %+v", got.Routes)
+	}
+	entry := got.Routes[0].Hint.WarmRouteEntry()
+	if entry.Manifest != testMan() || entry.SessionID != "session-donor-0001" || entry.CapsClass != "cpu-small" ||
+		!entry.LeaseExpires.Equal(time.UnixMilli(signed.Hint.LeaseExpiresMs)) {
+		t.Fatalf("warm route entry = %+v", entry)
+	}
+	if other, err := cli.Routes(ctx, testMan(), "layer-0"); err != nil || len(other.Routes) != 0 {
+		t.Fatalf("stage filter routes = %+v err=%v", other.Routes, err)
+	}
+	if _, err := cli.Routes(ctx, "bad", ""); err == nil {
+		t.Fatal("accepted bad route manifest lookup")
+	}
+	if _, err := cli.AnnounceRoute(ctx, tampered); err == nil {
+		t.Fatal("accepted tampered route announce")
+	}
+
+	withdraw, err := SignRouteWithdraw(testMan(), "model", key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyRouteWithdraw(withdraw, now); err != nil {
+		t.Fatalf("verify withdraw: %v", err)
+	}
+	badWithdraw := withdraw
+	badWithdraw.DonorID = identity.NodeID(testKey(t).Public().(ed25519.PublicKey))
+	if _, err := cli.WithdrawRoute(ctx, badWithdraw); err == nil {
+		t.Fatal("accepted withdraw with wrong donor id")
+	}
+	wr, err := cli.WithdrawRoute(ctx, withdraw)
+	if err != nil || !wr.Withdrawn {
+		t.Fatalf("withdraw = %+v err=%v", wr, err)
+	}
+	if wr2, err := cli.WithdrawRoute(ctx, withdraw); err != nil || wr2.Withdrawn {
+		t.Fatalf("second withdraw = %+v err=%v", wr2, err)
+	}
+	after, err := cli.Routes(ctx, testMan(), "")
+	if err != nil || len(after.Routes) != 0 {
+		t.Fatalf("routes after withdraw = %+v err=%v", after.Routes, err)
+	}
+}
+
+func TestRouteHintExpiryAndCapacity(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	tr := New(time.Hour, 1800)
+	tr.now = func() time.Time { return now }
+	tr.maxRouteHintsPerManifest = 1
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	cli := NewClient(srv.URL, srv.Client())
+	ctx := context.Background()
+
+	keyA, keyB := testKey(t), testKey(t)
+	signedA, err := SignRouteAnnounce(testRouteHint(now), keyA, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.AnnounceRoute(ctx, signedA); err != nil {
+		t.Fatal(err)
+	}
+	signedB, err := SignRouteAnnounce(testRouteHint(now), keyB, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.AnnounceRoute(ctx, signedB); err == nil || !strings.Contains(err.Error(), "capacity") {
+		t.Fatalf("overflow route error = %v, want capacity", err)
+	}
+	// Updating the same donor/stage replaces the hint without counting as new.
+	updated := testRouteHint(now)
+	updated.MemoryBytes = 8192
+	signedUpdate, err := SignRouteAnnounce(updated, keyA, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.AnnounceRoute(ctx, signedUpdate); err != nil {
+		t.Fatalf("existing route update rejected: %v", err)
+	}
+	// Expired hints are pruned on read and verification fails closed.
+	now = now.Add(3 * time.Minute)
+	got, err := cli.Routes(ctx, testMan(), "model")
+	if err != nil || len(got.Routes) != 0 {
+		t.Fatalf("expired routes = %+v err=%v", got.Routes, err)
+	}
+	if err := VerifyRouteAnnounce(signedUpdate, now); err == nil {
+		t.Fatal("verified expired route hint")
+	}
+}

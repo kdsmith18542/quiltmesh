@@ -164,6 +164,19 @@ Go daemon behind the Tauri UI.
   when seeding stops or Shared mode is left. Operational probes are
   `GET /healthz` and `GET /v0/stats` (counts/limits only, no peers
   or addresses).
+- **Warm-route discovery (tracker hints):** `qm-tracker` also serves
+  metadata-only warm-route hints at `POST /v0/routes/announce`,
+  `POST /v0/routes/withdraw` and `GET /v0/routes?man=...&stage=...`.
+  Donor hints carry manifest/stage, node id, relay URL/ticket/session id,
+  coarse capability class, admission bounds, optional telemetry and short
+  expiry; announcements/withdrawals are Ed25519-signed and timestamped and
+  clients re-verify signatures/expiry independently of the tracker. A daemon
+  with `-shared-donor-config` and configured `-tracker` URLs publishes signed
+  hints only while Shared mode and its CPU/RAM or GPU resource are enabled and
+  withdraws them immediately when the donor session ends or Shared mode is
+  left. `POST /api/shared/chat` accepts explicit `routes` or, when omitted,
+  discovers hints from the daemon's configured trackers (denied donors are
+  filtered before selection); no prompt/request content enters tracker data.
 - **Verified in local two-node test:** tracker + Node A seeding local Qwen3
   0.6B (opted in) -> Node B downloaded with peers+HTTPS in parallel in 11.4s
   with 73% of bytes from the peer and matching SHA-256. LAN mDNS discovery
@@ -218,8 +231,8 @@ Go daemon behind the Tauri UI.
   Shared donor execution runs directly inside the daemon's capped scope
   (Linux cgroup / Windows Job / macOS watchdog-managed tree) and never uses
   the uncapped Local executor helper or cgroup. Manual cross-OS dialog
-  validation, tracker/rendezvous route discovery and the requester UI remain
-  pending; the Shared protocol and daemon requester API are implemented at the
+  validation and the requester UI remain pending; the Shared protocol,
+  tracker warm-route discovery and daemon requester API are implemented at the
   loopback-tested level. The
   separate
   `qm-governor` watchdog owns the persisted envelope/
@@ -238,10 +251,11 @@ Go daemon behind the Tauri UI.
   sidecar/P2P fetch, seeding, tracker and mDNS; Shared mode is explicit).
   Shared mode warm-route selection, the requester API and single-session
   donor execution are implemented and loopback-tested (sharednet/sharednode +
-  governed `ChatSharedTokens` + over-wire receipt exchange/credit); tracker/
-  rendezvous route discovery, requester UI, ONNX stage runtime, hosted
-  request-board deployment, private network runtime and separate-host/real-OS
-  Phase 2/3 gate evidence (08) remain pending (06 #33–#37). The `qm-requests`
+  governed `ChatSharedTokens` + over-wire receipt exchange/credit); signed
+  tracker warm-route discovery is wired into donor announcing and requester
+  selection. Requester UI, ONNX stage runtime, hosted request-board
+  deployment, private-network runtime and separate-host/real-OS Phase 2/3
+  gate evidence (08) remain pending (06 #33–#37). The `qm-requests`
   maintainer console is implemented (`/admin` when an admin token is
   configured); hosted request-board deployment remains pending.
 - v1 pairwise receipt and local reciprocity ledger primitives exist in
@@ -306,10 +320,10 @@ Go daemon behind the Tauri UI.
   tamper/plain-HTTP/oversize/queue-bound fail-closed behavior and the
   governor+fake-llama executor path; a real two-daemon loopback TLS test
   covers `POST /api/shared/chat`, over-wire signed receipt credit and denylist
-  lease voiding. Separate-host packet-capture evidence, iroh relay
-  integration/deployment, tracker/rendezvous route discovery, requester UI,
-  ONNX stage executor runtime, real vendor quote parsers/private-network
-  runtime and update installer/key custody still do not exist.
+  lease voiding. Separate-host packet-capture evidence, iroh relay/rendezvous
+  integration/deployment, requester UI, ONNX stage executor runtime, real
+  vendor quote parsers/private-network runtime and update installer/key
+  custody still do not exist.
 - Catalogue/operations tooling added in `internal/catalog` and `cmd`:
   verified atomic `catalog.PublishSignedDir`, project/third-party
   `catalog.IndexPolicy` with explicit acknowledgement/Shared opt-in/warning,
@@ -840,9 +854,11 @@ content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local
 ledger, and the daemon requester API applies inbound credit via
-`Ledger.ApplyAsRequester`; denylist `OnRevoke` voids leases. Tracker/
-rendezvous route discovery, multi-session operator scheduling and requester
-UI remain pending.
+`Ledger.ApplyAsRequester`; denylist `OnRevoke` voids leases. With configured
+`-tracker` URLs the donor publishes signed warm-route hints while enabled and
+withdraws them when the session ends; the requester API discovers those hints
+when explicit `routes` are omitted. iroh rendezvous deployment, multi-session
+operator scheduling and requester UI remain pending.
 
 Inputs are raw JSON payloads; outputs are DSSE envelopes ready for
 `-signed-catalog` (or operator role-certificate consumers). `keygen` writes
@@ -960,7 +976,8 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
   lease-void verification
 - `POST /api/shared/chat` — Shared-mode-only requester API (409 in Local
   mode); strict JSON with manifest/templateHash/promptTokens/limits/sampling
-  and explicit relay-only `routes` hints (optional route `sessionId`; a
+  and either relay-only `routes` hints or configured-tracker discovery when
+  `routes` is omitted (optional route `sessionId`; a
   request `sessionId` must match a route's session when both are set, and a
   request deadline bounds the whole relay handshake/execution). Validates
   request/offer fields and selects a warm route via `warmroute.Build`

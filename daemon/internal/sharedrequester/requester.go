@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
@@ -24,16 +25,23 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
 
+const maxDiscoveredRoutes = 256
+
 var (
-	ErrInvalidRequest  = errors.New("sharedrequester: invalid request")
-	ErrNoRoute         = errors.New("sharedrequester: no eligible relay-only route")
-	ErrReceiptRejected = errors.New("sharedrequester: receipt rejected")
+	ErrInvalidRequest       = errors.New("sharedrequester: invalid request")
+	ErrNoRoute              = errors.New("sharedrequester: no eligible relay-only route")
+	ErrReceiptRejected      = errors.New("sharedrequester: receipt rejected")
+	ErrDiscoveryUnavailable = errors.New("sharedrequester: tracker discovery unavailable")
 )
 
-var templateHashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var (
+	templateHashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	manifestRE     = regexp.MustCompile(`^man:[0-9a-f]{64}$`)
+)
 
 // Sampling mirrors the wire sampling fields in API camelCase JSON.
 type Sampling struct {
@@ -79,10 +87,11 @@ type Response struct {
 // Service executes Shared requester requests using explicit route hints. It
 // never reads a local model file and never persists prompt/output tokens.
 type Service struct {
-	Ledger *reciprocity.Ledger
-	Denied func(donorID string) bool
-	HTTP   *http.Client
-	Now    func() time.Time
+	Ledger      *reciprocity.Ledger
+	Denied      func(donorID string) bool
+	HTTP        *http.Client
+	Now         func() time.Time
+	TrackerURLs []string
 }
 
 func randomSessionID() (string, error) {
@@ -130,6 +139,62 @@ func (s *Service) selectRoute(req Request, stage string, contextLen uint32, batc
 	return chosen, nil
 }
 
+func (s *Service) discoverRoutes(ctx context.Context, manifest, stage string, now time.Time) ([]warmroute.RouteEntry, error) {
+	out := make([]warmroute.RouteEntry, 0, 8)
+	seen := map[string]bool{}
+	lastErr := error(nil)
+	responded := false
+	queried := false
+	for _, raw := range s.TrackerURLs {
+		base := strings.TrimSpace(raw)
+		if base == "" {
+			continue
+		}
+		queried = true
+		cli := tracker.NewClient(base, s.HTTP)
+		resp, err := cli.Routes(ctx, manifest, stage)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			lastErr = err
+			continue
+		}
+		responded = true
+		for _, ann := range resp.Routes {
+			if len(out) >= maxDiscoveredRoutes {
+				break
+			}
+			if err := tracker.VerifyRouteAnnounce(ann, now); err != nil {
+				continue
+			}
+			if ann.Hint.Manifest != manifest || ann.Hint.Stage != stage {
+				continue
+			}
+			if s.Denied != nil && s.Denied(ann.Hint.DonorID) {
+				continue
+			}
+			entry := ann.Hint.WarmRouteEntry()
+			key := strings.Join([]string{entry.DonorID, entry.Stage, entry.SessionID, entry.RelayURL, entry.RelayTicket}, "\x00")
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, entry)
+		}
+	}
+	if !queried {
+		return nil, ErrInvalidRequest
+	}
+	if len(out) == 0 {
+		if !responded && lastErr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrDiscoveryUnavailable, lastErr)
+		}
+		return nil, ErrNoRoute
+	}
+	return out, nil
+}
+
 // RequestShared performs one route selection + relay-only Shared request and
 // applies the resulting receipt as an inbound local-requester receipt.
 func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, error) {
@@ -139,8 +204,9 @@ func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, er
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if req.Manifest == "" || !templateHashRE.MatchString(req.TemplateHash) || len(req.PromptTokens) == 0 ||
-		len(req.PromptTokens) > sharedproto.MaxTokensPerFrame || len(req.Routes) == 0 {
+	if !manifestRE.MatchString(req.Manifest) || !templateHashRE.MatchString(req.TemplateHash) || len(req.PromptTokens) == 0 ||
+		len(req.PromptTokens) > sharedproto.MaxTokensPerFrame ||
+		(len(req.Routes) == 0 && len(s.TrackerURLs) == 0) {
 		return nil, ErrInvalidRequest
 	}
 	for _, tok := range req.PromptTokens {
@@ -164,11 +230,55 @@ func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, er
 	if batch == 0 {
 		batch = 1
 	}
+	maxTokens := req.MaxTokens
+	if maxTokens == 0 {
+		maxTokens = sharednode.DefaultMaxTokens
+	}
+	maxContext := req.MaxContext
+	if maxContext == 0 {
+		maxContext = uint64(contextLen)
+	}
+	deadlineMs := req.DeadlineMs
+	if deadlineMs == 0 {
+		deadlineMs = sharednode.DefaultDeadlineMs
+	}
+	if deadlineMs > sharedproto.MaxDeadlineMs {
+		return nil, ErrInvalidRequest
+	}
+	sampling := sharedproto.Sampling{
+		TemperatureMilli: req.Sampling.TemperatureMilli, TopPMilli: req.Sampling.TopPMilli,
+		TopK: req.Sampling.TopK, Seed: req.Sampling.Seed,
+	}
+	validateSession := req.SessionID
+	if validateSession == "" {
+		validateSession = "session-validate-0001"
+	}
+	// Validate non-route offer fields before tracker discovery/route selection
+	// so malformed requests fail promptly without network side effects.
+	if err := sharedproto.Validate(&sharedproto.Message{
+		Type: sharedproto.TypeGenOffer, Man: req.Manifest, Req: "req-validate-00000000",
+		MaxTokens: maxTokens, MaxContext: maxContext, DeadlineMs: deadlineMs,
+		Session: validateSession, RelayTicket: "relay-ticket-validation", Sampling: sampling,
+	}); err != nil {
+		return nil, ErrInvalidRequest
+	}
 	nowFn := s.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	now := nowFn().UTC()
+	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(deadlineMs)*time.Millisecond)
+	defer cancel()
+	if len(req.Routes) == 0 {
+		routes, derr := s.discoverRoutes(reqCtx, req.Manifest, stage, now)
+		if derr != nil {
+			if reqCtx.Err() != nil {
+				return nil, reqCtx.Err()
+			}
+			return nil, derr
+		}
+		req.Routes = routes
+	}
 	chosen, err := s.selectRoute(req, stage, contextLen, batch, now)
 	if err != nil {
 		return nil, err
@@ -183,24 +293,7 @@ func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, er
 			return nil, fmt.Errorf("%w: session id", ErrInvalidRequest)
 		}
 	}
-	maxTokens := req.MaxTokens
-	if maxTokens == 0 {
-		maxTokens = sharednode.DefaultMaxTokens
-	}
-	maxContext := req.MaxContext
-	if maxContext == 0 {
-		maxContext = uint64(contextLen)
-	}
-	deadlineMs := req.DeadlineMs
-	if deadlineMs == 0 {
-		deadlineMs = sharednode.DefaultDeadlineMs
-	}
-	sampling := sharedproto.Sampling{
-		TemperatureMilli: req.Sampling.TemperatureMilli, TopPMilli: req.Sampling.TopPMilli,
-		TopK: req.Sampling.TopK, Seed: req.Sampling.Seed,
-	}
-	// Validate all offer fields before opening a relay connection so malformed
-	// requests fail as client errors rather than after a round trip.
+	// Validate the final selected relay/session fields before connecting.
 	if err := sharedproto.Validate(&sharedproto.Message{
 		Type: sharedproto.TypeGenOffer, Man: req.Manifest, Req: "req-validate-00000000",
 		MaxTokens: maxTokens, MaxContext: maxContext, DeadlineMs: deadlineMs,
@@ -208,8 +301,6 @@ func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, er
 	}); err != nil {
 		return nil, ErrInvalidRequest
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(deadlineMs)*time.Millisecond)
-	defer cancel()
 	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, ErrInvalidRequest

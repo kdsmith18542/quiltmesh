@@ -1,0 +1,177 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
+)
+
+const (
+	sharedRouteTick    = 500 * time.Millisecond
+	sharedRouteTTL     = 45 * time.Second
+	sharedRouteRefresh = 15 * time.Second
+)
+
+// sharedRouteAnnouncer publishes signed metadata-only warm-route hints for a
+// configured Shared donor while Shared mode and its resource are enabled. It
+// withdraws the hint immediately when the donor session ends or Shared mode is
+// disabled. No prompt/request content is ever included.
+type sharedRouteAnnouncer struct {
+	plan        *sharedDonorPlan
+	gov         governor.Controller
+	nodeKey     ed25519.PrivateKey
+	trackerURLs []string
+	httpClient  *http.Client
+	now         func() time.Time
+	tick        time.Duration
+	ttl         time.Duration
+	refresh     time.Duration
+}
+
+func (a *sharedRouteAnnouncer) clock() time.Time {
+	if a != nil && a.now != nil {
+		return a.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (a *sharedRouteAnnouncer) routeTTL() time.Duration {
+	if a.ttl > 0 {
+		return a.ttl
+	}
+	return sharedRouteTTL
+}
+
+func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (tracker.RouteHint, bool) {
+	if a == nil || a.plan == nil || !env.SharedMode {
+		return tracker.RouteHint{}, false
+	}
+	var memoryCap uint64
+	capsClass := "cpu-small"
+	switch a.plan.Resource {
+	case governor.ResourceCPU:
+		if !env.Resources.CPU.Enabled || !env.Resources.RAM.Enabled {
+			return tracker.RouteHint{}, false
+		}
+		memoryCap = env.Resources.RAM.MaxBytes
+	case governor.ResourceGPU:
+		if !env.Resources.GPU.Enabled {
+			return tracker.RouteHint{}, false
+		}
+		memoryCap = env.Resources.GPU.VRAMBytes
+		capsClass = "gpu-small"
+	default:
+		return tracker.RouteHint{}, false
+	}
+	if memoryCap == 0 || a.plan.MaxContextTokens == 0 || a.plan.MaxBatchTokens == 0 {
+		return tracker.RouteHint{}, false
+	}
+	ctxMax := a.plan.MaxContextTokens
+	if ctxMax > math.MaxUint32 {
+		ctxMax = math.MaxUint32
+	}
+	expires := now.Add(a.routeTTL()).UnixMilli()
+	return tracker.RouteHint{
+		Manifest: a.plan.Manifest, Stage: "model",
+		RelayURL: a.plan.RelayURL, RelayTicket: a.plan.RelayTicket, SessionID: a.plan.SessionID,
+		CapsClass: capsClass, Loaded: true, MemoryBytes: memoryCap,
+		ContextMax: uint32(ctxMax), MaxBatch: a.plan.MaxBatchTokens,
+		LeaseExpiresMs: expires, ExpiresAtMs: expires,
+	}, true
+}
+
+func (a *sharedRouteAnnouncer) announce(ctx context.Context, hint tracker.RouteHint, now time.Time) {
+	if a == nil || len(a.nodeKey) != ed25519.PrivateKeySize {
+		return
+	}
+	signed, err := tracker.SignRouteAnnounce(hint, a.nodeKey, now)
+	if err != nil {
+		return
+	}
+	for _, raw := range a.trackerURLs {
+		base := strings.TrimSpace(raw)
+		if base == "" {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, _ = tracker.NewClient(base, a.httpClient).AnnounceRoute(callCtx, signed)
+		cancel()
+	}
+}
+
+func (a *sharedRouteAnnouncer) withdraw(ctx context.Context, now time.Time) {
+	if a == nil || a.plan == nil || len(a.nodeKey) != ed25519.PrivateKeySize {
+		return
+	}
+	req, err := tracker.SignRouteWithdraw(a.plan.Manifest, "model", a.nodeKey, now)
+	if err != nil {
+		return
+	}
+	for _, raw := range a.trackerURLs {
+		base := strings.TrimSpace(raw)
+		if base == "" {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, _ = tracker.NewClient(base, a.httpClient).WithdrawRoute(callCtx, req)
+		cancel()
+	}
+}
+
+func (a *sharedRouteAnnouncer) run(ctx context.Context) {
+	if a == nil || a.plan == nil || a.gov == nil || len(a.trackerURLs) == 0 {
+		return
+	}
+	tick := a.tick
+	if tick <= 0 {
+		tick = sharedRouteTick
+	}
+	refresh := a.refresh
+	if refresh <= 0 {
+		refresh = sharedRouteRefresh
+	}
+	ticker := time.NewTicker(tick)
+	defer ticker.Stop()
+	advertised := false
+	var lastAnnounce time.Time
+	doWithdraw := func() {
+		if !advertised {
+			return
+		}
+		wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		a.withdraw(wctx, a.clock())
+		cancel()
+		advertised = false
+		lastAnnounce = time.Time{}
+	}
+	defer func() {
+		if advertised {
+			doWithdraw()
+		}
+	}()
+	for {
+		now := a.clock()
+		hint, active := a.routeHint(a.gov.Envelope(), now)
+		if active {
+			if lastAnnounce.IsZero() || now.Sub(lastAnnounce) >= refresh {
+				a.announce(ctx, hint, now)
+				advertised = true
+				lastAnnounce = now
+			}
+		} else {
+			doWithdraw()
+		}
+		select {
+		case <-ctx.Done():
+			doWithdraw()
+			return
+		case <-ticker.C:
+		}
+	}
+}

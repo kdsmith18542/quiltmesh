@@ -521,9 +521,10 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   full governor+infer executor path. `internal/sharedrun` remains the
   in-process two-party harness (padded frames, receipts/ledger/spot-check
   wiring). These are loopback/primitive-level evidence: separate-host packet
-  capture P4/P5, iroh relay deployment, tracker/rendezvous route discovery,
-  requester UI, ONNX stage executor runtime and vendor/real-attestation
-  runtime integration remain pending. Best-effort session key
+  capture P4/P5, iroh relay/rendezvous deployment, requester UI, ONNX stage
+  executor runtime and vendor/real-attestation runtime integration remain
+  pending; signed metadata-only tracker warm-route discovery is implemented
+  with withdrawal on Shared-mode leave/session end. Best-effort session key
   zeroization (`internal/privacy.Zero*`, relaywire `Close`) and relay
   split-trust config validation (`internal/relayconfig`, `qm-sign
   verify-relay-config`) are implemented; swap/runtime-wipe tests remain

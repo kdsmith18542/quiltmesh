@@ -66,6 +66,10 @@ func TestSharedChatAPIGateAndValidation(t *testing.T) {
 	if w := request(h, http.MethodPost, "/api/shared/chat", body); w.Code != http.StatusGatewayTimeout {
 		t.Fatalf("timeout shared API = %d %s", w.Code, w.Body)
 	}
+	fake.err = sharedrequester.ErrDiscoveryUnavailable
+	if w := request(h, http.MethodPost, "/api/shared/chat", body); w.Code != http.StatusBadGateway {
+		t.Fatalf("discovery unavailable shared API = %d %s", w.Code, w.Body)
+	}
 	env.srv.sharedRequester = nil
 	if w := request(h, http.MethodPost, "/api/shared/chat", body); w.Code != http.StatusNotFound {
 		t.Fatalf("disabled shared API = %d", w.Code)

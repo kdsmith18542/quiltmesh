@@ -734,6 +734,8 @@ func (s *Server) handleSharedChat(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "shared receipt rejected")
 		case errors.Is(err, sharednode.ErrDeclined):
 			writeError(w, http.StatusConflict, "shared request declined")
+		case errors.Is(err, sharedrequester.ErrDiscoveryUnavailable):
+			writeError(w, http.StatusBadGateway, "shared tracker discovery failed")
 		case errors.Is(err, context.DeadlineExceeded):
 			writeError(w, http.StatusGatewayTimeout, "shared request timed out")
 		default:

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
 type relayRecorder struct {
@@ -237,6 +239,8 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	if err := os.WriteFile(caPath, caPEM, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	trackerServer := httptest.NewServer(tracker.New(time.Hour, 1800).Handler())
+	defer trackerServer.Close()
 	const (
 		relayTicket = "relay-ticket-realdaemon-01"
 		sessionID   = "session-realdaemon-0001"
@@ -280,6 +284,7 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 			"-watch-stdin",
 			"-shared-ca-cert", caPath,
 			"-auditor-keys", auditorKeysPath,
+			"-tracker", trackerServer.URL,
 		}
 		args = append(args, extraArgs...)
 		cmd := exec.Command(os.Args[0], args...)
@@ -335,20 +340,38 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	waitNativeEnabled(t, client, donorDaemon.cfg, donorGovState, true)
 	waitNativeEnabled(t, client, reqDaemon.cfg, reqGovState, false)
 
-	route := map[string]any{
-		"manifest": digest, "donorId": donorID, "relayUrl": relayServer.URL, "relayTicket": relayTicket,
-		"sessionId": sessionID,
-		"stage":     "model", "loaded": true, "memoryBytes": 1024, "contextMax": 2048, "maxBatch": 8,
-		"rttMs": 10, "bandwidthMbps": 50,
-		"leaseExpires": time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
-		"expiresAt":    time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339),
+	// The donor publishes a signed metadata-only warm route to the tracker;
+	// the requester discovers it without out-of-band routes/session setup.
+	trackerClient := tracker.NewClient(trackerServer.URL, trackerServer.Client())
+	var announced tracker.RouteAnnounceRequest
+	discoverDeadline := time.Now().Add(8 * time.Second)
+	for {
+		lookupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		listed, err := trackerClient.Routes(lookupCtx, digest, "model")
+		cancel()
+		if err == nil && len(listed.Routes) > 0 {
+			announced = listed.Routes[0]
+			break
+		}
+		if time.Now().After(discoverDeadline) {
+			t.Fatalf("donor route hint not announced (err=%v): requester=%s donor=%s", err, reqDaemon.output.String(), donorDaemon.output.String())
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+	if announced.Hint.DonorID != donorID || announced.Hint.SessionID != sessionID ||
+		announced.Hint.CapsClass != "cpu-small" || announced.Hint.MemoryBytes == 0 ||
+		announced.Hint.RelayURL != relayServer.URL || announced.Hint.RelayTicket != relayTicket {
+		t.Fatalf("announced route hint = %+v", announced.Hint)
+	}
+	if err := tracker.VerifyRouteAnnounce(announced, time.Now()); err != nil {
+		t.Fatalf("announced route signature: %v", err)
+	}
+
 	requestBody, _ := json.Marshal(map[string]any{
 		"manifest": digest, "templateHash": template,
 		"promptTokens": encodeTestTokens(promptText), "maxTokens": 32, "maxContext": 1024,
 		"deadlineMs": 5000, "stage": "model", "requiredContextLen": 1024, "requiredBatch": 1,
 		"sampling": map[string]any{"temperatureMilli": 300, "topPMilli": 900, "topK": 40, "seed": 7},
-		"routes":   []any{route},
 	})
 	resp := daemonRequest(t, client, reqDaemon.cfg, http.MethodPost, "/api/shared/chat", string(requestBody), nil)
 	rawResp, _ := io.ReadAll(resp.Body)
@@ -364,9 +387,24 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	if got := decodeTestTokens(t, result.OutputTokens); got != replyText {
 		t.Fatalf("shared reply tokens = %q, want %q", got, replyText)
 	}
-	if result.DonorID != donorID || result.LeaseID == "" || result.ReceiptID == "" || result.Receipt == nil ||
+	if result.DonorID != donorID || result.SessionID != sessionID || result.LeaseID == "" ||
+		result.ReceiptID == "" || result.Receipt == nil ||
 		result.Receipt.Direction != "peer_served_us" || result.Receipt.Peer != donorID || result.Receipt.Credited <= 0 {
 		t.Fatalf("shared response = %+v", result)
+	}
+	// The single-session donor completed and withdrew its warm-route hint.
+	withdrawDeadline := time.Now().Add(5 * time.Second)
+	for {
+		lookupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		listed, err := trackerClient.Routes(lookupCtx, digest, "model")
+		cancel()
+		if err == nil && len(listed.Routes) == 0 {
+			break
+		}
+		if time.Now().After(withdrawDeadline) {
+			t.Fatalf("donor route hint was not withdrawn after session completion (err=%v routes=%+v)", err, listed.Routes)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	// Requester local ledger received inbound credit; donor ledger recorded

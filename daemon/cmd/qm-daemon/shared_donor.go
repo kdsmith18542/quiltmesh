@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
@@ -310,13 +311,28 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 }
 
 func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
-	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client) {
+	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client,
+	trackerURLs []string) {
 	if plan == nil {
 		return
 	}
 	go func() {
+		sessionCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var announcer sync.WaitGroup
+		announcer.Add(1)
+		go func() {
+			defer announcer.Done()
+			(&sharedRouteAnnouncer{
+				plan: plan, gov: gov, nodeKey: donorKey,
+				trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
+			}).run(sessionCtx)
+		}()
 		log.Printf("shared donor session starting for model %s", plan.ModelID)
-		if err := runSharedDonorSession(ctx, plan, manager, gov, guards, donorKey, ledger, httpClient); err != nil {
+		err := runSharedDonorSession(sessionCtx, plan, manager, gov, guards, donorKey, ledger, httpClient)
+		cancel()
+		announcer.Wait()
+		if err != nil {
 			// Errors are metadata/code-only from sharednode/infer; never prompt text.
 			log.Printf("shared donor session ended: %v", err)
 			return

@@ -291,4 +291,12 @@ func TestRouteEntrySessionIDValidation(t *testing.T) {
 			t.Fatalf("bad session id %q error = %v, want ErrNoRoute", bad, err)
 		}
 	}
+	good.CapsClass = "cpu-small"
+	if _, err := Build(req, []RouteEntry{good}, now); err != nil {
+		t.Fatalf("valid caps class rejected: %v", err)
+	}
+	good.CapsClass = "Bad Caps"
+	if _, err := Build(req, []RouteEntry{good}, now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("bad caps class error = %v, want ErrNoRoute", err)
+	}
 }

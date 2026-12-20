@@ -766,10 +766,13 @@ close or a value to re-decide in 06 with evidence.
   /api/shared/chat` route selection + over-wire signed receipt exchange +
   ledger/denylist integration; `TypeReceipt` exchange), verified by loopback
   TLS network P4/P5 tests and a real two-daemon acceptance test.
-  Separate-host packet-capture P4/P5 evidence, iroh relay
-  integration/deployment, tracker/rendezvous route discovery, requester UI,
-  ONNX stage executor runtime, real vendor quote parsers/private-network
-  runtime integration, and installer/production key custody remain pending.
+  `qm-tracker` also exposes signed metadata-only warm-route hints
+  (`/v0/routes/announce`, `/v0/routes/withdraw`, `/v0/routes`) published and
+  withdrawn by configured Shared donors and consumed by requester discovery.
+  Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
+  integration/deployment, requester UI, ONNX stage executor runtime, real
+  vendor quote parsers/private-network runtime integration, and
+  installer/production key custody remain pending.
 - **Publication/operations tooling:** `internal/transparency.LocalLog` +
   `qm-sign log-append`/`log-proof` produce append-only local log checkpoints
   and inclusion-proof bundles verifiable by `verify-inclusion` (public Rekor

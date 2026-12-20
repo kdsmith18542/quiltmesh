@@ -18,9 +18,10 @@ llama-server token executor are implemented in `internal/sharedproto`,
 attestation policy/image verification primitives are in `internal/attest`, and
 operator role-certificate/revocation/possession primitives plus daemon-derived
 route labels are implemented in `internal/rolecert`, `qm-sign` and
-`qm-daemon`. Real relay deployment, tracker/rendezvous route discovery,
-requester UI, ONNX stage executor runtime and role-certificate handshake
-binding remain pending.
+`qm-daemon`. Signed metadata-only tracker warm-route discovery is wired into
+donor announcing and requester route selection. Real relay/iroh rendezvous
+deployment, requester UI, ONNX stage executor runtime and role-certificate
+handshake binding remain pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -79,10 +80,10 @@ collects dual-signed metadata-only receipts into the local ledger and
 `GET/POST /api/denylist`, startup reconciliation and `OnRevoke` lease voiding
 so later receipts fail closed.
 
-Remaining: real relay/network deployment (iroh relay integration and
-separate-host P4 packet capture/P5 end-to-end acceptance evidence), tracker/
-rendezvous route discovery and requester UI, ONNX stage executor/pipeline
-runtime and the Phase 3 spikes/gates (including DeepSeek-class MoE pipeline).
+Remaining: real relay/network deployment (iroh relay/rendezvous integration
+and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
+requester UI, ONNX stage executor/pipeline runtime and the Phase 3
+spikes/gates (including DeepSeek-class MoE pipeline).
 Production transport/executor/requester wiring now exists at the
 loopback-tested level: `internal/sharednet` TLS relay transport,
 `internal/sharednode` requester/donor drivers with over-wire signed receipt
@@ -206,6 +207,13 @@ connections. There is no central scheduler.
    hints (manifest-scoped tickets with optional stage IDs/capability
    classes), LAN/local hints (only if Shared mode enabled) and peer exchange.
    No prompt content or request ID is placed in public tracker/index data.
+   The tracker HTTP format (`/v0/routes/announce`, `/v0/routes/withdraw`,
+   `/v0/routes`) uses strict metadata-only donor-signed hints with manifest,
+   stage, donor node id, relay URL/ticket, per-session `session_id`, coarse
+   capability class, admission bounds, optional telemetry and short expiry;
+   donors withdraw hints when Shared mode is disabled or the session ends, and
+   clients re-verify signatures/expiry independently of the tracker. Iroh
+   rendezvous transport and multi-relay ticket rotation remain open.
 4. **Plan:** the requester selects one 3a donor (if it fits) or builds a 3b
    pipeline in stage DAG order. Placement prefers:
    - donor memory/context fit and live warm cache;
@@ -461,7 +469,9 @@ specs:
    recompute vs migration policy.
 4. **Warm-route discovery format** for stage availability/tickets across
    trackers/rendezvous without exposing prompts or stable identities; relay
-   ticket rotation/expiry.
+   ticket rotation/expiry. The metadata-only signed tracker hint schema and
+   requester discovery/denial filtering are implemented; iroh rendezvous
+   transport, relay ticket rotation and multi-relay selection remain open.
 5. **Relay-only transport performance/cost**: relay selection, multiple
    relays, collusion assumptions, padding/batching overhead, throughput/cost
    targets, failover behavior; whether a less-private label is ever offered

@@ -41,6 +41,7 @@ var (
 	manRE     = regexp.MustCompile(`^man:[0-9a-f]{64}$`)
 	stageRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
 	sessionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$`)
+	capsRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,63}$`)
 )
 
 // StageRequirement is caller-side placement/memory/context constraints for
@@ -72,6 +73,7 @@ type RouteEntry struct {
 	RelayURL      string    `json:"relayUrl"`
 	RelayTicket   string    `json:"relayTicket"`
 	SessionID     string    `json:"sessionId,omitempty"`
+	CapsClass     string    `json:"capsClass,omitempty"`
 	Direct        bool      `json:"direct,omitempty"`
 	Stage         string    `json:"stage"`
 	Loaded        bool      `json:"loaded,omitempty"`
@@ -107,6 +109,9 @@ func validateRelay(entry RouteEntry) error {
 		return ErrInvalidRoute
 	}
 	if entry.SessionID != "" && !sessionRE.MatchString(entry.SessionID) {
+		return ErrInvalidRoute
+	}
+	if entry.CapsClass != "" && !capsRE.MatchString(entry.CapsClass) {
 		return ErrInvalidRoute
 	}
 	return nil

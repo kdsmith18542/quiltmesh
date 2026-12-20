@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -127,15 +126,17 @@ type rateBucket struct {
 type Tracker struct {
 	mu       sync.Mutex
 	byMan    map[string]map[string]entry
+	routes   map[string]map[string]storedRoute
 	ttl      time.Duration
 	interval int
 	now      func() time.Time
 
-	buckets             map[string]*rateBucket
-	announceRate        float64 // tokens per second per node
-	announceBurst       float64
-	maxPeersPerManifest int
-	maxManifests        int
+	buckets                  map[string]*rateBucket
+	announceRate             float64 // tokens per second per node
+	announceBurst            float64
+	maxPeersPerManifest      int
+	maxRouteHintsPerManifest int
+	maxManifests             int
 }
 
 func New(ttl time.Duration, intervalSeconds int) *Tracker {
@@ -146,15 +147,17 @@ func New(ttl time.Duration, intervalSeconds int) *Tracker {
 		intervalSeconds = 1800
 	}
 	return &Tracker{
-		byMan:               map[string]map[string]entry{},
-		ttl:                 ttl,
-		interval:            intervalSeconds,
-		now:                 time.Now,
-		buckets:             map[string]*rateBucket{},
-		announceRate:        12.0 / 60.0, // 12 announces/min per signed node
-		announceBurst:       10,
-		maxPeersPerManifest: 1024,
-		maxManifests:        10000,
+		byMan:                    map[string]map[string]entry{},
+		routes:                   map[string]map[string]storedRoute{},
+		ttl:                      ttl,
+		interval:                 intervalSeconds,
+		now:                      time.Now,
+		buckets:                  map[string]*rateBucket{},
+		announceRate:             12.0 / 60.0, // 12 announces/min per signed node
+		announceBurst:            10,
+		maxPeersPerManifest:      1024,
+		maxRouteHintsPerManifest: maxRouteHintsPerMan,
+		maxManifests:             10000,
 	}
 }
 
@@ -229,6 +232,9 @@ func (t *Tracker) Handler() http.Handler {
 	mux.HandleFunc("GET /v0/stats", t.handleStats)
 	mux.HandleFunc("POST /v0/announce", t.handleAnnounce)
 	mux.HandleFunc("GET /v0/peers", t.handlePeers)
+	mux.HandleFunc("POST /v0/routes/announce", t.handleRouteAnnounce)
+	mux.HandleFunc("POST /v0/routes/withdraw", t.handleRouteWithdraw)
+	mux.HandleFunc("GET /v0/routes", t.handleRoutes)
 	return mux
 }
 
@@ -416,20 +422,8 @@ func (c *Client) Peers(ctx context.Context, man string) (Response, error) {
 
 func (c *Client) do(req *http.Request, out *Response) (Response, error) {
 	var empty Response
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
+	if err := c.doJSON(req, out); err != nil {
 		return empty, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return empty, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return empty, fmt.Errorf("tracker returned %s: %s", resp.Status, strings.TrimSpace(string(raw)))
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return empty, fmt.Errorf("decode tracker response: %w", err)
 	}
 	return *out, nil
 }
