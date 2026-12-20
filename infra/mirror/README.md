@@ -12,16 +12,18 @@ in hard.
 | Files | `/srv/qm/models/<sha256>` (read-only to the server) |
 | Server | container `quiltmesh-mirror` (image `quiltmesh-mirror:0.1`, built `FROM scratch`) on `127.0.0.1:8790` |
 | Sync tool | `/srv/qm/bin/qm-mirror-sync` (rebuilt 19 Dec 2026 from current source) |
-| Caddy site | `/srv/qm/caddy/quiltmesh.caddy.pending` — **not active** until a hostname exists |
+| Caddy site | `/etc/proxy/sites/quiltmesh.caddy` — **active** for `mirror.quiltmesh.com` (checked into `infra/server/quiltmesh.caddy`) |
 | Port | 8790 claimed in `/etc/proxy/SITES-README.txt` |
 | Account | system user `quiltmesh` (uid 990, gid 979, no login) |
 
 The container was rebuilt and replaced on 19 Dec 2026 so the running image and
 sync tool include the current hardening (validated `X-Forwarded-For` parsing,
-graceful SIGTERM shutdown, checked file writes). The container remains
-loopback-only until a mirror hostname and Caddy TLS configuration are
-activated. The Go server has unit tests (see `main_test.go`) and a CI workflow
-(`.github/workflows/go-spikes.yml`).
+graceful SIGTERM shutdown, checked file writes). On 20 Dec 2026 the mirror went
+public at `https://mirror.quiltmesh.com` behind Caddy (same config also serves
+`tracker.quiltmesh.com`, `requests.quiltmesh.com`, `catalog.quiltmesh.com`,
+`updates.quiltmesh.com` and the placeholder apex page; see
+`infra/server/README.md`). The Go server has unit tests (see `main_test.go`) and
+a CI workflow (`.github/workflows/go-spikes.yml`).
 
 Container limits:
 - read-only root filesystem, all capabilities dropped, no-new-privileges;
@@ -88,13 +90,13 @@ sudo -u quiltmesh /srv/qm/bin/qm-mirror-sync -repo Qwen/Qwen3-8B-GGUF \
   -dir /srv/qm/models -budget-gb 1000
 ```
 
-## Go public (needs a hostname)
+## Public hostname
 
-1. Point DNS for the mirror hostname at the server, and wait until it
-   resolves.
-2. Replace `MIRROR_HOST` in the pending file and copy it to
-   `/etc/proxy/sites/quiltmesh.caddy`.
-3. Run
-   `caddy validate --config /etc/proxy/Caddyfile --adapter caddyfile && systemctl reload caddy`.
-4. Add the hostname to the client allowlist (SPEC §5 step 6) through
-   the bootstrap index's signed mirror list.
+Live since 20 Dec 2026 at `https://mirror.quiltmesh.com`:
+
+1. DNS `mirror.quiltmesh.com` A → this server; Caddy has a valid TLS
+   certificate and `GET /healthz` plus range `GET /m/<sha256>` responses
+   verified externally.
+2. The remaining step for clients is adding `mirror.quiltmesh.com` to the
+   signed bootstrap index mirror allowlist (SPEC §5 step 6) when the catalogue
+   is published.
