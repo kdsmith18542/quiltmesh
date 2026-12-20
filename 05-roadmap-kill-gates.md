@@ -196,8 +196,9 @@ private-network stages run only on attested confidential hardware.
   routing/fan-out/combine with per-stage receipts, and metadata
   checkpoint refs + retry/recompute on stage donor churn); explicit
   hidden/KV tensor state across decode steps, real-model tolerance
-  comparison, OS sandbox confinement, >64 MiB
-  continuation/preemption-safe streaming, GPU execution-provider enforcement,
+  comparison, OS sandbox confinement, >64 MiB continuation/preemption-safe
+  streaming, real GPU/accelerator execution-provider support (the stage
+  config/helper request rejects non-CPU provider requests fail closed),
   real DeepSeek-class MoE
   partition/placement measurements and the multi-donor throughput/churn
   gates below remain unpassed.

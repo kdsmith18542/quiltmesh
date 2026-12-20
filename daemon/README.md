@@ -923,9 +923,11 @@ issuer public-key JSON to give donor queues a concrete `PriorityVerifier`.
 Stage offers send metadata-only `checkpoint_ref` hashes derived from verified
 tensor inputs/outputs; failed stage attempts retry/recompute up to
 `MaxAttempts` (default 2) on another distinct donor within the request
-deadline and only successful attempts apply receipts. Logits sampling,
->64 MiB continuation/preemption-safe streaming, GPU execution-provider
-enforcement, explicit hidden/KV tensor state across decode steps, public
+deadline and only successful attempts apply receipts. Stage config/helper
+requests enforce an explicit CPU-only execution-provider policy and reject
+non-CPU/GPU providers before graph/runtime use. Logits sampling, >64 MiB
+continuation/preemption-safe streaming, real GPU execution-provider support,
+explicit hidden/KV tensor state across decode steps, public
 blind-token issuer deployment/persistent caps, real-model stage hidden-state
 spot checks/signed denylist publication and real-model DeepSeek-class MoE
 scale remain pending.
@@ -970,7 +972,10 @@ for Shared relay TLS connections (private/test relays); it applies to both
 
 `donor-session.json` is strict JSON (`schema:0`) containing the HTTPS
 `relay_url`/`relay_ticket`/`session_id`, downloaded `model_id`/`manifest`/
-`template_hash`, admission bounds and KV dimensions. Optional strict `queue`
+`template_hash`, admission bounds and KV dimensions. Optional
+`execution_provider` may be `cpu` (default) only; GPU/accelerator provider
+names fail startup validation closed before any stage graph/runtime load.
+Optional strict `queue`
 object fields set bounded donor queue/rate/fairness behavior: `max_entries`
 (default 32), `max_per_session` (default 4), `max_active` (default 1),
 optional sliding-window `rate_limit` + `rate_window_ms`, `max_wait_ms`
@@ -1011,8 +1016,8 @@ error codes and best-effort buffer zeroization). `-relay-config`/
 Warm helper process/session reuse (up to 4 cached CPU ONNX Runtime sessions,
 revalidated files/policy per request, helper killed on error/timeout or
 daemon shutdown) is implemented. >64 MiB continuation/preemption-safe
-streaming, GPU execution-provider enforcement and real-model
-DeepSeek-class MoE scale remain open. Prompt/answer/tensor content is never logged or
+streaming, real GPU execution-provider support (non-CPU provider requests
+fail closed) and real-model DeepSeek-class MoE scale remain open. Prompt/answer/tensor content is never logged or
 persisted; errors are content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local

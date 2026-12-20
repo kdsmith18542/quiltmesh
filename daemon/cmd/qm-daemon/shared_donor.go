@@ -67,6 +67,9 @@ type sharedDonorFile struct {
 	// Stage optionally runs one signed pipeline stage via the ONNX stage
 	// executor instead of the whole-model llama-server path.
 	Stage string `json:"stage,omitempty"`
+	// ExecutionProvider optionally pins the stage provider policy; only
+	// "cpu" is accepted (GPU/accelerator requests fail closed).
+	ExecutionProvider string `json:"execution_provider,omitempty"`
 	// Queue optionally enables the bounded donor queue/rate/fairness limiter.
 	Queue *sharedDonorQueueFile `json:"queue,omitempty"`
 }
@@ -202,6 +205,13 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	if cfg.Stage != "" && resource != governor.ResourceCPU {
 		return nil, errors.New("shared stage donor currently requires CPU resource")
 	}
+	if cfg.ExecutionProvider != "" {
+		provider := strings.ToLower(strings.TrimSpace(cfg.ExecutionProvider))
+		if provider != "cpu" {
+			return nil, errors.New("unsupported shared execution provider")
+		}
+		cfg.ExecutionProvider = provider
+	}
 	if cfg.MaxContextTokens == 0 || cfg.MaxContextTokens > (1<<24) ||
 		cfg.MaxBatchTokens == 0 || cfg.MaxBatchTokens > cfg.MaxContextTokens ||
 		cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > 8192 ||
@@ -255,6 +265,9 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 			}
 			fileMap[name] = stageexec.File{Name: name, Path: path, Size: mf.Size, SHA256: mf.SHA256}
 			stageFiles = append(stageFiles, mf)
+		}
+		if cfg.ExecutionProvider != "" {
+			stageCfg.ExecutionProvider = cfg.ExecutionProvider
 		}
 		runner, serr := stageexec.New(stageCfg, digest, *stage, fileMap)
 		if serr != nil {

@@ -616,9 +616,9 @@ Blocking before Phase 0 development starts:
   pipeline descriptors drive a sequential token-ID pipeline-stage requester
   over relay-only `stage_*` sessions (separate-host packet capture, iroh
   relay/rendezvous deployment, advanced route/operator requester UI, and
-  >64 MiB continuation/preemption-safe stage streaming/GPU provider
-  enforcement/real-model MoE scale remain
-  pending);
+  >64 MiB continuation/preemption-safe stage streaming/real GPU provider
+  execution (non-CPU provider requests fail closed)/real-model MoE scale
+  remain pending);
   cache-backed seeding (StorageCache consent required, immediate stop, and
   verified donor-slice subsets seeded from populated slice entries) +
   automatic donor-slice cache population after successful Shared whole-model
@@ -724,9 +724,10 @@ Blocking before Phase 0 development starts:
   and signed denylist publication remain pending. Remaining: real-model
   accuracy vs llama.cpp, explicit hidden/KV tensor state across decode steps
   (metadata checkpoint refs and stage retry/recompute on churn are
-  implemented), >64 MiB continuation/preemption-safe streaming, GPU
-  execution-provider fail-closed
-  enforcement and real DeepSeek-class MoE scale/placement measurements
+  implemented), >64 MiB continuation/preemption-safe streaming, real
+  GPU/accelerator execution-provider support (stage config/helper requests
+  reject non-CPU providers fail closed) and real DeepSeek-class MoE
+  scale/placement measurements
   (Phase 3 gates in 05 still unpassed). Warm `qm-stage-exec` process/session
   reuse (bounded LRU of 4 CPU sessions, revalidation per request) is
   implemented and tested.

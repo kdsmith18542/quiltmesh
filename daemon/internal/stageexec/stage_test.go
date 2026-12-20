@@ -328,6 +328,29 @@ func TestStageExecuteLargeTensorUpToStageLimit(t *testing.T) {
 		map[string]File{"big.onnx": {Name: "big.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("oversized MaxOutputBytes error = %v", err)
 	}
+	for _, provider := range []string{"cuda", "gpu", "tensorrt", "coreml"} {
+		if _, err := New(Config{ExecutorPath: os.Args[0], ExecutionProvider: provider}, "man:"+hex.EncodeToString(make([]byte, 32)), st,
+			map[string]File{"big.onnx": {Name: "big.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}}); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("unsupported provider %q error = %v", provider, err)
+		}
+	}
+	// Helper requests also reject non-CPU providers before graph/runtime use.
+	inReq := HelperRequest{
+		Schema: ProtocolSchema, GraphPath: graphPath,
+		Input: TensorDesc{Name: "x", DType: "i64", Shape: []uint64{3}}, OutputName: "y",
+		AllowedOps: []string{"Add"}, DataBytes: 24, MaxOutputBytes: 1 << 20,
+		ExecutionProvider: "cpu",
+	}
+	if err := ValidateHelperRequest(&inReq); err != nil {
+		t.Fatalf("cpu helper request rejected: %v", err)
+	}
+	for _, provider := range []string{"cuda", "gpu", "CPU", " "} {
+		bad := inReq
+		bad.ExecutionProvider = provider
+		if err := ValidateHelperRequest(&bad); err == nil {
+			t.Fatalf("accepted helper provider %q", provider)
+		}
+	}
 }
 
 func TestStageExecuteMultiTensorInputsAndOutputs(t *testing.T) {

@@ -565,10 +565,12 @@ the Phase 3 spike plan are in
   routing selections fail closed. Stages carry metadata `checkpoint_ref`
   hashes derived from verified input/output tensors and failed stage attempts
   retry/recompute on another distinct donor within the deadline (receipts
-  only for successful attempts). >64 MiB continuation/preemption-safe
-  streaming, explicit hidden/KV tensor state across decode steps,
-  GPU execution-provider enforcement and real-model DeepSeek-class MoE
-  scale/placement remain open.
+  only for successful attempts). Stage config/helper requests enforce an
+  explicit CPU-only execution-provider policy and reject non-CPU/GPU provider
+  names before graph/runtime use. >64 MiB continuation/preemption-safe
+  streaming, explicit hidden/KV tensor state across decode steps, real GPU
+  execution-provider support and real-model DeepSeek-class MoE scale/placement
+  remain open.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
   deadline) → `stage_accept` (lease id) / `stage_decline`;
   `stage_input` / `stage_output` (lease, step, tensor whose dtype and
@@ -889,8 +891,8 @@ close or a value to re-decide in 06 with evidence.
   Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI, MoE
   expert-group routing, >64 MiB continuation/preemption-safe stage tensor
-  streaming and ONNX
-  GPU-provider enforcement, real vendor quote parsers/private-network daemon
+  streaming, real ONNX GPU-provider execution (CPU-only provider policy is
+  enforced fail-closed), real vendor quote parsers/private-network daemon
   route wiring and attested image deployment, public blind-token issuer
   deployment/persistent caps and installer/production key custody remain pending.
 - **Publication/operations tooling:** `internal/transparency.LocalLog` +

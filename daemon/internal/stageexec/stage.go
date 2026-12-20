@@ -53,6 +53,9 @@ type Config struct {
 	// MaxOutputBytes bounds one stage output tensor (default 64 MiB,
 	// matching sharedproto.MaxStageTensorBytes; protocol frames remain ≤1 MiB).
 	MaxOutputBytes uint64
+	// ExecutionProvider pins the fail-closed ONNX Runtime provider policy.
+	// Empty or "cpu" is accepted; GPU/accelerator providers are rejected.
+	ExecutionProvider string
 }
 
 // File is one verified manifest file backing a stage graph or weight file.
@@ -188,6 +191,14 @@ func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]Fil
 	if cfg.MaxOutputBytes > MaxStageOutputBytes {
 		return nil, ErrInvalidConfig
 	}
+	provider := strings.ToLower(strings.TrimSpace(cfg.ExecutionProvider))
+	if provider == "" {
+		provider = "cpu"
+	}
+	if provider != "cpu" {
+		return nil, ErrInvalidConfig
+	}
+	cfg.ExecutionProvider = provider
 	names := append([]string{st.GraphFile}, st.WeightFiles...)
 	if len(names) == 0 || len(names) > 257 {
 		return nil, ErrInvalidConfig
@@ -492,6 +503,7 @@ func (s *Stage) ExecuteStageTensors(ctx context.Context, leaseID string, inputs 
 		AllowedOps:         append([]string(nil), s.ops...),
 		AllowedWeightFiles: make([]string, 0, len(s.weights)),
 		MaxOutputBytes:     s.cfg.MaxOutputBytes,
+		ExecutionProvider:  s.cfg.ExecutionProvider,
 	}
 	var payloadData []byte
 	if single {

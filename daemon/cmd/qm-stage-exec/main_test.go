@@ -123,6 +123,13 @@ func TestStageHelperRealOnnxRuntimeAddGraph(t *testing.T) {
 	if code == 0 || resp.OK || resp.ErrorCode != stageexec.HelperErrRuntimeUnavail {
 		t.Fatalf("missing runtime result code=%d resp=%+v", code, resp)
 	}
+	// Non-CPU execution-provider requests fail closed before graph/runtime use.
+	badProvider := req
+	badProvider.ExecutionProvider = "cuda"
+	resp, out, code = runStageHelperProcess(t, lib, badProvider, data)
+	if code == 0 || resp.OK || resp.ErrorCode != stageexec.HelperErrInvalidRequest || len(out) != 0 {
+		t.Fatalf("bad provider result code=%d resp=%+v out=%x", code, resp, out)
+	}
 }
 
 func TestStageHelperRealOnnxRuntimeMultiTensor(t *testing.T) {

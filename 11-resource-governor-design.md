@@ -411,8 +411,8 @@ attribution).
   `qm-stage-exec` process/session reuse (bounded LRU of 4 CPU ONNX Runtime
   sessions re-validated per request) is implemented. Explicit hidden/KV
   state (metadata checkpoint refs and stage retry/recompute are implemented),
-  >64 MiB continuation/preemption-safe streaming, GPU-provider
-  verification, stage hidden-state spot checks and public issuer
+  >64 MiB continuation/preemption-safe streaming, real GPU-provider
+  execution (non-CPU provider requests fail closed), stage hidden-state spot checks and public issuer
   deployment/persistent caps remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent

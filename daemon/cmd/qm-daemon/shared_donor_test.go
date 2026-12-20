@@ -72,6 +72,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		"kv_heads":                2,
 		"kv_head_dim":             32,
 		"kv_dtype":                "f16",
+		"execution_provider":      "cpu",
 		"max_batch_output_tokens": 16,
 	}
 	cfgPath := filepath.Join(dir, "donor.json")
@@ -124,6 +125,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		"bad batch":         func(m map[string]any) { m["max_batch_tokens"] = 2048 },
 		"bad output batch":  func(m map[string]any) { m["max_batch_output_tokens"] = 999 },
 		"bad resource":      func(m map[string]any) { m["resource"] = "tpu" },
+		"bad provider":      func(m map[string]any) { m["execution_provider"] = "cuda" },
 		"bad schema":        func(m map[string]any) { m["schema"] = 1 },
 	} {
 		bad = map[string]any{}
@@ -258,6 +260,7 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 		"resource": "cpu", "max_context_tokens": 16, "max_batch_tokens": 4, "max_output_tokens": 4,
 		"max_first_quantum_ms": 50, "first_quantum_ms": 2,
 		"kv_layers": 1, "kv_heads": 1, "kv_head_dim": 8, "kv_dtype": "f16",
+		"execution_provider": "cpu",
 	}
 	cfgPath := filepath.Join(dir, "stage-donor.json")
 	writeSharedDonorTestConfig(t, cfgPath, base)
@@ -275,6 +278,7 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 		"bad bounds":    func(c map[string]any) { c["max_context_tokens"] = 128 },
 		"gpu resource":  func(c map[string]any) { c["resource"] = "gpu" },
 		"bad template":  func(c map[string]any) { c["template_hash"] = "sha256:short" },
+		"bad provider":  func(c map[string]any) { c["execution_provider"] = "cuda" },
 	} {
 		bad := map[string]any{}
 		for k, v := range base {

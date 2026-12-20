@@ -53,7 +53,8 @@ slices are zero-filled for the multi-input combine stage, and malformed/
 out-of-range routing fails closed. Real relay/iroh rendezvous deployment,
 advanced route/operator requester UI, stage logits sampling, >64 MiB
 continuation/preemption-safe
-streaming, GPU-provider fail-closed checks and real DeepSeek-class MoE
+streaming, real GPU-provider execution (CPU-only provider policy is
+enforced fail-closed) and real DeepSeek-class MoE
 scale/placement remain pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
@@ -144,7 +145,7 @@ Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, private-network vendor quote
 parsers/daemon route wiring/attested image deployment, real-model
-explicit hidden/KV tensor stage state, >64 MiB continuation and
+explicit hidden/KV tensor stage state, >64 MiB continuation and real
 GPU-provider stage runtime,
 real-model hidden-state/logit capture for stage spot checks and real-model
 tolerance calibration, real-model DeepSeek-class MoE scale/placement and the
@@ -303,9 +304,11 @@ connections. There is no central scheduler.
    named multi-input/multi-output tensors and descriptor-driven branching
    DAGs (one prompt root, one token sink, multi-output stages, fan-in joins)
    are supported, and the helper is killed/restarted on error/timeout or
-   daemon shutdown. MoE expert groups, float logits sampling, >64 MiB
-   payloads and GPU execution-provider verification remain unsupported/fail
-   closed. If tokenizer assets are unavailable
+   daemon shutdown. MoE expert groups, float logits sampling and >64 MiB
+   payloads remain unsupported/fail closed; stage config and helper requests
+   enforce an explicit CPU-only execution-provider policy and reject any
+   GPU/accelerator provider before graph/runtime use (real GPU provider
+   execution remains unsupported). If tokenizer assets are unavailable
    the requester fails closed.
 3. **Availability:** stage availability comes from index/tracker/rendezvous
    hints (manifest-scoped tickets with optional stage IDs/capability
@@ -647,9 +650,9 @@ specs:
    descriptor-driven branching and MoE expert-group routing/fan-out/combine
    orchestration are implemented with real CPU ONNX Runtime, TLS relay MoE
    tests and real-daemon branch-stage tests. A formal schema bump, >64 MiB
-   continuation/preemption-safe streaming, GPU execution-provider enforcement
-   and real DeepSeek-class MoE
-   scale/placement remain open.
+   continuation/preemption-safe streaming, real GPU execution-provider
+   support (non-CPU provider requests are rejected fail closed) and real
+   DeepSeek-class MoE scale/placement remain open.
 3. **KV/checkpoint representation** at stage boundaries: metadata
    checkpoint refs and stage retry/recompute from last confirmed completed
    stages are implemented; explicit hidden/KV tensor state transport,
@@ -704,8 +707,8 @@ Before Phase 3 claims Shared mode inference:
    explicit hidden-state + KV tensors across steps (metadata checkpoint
    refs and stage retry/recompute are implemented), matching
    llama.cpp/reference output within tolerance on a real model, OS sandbox
-   confinement of the helper, GPU-provider enforcement and hostile
-   real-model/oversize tensor gates.
+   confinement of the helper, real GPU-provider execution (CPU-only provider
+   policy enforced) and hostile real-model/oversize tensor gates.
 2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;
    packet capture confirms donor sees relay, relay sees no plaintext; direct
    path/failure refuses or queues; padding/cadence test; privacy tests P4/P5
