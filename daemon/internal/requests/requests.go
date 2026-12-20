@@ -28,6 +28,12 @@ const (
 	StatusWithdrawn   = "withdrawn"
 )
 
+// Model classes for catalogue buckets (06 #44). Empty means chat.
+const (
+	ClassChat      = "chat"
+	ClassEmbedding = "embedding"
+)
+
 var validStatuses = map[string]bool{
 	StatusOpen:        true,
 	StatusDuplicate:   true,
@@ -66,6 +72,7 @@ type ManifestRef struct {
 type Request struct {
 	ID             string        `json:"id"`
 	ModelName      string        `json:"modelName"`
+	Class          string        `json:"class,omitempty"`
 	Upstream       Upstream      `json:"upstream"`
 	License        License       `json:"license"`
 	WantedVariants []string      `json:"wantedVariants"`
@@ -85,6 +92,7 @@ type Request struct {
 type CreateInput struct {
 	Bucket         string   `json:"bucket"`
 	ModelName      string   `json:"modelName"`
+	Class          string   `json:"class,omitempty"`
 	Upstream       Upstream `json:"upstream"`
 	License        License  `json:"license"`
 	WantedVariants []string `json:"wantedVariants"`
@@ -355,6 +363,14 @@ func normalizeCreate(in CreateInput) (Request, error) {
 		return req, errors.New("modelName is required (max 200 characters)")
 	}
 	req.ModelName = name
+	switch strings.TrimSpace(in.Class) {
+	case "", ClassChat:
+		req.Class = ClassChat
+	case ClassEmbedding:
+		req.Class = ClassEmbedding
+	default:
+		return req, fmt.Errorf("class must be %q or %q", ClassChat, ClassEmbedding)
+	}
 
 	up := Upstream{
 		Host:   strings.TrimSpace(in.Upstream.Host),

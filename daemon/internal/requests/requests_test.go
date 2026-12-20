@@ -715,3 +715,32 @@ func TestHealthStatsAndHeaders(t *testing.T) {
 		t.Fatalf("missing report = %d", rec.Code)
 	}
 }
+
+func TestCreateAcceptsEmbeddingClass(t *testing.T) {
+	env := newTestEnv(t, "")
+	in := validCreate(bucketFor(40), "nomic-embed")
+	in.Class = "embedding"
+	rec := env.do("POST", "/v0/requests", in)
+	if rec.Code != 200 && rec.Code != 201 {
+		t.Fatalf("embedding class rejected: %d %s", rec.Code, rec.Body)
+	}
+	var created struct {
+		Class string `json:"class"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Class != "embedding" {
+		t.Fatalf("class=%q", created.Class)
+	}
+	bad := validCreate(bucketFor(41), "bad")
+	bad.Class = "reranker"
+	if rec := env.do("POST", "/v0/requests", bad); rec.Code == 200 {
+		t.Fatalf("accepted unknown class: %s", rec.Body)
+	}
+	chat := validCreate(bucketFor(42), "chat model")
+	chat.Class = "chat"
+	if rec := env.do("POST", "/v0/requests", chat); rec.Code != 200 && rec.Code != 201 {
+		t.Fatalf("chat class rejected: %s", rec.Body)
+	}
+}

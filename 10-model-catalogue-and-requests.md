@@ -17,7 +17,10 @@ abuse requirements.
 
 **Planned model class (post-v2):** `embedding` models (signed `pooling`,
 Local `POST /api/embeddings`) enter the same curated catalogue and request
-flow with a `class=embedding` bucket. Design:
+flow with a `class=embedding` bucket. The requests API accepts
+`class: "chat" | "embedding"` on `POST /v0/requests` (default `chat`);
+unknown class is rejected; still no weight uploads. First eval numbers:
+[spikes/results/E1.md](spikes/results/E1.md). Design:
 [docs/superpowers/specs/2026-12-20-embedding-models-design.md](docs/superpowers/specs/2026-12-20-embedding-models-design.md);
 decision 06 #44. Not in v1/v2.
 
