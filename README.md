@@ -100,7 +100,8 @@ sequential donor session rotation, signed manifest tokenizer assets with
 local tokenize/detokenize and the app Shared requester chat with in-memory
 placeholder protect/restore are wired, as are operator role-certificate and
 session-bound possession verification on Shared warm-route hints with
-per-route labels; meanwhile iroh relay/rendezvous deployment, separate-host
+per-route labels and on daemon seeding tracker announces verified by pinned
+tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host
 packet-capture P4/P5 evidence, advanced route/operator requester UI and ONNX
 stage executor remain pending), runtime private network mode/vendor
 attestation quote parsers, the

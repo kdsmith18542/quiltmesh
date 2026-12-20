@@ -26,10 +26,11 @@ detokenization; `POST /api/models/{id}/shared-chat` and the app Shared
 requester chat (with local in-memory placeholder protect/restore) are wired.
 Shared warm-route hints carry optional donor role-certificate envelopes and
 session-bound node-key possession proofs verified against pinned operator
-roots/revocations; requester labels are returned by Shared APIs/app. Real
-relay/iroh rendezvous deployment, advanced route/operator requester UI, ONNX
-stage executor runtime and seeding tracker-announce role binding remain
-pending.
+roots/revocations; requester labels are returned by Shared APIs/app. Seeding
+tracker announces carry the same optional role certificate with an
+announce-bound possession proof, verified by pinned `qm-tracker`
+roots/revocations. Real relay/iroh rendezvous deployment, advanced
+route/operator requester UI and ONNX stage executor runtime remain pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -473,8 +474,13 @@ the session with a content-free error and not count receipts.
   verify them against pinned roots/revocations (`RouteVerifier.VerifyRouteOperator`),
   reject relay roles on compute routes and derive per-route labels returned
   by `/api/shared/chat` and `/api/models/{id}/shared-chat` (invalid/untrusted
-  credentials fall back to ordinary-donor labels). Seeding announce role
-  binding remains pending.
+  credentials fall back to ordinary-donor labels). Seeding tracker announces
+  bind an optional role certificate with an announce-scoped possession proof
+  over manifest/relay/have/timestamp plus canonical ticket and certificate
+  digests; daemons attach only locally verified certificates matching their
+  node key, and `qm-tracker -operator-roots/-operator-revocation` verifies
+  pinned trust, revocations and possession (plain ordinary-donor announces
+  remain accepted).
 
 ## 9. Open design items
 

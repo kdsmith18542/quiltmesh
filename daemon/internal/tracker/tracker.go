@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,37 +21,76 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 )
 
 type AnnounceRequest struct {
-	Man      string          `json:"man"`
-	NodeID   string          `json:"node_id,omitempty"`
-	RelayURL string          `json:"relay_url,omitempty"`
-	Have     string          `json:"have,omitempty"`
-	Ticket   json.RawMessage `json:"ticket"`
-	TS       int64           `json:"ts,omitempty"`
-	Sig      string          `json:"sig,omitempty"`
+	Man                string          `json:"man"`
+	NodeID             string          `json:"node_id,omitempty"`
+	RelayURL           string          `json:"relay_url,omitempty"`
+	Have               string          `json:"have,omitempty"`
+	Ticket             json.RawMessage `json:"ticket"`
+	TS                 int64           `json:"ts,omitempty"`
+	Sig                string          `json:"sig,omitempty"`
+	OperatorCert       string          `json:"operator_cert,omitempty"`
+	OperatorPossession string          `json:"operator_possession,omitempty"`
 }
 
 const maxAnnounceSkew = 15 * time.Minute
 
 type announcePayload struct {
-	Man      string          `json:"man"`
-	NodeID   string          `json:"node_id"`
-	RelayURL string          `json:"relay_url,omitempty"`
-	Have     string          `json:"have,omitempty"`
-	Ticket   json.RawMessage `json:"ticket"`
-	TS       int64           `json:"ts"`
+	Man                string          `json:"man"`
+	NodeID             string          `json:"node_id"`
+	RelayURL           string          `json:"relay_url,omitempty"`
+	Have               string          `json:"have,omitempty"`
+	Ticket             json.RawMessage `json:"ticket"`
+	TS                 int64           `json:"ts"`
+	OperatorCert       string          `json:"operator_cert,omitempty"`
+	OperatorPossession string          `json:"operator_possession,omitempty"`
 }
 
 func announceSigningBytes(req AnnounceRequest) ([]byte, error) {
 	return manifest.CanonicalJSON(announcePayload{
-		Man:      req.Man,
-		NodeID:   req.NodeID,
-		RelayURL: req.RelayURL,
-		Have:     req.Have,
-		Ticket:   req.Ticket,
-		TS:       req.TS,
+		Man:                req.Man,
+		NodeID:             req.NodeID,
+		RelayURL:           req.RelayURL,
+		Have:               req.Have,
+		Ticket:             req.Ticket,
+		TS:                 req.TS,
+		OperatorCert:       req.OperatorCert,
+		OperatorPossession: req.OperatorPossession,
+	})
+}
+
+// AnnouncePossessionContext is the canonical announce-bound context signed by
+// the node key when an announce carries an operator role certificate. It binds
+// the manifest, node, relay URL, have mode, timestamp and the canonical ticket
+// and certificate digests while staying well below the possession-proof
+// context size limit.
+func AnnouncePossessionContext(req AnnounceRequest) ([]byte, error) {
+	canonicalTicket, err := manifest.CanonicalJSON(req.Ticket)
+	if err != nil {
+		return nil, errors.New("invalid announce ticket")
+	}
+	ticketSum := sha256.Sum256(canonicalTicket)
+	certDigest := ""
+	if req.OperatorCert != "" {
+		sum := sha256.Sum256([]byte(req.OperatorCert))
+		certDigest = hex.EncodeToString(sum[:])
+	}
+	return manifest.CanonicalJSON(struct {
+		V                  int    `json:"v"`
+		Man                string `json:"man"`
+		NodeID             string `json:"node_id"`
+		RelayURL           string `json:"relay_url,omitempty"`
+		Have               string `json:"have,omitempty"`
+		TicketSHA256       string `json:"ticket_sha256"`
+		OperatorCertSHA256 string `json:"operator_cert_sha256,omitempty"`
+		TS                 int64  `json:"ts"`
+	}{
+		V: 0, Man: req.Man, NodeID: req.NodeID, RelayURL: req.RelayURL,
+		Have: req.Have, TicketSHA256: hex.EncodeToString(ticketSum[:]),
+		OperatorCertSHA256: certDigest, TS: req.TS,
 	})
 }
 
@@ -63,6 +104,19 @@ func SignAnnounce(req AnnounceRequest, priv ed25519.PrivateKey, now time.Time) (
 	req.NodeID = identity.NodeID(pub)
 	req.TS = now.UTC().Unix()
 	req.Sig = ""
+	if req.OperatorCert != "" {
+		ctx, err := AnnouncePossessionContext(req)
+		if err != nil {
+			return req, err
+		}
+		possession, err := rolecert.SignPossession(priv, ctx)
+		if err != nil {
+			return req, err
+		}
+		req.OperatorPossession = base64.StdEncoding.EncodeToString(possession)
+	} else {
+		req.OperatorPossession = ""
+	}
 	raw, err := announceSigningBytes(req)
 	if err != nil {
 		return req, err
@@ -99,13 +153,62 @@ func VerifyAnnounce(req AnnounceRequest, now time.Time) error {
 	if !ed25519.Verify(pub, raw, sig) {
 		return errors.New("bad announce signature")
 	}
+	if (req.OperatorCert == "") != (req.OperatorPossession == "") {
+		return errors.New("invalid operator credential pairing")
+	}
+	if req.OperatorCert != "" {
+		rawCert, err := base64.StdEncoding.DecodeString(req.OperatorCert)
+		if err != nil || len(rawCert) == 0 || len(rawCert) > maxOperatorCertBytes {
+			return errors.New("invalid operator certificate")
+		}
+		env, err := rolecert.DecodeEnvelope(rawCert)
+		if err != nil || env.PayloadType != rolecert.CertificatePayloadType {
+			return errors.New("invalid operator certificate")
+		}
+		rawSig, err := base64.StdEncoding.DecodeString(req.OperatorPossession)
+		if err != nil || len(rawSig) != ed25519.SignatureSize {
+			return errors.New("invalid operator possession proof")
+		}
+		ctx, err := AnnouncePossessionContext(req)
+		if err != nil || rolecert.VerifyPossession(pub, ctx, rawSig) != nil {
+			return errors.New("invalid operator possession proof")
+		}
+	}
 	return nil
 }
 
+// Peer is a tracker-listed seeder record. In addition to the ticket it echoes
+// the signed announce fields (timestamp, have mode and signature) and any
+// operator certificate/possession proof so a consumer can reconstruct and
+// independently re-verify the announce. The tracker is not trusted for
+// operator labels.
 type Peer struct {
-	NodeID   string          `json:"node_id,omitempty"`
-	RelayURL string          `json:"relay_url,omitempty"`
-	Ticket   json.RawMessage `json:"ticket"`
+	NodeID             string          `json:"node_id,omitempty"`
+	RelayURL           string          `json:"relay_url,omitempty"`
+	Have               string          `json:"have,omitempty"`
+	Ticket             json.RawMessage `json:"ticket"`
+	TS                 int64           `json:"ts,omitempty"`
+	Sig                string          `json:"sig,omitempty"`
+	OperatorCert       string          `json:"operator_cert,omitempty"`
+	OperatorPossession string          `json:"operator_possession,omitempty"`
+}
+
+// Announcement reconstructs the signed announce request echoed by this peer
+// record for the given manifest digest. Callers can pass it to VerifyAnnounce
+// and VerifyRouteOperator (with an independent RouteVerifier) to verify the
+// node signature, operator certificate trust and announce-bound possession.
+func (p Peer) Announcement(man string) AnnounceRequest {
+	return AnnounceRequest{
+		Man:                man,
+		NodeID:             p.NodeID,
+		RelayURL:           p.RelayURL,
+		Have:               p.Have,
+		Ticket:             append(json.RawMessage(nil), p.Ticket...),
+		TS:                 p.TS,
+		Sig:                p.Sig,
+		OperatorCert:       p.OperatorCert,
+		OperatorPossession: p.OperatorPossession,
+	}
 }
 
 type Response struct {
@@ -137,6 +240,43 @@ type Tracker struct {
 	maxPeersPerManifest      int
 	maxRouteHintsPerManifest int
 	maxManifests             int
+	operatorVerifier         *rolecert.RouteVerifier
+}
+
+// SetOperatorVerifier configures optional pinned operator trust for verifying
+// role certificates carried by seeding announces and Shared route hints.
+func (t *Tracker) SetOperatorVerifier(v *rolecert.RouteVerifier) {
+	t.mu.Lock()
+	t.operatorVerifier = v
+	t.mu.Unlock()
+}
+
+func (t *Tracker) operatorTrust() *rolecert.RouteVerifier {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.operatorVerifier
+}
+
+func verifyOperatorCredential(v *rolecert.RouteVerifier, certB64, possessionB64 string, context []byte, now time.Time) error {
+	if v == nil || certB64 == "" {
+		return nil
+	}
+	rawCert, err := base64.StdEncoding.DecodeString(certB64)
+	if err != nil {
+		return errors.New("invalid operator certificate")
+	}
+	env, err := rolecert.DecodeEnvelope(rawCert)
+	if err != nil || env.PayloadType != rolecert.CertificatePayloadType {
+		return errors.New("invalid operator certificate")
+	}
+	rawSig, err := base64.StdEncoding.DecodeString(possessionB64)
+	if err != nil || len(rawSig) != ed25519.SignatureSize {
+		return errors.New("invalid operator possession proof")
+	}
+	if _, err := v.VerifyRouteOperator(env, context, rawSig, now); err != nil {
+		return errors.New("invalid operator credentials")
+	}
+	return nil
 }
 
 func New(ttl time.Duration, intervalSeconds int) *Tracker {
@@ -316,16 +456,25 @@ func (t *Tracker) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing ticket")
 		return
 	}
-	if err := VerifyAnnounce(req, t.now()); err != nil {
+	now := t.now().UTC()
+	if err := VerifyAnnounce(req, now); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if req.OperatorCert != "" {
+		if tr := t.operatorTrust(); tr != nil {
+			ctx, err := AnnouncePossessionContext(req)
+			if err != nil || verifyOperatorCredential(tr, req.OperatorCert, req.OperatorPossession, ctx, now) != nil {
+				writeError(w, http.StatusBadRequest, "invalid operator credentials")
+				return
+			}
+		}
 	}
 	key := req.NodeID
 	if len(key) > 1024 {
 		writeError(w, http.StatusBadRequest, "node key too long")
 		return
 	}
-	now := t.now()
 	t.mu.Lock()
 	if len(t.buckets) > 1024 {
 		t.pruneBucketsLocked(now)
@@ -361,9 +510,14 @@ func (t *Tracker) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 	}
 	t.byMan[req.Man][key] = entry{
 		peer: Peer{
-			NodeID:   req.NodeID,
-			RelayURL: req.RelayURL,
-			Ticket:   append(json.RawMessage(nil), req.Ticket...),
+			NodeID:             req.NodeID,
+			RelayURL:           req.RelayURL,
+			Have:               req.Have,
+			Ticket:             append(json.RawMessage(nil), req.Ticket...),
+			TS:                 req.TS,
+			Sig:                req.Sig,
+			OperatorCert:       req.OperatorCert,
+			OperatorPossession: req.OperatorPossession,
 		},
 		lastSeen: now,
 	}

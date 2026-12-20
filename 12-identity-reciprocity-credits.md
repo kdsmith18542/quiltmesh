@@ -75,8 +75,11 @@ proof; requesters verify pinned roots/revocations and possession
 (`RouteVerifier.VerifyRouteOperator`), reject relay-role credentials for
 compute routes, and return daemon-derived route labels in Shared API responses
 and app chat. Unknown/expired/revoked/tampered/unpinned credentials fall back
-to ordinary-donor labels. Seeding tracker-announce role binding remains
-pending.
+to ordinary-donor labels. Seeding tracker announces use the same optional role
+certificate with an announce-bound node-key possession proof; daemons attach
+only locally verified certificates matching their node key and pinned
+`qm-tracker` roots/revocations verify them, rejecting invalid credentials
+while plain ordinary-donor announces remain accepted.
 
 Project/maintainer and third-party operator infrastructure separates three
 identity layers; none is a user identity or a per-request stable ID:
@@ -444,14 +447,17 @@ non-canonical rejection and privacy canaries.
   untrusted/mixed-list failure, roots parsing, possession proofs and route
   label fail-closed/Local cases; `qm-sign` tests cover keygen operator roots,
   signing and CLI verification.
-  **Not yet implemented:** wiring route certificates/possession into the
-  seeding tracker-announce handshake, permanent global replay prevention,
-  portable receipt collection/issuers, blind priority tokens (I4/I5),
-  leaderboards (I6), Phase 4 farming gate (I7). Shared warm-route hints now
-  bind verified operator certificates and session possession proofs into
-  route selection/labels; whole-model/pipeline-stage receipt
-  proposals/countersignatures and `Ledger.ApplyAsRequester` inbound credit
-  are implemented over encrypted Shared sessions.
+  Seeding tracker announces now bind optional role certificates and
+  announce-scoped possession proofs; daemons attach only locally verified
+  certificates matching their node key and `qm-tracker` verifies pinned roots,
+  revocations and possession. Shared warm-route hints bind operator
+  certificates and session possession proofs into route selection/labels;
+  whole-model/pipeline-stage receipt proposals/countersignatures and
+  `Ledger.ApplyAsRequester` inbound credit are implemented over encrypted
+  Shared sessions.
+  **Not yet implemented:** permanent global replay prevention, portable
+  receipt collection/issuers, blind priority tokens (I4/I5), leaderboards
+  (I6), Phase 4 farming gate (I7).
   (The metadata-only reciprocity meter is implemented in the daemon API/UI.)
 - **Audit/spot-check primitives (`internal/audit`):** deterministic CBOR
   signed denylist records verified against pinned auditor node keys, bounded

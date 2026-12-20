@@ -270,3 +270,65 @@ func TestRouteOperatorCertificatePossessionAndBounds(t *testing.T) {
 		t.Fatal("accepted possession proof replayed onto another session")
 	}
 }
+
+func TestRouteAnnounceTrackerVerifiesPinnedOperatorCredentials(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	rootSigner, err := provenance.GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherRootSigner, err := provenance.GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rolecert.Root{Name: "project", Project: true, Keys: rootSigner.Keys()}
+	verifier, err := rolecert.NewRouteVerifier([]rolecert.Root{root}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := New(time.Hour, 1800)
+	tr.now = func() time.Time { return now }
+	tr.SetOperatorVerifier(verifier)
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	cli := NewClient(srv.URL, srv.Client())
+	ctx := context.Background()
+
+	key := testKey(t)
+	pub := key.Public().(ed25519.PublicKey)
+	_, _, certB64 := testOperatorCert(t, rootSigner, pub, now, "route-verified-1", now.Add(-time.Minute), now.Add(time.Hour))
+	hint := testRouteHint(now)
+	hint.DonorID = identity.NodeID(pub)
+	hint.OperatorCert = certB64
+	possession, err := rolecert.SignPossession(key, RoutePossessionContext(hint))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint.OperatorPossession = base64.StdEncoding.EncodeToString(possession)
+	signed, err := SignRouteAnnounce(hint, key, now)
+	if err != nil {
+		t.Fatalf("sign route with pinned operator cert: %v", err)
+	}
+	if _, err := cli.AnnounceRoute(ctx, signed); err != nil {
+		t.Fatalf("announce route with pinned operator cert: %v", err)
+	}
+
+	otherKey := testKey(t)
+	otherPub := otherKey.Public().(ed25519.PublicKey)
+	_, _, untrustedCert := testOperatorCert(t, otherRootSigner, otherPub, now, "route-untrusted-1", now.Add(-time.Minute), now.Add(time.Hour))
+	untrustedHint := testRouteHint(now)
+	untrustedHint.DonorID = identity.NodeID(otherPub)
+	untrustedHint.OperatorCert = untrustedCert
+	untrustedPossession, err := rolecert.SignPossession(otherKey, RoutePossessionContext(untrustedHint))
+	if err != nil {
+		t.Fatal(err)
+	}
+	untrustedHint.OperatorPossession = base64.StdEncoding.EncodeToString(untrustedPossession)
+	untrusted, err := SignRouteAnnounce(untrustedHint, otherKey, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.AnnounceRoute(ctx, untrusted); err == nil || !strings.Contains(err.Error(), "invalid route operator credentials") {
+		t.Fatalf("untrusted route operator announce error = %v", err)
+	}
+}

@@ -355,6 +355,14 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid route announce")
 		return
 	}
+	if req.Hint.OperatorCert != "" {
+		if tr := t.operatorTrust(); tr != nil {
+			if err := verifyOperatorCredential(tr, req.Hint.OperatorCert, req.Hint.OperatorPossession, RoutePossessionContext(req.Hint), now); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid route operator credentials")
+				return
+			}
+		}
+	}
 	t.mu.Lock()
 	if len(t.buckets) > 1024 {
 		t.pruneBucketsLocked(now)

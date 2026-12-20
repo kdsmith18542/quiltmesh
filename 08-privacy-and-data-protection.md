@@ -525,9 +525,11 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   capture P4/P5, iroh relay/rendezvous deployment, advanced route/operator
   requester UI, ONNX stage executor runtime and vendor/real-attestation
   runtime integration remain pending; signed metadata-only tracker warm-route
-  discovery, signed tokenizer assets with local tokenize/detokenize, and the
-  Shared requester chat UI with in-memory placeholder restore are implemented,
-  with withdrawal on Shared-mode leave/session end. Best-effort session key
+  discovery, signed tokenizer assets with local tokenize/detokenize, the
+  Shared requester chat UI with in-memory placeholder restore, and
+  role-certificate/possession verification on Shared route hints and seeding
+  tracker announces are implemented, with withdrawal on Shared-mode
+  leave/session end. Best-effort session key
   zeroization (`internal/privacy.Zero*`, relaywire `Close`) and relay
   split-trust config validation (`internal/relayconfig`, `qm-sign
   verify-relay-config`) are implemented; swap/runtime-wipe tests remain

@@ -7,24 +7,60 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
+
+func buildTracker(ttl time.Duration, interval int, operatorRoots string, operatorRevocations []string) (*tracker.Tracker, error) {
+	tr := tracker.New(ttl, interval)
+	operatorRoots = strings.TrimSpace(operatorRoots)
+	if operatorRoots == "" {
+		if len(operatorRevocations) > 0 {
+			return nil, errors.New("-operator-roots is required with -operator-revocation")
+		}
+		return tr, nil
+	}
+	verifier, err := rolecert.LoadRouteVerifier(operatorRoots, "", operatorRevocations)
+	if err != nil {
+		return nil, fmt.Errorf("operator roots: %w", err)
+	}
+	tr.SetOperatorVerifier(verifier)
+	return tr, nil
+}
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8787", "listen address")
 	ttl := flag.Duration("ttl", time.Hour, "peer announce TTL")
 	interval := flag.Int("interval", 1800, "announce interval seconds returned to clients")
+	operatorRoots := flag.String("operator-roots", os.Getenv("QUILTMESH_OPERATOR_ROOTS"), "optional JSON file pinning project/operator role-certificate roots for seeding announces and route hints")
+	var operatorRevocations []string
+	for _, p := range strings.Split(os.Getenv("QUILTMESH_OPERATOR_REVOCATIONS"), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			operatorRevocations = append(operatorRevocations, p)
+		}
+	}
+	flag.Func("operator-revocation", "signed operator revocation-list DSSE envelope (repeatable; requires -operator-roots)", func(v string) error {
+		if v = strings.TrimSpace(v); v != "" {
+			operatorRevocations = append(operatorRevocations, v)
+		}
+		return nil
+	})
 	flag.Parse()
 
-	tr := tracker.New(*ttl, *interval)
+	tr, err := buildTracker(*ttl, *interval, *operatorRoots, operatorRevocations)
+	if err != nil {
+		log.Fatal(err)
+	}
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatal(err)

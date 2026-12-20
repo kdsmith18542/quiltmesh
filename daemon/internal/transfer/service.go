@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
@@ -77,6 +79,10 @@ type Config struct {
 	// Cache is the donor-managed verified cache used to seed opted-in cached
 	// model files when Shared mode + seeding + storage cache are enabled.
 	Cache *cache.Manager
+	// OperatorTrust optionally supplies a valid role certificate for tracker
+	// seeding announces; certificate and announce-bound possession proof are
+	// included only when the cert matches this daemon's node key.
+	OperatorTrust *rolecert.RouteVerifier
 }
 
 type seedState struct {
@@ -88,27 +94,28 @@ type seedState struct {
 }
 
 type Service struct {
-	entries      map[string]catalog.Entry
-	store        *store.Store
-	sidecar      *sidecar
-	path         string
-	trackers     []*tracker.Client
-	uplink       float64
-	downlink     float64
-	p2pPort      int
-	onBattery    func() bool
-	userIdle     func() bool
-	userMetered  func() bool
-	onForeground func() bool
-	guardState   func() governor.GuardState
-	nodeKey      ed25519.PrivateKey
-	logf         func(format string, args ...any)
-	now          func() time.Time
-	gov          governor.Controller
-	reciprocity  *reciprocity.Ledger
-	planFor      func(manDigest string) plan.Spec
-	activity     *activity.Log
-	cache        *cache.Manager
+	entries       map[string]catalog.Entry
+	store         *store.Store
+	sidecar       *sidecar
+	path          string
+	trackers      []*tracker.Client
+	uplink        float64
+	downlink      float64
+	p2pPort       int
+	onBattery     func() bool
+	userIdle      func() bool
+	userMetered   func() bool
+	onForeground  func() bool
+	guardState    func() governor.GuardState
+	nodeKey       ed25519.PrivateKey
+	logf          func(format string, args ...any)
+	now           func() time.Time
+	gov           governor.Controller
+	reciprocity   *reciprocity.Ledger
+	planFor       func(manDigest string) plan.Spec
+	activity      *activity.Log
+	cache         *cache.Manager
+	operatorTrust *rolecert.RouteVerifier
 
 	mu             sync.Mutex
 	settings       store.DonationSettings
@@ -216,6 +223,7 @@ func New(cfg Config) *Service {
 		planFor:        cfg.PlanFor,
 		activity:       cfg.Activity,
 		cache:          cfg.Cache,
+		operatorTrust:  cfg.OperatorTrust,
 		settings:       settings,
 		seeds:          map[string]*seedState{},
 		uploadCapBytes: capBytes,
@@ -1094,11 +1102,23 @@ func trackerAnnounceInterval(seconds int) time.Duration {
 // announceTracker signs and sends one announce, returning the interval the
 // tracker asked clients to use before the next one.
 func (s *Service) announceTracker(ctx context.Context, tr *tracker.Client, modelID, digest string, ticket json.RawMessage) (time.Duration, error) {
-	req, err := tracker.SignAnnounce(tracker.AnnounceRequest{
+	now := s.now()
+	ann := tracker.AnnounceRequest{
 		Man:    digest,
 		Have:   "all",
 		Ticket: ticket,
-	}, s.nodeKey, s.now())
+	}
+	if s.operatorTrust != nil && len(s.nodeKey) == ed25519.PrivateKeySize {
+		if certEnv := s.operatorTrust.CertificateEnvelope(); certEnv != nil {
+			nodeID := identity.NodeID(s.nodeKey.Public().(ed25519.PublicKey))
+			if verified := s.operatorTrust.Verified(now); verified != nil && verified.NodeKeyID() == nodeID {
+				if raw, err := json.Marshal(certEnv); err == nil {
+					ann.OperatorCert = base64.StdEncoding.EncodeToString(raw)
+				}
+			}
+		}
+	}
+	req, err := tracker.SignAnnounce(ann, s.nodeKey, now)
 	if err != nil {
 		return defaultTrackerAnnounceInterval, fmt.Errorf("tracker announce %s: sign: %w", modelID, err)
 	}

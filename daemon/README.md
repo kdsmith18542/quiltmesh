@@ -123,9 +123,10 @@ Go daemon behind the Tauri UI.
   each request and derives the three independent labels (operator provenance,
   content readability, verification) in `/api/status` and as the first event
   of Local chat SSE. Unknown/expired/revoked/tampered certificates fail closed
-  to ordinary-donor labels; Local routes are always local-private. The
-  possession-proof helper exists for the future Shared protocol handshake,
-  which is still pending.
+  to ordinary-donor labels; Local routes are always local-private. The same
+  verifier attaches the daemon's locally verified certificate and possession
+  proof to Shared warm-route hints and seeding tracker announces, and verifies
+  peers' credentials against pinned roots/revocations.
 - **Model requests proxy + page:** `qm-daemon` proxies public
   `GET/POST /api/requests`, `GET /api/requests/{id}`,
   `POST /api/requests/{id}/vote` and `POST /api/requests/{id}/report` to the
@@ -163,16 +164,28 @@ Go daemon behind the Tauri UI.
   (10 burst, 12/min sustained) and caps stored peers/manifests (1024 per
   manifest, 10000 manifests), returning HTTP 429 when exceeded. Active seeds
   re-announce at the tracker's returned interval (30 min default) and stop
-  when seeding stops or Shared mode is left. Operational probes are
-  `GET /healthz` and `GET /v0/stats` (counts/limits only, no peers
-  or addresses).
+  when seeding stops or Shared mode is left. A daemon configured with
+  `-operator-roots` and a valid `-operator-cert` for its node key attaches
+  the certificate and an announce-bound possession proof (binding manifest,
+  relay URL, have mode, timestamp and canonical ticket/certificate digests)
+  to each seeding announce. `qm-tracker -operator-roots FILE` (or
+  `QUILTMESH_OPERATOR_ROOTS`) with repeatable `-operator-revocation FILE`
+  (`QUILTMESH_OPERATOR_REVOCATIONS`) verifies pinned-root certificates,
+  revocations and possession and rejects invalid credentials, while plain
+  ordinary-donor announces remain accepted; peer records echo the signed
+  announce and credentials so clients can verify them independently.
+  Operational probes are `GET /healthz` and `GET /v0/stats` (counts/limits
+  only, no peers or addresses).
 - **Warm-route discovery (tracker hints):** `qm-tracker` also serves
   metadata-only warm-route hints at `POST /v0/routes/announce`,
   `POST /v0/routes/withdraw` and `GET /v0/routes?man=...&stage=...`.
   Donor hints carry manifest/stage, node id, relay URL/ticket/session id,
   coarse capability class, admission bounds, optional telemetry and short
   expiry; announcements/withdrawals are Ed25519-signed and timestamped and
-  clients re-verify signatures/expiry independently of the tracker. A daemon
+  clients re-verify signatures/expiry independently of the tracker. When
+  configured with operator roots/revocations, `qm-tracker` also verifies
+  optional route-hint role certificates and session possession proofs and
+  rejects invalid credentials. A daemon
   with `-shared-donor-config` and configured `-tracker` URLs keeps no relay
   connection or hint while Local, publishes signed hints only while Shared
   mode and its CPU/RAM or GPU resource are enabled, cancels the relay session
@@ -239,7 +252,8 @@ Go daemon behind the Tauri UI.
   the uncapped Local executor helper or cgroup. Manual cross-OS dialog
   validation remains pending; the Shared protocol, tracker warm-route
   discovery, daemon requester API, signed tokenizer assets and app Shared
-  requester chat are implemented at the loopback-tested level. The
+  requester chat and seeding tracker-announce role/possession verification are
+  implemented at the loopback-tested level. The
   separate
   `qm-governor` watchdog owns the persisted envelope/
   lease authority and native token; `internal/governor` is wired into seeding
@@ -291,8 +305,10 @@ Go daemon behind the Tauri UI.
   role certificates and session-bound node-key possession proofs; requesters
   verify pinned roots/revocations/possession, reject relay roles for compute
   routes and return derived labels in Shared API responses/app chat, falling
-  back to ordinary-donor labels on any invalid credential. Seeding
-  tracker-announce role binding remains pending.
+  back to ordinary-donor labels on any invalid credential. Seeding tracker
+  announces bind the same optional role certificate with an announce-scoped
+  possession proof; daemons attach only locally verified certificates matching
+  their node key, and pinned `qm-tracker` roots/revocations verify them.
 - Transparency-log inclusion-proof verification exists in
   `internal/transparency` (RFC 6962 Merkle paths, hybrid-signed checkpoints
   with pinned log roots, strict proof bundles; `qm-sign verify-inclusion`,
@@ -896,8 +912,10 @@ capability tokens, max 7-day cert TTL / 30-day revocation TTL, canonical
 payload checks, strict expiry, trusted-root and fail-closed revocation
 verification plus node-key possession-proof helpers. `verify-role-cert` prints
 metadata only; daemon route labels derive per request via
-`RouteVerifier`/`RouteLabeler` (`/api/status` and chat SSE) while Shared
-protocol handshake integration for seeding announcements remains pending.
+`RouteVerifier`/`RouteLabeler` (`/api/status` and chat SSE), Shared
+warm-route hints and seeding tracker announces carry optional role
+certificates with session/announce-scoped possession proofs, and pinned
+tracker roots/revocations verify them.
 `verify-inclusion` verifies a proof bundle's embedded hybrid-signed checkpoint
 against pinned `log-roots.json` keys and RFC 6962 inclusion path for the
 manifest digest (`internal/transparency`); `keygen -transparency-roots` writes
@@ -957,10 +975,12 @@ Useful P2P flags: `-sidecar /path/to/qm-transfer`, `-tracker URL`,
 downlink for the separate 10% peer-fetch/HTTPS-fallback download cap).
 Operator route labels use `-operator-roots FILE` (or
 `QUILTMESH_OPERATOR_ROOTS`) with optional `-operator-cert FILE`
-(`QUILTMESH_OPERATOR_CERT`) and repeatable `-operator-revocation FILE`
-(`QUILTMESH_OPERATOR_REVOCATIONS`, comma-separated). Signed catalogue
-transparency proofs use `-transparency-roots FILE` (or
-`QUILTMESH_TRANSPARENCY_ROOTS`).
+`QUILTMESH_OPERATOR_CERT`) and repeatable `-operator-revocation FILE`
+(`QUILTMESH_OPERATOR_REVOCATIONS`, comma-separated); `qm-tracker` accepts
+`-operator-roots`/`QUILTMESH_OPERATOR_ROOTS` and
+`-operator-revocation`/`QUILTMESH_OPERATOR_REVOCATIONS` to verify seeding
+announces and route hints. Signed catalogue transparency proofs use
+`-transparency-roots FILE` (or `QUILTMESH_TRANSPARENCY_ROOTS`).
 
 The daemon writes `<state-dir>/daemon.json` with `{url, token, pid}` (0600).
 All API routes require `Authorization: Bearer <token>`, an exact loopback

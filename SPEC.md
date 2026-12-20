@@ -254,11 +254,18 @@ rejects:
 
 - **Trackers:** HTTPS (TCP 443) JSON API, run by indexes; anyone can
   run one. `POST /v0/announce { man, node_id, have: "all"|"partial",
-  relay_url }` → `{ peers: [ { node_id, relay_url, addrs } ], interval }`.
+  relay_url, ticket, ts, sig, operator_cert?, operator_possession? }` →
+  `{ peers: [ { node_id, relay_url, have, ticket, ts, sig,
+  operator_cert?, operator_possession? } ], interval }`.
   Announces are signed by the node key so trackers can rate-limit per
-  node. Privacy note: a tracker sees which models an address shares —
-  same as any download site; sharing is opt-in and happens only in
-  Shared mode (03).
+  node and clients can independently verify peer records. Optional
+  operator role certificates carry an announce-scoped node-key
+  possession proof binding the manifest, ticket and certificate digests;
+  trackers configured with pinned operator roots verify the certificate,
+  revocations and possession and reject invalid credentials while plain
+  ordinary-donor announces remain accepted. Privacy note: a tracker sees
+  which models an address shares — same as any download site; sharing is
+  opt-in and happens only in Shared mode (03).
 - **LAN:** local network discovery on the home network (iroh's local
   discovery or mDNS), so a second machine in the house fetches from
   the first.
@@ -695,8 +702,13 @@ close or a value to re-decide in 06 with evidence.
   plus `VerifyRouteOperator` possession, reject relay-role credentials for
   compute routes, and expose daemon-derived route labels in Shared API
   responses/app chat. Unknown/expired/revoked/tampered or unpinned operator
-  credentials fall back to ordinary-donor labels. Seeding tracker-announce
-  role binding remains pending.
+  credentials fall back to ordinary-donor labels. Seeding tracker announces
+  bind an optional role certificate with an announce-scoped possession proof
+  over manifest/relay/have/timestamp and canonical ticket/certificate
+  digests; daemons attach only locally verified certificates matching their
+  node key, pinned `qm-tracker -operator-roots/-operator-revocation`
+  verifies them, and peer records echo the signed announce for independent
+  client verification.
 - **Transparency-log inclusion proofs:** `internal/transparency` implements
   RFC 6962 leaf/internal hashing, Merkle inclusion-proof verification,
   hybrid-signed canonical checkpoints with pinned log roots, bounded TTLs and

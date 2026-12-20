@@ -467,11 +467,13 @@ only behind passed gates.
     joint-operation/collusion caveats. Certificate issuance/verification
     primitives (`internal/rolecert`, `qm-sign`) and daemon-derived route
     labels (`/api/status`, chat SSE) are implemented; the metadata-only
-    reciprocity meter is exposed in the API/UI, while Shared protocol
-    Shared warm-route binding of role certificates/session possession proofs
-  and route-label responses is implemented; seeding announce consumption
-  remains pending (relay split-trust config
-    verification is exposed via `qm-sign verify-relay-config`).
+    reciprocity meter is exposed in the API/UI. Signed Shared warm-route
+    hints and seeding tracker announces bind optional role certificates with
+    session/announce-scoped node-key possession proofs; daemons publish only
+    locally verified certificates, and requesters/trackers verify pinned
+    roots, revocations and possession independently. Shared route-label
+    responses are wired into the APIs/app, and relay split-trust config
+    verification is exposed via `qm-sign verify-relay-config`.
 ## Still open
 
 Blocking before Phase 0 development starts:
@@ -561,8 +563,8 @@ Blocking before Phase 0 development starts:
   are implemented in `internal/rolecert`, `qm-sign` and `qm-daemon` (hybrid
   roots, bounded fields/TTL, fail-closed revocation, node possession proofs,
   fail-closed per-request route labels in `/api/status` and chat SSE; Shared
-  Shared route handshake/routing wiring and possession verification
-  implemented; seeding tracker wiring pending); the donor cache manager
+  warm-route handshake/routing and seeding tracker-announce role
+  certificate/possession verification implemented); the donor cache manager
   (`internal/cache`) enforces envelope `disk.maxBytes`/`maxFreePct` quotas with
   verified copies, strict 0600 metadata, LRU eviction and free-space reserve
   behind `/api/cache`, `/api/status` and Share & donate cache meters (donor

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -26,7 +27,9 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
@@ -544,6 +547,149 @@ done
 	case <-time.After(4 * time.Second):
 		t.Fatal("no tracker announce received")
 	}
+}
+
+func TestSeedingAnnounceAttachesVerifiedOperatorCredential(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	testKey := func(t *testing.T) ed25519.PrivateKey {
+		t.Helper()
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	rootSigner, err := provenance.GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rolecert.Root{Name: "project", Project: true, Keys: rootSigner.Keys()}
+	trackerVerifier, err := rolecert.NewRouteVerifier([]rolecert.Root{root}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tracker.New(time.Hour, 1800)
+	tr.SetOperatorVerifier(trackerVerifier)
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	man := "man:" + strings.Repeat("c", 64)
+	ticket := json.RawMessage(`{"id":"seed-op","addrs":[]}`)
+
+	signCert := func(nodePub ed25519.PublicKey, serial string, issued, expires time.Time) (*provenance.Envelope, *rolecert.RouteVerifier) {
+		t.Helper()
+		cert := rolecert.Certificate{
+			V: rolecert.SchemaVersion, Role: rolecert.RoleBoost,
+			NodeKey: rolecert.FormatNodeKey(nodePub), PrivacyClass: rolecert.PrivacyOperatorReadable,
+			Capabilities: []string{"seeding"}, IssuedAt: issued, ExpiresAt: expires,
+			Serial: serial, RevocationRef: "https://example.invalid/revocations",
+		}
+		env, err := rolecert.SignCertificate(rootSigner, &cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifier, err := rolecert.NewRouteVerifier([]rolecert.Root{root}, env, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return env, verifier
+	}
+	newService := func(key ed25519.PrivateKey, trust *rolecert.RouteVerifier) *Service {
+		svc := New(Config{
+			TrackerURLs: []string{srv.URL}, NodeKey: key, OperatorTrust: trust,
+			Now: func() time.Time { return now }, Logf: func(string, ...any) {},
+		})
+		t.Cleanup(svc.Close)
+		return svc
+	}
+
+	nodeKey := testKey(t)
+	certEnv, verifier := signCert(nodeKey.Public().(ed25519.PublicKey), "seed-boost-1", now.Add(-time.Minute), now.Add(time.Hour))
+	svc := newService(nodeKey, verifier)
+	interval, err := svc.announceTracker(context.Background(), svc.trackers[0], "model", man, ticket)
+	if err != nil || interval != 1800*time.Second {
+		t.Fatalf("announce with operator credential = %v err=%v", interval, err)
+	}
+	peers, err := tracker.NewClient(srv.URL, srv.Client()).Peers(context.Background(), man)
+	if err != nil || len(peers.Peers) != 1 {
+		t.Fatalf("seeding peers = %+v err=%v", peers.Peers, err)
+	}
+	peer := peers.Peers[0]
+	if peer.OperatorCert == "" || peer.OperatorPossession == "" {
+		t.Fatalf("tracker announce did not carry operator credential: %+v", peer)
+	}
+	ann := peer.Announcement(man)
+	if err := tracker.VerifyAnnounce(ann, now); err != nil {
+		t.Fatalf("verify echoed operator announce: %v", err)
+	}
+	rawPossession, err := base64.StdEncoding.DecodeString(ann.OperatorPossession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctxBytes, err := tracker.AnnouncePossessionContext(ann)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rolecert.VerifyRouteOperator(certEnv, []rolecert.Root{root}, nil, ctxBytes, rawPossession, now); err != nil {
+		t.Fatalf("verify tracker operator credential: %v", err)
+	}
+
+	assertOrdinaryPeer := func(nodeID string) {
+		t.Helper()
+		listed, err := tracker.NewClient(srv.URL, srv.Client()).Peers(context.Background(), man)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range listed.Peers {
+			if p.NodeID != nodeID {
+				continue
+			}
+			if p.OperatorCert != "" || p.OperatorPossession != "" {
+				t.Fatalf("ordinary peer carried operator credentials: %+v", p)
+			}
+			return
+		}
+		t.Fatalf("ordinary peer %s not listed: %+v", nodeID, listed.Peers)
+	}
+
+	// A certificate issued for another node key is never attached.
+	mismatchKey := testKey(t)
+	mismatchID := identity.NodeID(mismatchKey.Public().(ed25519.PublicKey))
+	_, mismatchVerifier := signCert(nodeKey.Public().(ed25519.PublicKey), "seed-mismatch-1", now.Add(-time.Minute), now.Add(time.Hour))
+	mismatchSvc := newService(mismatchKey, mismatchVerifier)
+	if _, err := mismatchSvc.announceTracker(context.Background(), mismatchSvc.trackers[0], "model", man, ticket); err != nil {
+		t.Fatalf("mismatched-certificate announce failed: %v", err)
+	}
+	assertOrdinaryPeer(mismatchID)
+
+	// Expired and revoked certificates fall back to ordinary-donor announces.
+	expiredKey := testKey(t)
+	expiredID := identity.NodeID(expiredKey.Public().(ed25519.PublicKey))
+	_, expiredVerifier := signCert(expiredKey.Public().(ed25519.PublicKey), "seed-expired-1", now.Add(-2*time.Hour), now.Add(-time.Minute))
+	expiredSvc := newService(expiredKey, expiredVerifier)
+	if _, err := expiredSvc.announceTracker(context.Background(), expiredSvc.trackers[0], "model", man, ticket); err != nil {
+		t.Fatalf("expired-certificate announce failed: %v", err)
+	}
+	assertOrdinaryPeer(expiredID)
+
+	revokedKey := testKey(t)
+	revokedID := identity.NodeID(revokedKey.Public().(ed25519.PublicKey))
+	revokedEnv, _ := signCert(revokedKey.Public().(ed25519.PublicKey), "seed-revoked-1", now.Add(-time.Minute), now.Add(time.Hour))
+	revList, err := rolecert.SignRevocationList(rootSigner, &rolecert.RevocationList{
+		V: rolecert.SchemaVersion, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+		Revoked: []string{"seed-revoked-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedVerifier, err := rolecert.NewRouteVerifier([]rolecert.Root{root}, revokedEnv, []*provenance.Envelope{revList})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedSvc := newService(revokedKey, revokedVerifier)
+	if _, err := revokedSvc.announceTracker(context.Background(), revokedSvc.trackers[0], "model", man, ticket); err != nil {
+		t.Fatalf("revoked-certificate announce failed: %v", err)
+	}
+	assertOrdinaryPeer(revokedID)
 }
 
 func TestSeedingReannouncesAtTrackerIntervalAndStops(t *testing.T) {
