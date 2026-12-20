@@ -7,11 +7,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
@@ -279,5 +281,59 @@ func TestDiscoverRoutesVerifiesHintsAndFiltersDenied(t *testing.T) {
 	svc.HTTP = &http.Client{Timeout: 500 * time.Millisecond}
 	if _, err := svc.discoverRoutes(context.Background(), manifest, "model", now); !errors.Is(err, ErrDiscoveryUnavailable) {
 		t.Fatalf("unreachable discovery error = %v, want ErrDiscoveryUnavailable", err)
+	}
+}
+
+func TestRequestSharedRecordsMetadataOnlyActivity(t *testing.T) {
+	svc := testService(t)
+	log, err := activity.Open(filepath.Join(t.TempDir(), "activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Activity = log
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	manifest := "man:" + strings.Repeat("a", 64)
+
+	// Invalid request records a fixed denied/invalid_request event with the
+	// manifest digest and no prompt/token values (the prompt canary is absent
+	// from the persisted event).
+	_, err = svc.RequestShared(context.Background(), Request{
+		Manifest: manifest, TemplateHash: "sha256:bad", PromptTokens: []uint64{0xCAFEBABE},
+		Routes: []warmroute.RouteEntry{testRoute(testNodeID(testKey(2)), manifest, now)},
+	})
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("invalid request error = %v", err)
+	}
+	events := log.List(10)
+	if len(events) != 1 {
+		t.Fatalf("activity events = %+v", events)
+	}
+	ev := events[0]
+	if ev.Kind != "shared_request" || ev.Outcome != "denied" || ev.Reason != "invalid_request" || ev.Manifest != manifest {
+		t.Fatalf("denied activity event = %+v", ev)
+	}
+	if ev.Tokens != 0 || ev.Lease != "" || ev.DurationMs < 0 {
+		t.Fatalf("denied activity metadata = %+v", ev)
+	}
+	raw, err := os.ReadFile(log.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "CAFEBABE") || strings.Contains(string(raw), "cafebabe") || strings.Contains(string(raw), "3405691582") {
+		t.Fatalf("activity persisted token content: %s", raw)
+	}
+	// Valid request with only denied routes yields denied/no_route metadata.
+	svc.Denied = func(string) bool { return true }
+	_, err = svc.RequestShared(context.Background(), Request{
+		Manifest: manifest, TemplateHash: "sha256:" + strings.Repeat("b", 64),
+		PromptTokens: []uint64{1}, Routes: []warmroute.RouteEntry{testRoute(testNodeID(testKey(2)), manifest, now)},
+	})
+	if !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("no route request error = %v", err)
+	}
+	events = log.List(10)
+	if len(events) != 2 || events[0].Outcome != "denied" || events[0].Reason != "no_route" {
+		t.Fatalf("no-route activity events = %+v", events)
 	}
 }

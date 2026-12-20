@@ -173,7 +173,7 @@ Go daemon behind the Tauri UI.
   clients re-verify signatures/expiry independently of the tracker. A daemon
   with `-shared-donor-config` and configured `-tracker` URLs publishes signed
   hints only while Shared mode and its CPU/RAM or GPU resource are enabled and
-  withdraws them immediately when the donor session ends or Shared mode is
+  withdraws them promptly when the donor session ends or Shared mode is
   left. `POST /api/shared/chat` accepts explicit `routes` or, when omitted,
   discovers hints from the daemon's configured trackers (denied donors are
   filtered before selection); no prompt/request content enters tracker data.

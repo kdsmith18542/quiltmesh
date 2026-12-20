@@ -51,6 +51,7 @@ function activitySummary(event: ApiActivityEvent): string {
   if (event.reason) parts.push(event.reason.replace(/_/g, ' '));
   if (event.manifest) parts.push(`${event.manifest.slice(0, 12)}…`);
   if (event.tiles) parts.push(`${event.tiles} tile${event.tiles === 1 ? '' : 's'}`);
+  if (event.tokens) parts.push(`${event.tokens} token${event.tokens === 1 ? '' : 's'}`);
   if (event.bytes) parts.push(formatBytes(event.bytes));
   if (event.durationMs) parts.push(`${event.durationMs} ms`);
   return parts.join(' · ');

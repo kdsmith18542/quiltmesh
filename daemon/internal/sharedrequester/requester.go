@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
@@ -92,6 +93,7 @@ type Service struct {
 	HTTP        *http.Client
 	Now         func() time.Time
 	TrackerURLs []string
+	Activity    *activity.Log
 }
 
 func randomSessionID() (string, error) {
@@ -195,9 +197,64 @@ func (s *Service) discoverRoutes(ctx context.Context, manifest, stage string, no
 	return out, nil
 }
 
+func sharedFailureActivity(err error) (outcome, reason string) {
+	switch {
+	case err == nil:
+		return "completed", ""
+	case errors.Is(err, context.Canceled):
+		return "cancelled", "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "failed", "timeout"
+	case errors.Is(err, ErrInvalidRequest):
+		return "denied", "invalid_request"
+	case errors.Is(err, ErrNoRoute):
+		return "denied", "no_route"
+	case errors.Is(err, ErrDiscoveryUnavailable):
+		return "failed", "tracker_unavailable"
+	case errors.Is(err, sharednode.ErrDeclined):
+		return "denied", "declined"
+	case errors.Is(err, reciprocity.ErrReceiptVoided):
+		return "failed", "lease_voided"
+	case errors.Is(err, reciprocity.ErrDuplicateReceipt):
+		return "failed", "receipt_replayed"
+	case errors.Is(err, ErrReceiptRejected):
+		return "failed", "receipt_rejected"
+	default:
+		return "failed", "relay_error"
+	}
+}
+
 // RequestShared performs one route selection + relay-only Shared request and
-// applies the resulting receipt as an inbound local-requester receipt.
+// applies the resulting receipt as an inbound local-requester receipt. Only
+// metadata (manifest digest, lease id, token count, duration/outcome) is
+// recorded in the optional activity log, never prompt/reply content.
 func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, error) {
+	start := time.Now()
+	resp, err := s.requestShared(ctx, req)
+	if s != nil && s.Activity != nil {
+		event := activity.Event{Kind: "shared_request", DurationMs: time.Since(start).Milliseconds()}
+		if manifestRE.MatchString(req.Manifest) {
+			event.Manifest = req.Manifest
+		}
+		if err == nil && resp != nil {
+			event.Outcome = "completed"
+			event.Lease = resp.LeaseID
+			event.Tokens = uint64(len(resp.OutputTokens))
+		} else {
+			event.Outcome, event.Reason = sharedFailureActivity(err)
+			if event.Outcome == "completed" {
+				event.Outcome = "failed"
+				event.Reason = "relay_error"
+			}
+		}
+		// Activity logging is best-effort metadata-only visibility; failures
+		// never affect the requester response.
+		_ = s.Activity.Add(event)
+	}
+	return resp, err
+}
+
+func (s *Service) requestShared(ctx context.Context, req Request) (*Response, error) {
 	if s == nil || s.Ledger == nil {
 		return nil, ErrInvalidRequest
 	}

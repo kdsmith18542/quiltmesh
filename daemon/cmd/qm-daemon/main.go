@@ -668,7 +668,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	}
 	sharedService := &sharedrequester.Service{
 		Ledger: ledger, Denied: deniedDonor, HTTP: sharedClient,
-		TrackerURLs: append([]string(nil), trackerURLs...),
+		TrackerURLs: append([]string(nil), trackerURLs...), Activity: activityLog,
 	}
 	var tilePlans *plan.File
 	if strings.TrimSpace(tilePlanPath) != "" {

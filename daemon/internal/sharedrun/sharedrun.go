@@ -300,7 +300,7 @@ func (p *sessionPair) sendRecv(ctx context.Context, from *sharedsession.Session,
 }
 
 func randomID(prefix string) (string, error) {
-	var b [12]byte
+	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}

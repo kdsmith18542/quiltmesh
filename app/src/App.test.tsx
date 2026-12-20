@@ -419,8 +419,10 @@ describe('Quiltmesh app with daemon API', () => {
       },
       {
         time: '2026-12-19T12:01:00Z',
-        kind: 'download',
+        kind: 'shared_request',
         outcome: 'completed',
+        tokens: 128,
+        durationMs: 500,
         bytes: 1_000_000,
       },
     ];
@@ -440,6 +442,7 @@ describe('Quiltmesh app with daemon API', () => {
     expect(await screen.findByText(/2 peers · 3\.22 GB priority/)).toBeTruthy();
     expect(await screen.findByText('Recent activity')).toBeTruthy();
     expect(await screen.findByText(/8 tiles/)).toBeTruthy();
+    expect(await screen.findByText(/128 tokens/)).toBeTruthy();
     expect(await screen.findByText(/1 MB/)).toBeTruthy();
   });
 

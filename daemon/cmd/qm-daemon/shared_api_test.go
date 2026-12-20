@@ -392,6 +392,40 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 		result.Receipt.Direction != "peer_served_us" || result.Receipt.Peer != donorID || result.Receipt.Credited <= 0 {
 		t.Fatalf("shared response = %+v", result)
 	}
+	// The requester records metadata-only activity for the Shared request,
+	// never prompt/reply content or token values.
+	resp = daemonRequest(t, client, reqDaemon.cfg, http.MethodGet, "/api/activity?limit=50", "", nil)
+	rawActivity, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("activity status=%d body=%s", resp.StatusCode, rawActivity)
+	}
+	if bytes.Contains(rawActivity, []byte(promptText)) || bytes.Contains(rawActivity, []byte(replyText)) {
+		t.Fatalf("activity leaked content canary: %s", rawActivity)
+	}
+	var activityResp struct {
+		Events []struct {
+			Kind     string `json:"kind"`
+			Outcome  string `json:"outcome"`
+			Manifest string `json:"manifest"`
+			Lease    string `json:"lease"`
+			Tokens   uint64 `json:"tokens"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(rawActivity, &activityResp); err != nil {
+		t.Fatal(err)
+	}
+	foundActivity := false
+	for _, ev := range activityResp.Events {
+		if ev.Kind == "shared_request" && ev.Outcome == "completed" && ev.Manifest == digest &&
+			ev.Lease == result.LeaseID && ev.Tokens == uint64(len(replyText)) {
+			foundActivity = true
+			break
+		}
+	}
+	if !foundActivity {
+		t.Fatalf("shared_request activity event missing: %s", rawActivity)
+	}
 	// The single-session donor completed and withdrew its warm-route hint.
 	withdrawDeadline := time.Now().Add(5 * time.Second)
 	for {

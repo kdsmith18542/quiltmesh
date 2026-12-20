@@ -77,11 +77,15 @@ func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (
 		ctxMax = math.MaxUint32
 	}
 	expires := now.Add(a.routeTTL()).UnixMilli()
+	maxBatch := a.plan.MaxBatchTokens
+	if maxBatch > (1 << 20) {
+		maxBatch = 1 << 20
+	}
 	return tracker.RouteHint{
 		Manifest: a.plan.Manifest, Stage: "model",
 		RelayURL: a.plan.RelayURL, RelayTicket: a.plan.RelayTicket, SessionID: a.plan.SessionID,
 		CapsClass: capsClass, Loaded: true, MemoryBytes: memoryCap,
-		ContextMax: uint32(ctxMax), MaxBatch: a.plan.MaxBatchTokens,
+		ContextMax: uint32(ctxMax), MaxBatch: maxBatch,
 		LeaseExpiresMs: expires, ExpiresAtMs: expires,
 	}, true
 }
