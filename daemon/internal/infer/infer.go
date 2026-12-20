@@ -17,11 +17,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 )
 
 type Message struct {
@@ -579,6 +582,14 @@ func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spe
 	})
 }
 
+// SharedTokenOutput is the token result plus optional per-step top-k
+// logprobs captured from llama-server for spot-check comparisons. Logprobs
+// are metadata-only and never logged or persisted.
+type SharedTokenOutput struct {
+	Tokens []uint64
+	TopK   []sharedproto.TopKEntry
+}
+
 // ChatSharedTokens is the production token-oriented Shared donor executor
 // entry point wired by sharednode. It detokenizes admitted input tokens via
 // llama-server /detokenize, runs the existing governed ChatShared streaming
@@ -586,10 +597,45 @@ func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spe
 // the reply with /tokenize and returns output token IDs. Prompts/replies are
 // never logged or persisted; executor errors remain content-free metadata.
 func (m *Manager) ChatSharedTokens(ctx context.Context, modelID, modelPath string, spec SharedSpec, inputTokens []uint64) ([]uint64, error) {
-	if len(inputTokens) == 0 || len(inputTokens) > 8192 {
-		return nil, errors.New("shared executor: invalid input tokens")
+	out, err := m.chatSharedTokens(ctx, modelID, modelPath, spec, inputTokens, false)
+	if err != nil {
+		return nil, err
 	}
-	var outputTokens []uint64
+	return out.Tokens, nil
+}
+
+// ChatSharedTokensLogprobs is ChatSharedTokens plus bounded top-k logprob
+// capture (llama-server OpenAI-compatible logprobs response). It fails closed
+// to tokens-only (no TopK) if the server or tokenizer cannot map top-k entries
+// exactly; it never fabricates logprobs.
+func (m *Manager) ChatSharedTokensLogprobs(ctx context.Context, modelID, modelPath string, spec SharedSpec, inputTokens []uint64) (SharedTokenOutput, error) {
+	return m.chatSharedTokens(ctx, modelID, modelPath, spec, inputTokens, true)
+}
+
+type streamTopLogprob struct {
+	ID      *uint64 `json:"id,omitempty"`
+	Token   string  `json:"token"`
+	Logprob float64 `json:"logprob"`
+}
+
+type streamLogprobToken struct {
+	ID          *uint64            `json:"id,omitempty"`
+	Token       string             `json:"token"`
+	Logprob     float64            `json:"logprob"`
+	TopLogprobs []streamTopLogprob `json:"top_logprobs"`
+}
+
+const (
+	sharedLogprobsTopK       = 8
+	sharedMaxLogprobEntries  = 8192
+	sharedMaxTopTokenLookups = 256
+)
+
+func (m *Manager) chatSharedTokens(ctx context.Context, modelID, modelPath string, spec SharedSpec, inputTokens []uint64, captureLogprobs bool) (SharedTokenOutput, error) {
+	if len(inputTokens) == 0 || len(inputTokens) > 8192 {
+		return SharedTokenOutput{}, errors.New("shared executor: invalid input tokens")
+	}
+	var output SharedTokenOutput
 	err := m.runShared(ctx, modelID, modelPath, spec, func(proc *serverProc, beforeDelta func() error, maxTokens uint64) error {
 		var detok struct {
 			Content string `json:"content"`
@@ -600,10 +646,38 @@ func (m *Manager) ChatSharedTokens(ctx context.Context, modelID, modelPath strin
 		var collected strings.Builder
 		messages := []Message{{Role: "user", Content: detok.Content}}
 		detok.Content = ""
-		if err := m.streamChat(ctx, proc, messages, maxTokens, func(delta string) error {
+		var generated []streamLogprobToken
+		onDelta := func(delta string) error {
 			collected.WriteString(delta)
 			return nil
-		}, beforeDelta); err != nil {
+		}
+		var err error
+		if captureLogprobs {
+			err = m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, onDelta, beforeDelta, true, func(tok streamLogprobToken) error {
+				if len(generated) >= sharedMaxLogprobEntries {
+					return errors.New("shared executor: too many logprob entries")
+				}
+				if len(tok.TopLogprobs) > 64 {
+					return errors.New("shared executor: invalid logprob entry")
+				}
+				cp := streamLogprobToken{Token: tok.Token, Logprob: tok.Logprob, TopLogprobs: append([]streamTopLogprob(nil), tok.TopLogprobs...)}
+				if tok.ID != nil {
+					id := *tok.ID
+					cp.ID = &id
+				}
+				for i := range cp.TopLogprobs {
+					if tok.TopLogprobs[i].ID != nil {
+						id := *tok.TopLogprobs[i].ID
+						cp.TopLogprobs[i].ID = &id
+					}
+				}
+				generated = append(generated, cp)
+				return nil
+			})
+		} else {
+			err = m.streamChat(ctx, proc, messages, maxTokens, onDelta, beforeDelta)
+		}
+		if err != nil {
 			return err
 		}
 		text := collected.String()
@@ -617,13 +691,122 @@ func (m *Manager) ChatSharedTokens(ctx context.Context, modelID, modelPath strin
 		if len(tok.Tokens) == 0 || len(tok.Tokens) > 8192 {
 			return errors.New("shared executor: invalid output tokens")
 		}
-		outputTokens = append([]uint64(nil), tok.Tokens...)
+		output.Tokens = append([]uint64(nil), tok.Tokens...)
+		if captureLogprobs && len(generated) > 0 {
+			output.TopK = m.sharedTopKEntries(ctx, proc, generated, output.Tokens)
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return SharedTokenOutput{}, err
 	}
-	return outputTokens, nil
+	return output, nil
+}
+
+func fixedLogprob(lp float64) (int64, bool) {
+	if math.IsNaN(lp) || math.IsInf(lp, 0) || lp > 1 || lp < -1000 {
+		return 0, false
+	}
+	v := math.Round(lp * 1_000_000)
+	if v > 1_000_000 {
+		v = 1_000_000
+	}
+	if v < -1_000_000 {
+		v = -1_000_000
+	}
+	return int64(v), true
+}
+
+func (m *Manager) resolveTokenPieceID(ctx context.Context, proc *serverProc, piece string, cache map[string]uint64, lookups *int) (uint64, bool) {
+	if id, ok := cache[piece]; ok {
+		return id, true
+	}
+	if piece == "" || *lookups >= sharedMaxTopTokenLookups {
+		return 0, false
+	}
+	*lookups = *lookups + 1
+	var tok struct {
+		Tokens []uint64 `json:"tokens"`
+	}
+	if err := m.llamaRPC(ctx, proc, "/tokenize", map[string]any{"content": piece, "add_special": false}, &tok); err != nil {
+		return 0, false
+	}
+	if len(tok.Tokens) != 1 || tok.Tokens[0] > math.MaxUint32 {
+		return 0, false
+	}
+	cache[piece] = tok.Tokens[0]
+	return tok.Tokens[0], true
+}
+
+func (m *Manager) sharedTopKEntries(ctx context.Context, proc *serverProc, generated []streamLogprobToken, outputTokens []uint64) []sharedproto.TopKEntry {
+	if len(generated) == 0 || len(generated) != len(outputTokens) || len(generated) > sharedMaxLogprobEntries {
+		return nil
+	}
+	pieceIDs := map[string]uint64{}
+	lookups := 0
+	out := make([]sharedproto.TopKEntry, 0, len(generated))
+	for i, gen := range generated {
+		chosenID := outputTokens[i]
+		if gen.ID != nil {
+			chosenID = *gen.ID
+		}
+		if chosenID > math.MaxUint32 || len(gen.TopLogprobs) > 64 {
+			return nil
+		}
+		type candidate struct {
+			id uint64
+			lp float64
+		}
+		best := map[uint64]float64{}
+		add := func(id uint64, lp float64) bool {
+			if id > math.MaxUint32 {
+				return false
+			}
+			if prev, ok := best[id]; !ok || lp > prev {
+				best[id] = lp
+			}
+			return true
+		}
+		if !add(chosenID, gen.Logprob) {
+			return nil
+		}
+		for _, top := range gen.TopLogprobs {
+			var id uint64
+			ok := false
+			if top.ID != nil {
+				id, ok = *top.ID, true
+			} else {
+				id, ok = m.resolveTokenPieceID(ctx, proc, top.Token, pieceIDs, &lookups)
+			}
+			if !ok || !add(id, top.Logprob) {
+				return nil
+			}
+		}
+		cands := make([]candidate, 0, len(best))
+		for id, lp := range best {
+			cands = append(cands, candidate{id: id, lp: lp})
+		}
+		sort.Slice(cands, func(a, b int) bool {
+			if cands[a].lp != cands[b].lp {
+				return cands[a].lp > cands[b].lp
+			}
+			return cands[a].id < cands[b].id
+		})
+		if len(cands) > 64 {
+			cands = cands[:64]
+		}
+		entry := sharedproto.TopKEntry{Step: uint64(i), Tokens: make([]uint64, 0, len(cands)), Logprobs: make([]int64, 0, len(cands))}
+		for _, cand := range cands {
+			lp, ok := fixedLogprob(cand.lp)
+			if !ok {
+				return nil
+			}
+			entry.Tokens = append(entry.Tokens, cand.id)
+			entry.Logprobs = append(entry.Logprobs, lp)
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func (m *Manager) llamaRPC(ctx context.Context, proc *serverProc, path string, payload any, dst any) error {
@@ -655,12 +838,21 @@ func (m *Manager) llamaRPC(ctx context.Context, proc *serverProc, path string, p
 }
 
 func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, onDelta func(string) error, beforeDelta func() error) error {
-	body, err := json.Marshal(map[string]any{
+	return m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, onDelta, beforeDelta, false, nil)
+}
+
+func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, onDelta func(string) error, beforeDelta func() error, captureLogprobs bool, onLogprob func(streamLogprobToken) error) error {
+	payload := map[string]any{
 		"messages":    messages,
 		"stream":      true,
 		"max_tokens":  maxTokens,
 		"temperature": 0.3,
-	})
+	}
+	if captureLogprobs {
+		payload["logprobs"] = true
+		payload["top_logprobs"] = sharedLogprobsTopK
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -701,6 +893,9 @@ func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []M
 				Delta struct {
 					Content string `json:"content"`
 				} `json:"delta"`
+				Logprobs *struct {
+					Content []streamLogprobToken `json:"content"`
+				} `json:"logprobs"`
 			} `json:"choices"`
 			Error any `json:"error"`
 		}
@@ -713,6 +908,13 @@ func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []M
 			return errors.New("executor stream error")
 		}
 		for _, choice := range chunk.Choices {
+			if captureLogprobs && onLogprob != nil && choice.Logprobs != nil {
+				for _, tok := range choice.Logprobs.Content {
+					if err := onLogprob(tok); err != nil {
+						return err
+					}
+				}
+			}
 			if choice.Delta.Content != "" {
 				if beforeDelta != nil {
 					if err := beforeDelta(); err != nil {

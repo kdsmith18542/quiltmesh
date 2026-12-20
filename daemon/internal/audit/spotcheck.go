@@ -157,6 +157,8 @@ type AuditRequest struct {
 	V           int
 	Lease       string
 	Donor       string
+	Manifest    string
+	Stage       string
 	StepRanges  []Range
 	InputDigest string
 }
@@ -166,6 +168,12 @@ func (r AuditRequest) Validate() error {
 		return ErrInvalidRecord
 	}
 	if _, err := identity.ParseNodeID(r.Donor); err != nil {
+		return ErrInvalidRecord
+	}
+	if r.Manifest != "" && !manRE.MatchString(r.Manifest) {
+		return ErrInvalidRecord
+	}
+	if r.Stage != "" && !stageRE.MatchString(r.Stage) {
 		return ErrInvalidRecord
 	}
 	var prev uint64
@@ -191,6 +199,12 @@ func (r AuditRequest) toMap() (map[string]any, error) {
 	}
 	m := map[string]any{
 		"v": uint64(r.V), "lease": r.Lease, "donor": r.Donor, "steps": ranges,
+	}
+	if r.Manifest != "" {
+		m["man"] = r.Manifest
+	}
+	if r.Stage != "" {
+		m["stage"] = r.Stage
 	}
 	if r.InputDigest != "" {
 		m["input_digest"] = r.InputDigest
@@ -219,7 +233,7 @@ func DecodeAuditRequest(raw []byte) (AuditRequest, error) {
 	}
 	for k := range m {
 		switch k {
-		case "v", "lease", "donor", "steps", "input_digest":
+		case "v", "lease", "donor", "man", "stage", "steps", "input_digest":
 		default:
 			return AuditRequest{}, ErrInvalidRecord
 		}
@@ -228,7 +242,12 @@ func DecodeAuditRequest(raw []byte) (AuditRequest, error) {
 	lease, ok1 := m["lease"].(string)
 	donor, ok2 := m["donor"].(string)
 	stepsRaw, ok3 := m["steps"].([]any)
+	man, okMan := m["man"].(string)
+	stage, okStage := m["stage"].(string)
 	digest, _ := m["input_digest"].(string)
+	if m["man"] != nil && !okMan || m["stage"] != nil && !okStage {
+		return AuditRequest{}, ErrInvalidRecord
+	}
 	if !ok || !ok1 || !ok2 || !ok3 || v != RecordVersion || len(stepsRaw) > 256 {
 		return AuditRequest{}, ErrInvalidRecord
 	}
@@ -245,7 +264,7 @@ func DecodeAuditRequest(raw []byte) (AuditRequest, error) {
 		}
 		ranges = append(ranges, Range{From: from, To: to})
 	}
-	r := AuditRequest{V: RecordVersion, Lease: lease, Donor: donor, StepRanges: ranges, InputDigest: digest}
+	r := AuditRequest{V: RecordVersion, Lease: lease, Donor: donor, Manifest: man, Stage: stage, StepRanges: ranges, InputDigest: digest}
 	if err := r.Validate(); err != nil {
 		return AuditRequest{}, err
 	}

@@ -696,7 +696,16 @@ Blocking before Phase 0 development starts:
   optional priority verifier with fair round-robin, sliding-window rate
   limits, `Queue` wiring in whole/stage donors and daemon donor config,
   daemon requester `-shared-request-queue`, and TLS relay/unit tests;
-  blind-token issuance/redemption remains pending. Remaining: real-model
+  blind-token issuance/redemption remains pending. Runtime whole-model
+  spot checks are also implemented: whole-model donor top-k logprobs from
+  llama-server (`ChatSharedTokensLogprobs`, bounded frames, fail-closed to
+  tokens-only if mapping is not exact), bounded in-memory scheduling/replay
+  loop with withheld data wiped after use, alternate-donor replay with a fresh
+  ephemeral key and non-double-counted receipt, bounded top-k divergence
+  comparison, metadata-only results, `Ledger.VoidLease` on mismatch,
+  `-shared-spot-checks` daemon wiring, `GET /api/spot-checks` and a real
+  two-donor TLS relay test; hidden-state/logit capture for stage spot checks
+  and signed denylist publication remain pending. Remaining: real-model
   accuracy vs llama.cpp, explicit KV/checkpoint tensors across steps, >16 MiB
   streaming, GPU execution-provider fail-closed enforcement, warm session
   reuse and real DeepSeek-class MoE scale/placement measurements (Phase 3

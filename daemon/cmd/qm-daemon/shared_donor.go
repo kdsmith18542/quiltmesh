@@ -435,7 +435,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 				DonorCapsClass: capsClass, ExpiresMs: ttlMs,
 			}, ""
 		},
-		Execute: sharednode.TokenExecutorFunc(func(execCtx context.Context, lease string, tokens []uint64, maxTokens uint64) ([]uint64, error) {
+		Execute: sharednode.TokenLogprobExecutorFunc(func(execCtx context.Context, lease string, tokens []uint64, maxTokens uint64) (sharednode.TokenLogprobOutput, error) {
 			runCtx, cancel := context.WithCancel(execCtx)
 			defer cancel()
 			done := make(chan struct{})
@@ -457,10 +457,10 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 				}
 			}()
 			spec := plan.specFor(lease, maxTokens)
-			out, err := manager.ChatSharedTokens(runCtx, plan.ModelID, plan.ModelPath, spec, tokens)
+			out, err := manager.ChatSharedTokensLogprobs(runCtx, plan.ModelID, plan.ModelPath, spec, tokens)
 			close(done)
 			gov.RevokeLease(lease)
-			return out, err
+			return sharednode.TokenLogprobOutput{Tokens: out.Tokens, TopK: out.TopK}, err
 		}),
 		MaxBatchTokens: plan.MaxBatchOutputTokens,
 		DonorKey:       donorKey,

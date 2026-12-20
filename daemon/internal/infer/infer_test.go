@@ -101,8 +101,10 @@ func runFakeLlama() {
 			return
 		}
 		var req struct {
-			Messages []Message `json:"messages"`
-			Stream   bool      `json:"stream"`
+			Messages    []Message `json:"messages"`
+			Stream      bool      `json:"stream"`
+			Logprobs    bool      `json:"logprobs"`
+			TopLogprobs int       `json:"top_logprobs"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream || len(req.Messages) == 0 {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -134,8 +136,34 @@ func runFakeLlama() {
 				}
 			}
 		}
+		logpBias := 0.0
+		if raw := os.Getenv("QM_FAKE_LLAMA_LOGP_BIAS"); raw != "" {
+			if v, err := strconv.ParseFloat(raw, 64); err == nil {
+				logpBias = v
+			}
+		}
+		step := 0
 		for _, piece := range pieces {
-			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", piece)
+			choice := map[string]any{"delta": map[string]any{"content": piece}}
+			if req.Logprobs {
+				content := make([]map[string]any, 0, len(piece))
+				for _, b := range []byte(piece) {
+					id := uint64(b) + 1
+					lp := -0.01*float64(step+1) + logpBias
+					tokText := string([]byte{b})
+					content = append(content, map[string]any{
+						"id": id, "token": tokText, "logprob": lp,
+						"top_logprobs": []map[string]any{
+							{"id": id, "token": tokText, "logprob": lp},
+							{"id": uint64(10000), "token": "ALT", "logprob": lp - 0.5},
+						},
+					})
+					step++
+				}
+				choice["logprobs"] = map[string]any{"content": content}
+			}
+			rawChoice, _ := json.Marshal(map[string]any{"choices": []any{choice}})
+			fmt.Fprintf(w, "data: %s\n\n", rawChoice)
 			if fl != nil {
 				fl.Flush()
 			}

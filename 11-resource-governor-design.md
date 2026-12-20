@@ -397,10 +397,13 @@ attribution).
   and chunked >1 MiB payloads up to 16 MiB total per side), branching DAG
   orchestration, MoE router-selected slice fan-out/combine, bounded donor
   queue/rate/fairness control (metadata-only queue entries, priority verifier
-  hook, sliding-window rate limit) and receipts/canary scans of
-  logs/activity/state. Explicit hidden/KV state, >16 MiB streaming,
-  GPU-provider verification, blind-token proof issuance/redemption and
-  automated stage-slice cache population remain open.
+  hook, sliding-window rate limit), whole-model runtime spot-check scheduling/
+  replay (top-k logprob comparison, transient in-memory withheld replay data
+  wiped after use, metadata-only results/API, lease voiding on mismatch), and
+  receipts/canary scans of logs/activity/state. Explicit hidden/KV state,
+  >16 MiB streaming, GPU-provider verification, stage hidden-state spot checks,
+  blind-token proof issuance/redemption and automated stage-slice cache
+  population remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst

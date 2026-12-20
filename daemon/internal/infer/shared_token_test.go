@@ -86,3 +86,52 @@ func TestChatSharedTokensGovernedExecutorAndPrivacy(t *testing.T) {
 		t.Fatal("empty input tokens accepted")
 	}
 }
+
+func TestChatSharedTokensLogprobsTopKAndPrivacy(t *testing.T) {
+	f := newSharedFixture(t, "0", nil)
+	f.spec.Request.MaxOutputTokens = 64
+	promptCanary := "QM-TOPK-PROMPT-9d1a"
+	inputTokens := encodeFakeTokens(promptCanary)
+	out, err := f.manager.ChatSharedTokensLogprobs(context.Background(), "m", f.modelPath, f.spec, inputTokens)
+	if err != nil {
+		t.Fatalf("ChatSharedTokensLogprobs: %v", err)
+	}
+	if reply := decodeFakeTokens(t, out.Tokens); reply != "Hello from fake llama" {
+		t.Fatalf("tokenized reply = %q", reply)
+	}
+	if len(out.TopK) != len(out.Tokens) || len(out.TopK) == 0 {
+		t.Fatalf("topk count=%d tokens=%d", len(out.TopK), len(out.Tokens))
+	}
+	for i, entry := range out.TopK {
+		if entry.Step != uint64(i) || len(entry.Tokens) < 2 || len(entry.Tokens) != len(entry.Logprobs) {
+			t.Fatalf("topk[%d] = %+v", i, entry)
+		}
+		if entry.Tokens[0] != out.Tokens[i] {
+			t.Fatalf("topk[%d] top token=%d want=%d", i, entry.Tokens[0], out.Tokens[i])
+		}
+		wantLP := int64(-10000 * (i + 1))
+		if entry.Logprobs[0] != wantLP {
+			t.Fatalf("topk[%d] top logprob=%d want=%d", i, entry.Logprobs[0], wantLP)
+		}
+		for _, lp := range entry.Logprobs {
+			if lp < -1_000_000 || lp > 1_000_000 {
+				t.Fatalf("topk[%d] logprob out of range: %d", i, lp)
+			}
+		}
+	}
+	if err := filepath.Walk(f.stateDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if strings.Contains(string(raw), promptCanary) || strings.Contains(string(raw), "Hello from fake llama") {
+			t.Fatalf("topk shared token content persisted in %s", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

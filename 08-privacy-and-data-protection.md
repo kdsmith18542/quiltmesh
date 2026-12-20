@@ -496,7 +496,10 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   `internal/sharedproto`), requester/donor state machines and padding/batching
   (`internal/sharedflow`), relay-only X25519/AES-GCM session framing with
   fail-closed direct-path refusal (`internal/relaywire`), signed denylist and
-  spot-check sampling/cosine comparison (`internal/audit`), and threshold-signed
+  spot-check sampling/cosine comparison + bounded runtime scheduling/replay
+  loop (`internal/audit`, metadata-only results, transient in-memory withheld
+  replay data wiped after use, top-k logprob capture/replay, alternate-donor
+  replay without double-counted credit), and threshold-signed
   update verification with 48 h delay/rollback protection (`internal/update`,
   `qm-sign release`/`verify-update`/`denylist`/`verify-denylist`). The daemon
   optionally opens a pinned-auditor denylist store (`-auditor-keys`/
@@ -521,9 +524,13 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   `POST /api/shared/chat` exposes the daemon requester API (Shared-mode gate,
   warmroute selection excluding denied donors, fresh conversation key,
   over-wire requester-signed/countersigned receipt exchange and inbound ledger
-  credit via `ApplyAsRequester`). A real two-daemon loopback TLS acceptance
+  credit via `ApplyAsRequester`), and `-shared-spot-checks` wires the
+  metadata-only runtime spot-check scheduler/replay loop with top-k logprob
+  capture and `GET /api/spot-checks`. A real two-daemon loopback TLS acceptance
   test covers requester API, donor executor, receipt credit, denylist lease
-  voiding (`voidedLeaseCount`) and prompt/reply canary sweeps. Loopback TLS
+  voiding (`voidedLeaseCount`) and prompt/reply canary sweeps, and a real
+  two-donor TLS relay spot-check test verifies alternate-donor replay, no
+  double-counted credit and metadata-only results/activity/state. Loopback TLS
   tests cover real network sockets, encrypted/padded frames, ciphertext
   canaries, tamper/plain-HTTP/oversize/queue-bound fail-closed behavior and the
   full governor+infer executor path. `internal/sharedrun` remains the
@@ -623,8 +630,10 @@ above (must not be claimed as shipped):
   credits, and full cross-host P4/P5 acceptance evidence
   (loopback TLS transport/requester/donor drivers, over-wire receipt
   exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
-  are implemented and tested; donor queue entries/positions/rate windows hold
-  metadata only and never prompts/tensors);
+  are implemented and tested; donor queue entries/positions/rate windows and
+  spot-check results/API/activity metadata hold counts/ids only and never
+  prompts/tensors, while replay prompt tokens and expected top-k remain only
+  in transient memory and are wiped after replay/close);
 - swap/runtime-wipe tests beyond the implemented daemon/API/infer/watchdog/
   governor/sidecar canaries and Unix core-dump limit;
 - full OS crash/temp/swap memory-wipe tests beyond the implemented in-memory

@@ -70,7 +70,10 @@ ephemeral-conversation-key ledger credit/denylist voiding,
 `internal/relayconfig` + `qm-sign verify-relay-config` and daemon
 `-relay-config` relay-role/revocation route pinning, bounded
 donor-queue/rate/fairness runtime (`sharednode` queue + daemon `queue` config
-/ `-shared-request-queue`), `internal/attest` +
+/ `-shared-request-queue`), runtime whole-model spot-check scheduling/replay
+loop (`internal/audit` + `infer.ChatSharedTokensLogprobs` + daemon
+`-shared-spot-checks`/`GET /api/spot-checks` with metadata-only results and
+lease voiding on mismatch), `internal/attest` +
 `qm-sign image-record`/`verify-image-policy`), verified catalogue
 publication/index-policy primitives, maintainer
 `qm-requests-admin`/tombstone automation + embedded `qm-requests /admin`
@@ -111,8 +114,9 @@ per-route labels and on daemon seeding tracker announces verified by pinned
 tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host
 packet-capture P4/P5 evidence, advanced route/operator requester UI and
 >16 MiB and GPU-provider ONNX pipeline runtime and real-model MoE scale
-remain pending; blind-token issuance/redemption remains pending), runtime
-private network mode/vendor
+remain pending; blind-token issuance/redemption remains pending; signed denylist publication
+by auditors and real-model stage hidden-state spot checks also remain
+pending), runtime private network mode/vendor
 attestation quote parsers, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are

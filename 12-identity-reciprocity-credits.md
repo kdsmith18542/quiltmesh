@@ -459,12 +459,23 @@ non-canonical rejection and privacy canaries.
   receipt collection/issuers, blind priority tokens (I4/I5), leaderboards
   (I6), Phase 4 farming gate (I7).
   (The metadata-only reciprocity meter is implemented in the daemon API/UI.)
-- **Audit/spot-check primitives (`internal/audit`):** deterministic CBOR
-  signed denylist records verified against pinned auditor node keys, bounded
-  0600 local store with reload signature verification and `OnRevoke` lease
-  callback, spot-check assignment (2% of steps, first 20 leases in full,
-  unique compressed step ranges), strict metadata-only audit requests and
-  hidden-state cosine comparison (>=0.999). `reciprocity.Ledger.VoidLease`
+- **Audit/spot-check primitives and runtime loop (`internal/audit`):**
+  deterministic CBOR signed denylist records verified against pinned auditor
+  node keys, bounded 0600 local store with reload signature verification and
+  `OnRevoke` lease callback, spot-check assignment (2% of steps, first 20
+  leases in full, unique compressed step ranges), strict metadata-only audit
+  requests (including manifest/stage), hidden-state cosine comparison
+  (>=0.999), bounded top-k logprob divergence comparison (top-1 token match and
+  fixed-point logprob tolerance), and a bounded in-memory scheduling/replay/
+  auditor loop. The loop copies withheld prompt tokens/expected top-k only into
+  the in-memory queue, wipes them after replay/close, never logs or persists
+  them, replays on a different donor with a fresh conversation key and verifies
+  without double-counting replay receipts, records metadata-only results, and
+  voids the audited lease on mismatch (errors are counted separately).
+  `qm-daemon` enables it by default (`-shared-spot-checks`) and exposes
+  `GET /api/spot-checks` plus `/api/status.spotChecks`; whole-model donors emit
+  bounded top-k logprobs from llama-server when exact token mapping is
+  available. `reciprocity.Ledger.VoidLease`
   records a bounded persisted voided-lease set so future receipts carrying a
   denylisted lease are rejected (`ErrReceiptVoided`). The daemon opens the
   optional pinned-auditor store (`-auditor-keys FILE` / `qm-sign`-signed
@@ -477,8 +488,11 @@ non-canonical rejection and privacy canaries.
   countersigns them into dual-signed receipts, and requester daemon applies
   inbound credit through `Ledger.ApplyAsRequester` with the ephemeral
   conversation key (denylist voiding verified via `voidedLeaseCount`);
-  `POST /api/shared/chat` exposes this over a warm route. Portable receipt
-  collection/issuers and blind tokens remain pending.
+  `POST /api/shared/chat` exposes this over a warm route. Runtime whole-model
+  spot-check scheduling/replay is implemented with metadata-only results and
+  failure lease voiding; portable receipt collection/issuers, signed denylist
+  publication by auditors, real-model stage hidden-state/logit spot checks and
+  blind tokens remain pending.
 - **Reciprocity meter API/UI (19 Dec 2026):** `qm-daemon` passes the local
   ledger to the API; `GET /api/reciprocity?limit=1..100` returns sorted
   metadata-only peer stats (node id, decayed balance, verified/served units,

@@ -123,6 +123,13 @@ type DenylistController interface {
 	Add(raw []byte) (audit.Entry, error)
 }
 
+// SpotCheckReporter exposes metadata-only runtime spot-check counts/results
+// (never prompts, token values or logprobs).
+type SpotCheckReporter interface {
+	Stats() audit.SpotStats
+	Results(limit int) []audit.SpotResult
+}
+
 // SharedRequester executes a relay-only Shared-mode request through explicit
 // route hints or configured tracker discovery and applies the verified
 // receipt to the local ledger.
@@ -202,6 +209,8 @@ type Config struct {
 	// for POST /api/models/{id}/shared-chat when signed manifest tokenizer
 	// assets are present.
 	SharedTokenizer SharedTokenizer
+	// SpotChecks is the optional metadata-only runtime spot-check reporter.
+	SpotChecks SpotCheckReporter
 	// Updates is the optional update verification state controller.
 	Updates UpdateController
 }
@@ -236,6 +245,7 @@ type Server struct {
 	denylist        DenylistController
 	sharedRequester SharedRequester
 	sharedTokenizer SharedTokenizer
+	spotChecks      SpotCheckReporter
 	updates         UpdateController
 }
 
@@ -275,6 +285,7 @@ func New(cfg Config) (*Server, error) {
 		denylist:        cfg.Denylist,
 		sharedRequester: cfg.SharedRequester,
 		sharedTokenizer: cfg.SharedTokenizer,
+		spotChecks:      cfg.SpotChecks,
 		updates:         cfg.Updates,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
@@ -316,6 +327,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/cache/{id}", s.handleCacheDelete)
 	mux.HandleFunc("GET /api/reciprocity", s.handleReciprocity)
 	mux.HandleFunc("POST /api/reciprocity/receipts", s.handleReciprocityReceipt)
+	mux.HandleFunc("GET /api/spot-checks", s.handleSpotChecks)
 	mux.HandleFunc("POST /api/shared/chat", s.handleSharedChat)
 	mux.HandleFunc("GET /api/denylist", s.handleDenylistList)
 	mux.HandleFunc("POST /api/denylist", s.handleDenylistAdd)
@@ -534,6 +546,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["reciprocity"] = map[string]any{"peerCount": len(peers), "totalBalance": total}
 	}
+	if s.spotChecks != nil {
+		resp["spotChecks"] = s.spotChecks.Stats()
+	}
 	if len(s.sandbox) > 0 && json.Valid(s.sandbox) {
 		resp["sandbox"] = s.sandbox
 	}
@@ -569,6 +584,31 @@ func (s *Server) handleCacheDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"removed": removed})
+}
+
+// handleSpotChecks returns metadata-only runtime spot-check counts and recent
+// replay results; prompts, token values and logprob lists are never exposed.
+func (s *Server) handleSpotChecks(w http.ResponseWriter, r *http.Request) {
+	if s.spotChecks == nil {
+		writeError(w, http.StatusNotFound, "spot checks not enabled")
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 {
+			writeError(w, http.StatusBadRequest, "limit must be between 1 and 100")
+			return
+		}
+		limit = n
+	}
+	results := s.spotChecks.Results(limit)
+	if results == nil {
+		results = []audit.SpotResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stats": s.spotChecks.Stats(), "results": results,
+	})
 }
 
 // handleReciprocity returns metadata-only local reciprocity ledger peers

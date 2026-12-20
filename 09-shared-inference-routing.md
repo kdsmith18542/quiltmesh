@@ -70,8 +70,18 @@ scale/placement remain pending.
 - `internal/audit`: deterministic-CBOR signed denylist records verified
   against pinned auditor keys, bounded 0600 local store with reload
   verification/OnRevoke hook, spot-check scheduling (2% of steps, first 20
-  leases full; bounded/compressed ranges), strict CBOR audit requests and
-  hidden-state cosine comparison (>=0.999).
+  leases full; bounded/compressed ranges), strict CBOR audit requests,
+  hidden-state cosine comparison (>=0.999) and a bounded in-memory
+  scheduling/replay/auditor loop with metadata-only results and top-k logprob
+  divergence checks. Whole-model donor `topk` logprobs are emitted over the
+  wire when the executor provides them (`infer.ChatSharedTokensLogprobs` uses
+  llama-server logprobs and fails closed to tokens-only when token mapping is
+  not exact). Replay runs on a different donor through a fresh conversation
+  key/relay session without double-counting ledger credit; failed comparisons
+  void that lease locally and errors do not. The daemon enables the loop by
+  default (`-shared-spot-checks`, env `QUILTMESH_SHARED_SPOT_CHECKS=0` to
+  disable) and exposes counts/results via `GET /api/spot-checks` and
+  `/api/status`.
 - `internal/update` + `qm-sign release`/`verify-update`: hybrid-signed
   2-of-3 pinned-key releases (all pinned keys for emergency), canonical-payload
   binding, 48 h first-seen delay, per-channel monotonic sequence rollback
@@ -122,8 +132,9 @@ so later receipts fail closed.
 Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, real-model KV/checkpoint stage execution,
->16 MiB and GPU-provider stage runtime, real-model DeepSeek-class MoE
-scale/placement and the Phase 3 spikes/gates. The
+>16 MiB and GPU-provider stage runtime, real-model hidden-state/logit capture
+for stage spot checks and real-model tolerance calibration, real-model
+DeepSeek-class MoE scale/placement and the Phase 3 spikes/gates. The
 multi-tensor/branching-DAG/MoE-expert-group CPU ONNX stage boundary
 (`internal/onnx`, `internal/stageexec`, `cmd/qm-stage-exec`, `sharednode`,
 `sharedrequester` and governed `-shared-donor-config` stage mode) is
@@ -473,6 +484,26 @@ the flow; denylisted leases remain voided and rejected.
   `{lease/steps, replay inputs by digest or withheld requester data,
   comparison result}`; audit requests are indistinguishable at the
   transport level (same keys, relay path, sizes/timing) per SPEC §10.2.
+- **Runtime spot-check loop (implemented in `internal/audit` + daemon):**
+  completed whole-model leases with donor `topk` logprobs are scheduled using
+  the per-donor lease counter and policy (first 20 leases full, later leases
+  2% sampled, bounded/compressed ranges). The bounded in-memory queue keeps
+  metadata plus withheld prompt tokens/expected top-k only until replay, wipes
+  those slices on completion/close, and never logs/persists them. Replay
+  selects a different donor route (excluding the original donor), uses a fresh
+  ephemeral conversation key and normal relay-only offer/input/output flow
+  (indistinguishable at transport level), and verifies the receipt without
+  applying duplicate ledger credit. Comparison requires every assigned step's
+  top-1 token to match, all expected top-k tokens to be present, and logprob
+  deltas within the bounded tolerance (default 0.05 fixed-point); missing
+  top-k/replay data fails closed. Results are metadata-only; a failed
+  comparison calls `Ledger.VoidLease` for the audited lease, while replay
+  errors (timeout/no alternate donor) are counted separately and do not void
+  the lease. `qm-daemon` wires replay through tracker/explicit route
+  discovery, adds metadata-only activity events (`spot_check`), and exposes
+  `GET /api/spot-checks` plus `/api/status.spotChecks`. Hidden-state/logit
+  capture for pipeline stages, real-model tolerance calibration, and
+  signed denylist publication by the auditor remain open.
 - **Denylist:** auditors the user follows publish deterministic CBOR
   `{ v, donor, lease, reason, evidence_hash, time }` signed by the auditor;
   receipts for that lease are voided locally. No fraud proofs/slashing —

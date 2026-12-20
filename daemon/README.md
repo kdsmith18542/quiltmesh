@@ -897,10 +897,18 @@ selection, selected slice fan-out to distinct donors, zero-filled unselected
 slices, combine aggregation and executed-stage receipts. Optional `queue`
 config enables bounded donor queue/rate/fairness control
 (`queue_join`/`queue_pos`/`queue_leave`); `-shared-request-queue` makes the
-daemon requester wait for a donor queue reservation before offers. Logits
-sampling, >16 MiB streaming, GPU execution-provider enforcement, warm session
-reuse, blind-token proof issuance/redemption and real-model DeepSeek-class
-MoE scale remain pending.
+daemon requester wait for a donor queue reservation before offers. Whole-model
+donors also capture bounded top-k logprobs from llama-server when token mapping
+is exact, and the requester runs a metadata-only spot-check scheduler/replay
+loop (`-shared-spot-checks`, default on; `QUILTMESH_SHARED_SPOT_CHECKS=0`
+disables): withheld prompt tokens/expected top-k live only in memory and are
+wiped after replay/close, replay uses a different donor with a fresh
+ephemeral key and non-double-counted receipt, mismatches call
+`Ledger.VoidLease`, and counts/results are exposed at `GET /api/spot-checks`
+and `/api/status.spotChecks`. Logits sampling, >16 MiB streaming, GPU
+execution-provider enforcement, warm session reuse, blind-token proof
+issuance/redemption, real-model stage hidden-state spot checks/signed
+denylist publication and real-model DeepSeek-class MoE scale remain pending.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
@@ -1058,7 +1066,13 @@ Pipeline stage donor flags: `-stage-executor FILE` (or
 `-stage-onnxruntime FILE` (or `QUILTMESH_ONNXRUNTIME`, optionally pinning the
 ONNX Runtime shared library loaded by the helper). Queue requester flag:
 `-shared-request-queue` (or `QUILTMESH_SHARED_REQUEST_QUEUE=1`) joins the
-selected donor's bounded queue before sending a whole/stage offer. Operator route labels use
+selected donor's bounded queue before sending a whole/stage offer. Requester
+whole-model spot-check flag: `-shared-spot-checks` (default enabled; or
+`QUILTMESH_SHARED_SPOT_CHECKS=0` to disable) schedules/replays top-k logprob
+audits asynchronously. Metadata-only `GET /api/spot-checks?limit=N` returns
+runtime stats/results (no prompts/token values/logprobs).
+
+Operator route labels use
 `-operator-roots FILE` (or `QUILTMESH_OPERATOR_ROOTS`) with optional `-operator-cert FILE`
 `QUILTMESH_OPERATOR_CERT`) and repeatable `-operator-revocation FILE`
 (`QUILTMESH_OPERATOR_REVOCATIONS`, comma-separated); `qm-tracker` accepts
@@ -1111,7 +1125,8 @@ returns `runtime_unavailable`.
   `downloadBytes`, `cache` stats (`cacheBytes`, `entries`, `maxBytes`,
   `maxFreePct`, disk totals), daemon-derived trust `labels` (operator
   provenance/content readability/verification), metadata-only local
-  `reciprocity` summary (`peerCount`, `totalBalance`), the optional
+  `reciprocity` summary (`peerCount`, `totalBalance`), metadata-only runtime
+  `spotChecks` counts, the optional
   metadata-only `governor` snapshot (CPU/GPU
   duty buckets, leases, GPU/VRAM resource monitor fields), the latest
   metadata-only `activity` events (daemon + watchdog merged) and the optional
@@ -1126,6 +1141,12 @@ returns `runtime_unavailable`.
   byte-equivalent balance, verified/served units and timestamps only, no
   prompt/answer/usage content; includes `voidedLeaseCount` for denylist
   lease-void verification
+- `GET /api/spot-checks?limit=N` — metadata-only runtime spot-check stats
+  (`scheduled`/`passed`/`failed`/`errors`/`dropped`/`noData`/`queued`/
+  `active`) and recent results (manifest/stage/donor/lease/step counts,
+  replay donor, outcome/reason, max logprob delta, attempts/duration/time);
+  prompts, token values and logprob lists are never returned or persisted
+  (`limit` 1–100, default 50)
 - `POST /api/shared/chat` — Shared-mode-only requester API (409 in Local
   mode); strict JSON with manifest/templateHash/promptTokens/limits/sampling
   and either relay-only `routes` hints or configured-tracker discovery when

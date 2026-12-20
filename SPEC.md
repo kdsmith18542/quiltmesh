@@ -593,7 +593,12 @@ the Phase 3 spike plan are in
   channel by auditors the user follows. No fraud proofs or slashing —
   float kernels differ across GPUs. Audit requests are
   indistinguishable from real ones (same keys, relays, sizes, timing),
-  so a donor can't behave only when checked.
+  so a donor can't behave only when checked. Runtime whole-model spot-check
+  scheduling and alternate-donor replay are implemented (bounded in-memory
+  queue, top-k logprob divergence comparison, non-double-counted replay
+  receipts, metadata-only `GET /api/spot-checks` results and `Ledger.VoidLease`
+  on mismatch); real-model hidden-state/logit capture for stage spot checks
+  and auditor-signed denylist publication remain pending.
 
 ## 11. Versioning
 
@@ -787,8 +792,12 @@ close or a value to re-decide in 06 with evidence.
   anti-replay/padded buckets and fail-closed relay-only path enforcement;
   `internal/audit` implements signed deterministic-CBOR denylist records with
   pinned auditor verification, a bounded 0600 store/`OnRevoke` hook, spot-check
-  sampling (2%/first-20 leases), strict audit-request CBOR and cosine
-  comparison (>=0.999). `internal/update` + `qm-sign release`/`verify-update`/
+  sampling (2%/first-20 leases), strict audit-request CBOR, cosine comparison
+  (>=0.999) and a bounded runtime scheduler/replay/auditor loop (whole-model
+  top-k logprob capture/frames, alternate-donor replay with fresh conversation
+  key and non-double-counted receipts, in-memory withheld replay data wiped
+  after use, metadata-only results, lease voiding on mismatch and
+  `GET /api/spot-checks`). `internal/update` + `qm-sign release`/`verify-update`/
   `denylist`/`verify-denylist` implement hybrid 2-of-3 threshold release
   verification (all pinned keys for emergency), canonical payload binding,
   48 h first-seen delay and monotonic per-channel rollback protection with
@@ -803,9 +812,11 @@ close or a value to re-decide in 06 with evidence.
   in-process two-party encrypted whole-model/pipeline harness
   (`internal/sharedrun` over a simulated opaque relay with padded-frame/
   ciphertext checks, fail-closed cases, receipts/ledger/spot-check wiring),
-  `infer.Manager.ChatSharedTokens` (detokenize → governed ChatShared stream →
-  tokenize via llama-server, with admission/lease/duty/PID tracking and
-  optional daemon `-shared-donor-config` single-session donor wiring that
+  `infer.Manager.ChatSharedTokens`/`ChatSharedTokensLogprobs` (detokenize →
+  governed ChatShared stream → tokenize via llama-server, with admission/
+  lease/duty/PID tracking and optional bounded top-k logprob capture for
+  spot-check replay, plus optional daemon `-shared-donor-config` single-session
+  donor wiring that
   reports guards, grants/renews/revokes watchdog leases and executes through
   `sharednode`; optional `stage` config runs a signed pipeline stage through
   `internal/stageexec` + `qm-stage-exec` over a separate CPU ONNX Runtime

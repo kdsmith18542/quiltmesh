@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
@@ -89,6 +90,9 @@ type Response struct {
 	ReceiptID    string                   `json:"receiptId"`
 	Receipt      *reciprocity.ApplyResult `json:"receipt"`
 	Labels       *rolecert.Labels         `json:"labels,omitempty"`
+	// TopK is in-memory replay/audit data only and is never serialized or
+	// persisted; it is not part of the HTTP API response.
+	TopK []sharedproto.TopKEntry `json:"-"`
 }
 
 // Service executes Shared requester requests using explicit route hints. It
@@ -108,6 +112,13 @@ type Service struct {
 	// Queue optionally joins the donor's bounded queue before sending an
 	// offer (required when the selected donor enforces queue/rate admission).
 	Queue *sharednode.QueueRequest
+	// Spot optionally schedules and replays spot checks for completed
+	// whole-model leases that include top-k logprobs. Replay data stays in
+	// memory and results are metadata-only.
+	Spot *audit.SpotRuntime
+	// SpotRoutes optionally supplies alternate replay route hints (excluding
+	// the given original donor); nil uses tracker discovery.
+	SpotRoutes func(ctx context.Context, manifest, stage, excludeDonor string, now time.Time) ([]warmroute.RouteEntry, error)
 }
 
 func randomSessionID() (string, error) {
@@ -282,7 +293,7 @@ func sharedFailureActivity(err error) (outcome, reason string) {
 // recorded in the optional activity log, never prompt/reply content.
 func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, error) {
 	start := time.Now()
-	resp, err := s.requestShared(ctx, req)
+	resp, err := s.requestShared(ctx, req, requestOptions{})
 	if s != nil && s.Activity != nil {
 		event := activity.Event{Kind: "shared_request", DurationMs: time.Since(start).Milliseconds()}
 		if manifestRE.MatchString(req.Manifest) {
@@ -306,7 +317,12 @@ func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, er
 	return resp, err
 }
 
-func (s *Service) requestShared(ctx context.Context, req Request) (*Response, error) {
+type requestOptions struct {
+	skipSpot         bool
+	skipReceiptApply bool
+}
+
+func (s *Service) requestShared(ctx context.Context, req Request, opts requestOptions) (*Response, error) {
 	if s == nil || s.Ledger == nil {
 		return nil, ErrInvalidRequest
 	}
@@ -442,14 +458,25 @@ func (s *Service) requestShared(ctx context.Context, req Request) (*Response, er
 	if resp.Receipt == nil {
 		return nil, ErrReceiptRejected
 	}
-	requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
-	applied, err := s.Ledger.ApplyAsRequester(*resp.Receipt, requesterID, nowFn())
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
+	var applied reciprocity.ApplyResult
+	if !opts.skipReceiptApply {
+		requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
+		applied, err = s.Ledger.ApplyAsRequester(*resp.Receipt, requesterID, nowFn())
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
+		}
 	}
-	return &Response{
+	out := &Response{
 		Manifest: req.Manifest, RequestID: resp.RequestID, SessionID: sessionID,
-		LeaseID: resp.LeaseID, DonorID: chosen.DonorID, OutputTokens: resp.OutputTokens,
+		LeaseID: resp.LeaseID, DonorID: chosen.DonorID, OutputTokens: append([]uint64(nil), resp.OutputTokens...),
 		Batches: resp.Batches, ReceiptID: applied.ReceiptID, Receipt: &applied, Labels: labels,
-	}, nil
+		TopK: resp.TopK,
+	}
+	if opts.skipReceiptApply {
+		out.Receipt = nil
+	}
+	if !opts.skipSpot {
+		s.scheduleSpotCheck(req, stage, chosen.DonorID, resp, maxTokens, maxContext, deadlineMs, sampling)
+	}
+	return out, nil
 }

@@ -105,6 +105,7 @@ type WholeResponse struct {
 	LeaseID       string
 	OutputTokens  []uint64
 	Batches       int
+	TopK          []sharedproto.TopKEntry
 	ReceiptDigest string
 	Receipt       *reciprocity.SignedReceipt
 }
@@ -198,6 +199,9 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 		return nil, fmt.Errorf("%w: send gen_input: %v", ErrProtocol, err)
 	}
 	var out []uint64
+	var topk []sharedproto.TopKEntry
+	var lastTopKStep uint64
+	haveTopK := false
 	var expectedStep uint64
 	batches := 0
 	for {
@@ -222,6 +226,19 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 		batches++
 		if batches > limit {
 			return nil, fmt.Errorf("%w: too many output frames", ErrProtocol)
+		}
+		if len(msg.TopK) > 0 {
+			if err := validateFrameTopK(msg.TopK, msg.StepRange.From, msg.StepRange.To, lastTopKStep, haveTopK); err != nil {
+				return nil, fmt.Errorf("%w: invalid output topk", ErrProtocol)
+			}
+			if len(topk)+len(msg.TopK) > sharedproto.MaxTokensPerFrame {
+				return nil, fmt.Errorf("%w: too many output topk entries", ErrProtocol)
+			}
+			for _, entry := range msg.TopK {
+				topk = append(topk, cloneTopKEntry(entry))
+			}
+			lastTopKStep = msg.TopK[len(msg.TopK)-1].Step
+			haveTopK = true
 		}
 		out = append(out, msg.Tokens...)
 		expectedStep = msg.StepRange.To
@@ -251,7 +268,7 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 			}
 			return &WholeResponse{
 				Manifest: req.Manifest, RequestID: requestID, LeaseID: got.Lease,
-				OutputTokens: out, Batches: batches, ReceiptDigest: msg.ReceiptDigest,
+				OutputTokens: out, Batches: batches, TopK: topk, ReceiptDigest: msg.ReceiptDigest,
 				Receipt: receipt,
 			}, nil
 		}
@@ -301,6 +318,7 @@ type WholeDonorResult struct {
 	InputTokens  []uint64
 	OutputTokens []uint64
 	Batches      int
+	TopK         []sharedproto.TopKEntry
 	Receipt      *reciprocity.SignedReceipt
 }
 
@@ -429,7 +447,15 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: invalid gen_input", ErrProtocol)
 	}
-	output, execErr := cfg.Execute.ExecuteSharedTokens(ctx, grant.LeaseID, append([]uint64(nil), input.Tokens...), grant.MaxTokens)
+	var output []uint64
+	var topk []sharedproto.TopKEntry
+	var execErr error
+	if detailed, ok := cfg.Execute.(TokenLogprobExecutor); ok {
+		out, derr := detailed.ExecuteSharedTokensLogprobs(ctx, grant.LeaseID, append([]uint64(nil), input.Tokens...), grant.MaxTokens)
+		output, topk, execErr = out.Tokens, out.TopK, derr
+	} else {
+		output, execErr = cfg.Execute.ExecuteSharedTokens(ctx, grant.LeaseID, append([]uint64(nil), input.Tokens...), grant.MaxTokens)
+	}
 	if execErr != nil {
 		code := defaultErrorCode(execErr)
 		if cfg.ErrorCode != nil {
@@ -446,9 +472,18 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: empty output", ErrProtocol)
 	}
+	topk, err = normalizeExecutorTopK(topk, uint64(len(output)))
+	if err != nil {
+		code := sharedproto.ErrCodeBadTensor
+		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
+		return nil, fmt.Errorf("%w: invalid executor topk", ErrProtocol)
+	}
 	batchSize := cfg.MaxBatchTokens
 	if batchSize <= 0 {
 		batchSize = DefaultMaxBatchTokens
+	}
+	if len(topk) > 0 && batchSize > maxFrameTopKEntries {
+		batchSize = maxFrameTopKEntries
 	}
 	batches, err := sharedflow.SplitTokenBatches(output, batchSize)
 	if err != nil {
@@ -457,10 +492,22 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	var step uint64
 	for i, batch := range batches {
 		done := i == len(batches)-1
+		toStep := step + uint64(len(batch))
 		msg := &sharedproto.Message{
 			Type: sharedproto.TypeGenOutput, Lease: grant.LeaseID,
-			StepRange: sharedproto.StepRange{From: step, To: step + uint64(len(batch))},
+			StepRange: sharedproto.StepRange{From: step, To: toStep},
 			Tokens:    batch, Done: done,
+		}
+		if len(topk) > 0 {
+			var frameTopK []sharedproto.TopKEntry
+			for _, entry := range topk {
+				if entry.Step >= step && entry.Step < toStep {
+					frameTopK = append(frameTopK, cloneTopKEntry(entry))
+				}
+			}
+			if len(frameTopK) > 0 {
+				msg.TopK = frameTopK
+			}
 		}
 		if err := link.SendMessage(ctx, msg); err != nil {
 			return nil, fmt.Errorf("%w: send gen_output: %v", ErrProtocol, err)
@@ -487,10 +534,14 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 			return nil, err
 		}
 	}
+	topkCopy := make([]sharedproto.TopKEntry, len(topk))
+	for i := range topk {
+		topkCopy[i] = cloneTopKEntry(topk[i])
+	}
 	return &WholeDonorResult{
 		Manifest: offer.Man, RequestID: offer.Req, LeaseID: grant.LeaseID,
 		InputTokens: append([]uint64(nil), input.Tokens...), OutputTokens: output, Batches: len(batches),
-		Receipt: receipt,
+		TopK: topkCopy, Receipt: receipt,
 	}, nil
 }
 

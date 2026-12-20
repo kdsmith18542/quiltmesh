@@ -130,6 +130,7 @@ func main() {
 	stageExecutor := flag.String("stage-executor", os.Getenv("QUILTMESH_STAGE_EXECUTOR"), "path to qm-stage-exec ONNX stage executor helper (default: QUILTMESH_STAGE_EXECUTOR or PATH; required when shared donor config has a stage)")
 	stageOnnxRuntime := flag.String("stage-onnxruntime", os.Getenv("QUILTMESH_ONNXRUNTIME"), "optional path to ONNX Runtime shared library loaded by qm-stage-exec")
 	sharedRequestQueue := flag.Bool("shared-request-queue", os.Getenv("QUILTMESH_SHARED_REQUEST_QUEUE") == "1", "requester joins donor queue before Shared offers (for queue/rate-limited donors)")
+	sharedSpotChecks := flag.Bool("shared-spot-checks", os.Getenv("QUILTMESH_SHARED_SPOT_CHECKS") != "0", "requester schedules and replays metadata-only spot checks for completed whole-model leases with top-k logprobs")
 	sharedCAFile := flag.String("shared-ca-cert", os.Getenv("QUILTMESH_SHARED_CA_CERT"), "optional PEM CA certificate for Shared relay TLS (tests/private relays)")
 	relayConfig := flag.String("relay-config", os.Getenv("QUILTMESH_RELAY_CONFIG"), "optional strict relay operator config JSON verified against -operator-roots; Shared routes only use matching currently valid relays")
 	var operatorRevocations []string
@@ -184,7 +185,7 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -480,7 +481,7 @@ func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHe
 	return b.client.UpdateNative(next, approvalHeader)
 }
 
-func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue bool) error {
+func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue, sharedSpotChecks bool) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -702,6 +703,29 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	if relayVerifier != nil {
 		sharedService.RelayAllowed = relayVerifier.AllowsURL
 	}
+	var spotRuntime *audit.SpotRuntime
+	if sharedSpotChecks {
+		spotRuntime, err = audit.NewSpotRuntime(audit.SpotRuntimeConfig{
+			Replay: sharedService.ReplaySpot,
+			OnResult: func(res audit.SpotResult) {
+				if res.Outcome == "failed" {
+					_ = ledger.VoidLease(res.Lease)
+				}
+				if activityLog != nil {
+					_ = activityLog.Add(activity.Event{
+						Kind: "spot_check", Outcome: res.Outcome, Reason: res.Reason,
+						Manifest: res.Manifest, Lease: res.Lease, Steps: res.Steps,
+						DurationMs: res.DurationMs,
+					})
+				}
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("shared spot checks: %w", err)
+		}
+		defer spotRuntime.Close()
+		sharedService.Spot = spotRuntime
+	}
 	var tilePlans *plan.File
 	if strings.TrimSpace(tilePlanPath) != "" {
 		tilePlans, err = plan.LoadFile(tilePlanPath)
@@ -858,6 +882,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		Denylist:        denyStore,
 		SharedRequester: sharedService,
 		SharedTokenizer: sharedTokenizer,
+		SpotChecks:      spotRuntime,
 		Updates:         updateController,
 	})
 	if err != nil {

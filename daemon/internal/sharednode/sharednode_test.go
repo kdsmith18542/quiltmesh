@@ -512,3 +512,109 @@ func TestStageChunkedTensorOverRelay(t *testing.T) {
 		t.Fatalf("chunked donor data mismatch in=%d out=%d", len(done.res.InputData), len(done.res.OutputData))
 	}
 }
+
+func TestWholeSessionTopKLogprobsAndValidation(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-topk-0001", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+
+	_, donorKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	donorID := identity.NodeID(donorKey.Public().(ed25519.PublicKey))
+	topk := []sharedproto.TopKEntry{
+		{Step: 0, Tokens: []uint64{11, 12}, Logprobs: []int64{-100, -200}},
+		{Step: 2, Tokens: []uint64{33, 34}, Logprobs: []int64{-300, -400}},
+	}
+	donorCh := make(chan struct {
+		res *WholeDonorResult
+		err error
+	}, 1)
+	go func() {
+		res, err := ServeWholeDonor(context.Background(), donorPeer, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenLogprobExecutorFunc(func(ctx context.Context, lease string, input []uint64, maxTokens uint64) (TokenLogprobOutput, error) {
+				return TokenLogprobOutput{Tokens: []uint64{11, 22, 33}, TopK: topk}, nil
+			}),
+			MaxBatchTokens: 2,
+			DonorKey:       donorKey,
+		})
+		donorCh <- struct {
+			res *WholeDonorResult
+			err error
+		}{res, err}
+	}()
+	res, err := RequestWhole(context.Background(), reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-topk-0001", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1, 2}, MaxTokens: 32, MaxContext: 1024,
+		RequesterKey: testRequesterKey(t), DonorID: donorID,
+	})
+	if err != nil {
+		t.Fatalf("RequestWhole with topk: %v", err)
+	}
+	dres := <-donorCh
+	if dres.err != nil {
+		t.Fatalf("ServeWholeDonor with topk: %v", dres.err)
+	}
+	if len(res.TopK) != 2 || len(dres.res.TopK) != 2 {
+		t.Fatalf("topk requester=%v donor=%v", res.TopK, dres.res.TopK)
+	}
+	for i := range topk {
+		if res.TopK[i].Step != topk[i].Step || len(res.TopK[i].Tokens) != 2 ||
+			res.TopK[i].Tokens[0] != topk[i].Tokens[0] || res.TopK[i].Logprobs[1] != topk[i].Logprobs[1] {
+			t.Fatalf("topk[%d] = %+v, want %+v", i, res.TopK[i], topk[i])
+		}
+	}
+	// Invalid executor top-k fails closed with a content-free bad_tensor error.
+	badRelay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	badTS := httptest.NewTLSServer(badRelay.Handler())
+	defer badTS.Close()
+	defer badRelay.Close()
+	badReqPeer, badDonorPeer := openNetPeers(t, badTS.URL, badTS.Client(), sharedflow.ModeWhole, "session-topk-0002", nodeTicket)
+	defer badReqPeer.Close()
+	defer badDonorPeer.Close()
+	go func() {
+		_, _ = ServeWholeDonor(context.Background(), badDonorPeer, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenLogprobExecutorFunc(func(ctx context.Context, lease string, input []uint64, maxTokens uint64) (TokenLogprobOutput, error) {
+				return TokenLogprobOutput{
+					Tokens: []uint64{11, 22},
+					TopK:   []sharedproto.TopKEntry{{Step: 5, Tokens: []uint64{1}, Logprobs: []int64{-1}}},
+				}, nil
+			}),
+		})
+	}()
+	if _, err := RequestWhole(context.Background(), badReqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-topk-0002", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 32, MaxContext: 1024,
+		RequesterKey: testRequesterKey(t), DonorID: donorID,
+	}); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("invalid executor topk error = %v", err)
+	}
+	// Helper rejects duplicate/out-of-range/duplicate-token entries.
+	for name, entries := range map[string][]sharedproto.TopKEntry{
+		"out of range":   {{Step: 2, Tokens: []uint64{1}, Logprobs: []int64{-1}}},
+		"duplicate step": {{Step: 0, Tokens: []uint64{1}, Logprobs: []int64{-1}}, {Step: 0, Tokens: []uint64{2}, Logprobs: []int64{-2}}},
+		"duplicate tok":  {{Step: 0, Tokens: []uint64{1, 1}, Logprobs: []int64{-1, -2}}},
+		"length":         {{Step: 0, Tokens: []uint64{1}, Logprobs: []int64{-1, -2}}},
+		"logprob range":  {{Step: 0, Tokens: []uint64{1}, Logprobs: []int64{-2_000_000}}},
+	} {
+		if _, err := normalizeExecutorTopK(entries, 2); err == nil {
+			t.Fatalf("accepted invalid executor topk %q", name)
+		}
+	}
+}
+
+func testRequesterKey(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
