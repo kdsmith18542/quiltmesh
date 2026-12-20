@@ -447,7 +447,11 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
 - `gen_output` (donor→requester): `lease`, `step_range` `[from,to)`, `tokens`
   (IDs), optional `topk` logprobs at sampled steps for spot checks, `done`,
   `receipt_digest`/receipt when done, and `out_len` (done frame only): the
-  real output token count. Frames are padded with token 0 to
+  real output token count. A frame's `tokens` may hold more slots than
+  its step range: the first `to − from` are real and the rest are filler
+  token 0, and a frame with an empty step range (`from = to`) is all
+  filler. Step ranges, `out_len` and receipts count real tokens only.
+  Frames are padded with token 0 to
   `PadOutputTokens(out_len)` and sent on the fixed cadence (default 50 ms).
   The donor builds every frame before sending and seals each one padded to
   at least the size the frame would have with full-width token ids and,

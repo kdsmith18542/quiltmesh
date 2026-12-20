@@ -383,3 +383,34 @@ func TestGenOutputOutLen(t *testing.T) {
 		}
 	}
 }
+
+func TestGenOutputFillerFrame(t *testing.T) {
+	frame := func(from, to uint64, toks ...uint64) *Message {
+		return &Message{Type: TypeGenOutput, Lease: testLease, StepRange: StepRange{From: from, To: to}, Tokens: toks}
+	}
+	filler := frame(3, 3, 0, 0, 0, 0, 0, 0, 0, 0)
+	raw, err := Encode(filler)
+	if err != nil {
+		t.Fatalf("encode filler frame: %v", err)
+	}
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("decode filler frame: %v", err)
+	}
+	if got.StepRange != (StepRange{From: 3, To: 3}) || len(got.Tokens) != 8 {
+		t.Fatalf("filler round trip = %+v", got)
+	}
+	if err := Validate(frame(3, 5, 7, 8, 0, 0, 0, 0, 0, 0)); err != nil {
+		t.Fatalf("partly filled frame rejected: %v", err)
+	}
+	for name, m := range map[string]*Message{
+		"non-zero filler on empty range":   frame(3, 3, 0, 5, 0, 0, 0, 0, 0, 0),
+		"non-zero slot past the real tail": frame(3, 5, 7, 8, 0, 9, 0, 0, 0, 0),
+		"fewer slots than real tokens":     frame(3, 5, 7),
+		"backwards range":                  frame(4, 3, 0, 0, 0, 0, 0, 0, 0, 0),
+	} {
+		if err := Validate(m); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

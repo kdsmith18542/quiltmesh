@@ -76,3 +76,44 @@ func TestSharedGrantExpiresCoversGenerationNotGovernorLease(t *testing.T) {
 		}
 	}
 }
+
+// The steady stream can run up to Fmax beats after the input, so the wire
+// lease and the peer's default lease cap must cover it.
+func TestSharedGrantExpiresCoversStream(t *testing.T) {
+	if got := sharedGrantExpiresMs(); got < 90000 {
+		t.Fatalf("grant expires_ms = %d, want >= 90000", got)
+	}
+	const (
+		man     = "man:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		req     = "req-0123456789abcdef"
+		lease   = "lease-0123456789abcdef"
+		session = "session-0123456789abcd"
+		hash    = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	clock := now
+	requester, err := sharedflow.New(sharedflow.Config{Role: sharedflow.RoleRequester, Mode: sharedflow.ModeWhole,
+		Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sampling := sharedproto.Sampling{TemperatureMilli: 300, TopPMilli: 900, TopK: 40, Seed: 7}
+	for _, msg := range []*sharedproto.Message{
+		{Type: sharedproto.TypeGenOffer, Man: man, Req: req, MaxTokens: 32, MaxContext: 1024, DeadlineMs: 60000,
+			Session: session, RelayTicket: "relay-ticket-0123456789", Sampling: sampling},
+		{Type: sharedproto.TypeGenAccept, Lease: lease, MaxTokens: 32, ContextLen: 1024,
+			Budget: sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250}, DonorCapsClass: "cpu-small",
+			ExpiresMs: sharedGrantExpiresMs(), SamplingEcho: sampling},
+		{Type: sharedproto.TypeGenInput, Lease: lease, Tokens: []uint64{1, 2, 3}, TemplateHash: hash},
+	} {
+		if err := requester.Handle(msg); err != nil {
+			t.Fatalf("%s: %v", msg.Type, err)
+		}
+	}
+	clock = now.Add(85 * time.Second)
+	out := &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: lease,
+		StepRange: sharedproto.StepRange{From: 0, To: 1}, Tokens: []uint64{10}, Done: true, OutLen: 1}
+	if err := requester.Handle(out); err != nil {
+		t.Fatalf("output 85 s after accept: %v", err)
+	}
+}

@@ -29,7 +29,7 @@ import (
 const (
 	DefaultMaxTokens      = 32
 	DefaultMaxContext     = 1024
-	DefaultDeadlineMs     = 1000
+	DefaultDeadlineMs     = 60000
 	DefaultLeaseTTLMs     = 2000
 	DefaultMaxBatchTokens = 16
 	DefaultCapsClass      = "cpu-small"

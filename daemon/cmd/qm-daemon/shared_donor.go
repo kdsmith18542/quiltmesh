@@ -666,8 +666,10 @@ func sharedHTTPClient(caPath string) (*http.Client, error) {
 // and sending the output. It is deliberately not the local governor lease
 // (2 s by default): that one is renewed every 400 ms while the executor runs
 // and fails the run closed if renewal stops, so liveness does not depend on
-// the wire lease. 60 s is also the most a peer's sharedflow machine accepts.
-const sharedProtocolLeaseMs = 60_000
+// the wire lease. 90 s covers the longest steady output stream (1024 beats
+// of 50 ms plus prompt processing) and is the most a peer's sharedflow
+// machine accepts by default.
+const sharedProtocolLeaseMs = 90_000
 
 // sharedGrantExpiresMs returns the expires_ms a donor puts in its accept.
 func sharedGrantExpiresMs() uint64 {

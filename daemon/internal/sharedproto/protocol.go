@@ -493,13 +493,21 @@ func Validate(m *Message) error {
 			return errors.New("invalid gen_input_chunk grammar_digest")
 		}
 	case TypeGenOutput:
-		if !leaseRE.MatchString(m.Lease) || !validStepRange(m.StepRange) ||
-			uint64(len(m.Tokens)) != m.StepRange.To-m.StepRange.From || len(m.Tokens) > MaxTokensPerFrame {
+		// A gen_output frame carries a fixed number of token slots. The real
+		// tokens are the first to-from slots; the rest are filler and must be
+		// 0. An empty step range (from == to) is an all-filler frame.
+		if !leaseRE.MatchString(m.Lease) || m.StepRange.From > m.StepRange.To ||
+			m.StepRange.To-m.StepRange.From > MaxTokensPerFrame ||
+			uint64(len(m.Tokens)) < m.StepRange.To-m.StepRange.From || len(m.Tokens) > MaxTokensPerFrame {
 			return errors.New("invalid gen_output fields")
 		}
-		for _, t := range m.Tokens {
+		real := m.StepRange.To - m.StepRange.From
+		for i, t := range m.Tokens {
 			if t > math.MaxUint32 {
 				return errors.New("token id out of range")
+			}
+			if uint64(i) >= real && t != 0 {
+				return errors.New("non-zero gen_output filler slot")
 			}
 		}
 		if err := validateTopK(m.TopK, m.StepRange.To); err != nil {

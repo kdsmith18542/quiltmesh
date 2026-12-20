@@ -323,3 +323,52 @@ func TestP5PaddingAndFixedCadenceBatches(t *testing.T) {
 		t.Fatalf("sender batches: %v", err)
 	}
 }
+
+func TestMachineAcceptsFillerOutput(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	sampling := sharedproto.Sampling{TemperatureMilli: 300, TopPMilli: 900, TopK: 40, Seed: 7}
+	setup := []*sharedproto.Message{
+		{Type: sharedproto.TypeGenOffer, Man: fMan, Req: fReq, MaxTokens: 32, MaxContext: 1024,
+			DeadlineMs: 1000, Session: fSession, RelayTicket: "relay-ticket-0123456789", Sampling: sampling},
+		{Type: sharedproto.TypeGenAccept, Lease: fLease, MaxTokens: 32, ContextLen: 1024,
+			Budget: sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250}, DonorCapsClass: "cpu-small",
+			ExpiresMs: 2000, SamplingEcho: sampling},
+		{Type: sharedproto.TypeGenInput, Lease: fLease, Tokens: []uint64{1, 2, 3}, TemplateHash: fHash},
+	}
+	out := func(from, to uint64, done bool, toks ...uint64) *sharedproto.Message {
+		m := &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: fLease,
+			StepRange: sharedproto.StepRange{From: from, To: to}, Tokens: toks, Done: done}
+		if done {
+			m.OutLen = to
+		}
+		return m
+	}
+	for _, role := range []Role{RoleRequester, RoleDonor} {
+		m, err := New(Config{Role: role, Mode: ModeWhole, Now: clock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, msg := range setup {
+			if err := m.Handle(msg); err != nil {
+				t.Fatalf("%v %s: %v", role, msg.Type, err)
+			}
+		}
+		if err := m.Handle(out(2, 2, false, 0, 0, 0, 0, 0, 0, 0, 0)); !errors.Is(err, ErrStepGap) {
+			t.Fatalf("%v filler at wrong step: %v", role, err)
+		}
+		for _, msg := range []*sharedproto.Message{
+			out(0, 2, false, 5, 6, 0, 0, 0, 0, 0, 0),
+			out(2, 2, false, 0, 0, 0, 0, 0, 0, 0, 0),
+			out(2, 3, true, 7, 0, 0, 0, 0, 0, 0, 0),
+		} {
+			if err := m.Handle(msg); err != nil {
+				t.Fatalf("%v output %v: %v", role, msg.StepRange, err)
+			}
+		}
+		st := m.State()
+		if st.Phase != PhaseCompleted || st.OutputTokens != 3 || st.NextOutStep != 3 {
+			t.Fatalf("%v state = %+v, want completed with 3 real tokens", role, st)
+		}
+	}
+}

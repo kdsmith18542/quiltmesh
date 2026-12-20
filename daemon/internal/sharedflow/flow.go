@@ -57,7 +57,8 @@ type Config struct {
 	Role Role
 	Mode Mode
 	Now  func() time.Time
-	// MaxLeaseTTL caps accepted lease lifetimes; 0 uses 60s.
+	// MaxLeaseTTL caps accepted lease lifetimes; 0 uses 90s, enough for a
+	// whole-model output stream of up to 1024 beats.
 	MaxLeaseTTL time.Duration
 }
 
@@ -121,7 +122,7 @@ func New(cfg Config) (*Machine, error) {
 	}
 	maxTTL := cfg.MaxLeaseTTL
 	if maxTTL <= 0 {
-		maxTTL = 60 * time.Second
+		maxTTL = 90 * time.Second
 	}
 	return &Machine{role: cfg.Role, mode: cfg.Mode, now: now, maxLeaseTTL: maxTTL, phase: PhaseIdle}, nil
 }
@@ -430,7 +431,7 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 				return ErrStepGap
 			}
 			m.nextOutStep = msg.StepRange.To
-			m.outputTokens += uint64(len(msg.Tokens))
+			m.outputTokens += msg.StepRange.To - msg.StepRange.From
 			m.phase = PhaseStreaming
 			if msg.Done {
 				m.phase = PhaseCompleted
@@ -445,7 +446,7 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 			return ErrStepGap
 		}
 		m.nextOutStep = msg.StepRange.To
-		m.outputTokens += uint64(len(msg.Tokens))
+		m.outputTokens += msg.StepRange.To - msg.StepRange.From
 		m.phase = PhaseStreaming
 		if msg.Done {
 			m.phase = PhaseCompleted
