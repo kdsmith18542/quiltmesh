@@ -253,3 +253,61 @@ func TestValidateAcceptsPipelineDescriptorInManifest(t *testing.T) {
 		t.Fatalf("contrib allowlist not covered by manifest digest: %q err=%v", dContrib, err)
 	}
 }
+
+func TestValidateModelClassEmbedding(t *testing.T) {
+	ok := validManifest()
+	ok.Model.Class = "embedding"
+	ok.Model.Pooling = "mean"
+	ok.Model.MaxSeqLen = 512
+	ok.Model.OutputDim = 768
+	if err := Validate(ok); err != nil {
+		t.Fatalf("valid embedding manifest rejected: %v", err)
+	}
+	for _, pool := range []string{"cls", "last", "max"} {
+		m := validManifest()
+		m.Model.Class = "embedding"
+		m.Model.Pooling = pool
+		m.Model.MaxSeqLen = 1
+		m.Model.OutputDim = 8
+		if err := Validate(m); err != nil {
+			t.Fatalf("pooling %q rejected: %v", pool, err)
+		}
+	}
+	cases := map[string]func(*Manifest){
+		"embedding without pooling": func(m *Manifest) {
+			m.Model.Class = "embedding"
+			m.Model.MaxSeqLen = 512
+			m.Model.OutputDim = 768
+		},
+		"embedding bad pooling": func(m *Manifest) {
+			m.Model.Class = "embedding"
+			m.Model.Pooling = "avg"
+			m.Model.MaxSeqLen = 512
+			m.Model.OutputDim = 768
+		},
+		"embedding without max_seq_len": func(m *Manifest) {
+			m.Model.Class = "embedding"
+			m.Model.Pooling = "mean"
+			m.Model.OutputDim = 768
+		},
+		"embedding without output_dim": func(m *Manifest) {
+			m.Model.Class = "embedding"
+			m.Model.Pooling = "mean"
+			m.Model.MaxSeqLen = 512
+		},
+		"chat with pooling": func(m *Manifest) {
+			m.Model.Class = "chat"
+			m.Model.Pooling = "mean"
+		},
+		"unknown class": func(m *Manifest) {
+			m.Model.Class = "reranker"
+		},
+	}
+	for name, mut := range cases {
+		m := validManifest()
+		mut(m)
+		if err := Validate(m); err == nil {
+			t.Fatalf("accepted invalid model class case %q", name)
+		}
+	}
+}

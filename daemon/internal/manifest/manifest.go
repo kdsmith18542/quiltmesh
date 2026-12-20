@@ -34,12 +34,34 @@ type Manifest struct {
 	Pipeline      *pipeline.Descriptor `json:"pipeline,omitempty"`
 }
 
+// Model classes (signed). Empty means chat for backward compatibility.
+const (
+	ClassChat      = "chat"
+	ClassEmbedding = "embedding"
+)
+
+// Pooling policies for embedding models (signed; required when class is
+// embedding).
+const (
+	PoolingMean = "mean"
+	PoolingCLS  = "cls"
+	PoolingLast = "last"
+	PoolingMax  = "max"
+)
+
 type ModelInfo struct {
 	ID         string `json:"id"`
 	Family     string `json:"family"`
 	Arch       string `json:"arch"`
 	Params     uint64 `json:"params"`
 	ContextMax uint32 `json:"context_max"`
+	// Class is "chat" (default) or "embedding" (06 #44, SPEC §10.4).
+	Class string `json:"class,omitempty"`
+	// Pooling is required for class=embedding.
+	Pooling   string `json:"pooling,omitempty"`
+	OutputDim uint32 `json:"output_dim,omitempty"`
+	MaxSeqLen uint32 `json:"max_seq_len,omitempty"`
+	Normalize bool   `json:"normalize,omitempty"`
 }
 
 type VariantInfo struct {
@@ -142,6 +164,9 @@ func Validate(m *Manifest) error {
 	}
 	if m.License.SPDX == "" {
 		return errors.New("missing license spdx")
+	}
+	if err := validateModelClass(&m.Model); err != nil {
+		return err
 	}
 	seenPaths := map[string]bool{}
 	for i, f := range m.Files {
@@ -321,4 +346,33 @@ func Digest(m *Manifest) (string, error) {
 	}
 	sum := sha256.Sum256(b)
 	return "man:" + hex.EncodeToString(sum[:]), nil
+}
+
+func validateModelClass(m *ModelInfo) error {
+	class := strings.TrimSpace(m.Class)
+	switch class {
+	case "", ClassChat:
+		if strings.TrimSpace(m.Pooling) != "" {
+			return errors.New("pooling is only valid for class=embedding")
+		}
+	case ClassEmbedding:
+		switch strings.TrimSpace(m.Pooling) {
+		case PoolingMean, PoolingCLS, PoolingLast, PoolingMax:
+		case "":
+			return errors.New("embedding model requires pooling")
+		default:
+			return fmt.Errorf("unsupported pooling %q", m.Pooling)
+		}
+		if m.MaxSeqLen == 0 {
+			return errors.New("embedding model requires max_seq_len")
+		}
+		if m.OutputDim == 0 {
+			// advisory in the design; still require it so apps can size
+			// indexes before download (06 #44).
+			return errors.New("embedding model requires output_dim")
+		}
+	default:
+		return fmt.Errorf("unsupported model class %q", m.Class)
+	}
+	return nil
 }
