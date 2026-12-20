@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -51,18 +53,24 @@ type PipelineRequest struct {
 	MinBandwidthMbps float64
 	MaxRTTMs         uint64
 	ManifestSigned   bool
+	// MaxAttempts bounds recompute/retry attempts per stage on donor churn
+	// (default 2, max 4). Retries reuse the same input checkpoint reference and
+	// select another eligible donor.
+	MaxAttempts int
 }
 
 // PipelineStageResult is metadata + the applied ledger receipt for one stage.
 type PipelineStageResult struct {
-	Stage     string                   `json:"stage"`
-	SessionID string                   `json:"sessionId"`
-	RequestID string                   `json:"requestId"`
-	LeaseID   string                   `json:"leaseId"`
-	DonorID   string                   `json:"donorId"`
-	ReceiptID string                   `json:"receiptId"`
-	Receipt   *reciprocity.ApplyResult `json:"receipt"`
-	Labels    *rolecert.Labels         `json:"labels,omitempty"`
+	Stage         string                   `json:"stage"`
+	SessionID     string                   `json:"sessionId"`
+	RequestID     string                   `json:"requestId"`
+	LeaseID       string                   `json:"leaseId"`
+	DonorID       string                   `json:"donorId"`
+	ReceiptID     string                   `json:"receiptId"`
+	CheckpointRef string                   `json:"checkpointRef,omitempty"`
+	Attempts      int                      `json:"attempts,omitempty"`
+	Receipt       *reciprocity.ApplyResult `json:"receipt"`
+	Labels        *rolecert.Labels         `json:"labels,omitempty"`
 }
 
 // PipelineResponse is the requester-visible pipeline result.
@@ -725,6 +733,13 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	if deadlineMs > sharedproto.MaxDeadlineMs {
 		return nil, ErrInvalidRequest
 	}
+	maxAttempts := req.MaxAttempts
+	if maxAttempts == 0 {
+		maxAttempts = 2
+	}
+	if maxAttempts < 1 || maxAttempts > 4 {
+		return nil, ErrInvalidRequest
+	}
 	execPlan, err := buildPipelineExecution(req.Descriptor)
 	if err != nil {
 		return nil, err
@@ -821,10 +836,15 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
 	stageOutputs := make(map[string]map[string]sharedproto.StageTensor, len(order))
 	groupSelected := make([]map[string]bool, len(execPlan.Groups))
+	stageRoutes := make(map[string]warmroute.RouteEntry, len(order))
+	for i := range order {
+		stageRoutes[order[i].Stage.ID] = plan.Routes[i].Entry
+	}
+	usedDonors := map[string]bool{}
+	failedDonors := map[string]bool{}
 	resp := &PipelineResponse{Manifest: req.Manifest, Stages: make([]PipelineStageResult, 0, len(order))}
 	for i, planned := range order {
 		st := planned.Stage
-		route := plan.Routes[i].Entry
 		if planned.SliceGroup >= 0 {
 			selected := groupSelected[planned.SliceGroup]
 			if selected == nil {
@@ -839,13 +859,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 				continue
 			}
 		}
-		sessionID := route.SessionID
-		if sessionID == "" {
-			sessionID, err = randomSessionID()
-			if err != nil {
-				return nil, ErrInvalidRequest
-			}
-		}
+		route := stageRoutes[st.ID]
 		inputs := make([]sharedproto.StageTensor, len(planned.Inputs))
 		digestSpecs := make([]sharedproto.TensorSpec, len(planned.Inputs))
 		for j, binding := range planned.Inputs {
@@ -896,64 +910,134 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 			return nil, err
 		}
 		ctxLen := requirements[i].ContextLen
-		peer, err := sharednet.OpenPeer(reqCtx, sharednet.PeerConfig{
-			RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: sessionID,
-			Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: nowFn,
-		})
-		if err != nil {
+		mem := req.StageMemory[st.ID]
+		inputCheckpoint := stageCheckpointRef("in", st.ID, inputs)
+		attempts := 0
+		var stageResp *sharednode.StageResponse
+		var stageOut map[string]sharedproto.StageTensor
+		var stageSessionID string
+		var stageErr error
+		for attempts < maxAttempts {
 			if reqCtx.Err() != nil {
 				return nil, reqCtx.Err()
 			}
-			return nil, err
-		}
-		stageResp, reqErr := sharednode.RequestStage(reqCtx, peer, sharednode.StageRequest{
-			Manifest: req.Manifest, Stage: st.ID, SessionID: sessionID, RelayTicket: route.RelayTicket,
-			Inputs:          inputs,
-			InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
-			MaxSteps: 1, DeadlineMs: deadlineMs, ContextLen: uint64(ctxLen), Batch: 1,
-			RequesterKey: reqKey, DonorID: route.DonorID, Queue: s.Queue, Now: nowFn,
-		})
-		peer.Close()
-		if reqErr != nil {
-			if reqCtx.Err() != nil {
-				return nil, reqCtx.Err()
+			attempts++
+			sessionID := route.SessionID
+			if sessionID == "" {
+				sessionID, err = randomSessionID()
+				if err != nil {
+					return nil, ErrInvalidRequest
+				}
 			}
-			return nil, reqErr
-		}
-		if len(stageResp.Outputs) != len(st.Outputs) {
-			return nil, ErrUnsupportedOutput
-		}
-		actualByName := make(map[string]sharedproto.StageTensor, len(stageResp.Outputs))
-		for _, out := range stageResp.Outputs {
-			if _, dup := actualByName[out.Tensor.Name]; dup {
-				return nil, ErrUnsupportedOutput
+			peer, err := sharednet.OpenPeer(reqCtx, sharednet.PeerConfig{
+				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: sessionID,
+				Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: nowFn,
+			})
+			if err != nil {
+				if reqCtx.Err() != nil {
+					return nil, reqCtx.Err()
+				}
+				stageErr = err
+			} else {
+				respAttempt, reqErr := sharednode.RequestStage(reqCtx, peer, sharednode.StageRequest{
+					Manifest: req.Manifest, Stage: st.ID, SessionID: sessionID, RelayTicket: route.RelayTicket,
+					Inputs: inputs, InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
+					MaxSteps: 1, DeadlineMs: deadlineMs, ContextLen: uint64(ctxLen), Batch: 1,
+					RequesterKey: reqKey, DonorID: route.DonorID, Queue: s.Queue,
+					CheckpointRef: inputCheckpoint, Now: nowFn,
+				})
+				peer.Close()
+				if reqErr != nil {
+					if reqCtx.Err() != nil {
+						return nil, reqCtx.Err()
+					}
+					stageErr = reqErr
+				} else if respAttempt == nil || respAttempt.Receipt == nil {
+					stageErr = ErrReceiptRejected
+				} else if len(respAttempt.Outputs) != len(st.Outputs) {
+					stageErr = ErrUnsupportedOutput
+				} else {
+					actualByName := make(map[string]sharedproto.StageTensor, len(respAttempt.Outputs))
+					valid := true
+					for _, out := range respAttempt.Outputs {
+						if _, dup := actualByName[out.Tensor.Name]; dup {
+							valid = false
+							stageErr = ErrUnsupportedOutput
+							break
+						}
+						actualByName[out.Tensor.Name] = out
+					}
+					if valid {
+						outMap := make(map[string]sharedproto.StageTensor, len(st.Outputs))
+						for _, want := range st.Outputs {
+							actual, ok := actualByName[want.Name]
+							if !ok {
+								stageErr = ErrUnsupportedOutput
+								valid = false
+								break
+							}
+							if verr := validateStageOutput(actual.Tensor, actual.Data, want); verr != nil {
+								stageErr = verr
+								valid = false
+								break
+							}
+							outMap[want.Name] = sharedproto.StageTensor{Tensor: actual.Tensor, Data: append([]byte(nil), actual.Data...)}
+						}
+						if valid {
+							stageResp = respAttempt
+							stageOut = outMap
+							stageSessionID = sessionID
+							stageErr = nil
+						}
+					}
+				}
 			}
-			actualByName[out.Tensor.Name] = out
-		}
-		stageOut := make(map[string]sharedproto.StageTensor, len(st.Outputs))
-		for _, want := range st.Outputs {
-			actual, ok := actualByName[want.Name]
-			if !ok {
-				return nil, ErrUnsupportedOutput
+			if stageErr == nil {
+				break
 			}
-			if err := validateStageOutput(actual.Tensor, actual.Data, want); err != nil {
-				return nil, err
+			if attempts >= maxAttempts {
+				return nil, stageErr
 			}
-			stageOut[want.Name] = sharedproto.StageTensor{Tensor: actual.Tensor, Data: append([]byte(nil), actual.Data...)}
+			failedDonors[route.DonorID] = true
+			exclude := map[string]bool{}
+			for id := range usedDonors {
+				exclude[id] = true
+			}
+			for id := range failedDonors {
+				exclude[id] = true
+			}
+			for id, r := range stageRoutes {
+				if id != st.ID {
+					exclude[r.DonorID] = true
+				}
+			}
+			nextRoute, rerr := s.selectRetryStageRoute(req, routes, st.ID, mem, ctxLen, exclude, nowFn().UTC())
+			if rerr != nil {
+				return nil, stageErr
+			}
+			route = nextRoute
+			stageRoutes[st.ID] = route
 		}
-		if stageResp.Receipt == nil {
-			return nil, ErrReceiptRejected
+		if stageErr != nil {
+			return nil, stageErr
 		}
+		labelReq := Request{Manifest: req.Manifest, TemplateHash: req.TemplateHash, ManifestSigned: req.ManifestSigned}
 		applied, err := s.Ledger.ApplyAsRequester(*stageResp.Receipt, requesterID, nowFn())
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
 		}
-		labelReq := Request{Manifest: req.Manifest, TemplateHash: req.TemplateHash, ManifestSigned: req.ManifestSigned}
+		orderedOut := make([]sharedproto.StageTensor, len(st.Outputs))
+		for oi, want := range st.Outputs {
+			orderedOut[oi] = stageOut[want.Name]
+		}
+		outputCheckpoint := stageCheckpointRef("out", st.ID, orderedOut)
 		resp.Stages = append(resp.Stages, PipelineStageResult{
-			Stage: st.ID, SessionID: sessionID, RequestID: stageResp.RequestID,
+			Stage: st.ID, SessionID: stageSessionID, RequestID: stageResp.RequestID,
 			LeaseID: stageResp.LeaseID, DonorID: route.DonorID,
-			ReceiptID: applied.ReceiptID, Receipt: &applied, Labels: s.routeLabelsFor(labelReq, route, now),
+			ReceiptID: applied.ReceiptID, CheckpointRef: outputCheckpoint, Attempts: attempts,
+			Receipt: &applied, Labels: s.routeLabelsFor(labelReq, route, nowFn().UTC()),
 		})
+		usedDonors[route.DonorID] = true
 		stageOutputs[st.ID] = stageOut
 		for gi := range execPlan.Groups {
 			group := execPlan.Groups[gi]
@@ -983,4 +1067,63 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 		return nil, ErrUnsupportedPipeline
 	}
 	return resp, nil
+}
+
+func stageCheckpointRef(phase, stageID string, tensors []sharedproto.StageTensor) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte("quiltmesh/stage-checkpoint/v0\x00"))
+	_, _ = h.Write([]byte(phase))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(stageID))
+	_, _ = h.Write([]byte{0})
+	ordered := append([]sharedproto.StageTensor(nil), tensors...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Tensor.Name < ordered[j].Tensor.Name })
+	var buf [8]byte
+	putU64 := func(v uint64) {
+		binary.BigEndian.PutUint64(buf[:], v)
+		_, _ = h.Write(buf[:])
+	}
+	for _, t := range ordered {
+		putU64(uint64(len(t.Tensor.Name)))
+		_, _ = h.Write([]byte(t.Tensor.Name))
+		putU64(uint64(len(t.Tensor.DType)))
+		_, _ = h.Write([]byte(t.Tensor.DType))
+		putU64(uint64(len(t.Tensor.Shape)))
+		for _, d := range t.Tensor.Shape {
+			putU64(d)
+		}
+		putU64(uint64(len(t.Data)))
+		sum := sha256.Sum256(t.Data)
+		_, _ = h.Write(sum[:])
+	}
+	return "ckpt:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Service) selectRetryStageRoute(req PipelineRequest, routes []warmroute.RouteEntry, stageID string,
+	mem uint64, ctxLen uint32, exclude map[string]bool, now time.Time) (warmroute.RouteEntry, error) {
+	candidates := make([]warmroute.RouteEntry, 0, len(routes))
+	for _, r := range routes {
+		if r.Stage != stageID || exclude[r.DonorID] {
+			continue
+		}
+		if s.Denied != nil && s.Denied(r.DonorID) {
+			continue
+		}
+		if s.RelayAllowed != nil && !s.RelayAllowed(r.RelayURL, now) {
+			continue
+		}
+		candidates = append(candidates, r)
+	}
+	if len(candidates) == 0 {
+		return warmroute.RouteEntry{}, ErrNoRoute
+	}
+	plan, err := warmroute.Build(warmroute.PlanRequest{
+		Manifest: req.Manifest, Mode: warmroute.ModeWhole,
+		Stages:           []warmroute.StageRequirement{{ID: stageID, MemoryBytes: mem, ContextLen: ctxLen, Batch: 1}},
+		MinBandwidthMbps: req.MinBandwidthMbps, MaxRTTMs: req.MaxRTTMs,
+	}, candidates, now)
+	if err != nil || len(plan.Routes) != 1 || plan.Routes[0].Entry.Direct {
+		return warmroute.RouteEntry{}, ErrNoRoute
+	}
+	return plan.Routes[0].Entry, nil
 }

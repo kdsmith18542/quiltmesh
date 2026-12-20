@@ -835,3 +835,156 @@ func TestMoESelectionRejectsInvalidRoutingTensors(t *testing.T) {
 		t.Fatalf("float routing error = %v", err)
 	}
 }
+
+func TestRequestPipelineSharedRetriesFailedStageWithCheckpointRef(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+
+	keys := make([]ed25519.PrivateKey, 3)
+	ids := make([]string, 3)
+	for i := range keys {
+		_, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[i] = key
+		ids[i] = identity.NodeID(key.Public().(ed25519.PublicKey))
+	}
+	embedRoute := pipelineTestRoute(ids[0], "embed", "session-retry-embed1", ts.URL, now)
+	failRoute := pipelineTestRoute(ids[1], "head", "session-retry-head01", ts.URL, now)
+	failRoute.RTTMs = 1
+	okRoute := pipelineTestRoute(ids[2], "head", "session-retry-head02", ts.URL, now)
+	okRoute.RTTMs = 50
+
+	svc := testService(t)
+	svc.Now = clock
+	svc.HTTP = ts.Client()
+	localKey := testKey(1)
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "retry-ledger.json"), testNodeID(localKey), reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 8,
+		Weights: map[string]float64{reciprocity.KindGenSteps: 1, reciprocity.KindStageSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ledger = ledger
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+	promptTokens := []uint64{7, 8, 9}
+	inputSpec := sharedproto.TensorSpec{Name: "input_ids", DType: "i64", Shape: []uint64{3}}
+	hiddenSpec := sharedproto.TensorSpec{Name: "hidden", DType: "u8", Shape: []uint64{3}}
+	tokenSpec := sharedproto.TensorSpec{Name: "tokens", DType: "u32", Shape: []uint64{3}}
+
+	checkpoints := make(chan string, 4)
+	startDonor := func(route warmroute.RouteEntry, key ed25519.PrivateKey, inSpec, outSpec sharedproto.TensorSpec, transform func([]byte) ([]byte, error)) <-chan error {
+		ch := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
+				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
+				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+			})
+			if err != nil {
+				ch <- err
+				return
+			}
+			defer peer.Close()
+			_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{
+				Manifest: manifest, Stage: route.Stage, Tensor: inSpec, OutputTensor: &outSpec,
+				DonorKey: key, Now: clock, Transform: transform,
+				Admit: func(offer *sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
+					if route.Stage == "head" {
+						checkpoints <- offer.CheckpointRef
+					}
+					return &sharednode.DonorGrant{
+						LeaseID:    "lease-retry-" + strings.TrimPrefix(route.SessionID, "session-retry-"),
+						ContextLen: 1024, ExpiresMs: 5000,
+					}, ""
+				},
+			})
+			ch <- err
+		}()
+		return ch
+	}
+	waitErr := func(name string, ch <-chan error) error {
+		t.Helper()
+		select {
+		case err := <-ch:
+			return err
+		case <-time.After(8 * time.Second):
+			t.Fatalf("%s donor timed out", name)
+			return nil
+		}
+	}
+	embedErr := startDonor(embedRoute, keys[0], inputSpec, hiddenSpec, func(in []byte) ([]byte, error) {
+		if len(in) != 24 {
+			return nil, errors.New("unexpected input length")
+		}
+		out := make([]byte, 3)
+		for i := 0; i < 3; i++ {
+			out[i] = byte(binary.LittleEndian.Uint64(in[i*8:]) & 0xff)
+		}
+		return out, nil
+	})
+	failErr := startDonor(failRoute, keys[1], hiddenSpec, tokenSpec, func([]byte) ([]byte, error) {
+		return nil, errors.New("injected donor failure")
+	})
+	okErr := startDonor(okRoute, keys[2], hiddenSpec, tokenSpec, func(in []byte) ([]byte, error) {
+		if len(in) != 3 {
+			return nil, errors.New("unexpected hidden length")
+		}
+		out := make([]byte, 12)
+		for i := 0; i < 3; i++ {
+			binary.LittleEndian.PutUint32(out[i*4:], uint32(in[i])+3)
+		}
+		return out, nil
+	})
+
+	resp, err := svc.RequestPipelineShared(context.Background(), PipelineRequest{
+		Manifest: manifest, TemplateHash: templateHash, PromptTokens: promptTokens,
+		Descriptor: testPipelineDescriptor(), MaxContext: 1024, DeadlineMs: 8000,
+		StageMemory: map[string]uint64{"embed": 8, "head": 16},
+		Routes:      []warmroute.RouteEntry{embedRoute, failRoute, okRoute},
+		MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("pipeline retry request: %v", err)
+	}
+	if err := waitErr("embed", embedErr); err != nil {
+		t.Fatalf("embed donor: %v", err)
+	}
+	if err := waitErr("failed head", failErr); err == nil {
+		t.Fatal("injected failing head donor unexpectedly succeeded")
+	}
+	if err := waitErr("retry head", okErr); err != nil {
+		t.Fatalf("retry head donor: %v", err)
+	}
+	if len(resp.OutputTokens) != 3 || resp.OutputTokens[0] != 10 || resp.OutputTokens[1] != 11 || resp.OutputTokens[2] != 12 {
+		t.Fatalf("retry output tokens = %v", resp.OutputTokens)
+	}
+	if len(resp.Stages) != 2 || resp.Stages[0].Attempts != 1 || resp.Stages[1].Attempts != 2 ||
+		resp.Stages[1].DonorID != ids[2] || resp.Stages[1].Stage != "head" {
+		t.Fatalf("retry stage metadata = %+v", resp.Stages)
+	}
+	for _, stageRes := range resp.Stages {
+		if !strings.HasPrefix(stageRes.CheckpointRef, "ckpt:") || len(stageRes.CheckpointRef) != len("ckpt:")+64 {
+			t.Fatalf("stage checkpoint ref = %q", stageRes.CheckpointRef)
+		}
+	}
+	if resp.Stages[0].CheckpointRef == resp.Stages[1].CheckpointRef {
+		t.Fatal("distinct stages produced identical checkpoint refs")
+	}
+	// Both head attempts received the same recompute input checkpoint ref.
+	first := <-checkpoints
+	second := <-checkpoints
+	if first == "" || first != second || !strings.HasPrefix(first, "ckpt:") {
+		t.Fatalf("head attempt checkpoint refs = %q / %q", first, second)
+	}
+}

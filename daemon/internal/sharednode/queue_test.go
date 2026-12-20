@@ -460,8 +460,16 @@ func TestQueueRelayPriorityRateAndLeave(t *testing.T) {
 	if got := <-execOrder; got != "low" {
 		t.Fatalf("second promoted execution = %q, want low", got)
 	}
-	if st := q.Stats(); st.Total != 0 || st.Active != 0 || st.Queued != 0 || st.Ready != 0 {
-		t.Fatalf("final relay stats = %+v", st)
+	statsDeadline := time.Now().Add(2 * time.Second)
+	for {
+		st := q.Stats()
+		if st.Total == 0 && st.Active == 0 && st.Queued == 0 && st.Ready == 0 {
+			break
+		}
+		if time.Now().After(statsDeadline) {
+			t.Fatalf("final relay stats = %+v", st)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	// Sliding-window donor rate limit waits for the injected clock over relay.

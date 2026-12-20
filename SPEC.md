@@ -562,8 +562,11 @@ the Phase 3 spike plan are in
   select and fan out only the covering expert-slice stages to distinct
   donors, zero-fill unselected slice outputs for the multi-input combine
   stage and apply per-executed-stage receipts; malformed/out-of-range
-  routing selections fail closed. >64 MiB continuation/preemption-safe
-  streaming, KV/checkpoint state,
+  routing selections fail closed. Stages carry metadata `checkpoint_ref`
+  hashes derived from verified input/output tensors and failed stage attempts
+  retry/recompute on another distinct donor within the deadline (receipts
+  only for successful attempts). >64 MiB continuation/preemption-safe
+  streaming, explicit hidden/KV tensor state across decode steps,
   GPU execution-provider enforcement and real-model DeepSeek-class MoE
   scale/placement remain open.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
@@ -651,7 +654,8 @@ Open:
   index trust policy (06 #35; workflow/acceptance tests in
   [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
 - Detailed Shared inference open items (pipeline
-  manifest schema vNext, KV/checkpoint representation, relay transport,
+  manifest schema vNext, explicit hidden/KV tensor checkpoint state,
+  relay transport,
   blind-token crypto selection, DeepSeek partition sizes/throughput) are
   tracked in [09-shared-inference-routing.md](09-shared-inference-routing.md) §9;
   identity/credit open items in

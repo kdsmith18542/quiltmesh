@@ -193,8 +193,10 @@ private-network stages run only on attested confidential hardware.
   stage cap (including a >16 MiB real-daemon tensor), a branching
   multi-input/multi-output stage DAG with a real
   daemon join stage, and descriptor-driven synthetic MoE expert-group
-  routing/fan-out/combine with per-stage receipts); explicit KV/checkpoint
-  tensors, real-model tolerance comparison, OS sandbox confinement, >64 MiB
+  routing/fan-out/combine with per-stage receipts, and metadata
+  checkpoint refs + retry/recompute on stage donor churn); explicit
+  hidden/KV tensor state across decode steps, real-model tolerance
+  comparison, OS sandbox confinement, >64 MiB
   continuation/preemption-safe streaming, GPU execution-provider enforcement,
   real DeepSeek-class MoE
   partition/placement measurements and the multi-donor throughput/churn

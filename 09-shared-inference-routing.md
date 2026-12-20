@@ -144,8 +144,8 @@ Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, private-network vendor quote
 parsers/daemon route wiring/attested image deployment, real-model
-KV/checkpoint stage execution, >64 MiB continuation and GPU-provider stage
-runtime,
+explicit hidden/KV tensor stage state, >64 MiB continuation and
+GPU-provider stage runtime,
 real-model hidden-state/logit capture for stage spot checks and real-model
 tolerance calibration, real-model DeepSeek-class MoE scale/placement and the
 Phase 3 spikes/gates. The
@@ -445,12 +445,18 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   requester verifies dtype/shape/bytes/hash before use; invalid output
   declines lease and drops donor.
 - `stage_cancel` / `stage_error`: as `gen_cancel` / `gen_error`.
-- Sequence/KV handling: stage leases carry a per-sequence state reference
-  (or checkpoint digest). The requester keeps the prompt and generated token
-  IDs and rank-ordered checkpoint refs; on donor loss it re-plans and
-  recomputes from the last confirmed prefix/checkpoint (recompute beats KV
-  migration on WAN; migration optional only if manifest/session permits and
-  fits budget).
+- Sequence/KV handling: stage leases carry an optional metadata-only
+  `checkpoint_ref`. Implemented requester behavior derives a bounded
+  `ckpt:<sha256>` input/output checkpoint reference from verified stage
+  tensor metadata/data hashes, includes it in `stage_offer` and
+  `PipelineStageResult`, and on donor transport/protocol/output failure
+  retries the stage (`MaxAttempts`, default 2, max 4) on another distinct
+  route within the request deadline, reusing the same input checkpoint ref
+  and recomputing from the last confirmed completed stages; receipts are
+  applied only for successful attempts. The requester keeps prompt/output
+  token IDs and rank-ordered checkpoint refs in memory. Explicit hidden/KV
+  state tensor transport, storage/zeroization bounds and KV migration policy
+  across decode steps remain open; recompute is the default on churn.
 
 ### 5.4 Queue and discovery hints
 
@@ -644,9 +650,11 @@ specs:
    continuation/preemption-safe streaming, GPU execution-provider enforcement
    and real DeepSeek-class MoE
    scale/placement remain open.
-3. **KV/checkpoint representation** at stage boundaries, storage rules on
-   requester/donor (opaque hashes/state, memory/disk cap, zeroization),
-   recompute vs migration policy.
+3. **KV/checkpoint representation** at stage boundaries: metadata
+   checkpoint refs and stage retry/recompute from last confirmed completed
+   stages are implemented; explicit hidden/KV tensor state transport,
+   requester/donor storage rules (memory/disk cap, zeroization) and optional
+   KV migration policy remain open.
 4. **Warm-route discovery format** for stage availability/tickets across
    trackers/rendezvous without exposing prompts or stable identities; relay
    ticket rotation/expiry. The metadata-only signed tracker hint schema and
@@ -693,7 +701,8 @@ Before Phase 3 claims Shared mode inference:
    daemon tests execute ONNX stages (including >1 MiB chunked tensors and a
    branching DAG with a real daemon multi-input join stage) through the TLS
    relay with receipts and privacy canaries. Still required: explicit
-   hidden-state + KV tensors across steps, matching
+   explicit hidden-state + KV tensors across steps (metadata checkpoint
+   refs and stage retry/recompute are implemented), matching
    llama.cpp/reference output within tolerance on a real model, OS sandbox
    confinement of the helper, GPU-provider enforcement and hostile
    real-model/oversize tensor gates.

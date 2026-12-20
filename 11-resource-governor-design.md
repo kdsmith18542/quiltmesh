@@ -410,7 +410,8 @@ attribution).
   (`internal/blindtoken` + `-shared-priority-issuers`). Warm persistent
   `qm-stage-exec` process/session reuse (bounded LRU of 4 CPU ONNX Runtime
   sessions re-validated per request) is implemented. Explicit hidden/KV
-  state, >64 MiB continuation/preemption-safe streaming, GPU-provider
+  state (metadata checkpoint refs and stage retry/recompute are implemented),
+  >64 MiB continuation/preemption-safe streaming, GPU-provider
   verification, stage hidden-state spot checks and public issuer
   deployment/persistent caps remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS

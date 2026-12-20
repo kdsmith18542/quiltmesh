@@ -722,8 +722,10 @@ Blocking before Phase 0 development starts:
   `-shared-spot-checks` daemon wiring, `GET /api/spot-checks` and a real
   two-donor TLS relay test; hidden-state/logit capture for stage spot checks
   and signed denylist publication remain pending. Remaining: real-model
-  accuracy vs llama.cpp, explicit KV/checkpoint tensors across steps, >64 MiB
-  continuation/preemption-safe streaming, GPU execution-provider fail-closed
+  accuracy vs llama.cpp, explicit hidden/KV tensor state across decode steps
+  (metadata checkpoint refs and stage retry/recompute on churn are
+  implemented), >64 MiB continuation/preemption-safe streaming, GPU
+  execution-provider fail-closed
   enforcement and real DeepSeek-class MoE scale/placement measurements
   (Phase 3 gates in 05 still unpassed). Warm `qm-stage-exec` process/session
   reuse (bounded LRU of 4 CPU sessions, revalidation per request) is

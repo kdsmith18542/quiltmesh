@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
@@ -43,6 +44,7 @@ var (
 	idRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$`)
 	manRE  = regexp.MustCompile(`^man:[0-9a-f]{64}$`)
 	hashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	refRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,127}$`)
 )
 
 // Link is one encrypted protocol channel endpoint (implemented by
@@ -571,22 +573,26 @@ type StageRequest struct {
 	RequesterKey     ed25519.PrivateKey
 	DonorID          string
 	Queue            *QueueRequest
-	Now              func() time.Time
+	// CheckpointRef optionally carries a metadata-only checkpoint/state
+	// digest for recompute/resume semantics in stage_offer.
+	CheckpointRef string
+	Now           func() time.Time
 }
 
 // StageResponse is the requester-visible stage result. Output/OutputData are
 // populated from the first output tensor for single-tensor compatibility;
 // Outputs carries all named outputs in wire order.
 type StageResponse struct {
-	Manifest    string
-	Stage       string
-	RequestID   string
-	LeaseID     string
-	Output      sharedproto.TensorSpec
-	OutputData  []byte
-	Outputs     []StageTensor
-	OutputCount int
-	Receipt     *reciprocity.SignedReceipt
+	Manifest      string
+	Stage         string
+	RequestID     string
+	LeaseID       string
+	Output        sharedproto.TensorSpec
+	OutputData    []byte
+	Outputs       []StageTensor
+	OutputCount   int
+	CheckpointRef string
+	Receipt       *reciprocity.SignedReceipt
 }
 
 // RequestStage runs the requester side of one encrypted pipeline-stage session.
@@ -598,7 +604,8 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 	}
 	if link == nil || !manRE.MatchString(req.Manifest) || req.Stage == "" ||
 		!validSafeHash(req.InputSpecDigest) || !validSafeHash(req.OutputSpecDigest) ||
-		!idRE.MatchString(req.SessionID) || req.RelayTicket == "" {
+		!idRE.MatchString(req.SessionID) || req.RelayTicket == "" ||
+		(req.CheckpointRef != "" && (!refRE.MatchString(req.CheckpointRef) || strings.Contains(req.CheckpointRef, ".."))) {
 		return nil, ErrInvalidConfig
 	}
 	inputs, err := normalizeStageInputs(&req)
@@ -654,7 +661,7 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 		Type: sharedproto.TypeStageOffer, Man: req.Manifest, Stage: req.Stage, Req: requestID,
 		MaxSteps: maxSteps, DeadlineMs: deadline, InputSpecDigest: req.InputSpecDigest,
 		OutputSpecDigest: req.OutputSpecDigest, ContextLen: contextLen, Batch: batch,
-		Session: req.SessionID, RelayTicket: req.RelayTicket,
+		Session: req.SessionID, RelayTicket: req.RelayTicket, CheckpointRef: req.CheckpointRef,
 	}
 	if err := link.SendMessage(ctx, offer); err != nil {
 		return nil, fmt.Errorf("%w: send stage_offer: %v", ErrProtocol, err)
@@ -825,7 +832,8 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 	resp := &StageResponse{
 		Manifest: req.Manifest, Stage: req.Stage, RequestID: requestID, LeaseID: got.Lease,
 		Output: outputs[0].Tensor, OutputData: append([]byte(nil), outputs[0].Data...),
-		Outputs: make([]StageTensor, len(outputs)), OutputCount: frameCount, Receipt: receipt,
+		Outputs: make([]StageTensor, len(outputs)), OutputCount: frameCount,
+		CheckpointRef: req.CheckpointRef, Receipt: receipt,
 	}
 	for i := range outputs {
 		resp.Outputs[i] = StageTensor{Tensor: outputs[i].Tensor, Data: append([]byte(nil), outputs[i].Data...)}
@@ -977,16 +985,17 @@ type StageDonor struct {
 // Inputs/Outputs carry all named tensors; legacy single-tensor fields mirror
 // the first tensor for compatibility.
 type StageDonorResult struct {
-	Manifest   string
-	Stage      string
-	RequestID  string
-	LeaseID    string
-	InputData  []byte
-	OutputData []byte
-	Output     sharedproto.TensorSpec
-	Inputs     []StageTensor
-	Outputs    []StageTensor
-	Receipt    *reciprocity.SignedReceipt
+	Manifest      string
+	Stage         string
+	RequestID     string
+	LeaseID       string
+	InputData     []byte
+	OutputData    []byte
+	Output        sharedproto.TensorSpec
+	Inputs        []StageTensor
+	Outputs       []StageTensor
+	CheckpointRef string
+	Receipt       *reciprocity.SignedReceipt
 }
 
 // ServeStageDonor runs the donor side of one encrypted pipeline-stage session.
@@ -1183,7 +1192,7 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	outCopy := cloneStageTensors(outputs)
 	result := &StageDonorResult{
 		Manifest: cfg.Manifest, Stage: cfg.Stage, RequestID: offer.Req, LeaseID: grant.LeaseID,
-		Inputs: inCopy, Outputs: outCopy, Receipt: receipt,
+		Inputs: inCopy, Outputs: outCopy, CheckpointRef: offer.CheckpointRef, Receipt: receipt,
 	}
 	if len(inCopy) > 0 {
 		result.InputData = append([]byte(nil), inCopy[0].Data...)

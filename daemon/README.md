@@ -920,10 +920,15 @@ blind-token issuance/redemption (device-signed TLS issue endpoint, pluggable
 checks, bounded local spent set, <=512-byte proofs), and
 `-shared-priority-issuers FILE` (or `QUILTMESH_PRIORITY_ISSUERS`) loads strict
 issuer public-key JSON to give donor queues a concrete `PriorityVerifier`.
-Logits sampling, >64 MiB continuation/preemption-safe streaming, GPU
-execution-provider enforcement, public blind-token issuer deployment/
-persistent caps, real-model stage hidden-state spot checks/signed denylist
-publication and real-model DeepSeek-class MoE scale remain pending.
+Stage offers send metadata-only `checkpoint_ref` hashes derived from verified
+tensor inputs/outputs; failed stage attempts retry/recompute up to
+`MaxAttempts` (default 2) on another distinct donor within the request
+deadline and only successful attempts apply receipts. Logits sampling,
+>64 MiB continuation/preemption-safe streaming, GPU execution-provider
+enforcement, explicit hidden/KV tensor state across decode steps, public
+blind-token issuer deployment/persistent caps, real-model stage hidden-state
+spot checks/signed denylist publication and real-model DeepSeek-class MoE
+scale remain pending.
 `qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX
 Runtime sessions cached by graph/IO/op/weight policy; the helper is killed
 on error/timeout and closed on daemon shutdown, while signed files/policy
