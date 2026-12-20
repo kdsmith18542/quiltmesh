@@ -125,7 +125,7 @@ func TestLoadSharedDonorConfigValidatesAndDefaults(t *testing.T) {
 		"bad batch":         func(m map[string]any) { m["max_batch_tokens"] = 2048 },
 		"bad output batch":  func(m map[string]any) { m["max_batch_output_tokens"] = 999 },
 		"bad resource":      func(m map[string]any) { m["resource"] = "tpu" },
-		"bad provider":      func(m map[string]any) { m["execution_provider"] = "cuda" },
+		"bad provider":      func(m map[string]any) { m["execution_provider"] = "tpu" },
 		"bad schema":        func(m map[string]any) { m["schema"] = 1 },
 	} {
 		bad = map[string]any{}
@@ -278,7 +278,10 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 		"bad bounds":    func(c map[string]any) { c["max_context_tokens"] = 128 },
 		"gpu resource":  func(c map[string]any) { c["resource"] = "gpu" },
 		"bad template":  func(c map[string]any) { c["template_hash"] = "sha256:short" },
-		"bad provider":  func(c map[string]any) { c["execution_provider"] = "cuda" },
+		"bad provider":  func(c map[string]any) { c["execution_provider"] = "tpu" },
+		"cuda without gpu resource": func(c map[string]any) {
+			c["execution_provider"] = "cuda"
+		},
 	} {
 		bad := map[string]any{}
 		for k, v := range base {
@@ -294,5 +297,16 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 	writeSharedDonorTestConfig(t, cfgPath, base)
 	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: filepath.Join(dir, "missing-helper")}, nil); err == nil {
 		t.Fatal("accepted missing stage executor binary")
+	}
+	// Accelerator stage donors must declare the GPU resource class.
+	gpu := map[string]any{}
+	for k, v := range base {
+		gpu[k] = v
+	}
+	gpu["execution_provider"] = "cuda"
+	gpu["resource"] = "gpu"
+	writeSharedDonorTestConfig(t, cfgPath, gpu)
+	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]}, nil); err != nil {
+		t.Fatalf("valid cuda stage donor rejected: %v", err)
 	}
 }

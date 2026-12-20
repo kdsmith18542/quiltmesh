@@ -342,13 +342,20 @@ func TestStageExecuteLargeTensorUpToStageLimit(t *testing.T) {
 		map[string]File{"big.onnx": {Name: "big.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("oversized MaxOutputBytes error = %v", err)
 	}
-	for _, provider := range []string{"cuda", "gpu", "tensorrt", "coreml"} {
+	for _, provider := range []string{"cuda", "tensorrt", "coreml", "dml", "openvino"} {
+		if _, err := New(Config{ExecutorPath: os.Args[0], ExecutionProvider: provider}, "man:"+hex.EncodeToString(make([]byte, 32)), st,
+			map[string]File{"big.onnx": {Name: "big.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}}); err != nil {
+			t.Fatalf("allowlisted provider %q error = %v", provider, err)
+		}
+	}
+	for _, provider := range []string{"gpu", "npu", "tpu", "cuda-evil"} {
 		if _, err := New(Config{ExecutorPath: os.Args[0], ExecutionProvider: provider}, "man:"+hex.EncodeToString(make([]byte, 32)), st,
 			map[string]File{"big.onnx": {Name: "big.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}}); !errors.Is(err, ErrInvalidConfig) {
 			t.Fatalf("unsupported provider %q error = %v", provider, err)
 		}
 	}
-	// Helper requests also reject non-CPU providers before graph/runtime use.
+	// Helper requests accept the allowlist (including cpu, default, and
+	// case-insensitive cpu) and reject unknown accelerators.
 	inReq := HelperRequest{
 		Schema: ProtocolSchema, GraphPath: graphPath,
 		Input: TensorDesc{Name: "x", DType: "i64", Shape: []uint64{3}}, OutputName: "y",
@@ -358,7 +365,14 @@ func TestStageExecuteLargeTensorUpToStageLimit(t *testing.T) {
 	if err := ValidateHelperRequest(&inReq); err != nil {
 		t.Fatalf("cpu helper request rejected: %v", err)
 	}
-	for _, provider := range []string{"cuda", "gpu", "CPU", " "} {
+	for _, provider := range []string{"cuda", "tensorrt", "coreml", "dml", "openvino", "CPU", ""} {
+		ok := inReq
+		ok.ExecutionProvider = provider
+		if err := ValidateHelperRequest(&ok); err != nil {
+			t.Fatalf("rejected helper provider %q: %v", provider, err)
+		}
+	}
+	for _, provider := range []string{"gpu", "npu", "tpu", "cuda0"} {
 		bad := inReq
 		bad.ExecutionProvider = provider
 		if err := ValidateHelperRequest(&bad); err == nil {

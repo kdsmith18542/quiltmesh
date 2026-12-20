@@ -54,8 +54,9 @@ type Config struct {
 	// MaxOutputBytes bounds one stage output tensor (default 256 MiB,
 	// matching sharedproto.MaxStageTensorBytes; protocol frames remain ≤1 MiB).
 	MaxOutputBytes uint64
-	// ExecutionProvider pins the fail-closed ONNX Runtime provider policy.
-	// Empty or "cpu" is accepted; GPU/accelerator providers are rejected.
+	// ExecutionProvider pins the ONNX Runtime provider policy (see
+	// provider.go). Empty or "cpu" is accepted; GPU/accelerator providers
+	// must be on the explicit allowlist. Unknown names are rejected.
 	ExecutionProvider string
 }
 
@@ -199,11 +200,8 @@ func New(cfg Config, manifestRef string, st pipeline.Stage, files map[string]Fil
 	if cfg.MaxOutputBytes > MaxStageOutputBytes {
 		return nil, ErrInvalidConfig
 	}
-	provider := strings.ToLower(strings.TrimSpace(cfg.ExecutionProvider))
-	if provider == "" {
-		provider = "cpu"
-	}
-	if provider != "cpu" {
+	provider, ok := NormalizeExecutionProvider(cfg.ExecutionProvider)
+	if !ok {
 		return nil, ErrInvalidConfig
 	}
 	cfg.ExecutionProvider = provider

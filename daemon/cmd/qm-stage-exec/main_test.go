@@ -123,12 +123,25 @@ func TestStageHelperRealOnnxRuntimeAddGraph(t *testing.T) {
 	if code == 0 || resp.OK || resp.ErrorCode != stageexec.HelperErrRuntimeUnavail {
 		t.Fatalf("missing runtime result code=%d resp=%+v", code, resp)
 	}
-	// Non-CPU execution-provider requests fail closed before graph/runtime use.
+	// Unknown providers are rejected as invalid_request. Allowlisted
+	// accelerator providers either run (ORT build has that EP) or fail
+	// closed with runtime_unavailable — never a silent CPU fallback.
 	badProvider := req
-	badProvider.ExecutionProvider = "cuda"
+	badProvider.ExecutionProvider = "npu"
 	resp, out, code = runStageHelperProcess(t, lib, badProvider, data)
 	if code == 0 || resp.OK || resp.ErrorCode != stageexec.HelperErrInvalidRequest || len(out) != 0 {
 		t.Fatalf("bad provider result code=%d resp=%+v out=%x", code, resp, out)
+	}
+	gpuProvider := req
+	gpuProvider.ExecutionProvider = "cuda"
+	resp, out, code = runStageHelperProcess(t, lib, gpuProvider, data)
+	if resp.OK && code == 0 {
+		// CUDA EP present in this ORT build and the graph ran.
+		if len(out) == 0 {
+			t.Fatalf("cuda provider ran with empty output resp=%+v", resp)
+		}
+	} else if resp.ErrorCode != stageexec.HelperErrRuntimeUnavail && resp.ErrorCode != stageexec.HelperErrSessionFailed {
+		t.Fatalf("cuda provider result code=%d resp=%+v out=%x", code, resp, out)
 	}
 }
 

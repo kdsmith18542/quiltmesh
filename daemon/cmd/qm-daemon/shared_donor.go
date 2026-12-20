@@ -204,15 +204,20 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	default:
 		return nil, errors.New("shared donor resource must be cpu or gpu")
 	}
-	if cfg.Stage != "" && resource != governor.ResourceCPU {
-		return nil, errors.New("shared stage donor currently requires CPU resource")
+	provider, ok := stageexec.NormalizeExecutionProvider(cfg.ExecutionProvider)
+	if !ok {
+		return nil, errors.New("unsupported shared execution provider")
 	}
-	if cfg.ExecutionProvider != "" {
-		provider := strings.ToLower(strings.TrimSpace(cfg.ExecutionProvider))
-		if provider != "cpu" {
-			return nil, errors.New("unsupported shared execution provider")
+	cfg.ExecutionProvider = provider
+	// A stage donor's governor resource class must match the ONNX provider:
+	// CPU stages run under the CPU envelope; accelerator stages declare GPU.
+	if cfg.Stage != "" {
+		if stageexec.IsAcceleratorProvider(provider) && resource != governor.ResourceGPU {
+			return nil, errors.New("shared stage donor with accelerator provider requires gpu resource")
 		}
-		cfg.ExecutionProvider = provider
+		if !stageexec.IsAcceleratorProvider(provider) && resource != governor.ResourceCPU {
+			return nil, errors.New("shared stage donor currently requires CPU resource")
+		}
 	}
 	if cfg.MaxContextTokens == 0 || cfg.MaxContextTokens > (1<<24) ||
 		cfg.MaxBatchTokens == 0 || cfg.MaxBatchTokens > cfg.MaxContextTokens ||

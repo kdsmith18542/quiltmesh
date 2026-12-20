@@ -69,9 +69,10 @@ type HelperRequest struct {
 	AllowedWeightFiles []string     `json:"allowed_weight_files,omitempty"`
 	DataBytes          uint64       `json:"data_bytes"`
 	MaxOutputBytes     uint64       `json:"max_output_bytes"`
-	// ExecutionProvider is the explicit fail-closed provider policy. Only
-	// "cpu" is accepted (empty legacy default means cpu); any GPU/accelerator
-	// provider request is rejected before loading/running a graph.
+	// ExecutionProvider is the explicit ONNX Runtime provider policy.
+	// Empty means "cpu". GPU/accelerator providers must be on the
+	// stageexec allowlist (provider.go); anything else is rejected
+	// before loading/running a graph.
 	ExecutionProvider string `json:"execution_provider,omitempty"`
 }
 
@@ -138,8 +139,10 @@ func ValidateHelperRequest(req *HelperRequest) error {
 		len(req.AllowedOps) == 0 || len(req.AllowedOps) > helperMaxOps ||
 		len(req.AllowedWeightFiles) > helperMaxWeights || req.MaxOutputBytes == 0 ||
 		req.MaxOutputBytes > MaxStageTensorBytes ||
-		req.DataBytes == 0 || req.DataBytes > MaxStageTensorBytes ||
-		(req.ExecutionProvider != "" && req.ExecutionProvider != "cpu") {
+		req.DataBytes == 0 || req.DataBytes > MaxStageTensorBytes {
+		return ErrProtocol
+	}
+	if _, ok := NormalizeExecutionProvider(req.ExecutionProvider); !ok {
 		return ErrProtocol
 	}
 	multi := len(req.Inputs) > 0 || len(req.Outputs) > 0

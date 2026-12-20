@@ -323,6 +323,8 @@ func stageSessionKey(req *stageexec.HelperRequest, inputDescs []stageexec.Tensor
 	sort.Strings(weights)
 	var b strings.Builder
 	b.WriteString(req.GraphPath)
+	b.WriteByte(3)
+	b.WriteString(req.ExecutionProvider)
 	for _, in := range inputDescs {
 		b.WriteByte(0)
 		b.WriteString(in.Name)
@@ -340,6 +342,49 @@ func stageSessionKey(req *stageexec.HelperRequest, inputDescs []stageexec.Tensor
 		b.WriteString(w)
 	}
 	return b.String()
+}
+
+// applyExecutionProvider enables the requested ONNX Runtime execution
+// provider. Empty/"cpu" is a no-op (ORT's default CPU EP). Accelerator
+// providers fail closed with runtime_unavailable when the linked ONNX
+// Runtime build does not expose them — never a silent CPU fallback.
+func applyExecutionProvider(opts *ort.SessionOptions, provider string) string {
+	p, ok := stageexec.NormalizeExecutionProvider(provider)
+	if !ok {
+		return stageexec.HelperErrInvalidRequest
+	}
+	if p == stageexec.ProviderCPU {
+		return ""
+	}
+	var err error
+	switch p {
+	case stageexec.ProviderCUDA:
+		var cudaOpts *ort.CUDAProviderOptions
+		cudaOpts, err = ort.NewCUDAProviderOptions()
+		if err == nil {
+			err = opts.AppendExecutionProviderCUDA(cudaOpts)
+			_ = cudaOpts.Destroy()
+		}
+	case stageexec.ProviderTensorRT:
+		var trtOpts *ort.TensorRTProviderOptions
+		trtOpts, err = ort.NewTensorRTProviderOptions()
+		if err == nil {
+			err = opts.AppendExecutionProviderTensorRT(trtOpts)
+			_ = trtOpts.Destroy()
+		}
+	case stageexec.ProviderCoreML:
+		err = opts.AppendExecutionProviderCoreMLV2(nil)
+	case stageexec.ProviderDirectML:
+		err = opts.AppendExecutionProviderDirectML(0)
+	case stageexec.ProviderOpenVINO:
+		err = opts.AppendExecutionProviderOpenVINO(nil)
+	default:
+		return stageexec.HelperErrInvalidRequest
+	}
+	if err != nil {
+		return stageexec.HelperErrRuntimeUnavail
+	}
+	return ""
 }
 
 func (h *stageHelperRuntime) sessionFor(req *stageexec.HelperRequest, inputDescs []stageexec.TensorDesc, outputNames []string) (*ort.DynamicAdvancedSession, string) {
@@ -375,6 +420,10 @@ func (h *stageHelperRuntime) sessionFor(req *stageexec.HelperRequest, inputDescs
 	_ = opts.SetInterOpNumThreads(1)
 	_ = opts.SetCpuMemArena(false)
 	_ = opts.SetMemPattern(false)
+	if errCode := applyExecutionProvider(opts, req.ExecutionProvider); errCode != "" {
+		_ = opts.Destroy()
+		return nil, errCode
+	}
 	session, err := ort.NewDynamicAdvancedSession(req.GraphPath, tensorNames(inputDescs), append([]string(nil), outputNames...), opts)
 	if err != nil {
 		_ = opts.Destroy()
