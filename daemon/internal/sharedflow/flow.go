@@ -188,7 +188,8 @@ func (m *Machine) leaseDeadline(expiresMs uint64) time.Time {
 func isRequesterSend(t sharedproto.Type) bool {
 	switch t {
 	case sharedproto.TypeGenOffer, sharedproto.TypeGenInput, sharedproto.TypeGenInputChunk,
-		sharedproto.TypeGenCancel, sharedproto.TypeStageOffer, sharedproto.TypeStageInput,
+		sharedproto.TypeGenCancel, sharedproto.TypeEmbedOffer, sharedproto.TypeEmbedInput,
+		sharedproto.TypeStageOffer, sharedproto.TypeStageInput,
 		sharedproto.TypeStageInputChunk, sharedproto.TypeStageCancel,
 		sharedproto.TypeQueueJoin, sharedproto.TypeQueueLeave, sharedproto.TypeReceipt:
 		return true
@@ -199,7 +200,8 @@ func isRequesterSend(t sharedproto.Type) bool {
 func isDonorSend(t sharedproto.Type) bool {
 	switch t {
 	case sharedproto.TypeGenAccept, sharedproto.TypeGenDecline, sharedproto.TypeGenOutput,
-		sharedproto.TypeGenError, sharedproto.TypeStageAccept, sharedproto.TypeStageDecline,
+		sharedproto.TypeGenError, sharedproto.TypeEmbedOutput,
+		sharedproto.TypeStageAccept, sharedproto.TypeStageDecline,
 		sharedproto.TypeStageOutput, sharedproto.TypeStageOutputChunk, sharedproto.TypeStageError,
 		sharedproto.TypeQueuePos, sharedproto.TypeReceipt:
 		return true
@@ -222,6 +224,7 @@ func (m *Machine) typeAllowed(t sharedproto.Type) error {
 		}
 		switch t {
 		case sharedproto.TypeGenAccept, sharedproto.TypeGenDecline, sharedproto.TypeGenOutput, sharedproto.TypeGenError,
+			sharedproto.TypeEmbedOutput,
 			sharedproto.TypeStageAccept, sharedproto.TypeStageDecline, sharedproto.TypeStageOutput,
 			sharedproto.TypeStageOutputChunk, sharedproto.TypeStageError, sharedproto.TypeQueuePos:
 			if m.mode == ModeWhole && (t == sharedproto.TypeStageAccept || t == sharedproto.TypeStageDecline ||
@@ -229,7 +232,7 @@ func (m *Machine) typeAllowed(t sharedproto.Type) error {
 				return ErrWrongMode
 			}
 			if m.mode == ModePipeline && (t == sharedproto.TypeGenAccept || t == sharedproto.TypeGenDecline ||
-				t == sharedproto.TypeGenOutput || t == sharedproto.TypeGenError) {
+				t == sharedproto.TypeGenOutput || t == sharedproto.TypeGenError || t == sharedproto.TypeEmbedOutput) {
 				return ErrWrongMode
 			}
 			return nil
@@ -249,6 +252,7 @@ func (m *Machine) typeAllowed(t sharedproto.Type) error {
 	}
 	switch t {
 	case sharedproto.TypeGenOffer, sharedproto.TypeGenInput, sharedproto.TypeGenInputChunk, sharedproto.TypeGenCancel,
+		sharedproto.TypeEmbedOffer, sharedproto.TypeEmbedInput,
 		sharedproto.TypeStageOffer, sharedproto.TypeStageInput, sharedproto.TypeStageInputChunk, sharedproto.TypeStageCancel,
 		sharedproto.TypeQueueJoin, sharedproto.TypeQueueLeave:
 		if m.mode == ModeWhole && (t == sharedproto.TypeStageOffer || t == sharedproto.TypeStageInput ||
@@ -256,7 +260,8 @@ func (m *Machine) typeAllowed(t sharedproto.Type) error {
 			return ErrWrongMode
 		}
 		if m.mode == ModePipeline && (t == sharedproto.TypeGenOffer || t == sharedproto.TypeGenInput ||
-			t == sharedproto.TypeGenInputChunk || t == sharedproto.TypeGenCancel) {
+			t == sharedproto.TypeGenInputChunk || t == sharedproto.TypeGenCancel ||
+			t == sharedproto.TypeEmbedOffer || t == sharedproto.TypeEmbedInput) {
 			return ErrWrongMode
 		}
 		return nil
@@ -325,7 +330,7 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 		m.phase, m.man, m.req, m.stage = PhaseIdle, "", "", ""
 		m.queuePos, m.queueETAMs = 0, 0
 		return nil
-	case sharedproto.TypeGenOffer, sharedproto.TypeStageOffer:
+	case sharedproto.TypeGenOffer, sharedproto.TypeStageOffer, sharedproto.TypeEmbedOffer:
 		if m.phase != PhaseIdle && m.phase != PhaseQueued {
 			return ErrInvalidState
 		}
@@ -364,6 +369,13 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 		m.phase = PhaseInput
 		m.inputTokens += uint64(len(msg.Tokens))
 		m.inChunk = 0
+		return nil
+	case sharedproto.TypeEmbedInput:
+		if m.phase != PhaseAccepted && m.phase != PhaseInput {
+			return ErrInvalidState
+		}
+		m.phase = PhaseInput
+		m.inputTokens += uint64(len(msg.Tokens))
 		return nil
 	case sharedproto.TypeGenInputChunk:
 		if m.phase != PhaseAccepted && m.phase != PhaseInput {
@@ -449,6 +461,17 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 		m.outputTokens += msg.StepRange.To - msg.StepRange.From
 		m.phase = PhaseStreaming
 		if msg.Done {
+			m.phase = PhaseCompleted
+			m.lease = ""
+		}
+		return nil
+	case sharedproto.TypeEmbedOutput:
+		if m.phase != PhaseInput && m.phase != PhaseStreaming {
+			return ErrInvalidState
+		}
+		m.phase = PhaseStreaming
+		if msg.Done {
+			m.outputTokens += msg.OutLen
 			m.phase = PhaseCompleted
 			m.lease = ""
 		}

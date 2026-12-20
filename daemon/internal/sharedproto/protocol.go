@@ -572,13 +572,24 @@ func Validate(m *Message) error {
 		if m.Sampling != (Sampling{}) || len(m.Tokens) != 0 || m.StepRange != (StepRange{}) {
 			return errors.New("embed_output must not carry token stream fields")
 		}
-		// out_len is the vector dimension on the done frame; vectors ride in
-		// a sealed tensor payload (stage-style), not in this header.
+		// out_len is the vector dimension on the done frame; the vector
+		// itself rides in the sealed tensor payload (stage-style).
 		if m.Done && m.OutLen == 0 {
 			return errors.New("embed_output done requires out_len")
 		}
 		if m.Done && m.ReceiptDigest != "" && !validSHA(m.ReceiptDigest) {
 			return errors.New("invalid embed_output receipt_digest")
+		}
+		if m.Data != nil || m.SHA256 != "" {
+			if m.Data == nil || m.SHA256 == "" || !validSHA(m.SHA256) || m.SHA256 != HashBytes(m.Data) {
+				return errors.New("invalid embed_output tensor payload")
+			}
+			if _, err := ValidateTensorSpec(m.Tensor); err != nil {
+				return err
+			}
+			if err := ValidateTensorData(m.Tensor, m.Data); err != nil {
+				return err
+			}
 		}
 	case TypeStageOffer:
 		if !manRE.MatchString(m.Man) || !stageRE.MatchString(m.Stage) || !reqRE.MatchString(m.Req) ||
@@ -833,6 +844,11 @@ func (m *Message) toMap() map[string]any {
 			out["out_len"] = m.OutLen
 		}
 		setStr("receipt_digest", m.ReceiptDigest)
+		if len(m.Data) > 0 {
+			out["tensor_spec"] = tensorMap(m.Tensor)
+			out["data"] = m.Data
+			out["sha256"] = m.SHA256
+		}
 	case TypeStageOffer:
 		out["man"], out["stage"], out["req"] = m.Man, m.Stage, m.Req
 		out["max_steps"], out["deadline"] = m.MaxSteps, m.DeadlineMs
@@ -1328,7 +1344,7 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 	case TypeEmbedOutput:
-		if err := checkKeys(top, "lease", "done", "out_len", "receipt_digest"); err != nil {
+		if err := checkKeys(top, "lease", "done", "out_len", "receipt_digest", "tensor_spec", "data", "sha256"); err != nil {
 			return fail()
 		}
 		if m.Lease, err = getText(top, "lease", false); err != nil {
@@ -1342,6 +1358,17 @@ func Decode(raw []byte) (*Message, error) {
 		}
 		if m.ReceiptDigest, err = getText(top, "receipt_digest", true); err != nil {
 			return fail()
+		}
+		if rawSpec, ok := top["tensor_spec"]; ok && rawSpec != nil {
+			if m.Tensor, err = decodeTensor(rawSpec); err != nil {
+				return fail()
+			}
+			if m.Data, err = getBytes(top, "data", false); err != nil {
+				return fail()
+			}
+			if m.SHA256, err = getText(top, "sha256", false); err != nil {
+				return fail()
+			}
 		}
 	case TypeGenAccept:
 		if err := checkKeys(top, "lease", "max_tokens", "context_limit", "budget", "donor_caps_class", "expires_ms", "sampling_echo"); err != nil {
