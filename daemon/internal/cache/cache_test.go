@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 )
 
 func shaHex(data []byte) string {
@@ -398,5 +401,145 @@ func TestCachePruneOlderThanRetentionHygiene(t *testing.T) {
 	}
 	if _, err := m.PruneOlderThan(0); !errors.Is(err, ErrInvalidRetention) {
 		t.Fatalf("zero retention error = %v", err)
+	}
+}
+
+func sliceManifestFixture(t *testing.T) (*manifest.Manifest, map[string][]byte) {
+	t.Helper()
+	embed := []byte("embed-bytes")
+	head := []byte("head-bytes-123")
+	hash := func(b []byte) string { return shaHex(b) }
+	tok := &manifest.TokenizerSpec{
+		Format: manifest.TokenizerFormatHFBPE, TokenizerPath: "tokenizer.json", TemplatePath: "tokenizer_config.json",
+		TemplateHash: "sha256:" + strings.Repeat("b", 64),
+		Files: []manifest.File{
+			{Path: "tokenizer.json", Size: 1, SHA256: strings.Repeat("c", 64), Sources: []string{"https://huggingface.co/x/tokenizer.json"}},
+			{Path: "tokenizer_config.json", Size: 1, SHA256: strings.Repeat("d", 64), Sources: []string{"https://huggingface.co/x/tokenizer_config.json"}},
+		},
+	}
+	seq := []pipeline.ShapeDim{{Sequence: true}}
+	m := &manifest.Manifest{
+		Schema: 0, Tiler: manifest.TilerVersion,
+		Model:   manifest.ModelInfo{ID: "org/pipeline", Family: "Test", Arch: "test", Params: 1, ContextMax: 1024},
+		Variant: manifest.VariantInfo{Format: pipeline.VariantFormat, Name: "onnx", Quality: manifest.Quality{Suite: "qm-eval-0"}},
+		Files: []manifest.File{
+			{Path: "embed.onnx", Size: uint64(len(embed)), SHA256: hash(embed), Sources: []string{"https://huggingface.co/x/embed.onnx"}},
+			{Path: "head.onnx", Size: uint64(len(head)), SHA256: hash(head), Sources: []string{"https://huggingface.co/x/head.onnx"}},
+		},
+		Tiles: []manifest.Tile{
+			{Role: "embed", File: 0, Offset: 0, Length: uint64(len(embed)), ID: "tile:" + strings.Repeat("1", 64)},
+			{Role: "head", File: 1, Offset: 0, Length: uint64(len(head)), ID: "tile:" + strings.Repeat("2", 64)},
+		},
+		License: manifest.LicenseInfo{SPDX: "Apache-2.0", Redistribute: true}, ContentLabels: []string{"general"},
+		Tokenizer: tok,
+		Pipeline: &pipeline.Descriptor{
+			Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat, AllowedCompression: []string{"none"},
+			Stages: []pipeline.Stage{
+				{ID: "embed", GraphFile: "embed.onnx",
+					Inputs:  []pipeline.TensorSpec{{Name: "input_ids", DType: "i64", Shape: seq}},
+					Outputs: []pipeline.TensorSpec{{Name: "hidden", DType: "u8", Shape: seq}},
+					Ops:     []string{"Gather"}, MaxBatch: 4, ContextMax: 1024},
+				{ID: "head", GraphFile: "head.onnx",
+					Inputs:  []pipeline.TensorSpec{{Name: "hidden", DType: "u8", Shape: seq}},
+					Outputs: []pipeline.TensorSpec{{Name: "tokens", DType: "u32", Shape: seq}},
+					Ops:     []string{"MatMul"}, MaxBatch: 4, ContextMax: 1024},
+			},
+			Edges: []pipeline.Edge{{From: "embed", To: "head"}},
+		},
+	}
+	if err := manifest.Validate(m); err != nil {
+		t.Fatalf("slice manifest invalid: %v", err)
+	}
+	return m, map[string][]byte{"embed.onnx": embed, "head.onnx": head}
+}
+
+func TestCachePopulateSliceIdempotenceAndFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mf, contents := sliceManifestFixture(t)
+	paths := map[string]string{}
+	for name, data := range contents {
+		path := filepath.Join(srcDir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths[name] = path
+	}
+	digest, err := manifest.Digest(mf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "cache")
+	disk := &fakeDisk{root: root, total: 10000, baseFree: 8000}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	mgr, err := Open(Config{Root: root, MaxBytes: 10000, MaxFreePct: 0, Now: func() time.Time { return now }, StatFS: disk.stat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, evicted, err := mgr.PopulateSlice(mf, "embed", paths)
+	if err != nil || len(evicted) != 0 {
+		t.Fatalf("populate embed = %+v evicted=%+v err=%v", entry, evicted, err)
+	}
+	if entry.ID != SliceEntryID(digest, "embed") || entry.Manifest != digest ||
+		len(entry.Files) != 1 || entry.Files[0].Name != "embed.onnx" || entry.Files[0].Size != uint64(len(contents["embed.onnx"])) ||
+		entry.CreatedAt != now || entry.LastUsed != now {
+		t.Fatalf("slice entry = %+v", entry)
+	}
+	resolvedEntry, resolved, ok := mgr.Resolve(entry.ID)
+	if !ok || resolvedEntry.ID != entry.ID || len(resolved) != 1 ||
+		resolved[0].Name != "embed.onnx" || resolved[0].SHA256 != entry.Files[0].SHA256 {
+		t.Fatalf("resolved slice = %+v %+v ok=%v", resolvedEntry, resolved, ok)
+	}
+	got, err := os.ReadFile(resolved[0].Path)
+	if err != nil || string(got) != string(contents["embed.onnx"]) {
+		t.Fatalf("cached slice bytes = %q err=%v", got, err)
+	}
+	// Idempotent repeat reuses the entry and touches LastUsed without copying.
+	now = now.Add(time.Minute)
+	again, evicted, err := mgr.PopulateSlice(mf, "embed", paths)
+	if err != nil || len(evicted) != 0 || again.ID != entry.ID || !again.LastUsed.After(entry.LastUsed) ||
+		again.CreatedAt != entry.CreatedAt {
+		t.Fatalf("repeat populate = %+v evicted=%+v err=%v", again, evicted, err)
+	}
+	// Whole-model population includes all manifest files.
+	all, _, err := mgr.PopulateSlice(mf, "", paths)
+	if err != nil || len(all.Files) != 2 || all.Manifest != digest {
+		t.Fatalf("populate whole = %+v err=%v", all, err)
+	}
+	// Unknown stage, missing paths, symlink source and wrong bytes fail closed.
+	if _, _, err := mgr.PopulateSlice(mf, "missing", paths); !errors.Is(err, ErrSliceUnavailable) {
+		t.Fatalf("missing stage error = %v", err)
+	}
+	if _, _, err := mgr.PopulateSlice(mf, "head", map[string]string{}); !errors.Is(err, ErrSliceUnavailable) {
+		t.Fatalf("missing path error = %v", err)
+	}
+	badPath := filepath.Join(srcDir, "bad.onnx")
+	if err := os.WriteFile(badPath, []byte("head-bytes-999"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badPaths := map[string]string{"head.onnx": badPath}
+	if _, _, err := mgr.PopulateSlice(mf, "head", badPaths); err == nil {
+		t.Fatal("accepted wrong-head bytes")
+	}
+	symlinkPath := filepath.Join(srcDir, "link.onnx")
+	if err := os.Symlink(paths["head.onnx"], symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.PopulateSlice(mf, "head", map[string]string{"head.onnx": symlinkPath}); !errors.Is(err, ErrSliceUnavailable) {
+		t.Fatalf("symlink source error = %v", err)
+	}
+	// Quota refusal does not commit or corrupt existing entries.
+	tiny, err := Open(Config{Root: filepath.Join(dir, "tiny"), MaxBytes: 4, MaxFreePct: 0, StatFS: disk.stat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tiny.PopulateSlice(mf, "embed", paths); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("small quota error = %v", err)
+	}
+	if _, ok := mgr.Lookup(entry.ID); !ok {
+		t.Fatal("existing entry disappeared after failed populate")
 	}
 }

@@ -824,7 +824,11 @@ func (s *Service) startMissingCacheSeeds() {
 }
 
 func cacheSeedFiles(entry cache.Entry, resolved []cache.ResolvedFile, m *manifest.Manifest) ([]seedFile, bool) {
-	if len(resolved) != len(m.Files) || len(entry.Files) != len(resolved) {
+	// A cache entry may hold a full manifest or a verified donor slice subset
+	// (for example one pipeline stage's graph/weight files). Every cached file
+	// must match a manifest file by name/size/SHA-256; unknown or tampered
+	// entries fail closed.
+	if len(resolved) == 0 || len(entry.Files) != len(resolved) || len(resolved) > len(m.Files) {
 		return nil, false
 	}
 	byName := map[string]cache.ResolvedFile{}
@@ -834,12 +838,25 @@ func cacheSeedFiles(entry cache.Entry, resolved []cache.ResolvedFile, m *manifes
 		}
 		byName[f.Name] = f
 	}
-	out := make([]seedFile, 0, len(m.Files))
-	for i, mf := range m.Files {
-		rf, ok := byName[mf.Path]
-		if !ok || rf.Size != mf.Size || rf.SHA256 != mf.SHA256 || entry.Files[i].Name != mf.Path {
+	metaByName := map[string]cache.File{}
+	for _, f := range entry.Files {
+		if _, dup := metaByName[f.Name]; dup {
 			return nil, false
 		}
+		metaByName[f.Name] = f
+	}
+	out := make([]seedFile, 0, len(resolved))
+	matched := 0
+	for i, mf := range m.Files {
+		rf, ok := byName[mf.Path]
+		if !ok {
+			continue
+		}
+		ef, ok := metaByName[mf.Path]
+		if !ok || ef.Size != mf.Size || ef.SHA256 != mf.SHA256 || rf.Size != mf.Size || rf.SHA256 != mf.SHA256 {
+			return nil, false
+		}
+		matched++
 		var tiles []manifest.Tile
 		for _, t := range m.Tiles {
 			if t.File == i {
@@ -850,7 +867,7 @@ func cacheSeedFiles(entry cache.Entry, resolved []cache.ResolvedFile, m *manifes
 			out = append(out, seedFile{path: rf.Path, tiles: tiles})
 		}
 	}
-	if len(out) == 0 {
+	if matched != len(resolved) || len(out) == 0 {
 		return nil, false
 	}
 	return out, true

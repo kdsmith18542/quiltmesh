@@ -17,8 +17,9 @@ sampling), separate upload/download network caps in the
 sidecar, disk cache quota/eviction (`internal/cache`) wired to the envelope
 disk limits/API/UI, and the metadata-only activity logs (daemon work + watchdog
 governance/resource events merged in the API) plus live CPU/GPU/RAM/disk/
-network meters are implemented; real-device/cross-vendor GPU validation,
-population of donor cache slices from transfer/executor and manual cross-OS
+network meters are implemented, along with automatic donor-slice cache
+population from successful Shared executor runs and partial-slice cache
+seeding; real-device/cross-vendor GPU validation and manual cross-OS
 native-dialog validation remain pending. Companion to
 [03-security-and-governor.md](03-security-and-governor.md),
 [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
@@ -348,8 +349,8 @@ expiry/renew/revoke/TTL, admission queue/decline decisions, memory cap
 enforcement, resource toggles and preemption checks. The separate watchdog
 process/envelope-owned store/lease/admission/duty IPC is implemented in
 §10.1. **Not yet implemented:** Intel/Metal GPU samplers and real-device
-GPU overshoot measurements, donor-slice population of the cache in
-transfer/executor, and the Phase 2 red-team/load/gate evidence (including
+GPU overshoot measurements, and the Phase 2 red-team/load/gate evidence
+(including
 cross-OS network-capture P1 in 08). No Phase 2 gate is claimed. Linux AMD
 amdgpu sysfs aggregate busy/VRAM sampling is implemented as a fallback with
 `ProcessesKnown=false` (active GPU donation fails closed without per-process
@@ -364,7 +365,20 @@ attribution).
   user control. `qm-cache prune -max-age` (`cache.Manager.PruneOlderThan`)
   removes entries unused beyond the chosen age for donor retention hygiene;
   `-activity-retention` similarly prunes old metadata-only activity events at
-  startup. Donor slice population wiring remains pending.
+  startup. `cache.Manager.PopulateSlice` resolves a manifest stage's graph and
+  weight files (or the whole manifest), deterministically names a slice entry,
+  verifies local file sizes/SHA-256 through an atomic cache copy, reuses/touches
+  matching entries, and enforces quota/free-space limits. The daemon's
+  `ChatShared`/`ChatSharedTokens` executor calls a post-success hook that
+  populates whole-model slices only when Shared mode and Disk/StorageCache are
+  enabled and the manifest license allows redistribution; duplicate concurrent
+  work is skipped, failures are metadata-only activity events (`cache`,
+  `populated`/`failed`, reason `quota`/`free_space`/`verify_failed`/
+  `not_local`), and inference results are never affected. Transfer cache
+  seeding accepts verified manifest-file subsets (donor slices) as well as
+  full-manifest cache entries; every cached file still has to match the signed
+  manifest's path/size/SHA-256. Pipeline-stage executors can call
+  `PopulateSlice` with a stage ID through the same path.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent
   `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst
@@ -732,12 +746,13 @@ attribution).
   manifests from `<state-dir>/cache` only when Shared mode, seeding and
   storage-cache donation are all enabled; disabling storage-cache stops those
   cache seeders immediately, and `qm-cache` provides explicit verified
-  add/list/stats/remove/enforce/prune CLI operations. Donor-slice population
-  from the future shared executor remains pending.
+  add/list/stats/remove/enforce/prune CLI operations. Successful Shared
+  executor runs automatically populate verified whole-model donor slices when
+  Disk/StorageCache and Shared mode are enabled; partial slice entries seed
+  only their manifest files, and all population failures stay metadata-only.
 - **Not built yet:** real-device/Intel/Metal GPU sampling validation (Linux
   AMD sysfs aggregate busy/VRAM sampling exists without per-process
-  attribution so active GPU donation fails closed), automatic donor-slice
-  cache population, manual cross-OS dialog validation and separate-host
-  relay-only inference/P4-P5 evidence. Shared donor execution stays in the
+  attribution so active GPU donation fails closed), manual cross-OS dialog
+  validation and separate-host relay-only inference/P4-P5 evidence. Shared donor execution stays in the
   daemon's capped cgroup/Job/watchdog scope and never uses the uncapped Local
   executor helper/cgroup.

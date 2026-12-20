@@ -115,8 +115,16 @@ Go daemon behind the Tauri UI.
   are never eviction candidates. `GET /api/cache` lists entries/stats,
   `DELETE /api/cache/{id}` removes by validated ID, envelope updates push disk
   limits and evict excess, and `/api/status` + Share & donate show cached
-  bytes/disk cap. Donor-slice population from future Shared inference slices
-  remains to be wired into transfer/executor.
+  bytes/disk cap. Successful Shared executor runs (`ChatShared`/
+  `ChatSharedTokens`) populate verified whole-model slices into this cache
+  when Shared mode and Disk/StorageCache are enabled;
+  `cache.Manager.PopulateSlice` supports pipeline-stage graph/weight subsets
+  and transfer seeds verified cached slices (manifest-file subsets) alongside
+  full entries. Population failures are metadata-only `cache` activity events
+  (`populated`/`failed`, fixed reasons such as `quota`, `free_space`,
+  `verify_failed`, `not_local`) and never affect inference. The `qm-cache`
+  CLI/API remain available for explicit add/list/stats/remove/enforce/prune
+  control.
 - **Operator route labels from role certificates:** `qm-daemon
   -operator-roots FILE [-operator-cert FILE] [-operator-revocation FILE ...]`
   re-verifies the pinned-root hybrid certificate and signed revocation lists on
@@ -265,7 +273,8 @@ Go daemon behind the Tauri UI.
   re-sent before it can seed again. Donor cache quota/eviction lives in
   `internal/cache` with `/api/cache` and envelope enforcement; `qm-cache
   prune -max-age` and daemon `-activity-retention` provide metadata/cache
-  retention hygiene; donor-slice population remains pending.
+  retention hygiene; successful Shared executor runs populate verified donor
+  slices under the Disk/StorageCache opt-in and cached slices are seedable.
 - The Local inference / Shared mode master switch is implemented for the
   daemon's current P2P/seeding boundary (default Local inference disables
   sidecar/P2P fetch, seeding, tracker and mDNS; Shared mode is explicit).
@@ -566,9 +575,11 @@ Wiring in this build:
   counts/durations and no content.
 - Shared execution (`ChatShared`/`ChatSharedTokens`) stays in the daemon's
   capped scope and never uses the Local executor helper/cgroup (tested).
+  Successful Shared execution populates the opted-in donor cache with verified
+  manifest slices (metadata-only cache activity, StorageCache/Disk gated), and
+  partial donor-slice cache entries seed only their verified manifest files.
   Still pending: manual cross-OS validation of the native dialogs,
-  real-device/cross-vendor GPU sampling and Phase 2 GPU gate evidence, and
-  donor-slice cache population from future shared inference slices.
+  real-device/cross-vendor GPU sampling and Phase 2 GPU gate evidence.
 
 Privacy acceptance tests cover P2 no-persistence (real daemon restart/crash
 canary sweep across state/temp/crash/work/logs plus app storage/IndexedDB/

@@ -163,6 +163,40 @@ func waitNativeEnabled(t *testing.T, client *http.Client, cfg daemonConfigFile, 
 	}
 }
 
+func enableNativeDisk(t *testing.T, client *http.Client, cfg daemonConfigFile, governorStateDir string, maxBytes uint64) {
+	t.Helper()
+	rawToken, err := os.ReadFile(filepath.Join(governorStateDir, "native-approval.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env map[string]any
+	resp := daemonRequest(t, client, cfg, http.MethodGet, "/api/governor", "", nil)
+	decodeJSONToMap(t, resp, &env)
+	env["sharedMode"] = true
+	resources, _ := env["resources"].(map[string]any)
+	if resources == nil {
+		resources = map[string]any{}
+		env["resources"] = resources
+	}
+	disk, _ := resources["disk"].(map[string]any)
+	if disk == nil {
+		disk = map[string]any{}
+		resources["disk"] = disk
+	}
+	disk["enabled"] = true
+	disk["maxBytes"] = maxBytes
+	disk["maxFreePct"] = 0
+	body, _ := json.Marshal(env)
+	resp = daemonRequest(t, client, cfg, http.MethodPut, "/api/governor/native", string(body), map[string]string{
+		"X-QM-Native-Approval": strings.TrimSpace(string(rawToken)),
+	})
+	respBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("native Disk/StorageCache enable status=%d body=%s", resp.StatusCode, respBody)
+	}
+}
+
 func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	dir := t.TempDir()
 	donorState := filepath.Join(dir, "donor-state")

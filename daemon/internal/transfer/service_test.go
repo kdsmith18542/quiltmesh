@@ -2053,3 +2053,53 @@ func TestServiceLoadsPersistedGovernorEnvelopeAndAppliesUIUpdates(t *testing.T) 
 		t.Fatalf("leaving Shared via store/hook left state: %+v", snap)
 	}
 }
+
+func TestCacheSeedFilesSupportsVerifiedDonorSliceSubset(t *testing.T) {
+	m := &manifest.Manifest{
+		Files: []manifest.File{
+			{Path: "embed.onnx", Size: 10, SHA256: strings.Repeat("a", 64)},
+			{Path: "head.onnx", Size: 20, SHA256: strings.Repeat("b", 64)},
+		},
+		Tiles: []manifest.Tile{
+			{Role: "embed", File: 0, Offset: 0, Length: 10, ID: "tile:" + strings.Repeat("1", 64)},
+			{Role: "head", File: 1, Offset: 0, Length: 20, ID: "tile:" + strings.Repeat("2", 64)},
+		},
+	}
+	entry := cache.Entry{
+		ID: "slice-embed", Manifest: "man:" + strings.Repeat("c", 64),
+		Files: []cache.File{{Name: "embed.onnx", Size: 10, SHA256: strings.Repeat("a", 64)}},
+		Size:  10,
+	}
+	resolved := []cache.ResolvedFile{{Name: "embed.onnx", Path: "/cache/slice-embed/embed.onnx", Size: 10, SHA256: strings.Repeat("a", 64)}}
+	files, ok := cacheSeedFiles(entry, resolved, m)
+	if !ok || len(files) != 1 || files[0].path != "/cache/slice-embed/embed.onnx" ||
+		len(files[0].tiles) != 1 || files[0].tiles[0].File != 0 {
+		t.Fatalf("subset cacheSeedFiles = %+v ok=%v", files, ok)
+	}
+	// A cached file that is not byte-identical to the signed manifest is
+	// rejected rather than seeded under the manifest digest.
+	badHash := entry
+	badHash.Files = []cache.File{{Name: "embed.onnx", Size: 10, SHA256: strings.Repeat("d", 64)}}
+	if _, ok := cacheSeedFiles(badHash, resolved, m); ok {
+		t.Fatal("accepted cache slice with mismatched SHA256")
+	}
+	badResolved := []cache.ResolvedFile{{Name: "unknown.bin", Path: "/cache/slice-embed/unknown.bin", Size: 10, SHA256: strings.Repeat("a", 64)}}
+	badEntry := entry
+	badEntry.Files = []cache.File{{Name: "unknown.bin", Size: 10, SHA256: strings.Repeat("a", 64)}}
+	if _, ok := cacheSeedFiles(badEntry, badResolved, m); ok {
+		t.Fatal("accepted cache slice file not in manifest")
+	}
+	// Full cache entries remain supported regardless of file ordering.
+	fullEntry := cache.Entry{ID: "full", Manifest: entry.Manifest, Files: []cache.File{
+		{Name: "head.onnx", Size: 20, SHA256: strings.Repeat("b", 64)},
+		{Name: "embed.onnx", Size: 10, SHA256: strings.Repeat("a", 64)},
+	}, Size: 30}
+	fullResolved := []cache.ResolvedFile{
+		{Name: "head.onnx", Path: "/cache/full/head.onnx", Size: 20, SHA256: strings.Repeat("b", 64)},
+		{Name: "embed.onnx", Path: "/cache/full/embed.onnx", Size: 10, SHA256: strings.Repeat("a", 64)},
+	}
+	files, ok = cacheSeedFiles(fullEntry, fullResolved, m)
+	if !ok || len(files) != 2 || files[0].path != "/cache/full/embed.onnx" || files[1].path != "/cache/full/head.onnx" {
+		t.Fatalf("full cacheSeedFiles = %+v ok=%v", files, ok)
+	}
+}

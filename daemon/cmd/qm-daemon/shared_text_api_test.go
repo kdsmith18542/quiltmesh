@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
@@ -117,15 +118,17 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 			{Path: "tokenizer_config.json", Size: uint64(len(cfgRaw)), SHA256: hashHex(cfgRaw), Sources: []string{tokSrv.URL + "/tokenizer_config.json"}},
 		},
 	}
+	modelBytes := minimalValidGGUF()
+	modelSHA := hashHex(modelBytes)
 	m := manifest.Manifest{
 		Schema: 0, Tiler: manifest.TilerVersion,
 		Model:   manifest.ModelInfo{ID: "example/text-model", Family: "Test", Arch: "test", Params: 1, ContextMax: 1024},
 		Variant: manifest.VariantInfo{Format: "gguf", Name: "Q8_0", Quality: manifest.Quality{Suite: "qm-eval-0"}},
 		Files: []manifest.File{{
-			Path: "test-model.gguf", Size: 16, SHA256: strings.Repeat("a", 64),
+			Path: "test-model.gguf", Size: uint64(len(modelBytes)), SHA256: modelSHA,
 			Sources: []string{"https://huggingface.co/example/test-model.gguf"},
 		}},
-		Tiles:   []manifest.Tile{{Role: "header", File: 0, Offset: 0, Length: 16, ID: "tile:" + strings.Repeat("1", 64)}},
+		Tiles:   []manifest.Tile{{Role: "header", File: 0, Offset: 0, Length: uint64(len(modelBytes)), ID: "tile:" + strings.Repeat("1", 64)}},
 		License: manifest.LicenseInfo{SPDX: "Apache-2.0", Redistribute: true}, ContentLabels: []string{"general"},
 		Tokenizer: tokSpec,
 	}
@@ -220,10 +223,10 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(modelPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(modelPath, make([]byte, 16), 0o600); err != nil {
+	if err := os.WriteFile(modelPath, modelBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := donorStore.MarkDownloaded(store.LocalModel{ID: entryID, Path: modelPath, Size: 16, SHA256: strings.Repeat("a", 64)}); err != nil {
+	if err := donorStore.MarkDownloaded(store.LocalModel{ID: entryID, Path: modelPath, Size: uint64(len(modelBytes)), SHA256: modelSHA}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -329,6 +332,7 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	defer client.CloseIdleConnections()
 	waitNativeEnabled(t, client, donorDaemon.cfg, donorGovState, true)
+	enableNativeDisk(t, client, donorDaemon.cfg, donorGovState, 1<<30)
 	waitNativeEnabled(t, client, reqDaemon.cfg, reqGovState, false)
 
 	trackerClient := tracker.NewClient(trackerSrv.URL, trackerSrv.Client())
@@ -381,6 +385,52 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 		result.Labels.ContentReadability != rolecert.ReadabilityOperatorReadable ||
 		!result.Labels.Verification.OperatorRole || result.Labels.Verification.Manifest != rolecert.ManifestSigned {
 		t.Fatalf("shared-chat operator labels = %+v", result.Labels)
+	}
+	// Successful donor execution with StorageCache/Disk opt-in populates the
+	// donor slice cache with the verified signed manifest file.
+	var donorCacheEntry struct {
+		Entries []cache.Entry `json:"entries"`
+	}
+	deadline = time.Now().Add(8 * time.Second)
+	for {
+		resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/cache", "", nil)
+		rawCache, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK && json.Unmarshal(rawCache, &donorCacheEntry) == nil &&
+			len(donorCacheEntry.Entries) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("donor cache slice not populated: status=%d body=%s", resp.StatusCode, rawCache)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	sliceEntry := donorCacheEntry.Entries[0]
+	if sliceEntry.Manifest != digest || len(sliceEntry.Files) != 1 ||
+		sliceEntry.Files[0].Name != "test-model.gguf" || sliceEntry.Files[0].SHA256 != modelSHA ||
+		sliceEntry.Files[0].Size != uint64(len(modelBytes)) ||
+		sliceEntry.ID != cache.SliceEntryID(digest, "") {
+		t.Fatalf("donor cache slice entry = %+v", sliceEntry)
+	}
+	cachedModelPath := filepath.Join(donorState, "cache", sliceEntry.ID, "test-model.gguf")
+	info, err := os.Stat(cachedModelPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("donor cached model mode=%v err=%v", info, err)
+	}
+	cachedBytes, err := os.ReadFile(cachedModelPath)
+	if err != nil || !bytes.Equal(cachedBytes, modelBytes) {
+		t.Fatalf("donor cached model bytes mismatch: %v", err)
+	}
+	resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/activity?limit=50", "", nil)
+	rawDonorActivity, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK ||
+		!bytes.Contains(rawDonorActivity, []byte(`"kind":"cache"`)) ||
+		!bytes.Contains(rawDonorActivity, []byte(digest)) {
+		t.Fatalf("donor cache activity missing: %d %s", resp.StatusCode, rawDonorActivity)
+	}
+	if bytes.Contains(rawDonorActivity, []byte(promptText)) || bytes.Contains(rawDonorActivity, []byte(replyText)) {
+		t.Fatalf("donor activity leaked shared text canary: %s", rawDonorActivity)
 	}
 	// Verifier/cache state contains only public tokenizer assets at 0600 and
 	// never prompt/reply canaries.

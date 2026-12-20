@@ -98,6 +98,7 @@ type indexRecord struct {
 // Manager owns a private cache root and its metadata index.
 type Manager struct {
 	mu         sync.Mutex
+	populateMu sync.Mutex
 	root       string
 	indexPath  string
 	maxBytes   uint64

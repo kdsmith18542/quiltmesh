@@ -757,6 +757,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	if err != nil {
 		return err
 	}
+	donorCache := newDonorSliceCachePopulator(entries, st, cacheMgr, govController, activityLog)
 	exec, err := infer.New(infer.Config{
 		StateDir:              stateDir,
 		LlamaServerPath:       llamaPath,
@@ -767,6 +768,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		Activity:              activityLog,
 		Governor:              govController,
 		SharedGuards:          guardState,
+		OnSharedComplete:      donorCache.onSharedComplete,
 	})
 	if err != nil {
 		return err

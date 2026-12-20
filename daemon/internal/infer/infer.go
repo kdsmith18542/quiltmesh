@@ -62,6 +62,10 @@ type Config struct {
 	LocalExecutorEndpoint string
 	// Activity is the optional metadata-only local activity log.
 	Activity *activity.Log
+	// OnSharedComplete is called after a successful Shared donor execution
+	// (ChatShared / ChatSharedTokens). The daemon uses it to populate the
+	// opted-in donor slice cache; it must not log prompt/output content.
+	OnSharedComplete func(ctx context.Context, modelID string)
 	// Now is an optional test clock; defaults to time.Now.
 	Now func() time.Time
 }
@@ -554,6 +558,9 @@ func (m *Manager) runShared(ctx context.Context, modelID, modelPath string, spec
 		m.recordActivity(activity.Event{Kind: "inference", Outcome: "stopped", Reason: "preempted", DurationMs: duration})
 	} else {
 		m.recordActivity(activity.Event{Kind: "inference", Outcome: "completed", DurationMs: duration})
+		if m.cfg.OnSharedComplete != nil {
+			m.cfg.OnSharedComplete(context.WithoutCancel(ctx), modelID)
+		}
 	}
 	return streamErr
 }

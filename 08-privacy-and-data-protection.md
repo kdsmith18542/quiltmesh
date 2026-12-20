@@ -551,8 +551,10 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   chat requests and restores them in the displayed reply; the vault is
   memory-only and cleared on New chat, unmount or leaving Shared mode.
   Shared tokenizer assets are public hashed manifest files cached 0700/0600
-  under `<state-dir>/tokenizer-cache`; prompts/replies and token values are
-  never persisted or logged. Native OS save-dialog
+  under `<state-dir>/tokenizer-cache`; donor cache population activity records
+  only manifest digest and byte-size metadata (`cache` events), never
+  prompts/replies or token values. Prompt/reply values are never persisted or
+  logged. Native OS save-dialog
   validation and full OS crash/temp/swap memory-wipe tests remain pending.
 - **P2/P8/P10 privacy acceptance coverage (19 Dec 2026):** P2 is covered by a
   real daemon process test that sends unique Local chat canaries, exits

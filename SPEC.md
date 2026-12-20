@@ -674,12 +674,17 @@ close or a value to re-decide in 06 with evidence.
   `cache.Manager.PruneOlderThan` and `/api/status`/CLI retention support
   remove entries unused beyond a chosen age without touching local model
   files.
-  `transfer` resolves
-  verified cached entries (`cache.Manager.Resolve`) matching redistributable
-  signed catalog manifests and seeds them only when Shared mode + seeding +
-  storage-cache opt-ins are enabled, stopping cache seeds immediately when
-  StorageCache is turned off. Automatic population from future donor slices in
-  the shared executor remains pending.
+  `transfer` resolves verified cached entries (`cache.Manager.Resolve`)
+  matching redistributable signed catalog manifests — full manifests or
+  verified file subsets for a donor stage slice — and seeds them only when
+  Shared mode + seeding + storage-cache opt-ins are enabled, stopping cache
+  seeds immediately when StorageCache is turned off. On successful Shared
+  executor completion (`ChatShared`/`ChatSharedTokens`), the daemon populates
+  the opted-in donor cache with verified manifest files (or a pipeline stage's
+  graph/weight subset through `cache.Manager.PopulateSlice`) only while Shared
+  mode and the Disk/StorageCache resource are enabled; quota/free-space/
+  verification failures are recorded as metadata-only cache activity events
+  and never affect inference results.
 - **Separate upload/download network caps:** the envelope's independent
   `network.upPct`/`downPct` (or lower `upKbpsOverride`/`downKbpsOverride`
   Kbit/s overrides) are pushed to the sidecar `set_rate` using

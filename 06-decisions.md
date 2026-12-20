@@ -567,8 +567,9 @@ Blocking before Phase 0 development starts:
   certificate/possession verification implemented); the donor cache manager
   (`internal/cache`) enforces envelope `disk.maxBytes`/`maxFreePct` quotas with
   verified copies, strict 0600 metadata, LRU eviction and free-space reserve
-  behind `/api/cache`, `/api/status` and Share & donate cache meters (donor
-  slice population from transfer/executor pending); transparency inclusion
+  behind `/api/cache`, `/api/status` and Share & donate cache meters; verified
+  donor slice population from successful Shared executor runs and partial
+  cache-slice seeding are implemented; transparency inclusion
   proofs (`internal/transparency`) verify RFC 6962 paths against
   hybrid-signed pinned-log checkpoints, with `qm-sign verify-inclusion` and
   optional `-transparency-roots` signed-catalogue proof enforcement (public
@@ -614,8 +615,10 @@ Blocking before Phase 0 development starts:
   over relay-only `stage_*` sessions (separate-host packet capture, iroh
   relay/rendezvous deployment, advanced route/operator requester UI, and the
   ONNX stage executor/branching-MoE runtime remain pending);
-  cache-backed seeding (StorageCache consent required
-  and immediate stop) + `qm-cache` CLI (including `prune` retention),
+  cache-backed seeding (StorageCache consent required, immediate stop, and
+  verified donor-slice subsets seeded from populated slice entries) +
+  automatic donor-slice cache population after successful Shared execution
+  under the Disk opt-in + `qm-cache` CLI (including `prune` retention),
   recipient receipt collection at `POST /api/reciprocity/receipts`, pinned-
   auditor daemon denylist store (`-auditor-keys`/`-denylist-state`,
   `GET/POST /api/denylist`) with startup reconciliation + `OnRevoke` lease
