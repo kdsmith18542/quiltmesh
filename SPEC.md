@@ -145,7 +145,13 @@ Canonical JSON (RFC 8785 JCS), wrapped in a DSSE envelope.
   "draft": "man:<hex of draft model manifest>",
   "license": { "spdx": "Apache-2.0", "redistribute": true },
   "content_labels": ["general"],
-  "trackers": ["https://tracker.example/v0/"]
+  "trackers": ["https://tracker.example/v0/"],
+  "tokenizer": { "format": "hf-tokenizer-json-bpe/0", "tokenizer_path": "tokenizer.json",
+                 "template_path": "tokenizer_config.json", "template_hash": "sha256:<hex>",
+                 "files": [ { "path": "tokenizer.json", "size": 128,
+                              "sha256": "<hex>", "sources": ["https://huggingface.co/..."] } ] },
+  "pipeline": { "schema": 0, "variant_format": "onnx", "stages": [], "edges": [],
+                "allowed_compression": ["none"] }
 }
 ```
 
@@ -164,6 +170,14 @@ Field notes:
   that many consecutive expert tensors each (positive integer). `null`
   means one tile per contiguous expert run (0.2.0 behavior; `qm-tile`
   0.3.0 emits `experts/<i>/<g>` when `-experts-group-size` is set).
+- `tokenizer` optionally pins hashed tokenizer.json/tokenizer_config.json
+  assets plus the chat-template SHA-256; the requester applies the bounded
+  chat template locally (Qwen3/ChatML subset), tokenizes and detokenizes.
+- `pipeline` optionally carries a validated stage descriptor for pipeline
+  manifests (`variant.format: "onnx"` and tokenizer assets required). The
+  current requester path supports sequential single-input/single-output
+  stages with an `i64` token-ID input tensor and integer token-ID final
+  output; branching/MoE DAGs fail closed pending the ONNX pipeline runtime.
 
 ### 4.1 Signatures
 
@@ -756,9 +770,13 @@ close or a value to re-decide in 06 with evidence.
   reports guards, grants/renews/revokes watchdog leases and executes through
   `sharednode`), signed manifest tokenizer assets (`internal/tokenizer`:
   `hf-tokenizer-json-bpe/0` tokenizer.json/tokenizer_config.json hashes,
-  template hash verification, cached HTTPS fetch under the source allowlist,
-  local BPE encode/detokenize) with `POST /api/models/{id}/shared-chat` and
-  the app Shared requester chat path, relay
+  template hash verification, bounded chat-template rendering with Qwen3
+  fixture coverage, cached HTTPS fetch under the source allowlist, local BPE
+  encode/detokenize) with `POST /api/models/{id}/shared-chat`, the app Shared
+  requester chat path and a sequential pipeline-stage requester
+  (manifest `pipeline` descriptor -> token-ID input tensor -> relay-only
+  `stage_*` sessions -> integer output token tensor -> local detokenize,
+  with per-stage receipts/credit), relay
   config/role-cert/split-trust validation (`internal/relayconfig`, plus
   `qm-sign verify-relay-config`) and best-effort key/buffer wipe
   (`internal/privacy.Zero*`, relaywire Close) are implemented with tests.

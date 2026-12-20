@@ -480,7 +480,8 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   stores only peer node ids, units, balances/timestamps and bounded receipt ids
   in a 0600 file (canary tests scan receipts/ledger for prompt content).
   Advanced route/operator UI, full I2–I7 and portable/blind credits remain
-  pending (requester tokenizer/chat path and placeholder restore are wired);
+  pending (requester tokenizer/chat-template/pipeline-stage path and
+  placeholder restore are wired);
 - **Local inference / Shared mode master switch (daemon/store/API + UI):**
   Local inference default (`sharedMode:false`), explicit UI opt-in warning,
   leaving Shared mode clears contribution flags and stops seeds/sidecar

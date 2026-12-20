@@ -600,16 +600,20 @@ Blocking before Phase 0 development starts:
   (`/api/reciprocity` + Share & donate UI) are implemented with tests;
   in-process encrypted whole-model/pipeline protocol harness
   (`internal/sharedrun`), signed manifest tokenizer assets/local
-  tokenize-detokenize (`internal/tokenizer`, `/api/models/{id}/shared-chat`)
-  and the app Shared requester chat UI with placeholder protect/restore are
-  implemented with tests; loopback TLS network P4/P5 tests cover
+  tokenize-detokenize and bounded chat-template rendering (`internal/tokenizer`,
+  `/api/models/{id}/shared-chat`), sequential pipeline-stage requester
+  tokenization/chat-template path with per-stage receipts, and the app Shared
+  requester chat UI with placeholder protect/restore are implemented with
+  tests; loopback TLS network P4/P5 tests cover
   `internal/sharednet`/`sharednode`
   and the governed llama-server `ChatSharedTokens` path; `POST /api/shared/chat`
   exposes over-wire signed receipt exchange and inbound ledger/denylist
   integration; signed tracker warm-route discovery is wired into donor
-  announcing and requester selection (separate-host packet capture, iroh
-  relay/rendezvous deployment, advanced route/operator requester UI and ONNX
-  stage runtime remain pending);
+  announcing and requester selection, and manifests with validated optional
+  pipeline descriptors drive a sequential token-ID pipeline-stage requester
+  over relay-only `stage_*` sessions (separate-host packet capture, iroh
+  relay/rendezvous deployment, advanced route/operator requester UI, and the
+  ONNX stage executor/branching-MoE runtime remain pending);
   cache-backed seeding (StorageCache consent required
   and immediate stop) + `qm-cache` CLI (including `prune` retention),
   recipient receipt collection at `POST /api/reciprocity/receipts`, pinned-
@@ -650,10 +654,10 @@ Blocking before Phase 0 development starts:
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);
-  resolve `09-shared-inference-routing.md` §9 (tokenizer manifest schema,
-  pipeline manifest version, KV/checkpoint rules, warm-route ticket format,
-  relay cost/performance, blind-token credits, DeepSeek partition sizes,
-  relayed streaming framing).
+  resolve `09-shared-inference-routing.md` §9 (arbitrary tokenizer formats,
+  formal pipeline manifest version/general DAG and MoE fields,
+  KV/checkpoint rules, warm-route ticket format, relay cost/performance,
+  blind-token credits, DeepSeek partition sizes, relayed streaming framing).
 - **Catalogue/request operations:** the metadata-only request-board service
   (`qm-requests`) is implemented, but hosted deployment, app page and
   maintainer moderation UI are not built; final request/vote anti-abuse

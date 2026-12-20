@@ -3,6 +3,8 @@ package manifest
 import (
 	"strings"
 	"testing"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 )
 
 func validManifest() *Manifest {
@@ -160,5 +162,79 @@ func TestValidateRejectsBadTokenizerSchemas(t *testing.T) {
 				t.Fatal("accepted invalid tokenizer schema")
 			}
 		})
+	}
+}
+
+func validPipelineManifest() *Manifest {
+	m := validManifest()
+	m.Variant.Format = pipeline.VariantFormat
+	m.Variant.Name = "onnx"
+	m.Files = []File{
+		{Path: "embed.onnx", Size: 8, SHA256: strings.Repeat("e", 64), Sources: []string{"https://huggingface.co/qwen/embed.onnx"}},
+		{Path: "head.onnx", Size: 8, SHA256: strings.Repeat("f", 64), Sources: []string{"https://huggingface.co/qwen/head.onnx"}},
+	}
+	m.Tiles = []Tile{
+		{Role: "embed", File: 0, Offset: 0, Length: 8, ID: "tile:" + strings.Repeat("3", 64)},
+		{Role: "head", File: 1, Offset: 0, Length: 8, ID: "tile:" + strings.Repeat("4", 64)},
+	}
+	m.Tokenizer = validTokenizerSpec()
+	seq := []pipeline.ShapeDim{{Sequence: true}}
+	m.Pipeline = &pipeline.Descriptor{
+		Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat, AllowedCompression: []string{"none"},
+		Stages: []pipeline.Stage{
+			{
+				ID: "embed", Order: 0, GraphFile: "embed.onnx",
+				Inputs:  []pipeline.TensorSpec{{Name: "input_ids", DType: "i64", Shape: seq}},
+				Outputs: []pipeline.TensorSpec{{Name: "hidden", DType: "f16", Shape: seq}},
+				Ops:     []string{"Gather"}, MaxBatch: 4, ContextMax: 2048,
+			},
+			{
+				ID: "head", Order: 1, GraphFile: "head.onnx",
+				Inputs:  []pipeline.TensorSpec{{Name: "hidden", DType: "f16", Shape: seq}},
+				Outputs: []pipeline.TensorSpec{{Name: "tokens", DType: "u32", Shape: seq}},
+				Ops:     []string{"MatMul"}, MaxBatch: 4, ContextMax: 2048,
+			},
+		},
+		Edges: []pipeline.Edge{{From: "embed", To: "head"}},
+	}
+	return m
+}
+
+func TestValidateAcceptsPipelineDescriptorInManifest(t *testing.T) {
+	m := validPipelineManifest()
+	if err := Validate(m); err != nil {
+		t.Fatalf("valid pipeline manifest rejected: %v", err)
+	}
+	d1, err := Digest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2 := validPipelineManifest()
+	m2.Pipeline.Stages[1].Ops = []string{"MatMul", "Softmax"}
+	d2, err := Digest(m2)
+	if err != nil || d1 == d2 {
+		t.Fatalf("pipeline descriptor not covered by manifest digest: %q %q err=%v", d1, d2, err)
+	}
+	// Pipeline manifests require tokenizer assets and onnx variant format.
+	noTok := validPipelineManifest()
+	noTok.Tokenizer = nil
+	if err := Validate(noTok); err == nil {
+		t.Fatal("accepted pipeline manifest without tokenizer")
+	}
+	badFormat := validPipelineManifest()
+	badFormat.Variant.Format = "gguf"
+	if err := Validate(badFormat); err == nil {
+		t.Fatal("accepted pipeline manifest with non-onnx format")
+	}
+	// Descriptor files/ops are validated against the signed manifest files.
+	badFile := validPipelineManifest()
+	badFile.Pipeline.Stages[0].GraphFile = "missing.onnx"
+	if err := Validate(badFile); err == nil {
+		t.Fatal("accepted pipeline descriptor with missing graph file")
+	}
+	badOp := validPipelineManifest()
+	badOp.Pipeline.Stages[0].Ops = []string{"If"}
+	if err := Validate(badOp); err == nil {
+		t.Fatal("accepted pipeline descriptor with forbidden op")
 	}
 }

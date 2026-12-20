@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
@@ -23,14 +24,22 @@ import (
 )
 
 type fakeSharedRequester struct {
-	req  sharedrequester.Request
-	resp *sharedrequester.Response
-	err  error
+	req          sharedrequester.Request
+	resp         *sharedrequester.Response
+	err          error
+	pipelineReq  sharedrequester.PipelineRequest
+	pipelineResp *sharedrequester.PipelineResponse
+	pipelineErr  error
 }
 
 func (f *fakeSharedRequester) RequestShared(_ context.Context, req sharedrequester.Request) (*sharedrequester.Response, error) {
 	f.req = req
 	return f.resp, f.err
+}
+
+func (f *fakeSharedRequester) RequestPipelineShared(_ context.Context, req sharedrequester.PipelineRequest) (*sharedrequester.PipelineResponse, error) {
+	f.pipelineReq = req
+	return f.pipelineResp, f.pipelineErr
 }
 
 func TestSharedChatAPIGateAndValidation(t *testing.T) {
@@ -97,6 +106,8 @@ type fakeSharedTokenizer struct {
 	lastText     string
 	lastManifest string
 	lastTokens   []uint64
+	lastMessages []tokenizer.ChatMessage
+	lastOpts     tokenizer.ChatOptions
 	encodeCalls  int
 	decodeCalls  int
 }
@@ -107,6 +118,19 @@ func (f *fakeSharedTokenizer) Encode(_ context.Context, m manifest.Manifest, tex
 	f.encodeCalls++
 	f.lastText = text
 	f.lastManifest = m.Model.ID
+	if f.encodeErr != nil {
+		return nil, f.encodeErr
+	}
+	return append([]uint64(nil), f.encodeTokens...), nil
+}
+
+func (f *fakeSharedTokenizer) EncodeChat(_ context.Context, m manifest.Manifest, messages []tokenizer.ChatMessage, opts tokenizer.ChatOptions) ([]uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.encodeCalls++
+	f.lastManifest = m.Model.ID
+	f.lastMessages = append([]tokenizer.ChatMessage(nil), messages...)
+	f.lastOpts = opts
 	if f.encodeErr != nil {
 		return nil, f.encodeErr
 	}
@@ -171,9 +195,13 @@ func TestSharedChatTextAPIAndDiscovery(t *testing.T) {
 	}
 	entry, _ := env.srv.entries["qwen3-0.6b-q8"]
 	wantDigest, _ := manifest.Digest(&entry.Manifest)
-	if fakeTok.lastText != "hello" || fakeTok.lastManifest != entry.Manifest.Model.ID || fakeTok.decodeCalls != 1 ||
+	if len(fakeTok.lastMessages) != 1 || fakeTok.lastMessages[0].Role != "user" ||
+		fakeTok.lastMessages[0].Content != "hello" || !fakeTok.lastOpts.AddGenerationPrompt ||
+		fakeTok.lastOpts.EnableThinking == nil || *fakeTok.lastOpts.EnableThinking ||
+		fakeTok.lastManifest != entry.Manifest.Model.ID || fakeTok.decodeCalls != 1 ||
 		fmt.Sprint(fakeTok.lastTokens) != "[33 44]" {
-		t.Fatalf("tokenizer calls text=%q manifest=%q tokens=%v", fakeTok.lastText, fakeTok.lastManifest, fakeTok.lastTokens)
+		t.Fatalf("tokenizer calls messages=%+v opts=%+v manifest=%q tokens=%v",
+			fakeTok.lastMessages, fakeTok.lastOpts, fakeTok.lastManifest, fakeTok.lastTokens)
 	}
 	if fakeReq.req.Manifest != wantDigest || fakeReq.req.TemplateHash != entry.Manifest.Tokenizer.TemplateHash ||
 		fmt.Sprint(fakeReq.req.PromptTokens) != "[11 22]" || fakeReq.req.MaxTokens != 64 ||
@@ -182,13 +210,16 @@ func TestSharedChatTextAPIAndDiscovery(t *testing.T) {
 		t.Fatalf("shared requester request = %+v wantDigest=%s", fakeReq.req, wantDigest)
 	}
 
-	// Multi-turn messages are flattened deterministically before tokenization.
-	multi := `{"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},{"role":"user","content":"second"}]}`
+	// Multi-turn messages are rendered through the signed chat template path
+	// (here the fake tokenizer records the role/content messages exactly).
+	multi := `{"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},{"role":"user","content":"second"}],"enableThinking":true}`
 	if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/shared-chat", multi); w.Code != http.StatusOK {
 		t.Fatalf("multi-turn shared text = %d %s", w.Code, w.Body)
 	}
-	if fakeTok.lastText != "User: first\nAssistant: reply\nUser: second\nAssistant:" {
-		t.Fatalf("flattened prompt = %q", fakeTok.lastText)
+	if len(fakeTok.lastMessages) != 3 || fakeTok.lastMessages[0].Content != "first" ||
+		fakeTok.lastMessages[1].Role != "assistant" || fakeTok.lastMessages[2].Content != "second" ||
+		fakeTok.lastOpts.EnableThinking == nil || !*fakeTok.lastOpts.EnableThinking {
+		t.Fatalf("chat template messages=%+v opts=%+v", fakeTok.lastMessages, fakeTok.lastOpts)
 	}
 
 	// Validation and failure mapping.
@@ -324,5 +355,108 @@ func TestSharedChatTextWithRealTokenizerService(t *testing.T) {
 	if resp.Reply != "ok" || fmt.Sprint(fakeReq.req.PromptTokens) != "[105 106]" ||
 		fakeReq.req.TemplateHash != spec.TemplateHash {
 		t.Fatalf("real tokenizer response=%+v req=%+v", resp, fakeReq.req)
+	}
+}
+
+func TestSharedPipelineChatAPIUsesDescriptorAndChatTemplate(t *testing.T) {
+	env := setup(t)
+	envp := env.st.GovernorEnvelope()
+	envp.SharedMode = true
+	if _, err := env.st.UpdateGovernorEnvelopeNative(envp); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := env.srv.entries["qwen3-0.6b-q8"]
+	if !ok {
+		t.Fatal("missing built-in entry")
+	}
+	m := entry.Manifest
+	m.Files = []manifest.File{
+		{Path: "embed.onnx", Size: 8, SHA256: strings.Repeat("e", 64), Sources: []string{"https://huggingface.co/q/embed.onnx"}},
+		{Path: "head.onnx", Size: 8, SHA256: strings.Repeat("f", 64), Sources: []string{"https://huggingface.co/q/head.onnx"}},
+	}
+	m.Tiles = []manifest.Tile{
+		{Role: "embed", File: 0, Offset: 0, Length: 8, ID: "tile:" + strings.Repeat("3", 64)},
+		{Role: "head", File: 1, Offset: 0, Length: 8, ID: "tile:" + strings.Repeat("4", 64)},
+	}
+	seq := []pipeline.ShapeDim{{Sequence: true}}
+	m.Pipeline = &pipeline.Descriptor{
+		Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat,
+		Stages: []pipeline.Stage{
+			{
+				ID: "embed", GraphFile: "embed.onnx",
+				Inputs:  []pipeline.TensorSpec{{Name: "input_ids", DType: "i64", Shape: seq}},
+				Outputs: []pipeline.TensorSpec{{Name: "hidden", DType: "u8", Shape: seq}},
+				Ops:     []string{"Gather"}, MaxBatch: 4, ContextMax: 2048,
+			},
+			{
+				ID: "head", GraphFile: "head.onnx",
+				Inputs:  []pipeline.TensorSpec{{Name: "hidden", DType: "u8", Shape: seq}},
+				Outputs: []pipeline.TensorSpec{{Name: "tokens", DType: "u32", Shape: seq}},
+				Ops:     []string{"MatMul"}, MaxBatch: 4, ContextMax: 2048,
+			},
+		},
+		Edges: []pipeline.Edge{{From: "embed", To: "head"}},
+	}
+	entry.ID = "pipe-model"
+	entry.Manifest = m
+	env.srv.entries[entry.ID] = entry
+	digest, err := manifest.Digest(&m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqApply := &reciprocity.ApplyResult{ReceiptID: "rcpt-pipe", Direction: "peer_served_us", Credited: 1}
+	fakeReq := &fakeSharedRequester{pipelineResp: &sharedrequester.PipelineResponse{
+		Manifest: digest, OutputTokens: []uint64{112, 108},
+		Stages: []sharedrequester.PipelineStageResult{
+			{Stage: "embed", SessionID: "session-pipe-0001", RequestID: "req-e", LeaseID: "lease-e", DonorID: "ed25519:e", ReceiptID: "rcpt-e", Receipt: reqApply},
+			{Stage: "head", SessionID: "session-pipe-0002", RequestID: "req-h", LeaseID: "lease-h", DonorID: "ed25519:h", ReceiptID: "rcpt-pipe", Receipt: reqApply},
+		},
+	}}
+	fakeTok := &fakeSharedTokenizer{encodeTokens: []uint64{7, 8}, decodeText: "pipeline reply"}
+	env.srv.sharedRequester = fakeReq
+	env.srv.sharedTokenizer = fakeTok
+	h := env.srv.Handler()
+	body := `{"messages":[{"role":"user","content":"hello"}],"maxTokens":32,"maxContext":1024,"deadlineMs":5000,"enableThinking":true}`
+	w := request(h, http.MethodPost, "/api/models/pipe-model/shared-chat", body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("pipeline shared chat = %d %s", w.Code, w.Body)
+	}
+	var resp sharedChatTextResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reply != "pipeline reply" || resp.Manifest != digest || resp.SessionID != "session-pipe-0001" ||
+		resp.RequestID != "req-h" || resp.LeaseID != "lease-h" || resp.DonorID != "ed25519:h" ||
+		resp.ReceiptID != "rcpt-pipe" || len(resp.Stages) != 2 || resp.Stages[1].Stage != "head" {
+		t.Fatalf("pipeline response = %+v", resp)
+	}
+	preq := fakeReq.pipelineReq
+	if preq.Manifest != digest || preq.TemplateHash != m.Tokenizer.TemplateHash ||
+		fmt.Sprint(preq.PromptTokens) != "[7 8]" || preq.Descriptor != m.Pipeline ||
+		preq.MaxContext != 1024 || preq.DeadlineMs != 5000 ||
+		preq.StageMemory["embed"] != 8 || preq.StageMemory["head"] != 8 {
+		t.Fatalf("pipeline requester request = %+v", preq)
+	}
+	if len(fakeTok.lastMessages) != 1 || fakeTok.lastMessages[0].Content != "hello" ||
+		fakeTok.lastOpts.EnableThinking == nil || !*fakeTok.lastOpts.EnableThinking {
+		t.Fatalf("pipeline tokenizer call messages=%+v opts=%+v", fakeTok.lastMessages, fakeTok.lastOpts)
+	}
+	for _, tc := range []struct {
+		err  error
+		code int
+	}{
+		{sharedrequester.ErrUnsupportedPipeline, http.StatusBadRequest},
+		{sharedrequester.ErrUnsupportedOutput, http.StatusBadGateway},
+		{sharedrequester.ErrNoRoute, http.StatusBadRequest},
+	} {
+		fakeReq.pipelineErr = tc.err
+		if w := request(h, http.MethodPost, "/api/models/pipe-model/shared-chat", body); w.Code != tc.code {
+			t.Fatalf("pipeline error %v status = %d, want %d body=%s", tc.err, w.Code, tc.code, w.Body)
+		}
+	}
+	fakeReq.pipelineErr = nil
+	fakeReq.pipelineResp = nil
+	if w := request(h, http.MethodPost, "/api/models/pipe-model/shared-chat", body); w.Code != http.StatusBadGateway {
+		t.Fatalf("nil pipeline response = %d %s", w.Code, w.Body)
 	}
 }

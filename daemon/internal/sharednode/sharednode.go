@@ -668,18 +668,21 @@ func sameTensor(a, b sharedproto.TensorSpec) bool {
 
 // StageDonor configures the donor side of one pipeline-stage session.
 type StageDonor struct {
-	Manifest   string
-	Stage      string
-	Tensor     sharedproto.TensorSpec
-	Admit      func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode)
-	Transform  func(input []byte) ([]byte, error)
-	ErrorCode  func(err error) sharedproto.ErrorCode
-	MaxBatch   uint64
-	Budget     sharedproto.Budget
-	LeaseTTLMs uint64
-	Now        func() time.Time
-	DonorKey   ed25519.PrivateKey
-	OnReceipt  func(reciprocity.SignedReceipt)
+	Manifest string
+	Stage    string
+	Tensor   sharedproto.TensorSpec
+	// OutputTensor optionally overrides the output tensor spec; nil reuses
+	// Tensor (single-spec stages such as in-place layers).
+	OutputTensor *sharedproto.TensorSpec
+	Admit        func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode)
+	Transform    func(input []byte) ([]byte, error)
+	ErrorCode    func(err error) sharedproto.ErrorCode
+	MaxBatch     uint64
+	Budget       sharedproto.Budget
+	LeaseTTLMs   uint64
+	Now          func() time.Time
+	DonorKey     ed25519.PrivateKey
+	OnReceipt    func(reciprocity.SignedReceipt)
 }
 
 // StageDonorResult is metadata and output for one donor-side stage session.
@@ -796,8 +799,12 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: stage transform failed", ErrProtocol)
 	}
+	outTensor := cfg.Tensor
+	if cfg.OutputTensor != nil {
+		outTensor = *cfg.OutputTensor
+	}
 	out := &sharedproto.Message{
-		Type: sharedproto.TypeStageOutput, Lease: grant.LeaseID, Step: 0, Tensor: cfg.Tensor,
+		Type: sharedproto.TypeStageOutput, Lease: grant.LeaseID, Step: 0, Tensor: outTensor,
 		Data: append([]byte(nil), outData...), SHA256: sharedproto.HashBytes(outData), Done: true,
 	}
 	if err := link.SendMessage(ctx, out); err != nil {
@@ -821,7 +828,7 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	}
 	return &StageDonorResult{
 		Manifest: cfg.Manifest, Stage: cfg.Stage, RequestID: offer.Req, LeaseID: grant.LeaseID,
-		InputData: append([]byte(nil), input.Data...), OutputData: append([]byte(nil), outData...), Output: cfg.Tensor,
+		InputData: append([]byte(nil), input.Data...), OutputData: append([]byte(nil), outData...), Output: outTensor,
 		Receipt: receipt,
 	}, nil
 }

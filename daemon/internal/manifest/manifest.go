@@ -3,7 +3,6 @@ package manifest
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -11,24 +10,28 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/canonical"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 )
 
 // Manifest is the product v0 manifest shape (SPEC §4). Signature envelopes are
 // added by the provenance layer; this struct is the signed payload.
 type Manifest struct {
-	Schema        int            `json:"schema"`
-	Tiler         string         `json:"tiler"`
-	Model         ModelInfo      `json:"model"`
-	Variant       VariantInfo    `json:"variant"`
-	Files         []File         `json:"files"`
-	Tiles         []Tile         `json:"tiles"`
-	Experts       *ExpertSpec    `json:"experts"`
-	Base          *string        `json:"base,omitempty"`
-	Draft         *string        `json:"draft,omitempty"`
-	License       LicenseInfo    `json:"license"`
-	ContentLabels []string       `json:"content_labels"`
-	Trackers      []string       `json:"trackers,omitempty"`
-	Tokenizer     *TokenizerSpec `json:"tokenizer,omitempty"`
+	Schema        int                  `json:"schema"`
+	Tiler         string               `json:"tiler"`
+	Model         ModelInfo            `json:"model"`
+	Variant       VariantInfo          `json:"variant"`
+	Files         []File               `json:"files"`
+	Tiles         []Tile               `json:"tiles"`
+	Experts       *ExpertSpec          `json:"experts"`
+	Base          *string              `json:"base,omitempty"`
+	Draft         *string              `json:"draft,omitempty"`
+	License       LicenseInfo          `json:"license"`
+	ContentLabels []string             `json:"content_labels"`
+	Trackers      []string             `json:"trackers,omitempty"`
+	Tokenizer     *TokenizerSpec       `json:"tokenizer,omitempty"`
+	Pipeline      *pipeline.Descriptor `json:"pipeline,omitempty"`
 }
 
 type ModelInfo struct {
@@ -152,6 +155,21 @@ func Validate(m *Manifest) error {
 	}
 	if err := validateTokenizerSpec(m.Tokenizer); err != nil {
 		return err
+	}
+	if m.Pipeline != nil {
+		if m.Tokenizer == nil {
+			return errors.New("pipeline: tokenizer assets are required")
+		}
+		if m.Variant.Format != pipeline.VariantFormat {
+			return errors.New("pipeline: variant format must be onnx")
+		}
+		allowed := make(map[string]uint64, len(m.Files))
+		for _, f := range m.Files {
+			allowed[f.Path] = f.Size
+		}
+		if err := pipeline.Validate(m.Pipeline, pipeline.ValidateOptions{AllowedFiles: allowed}); err != nil {
+			return err
+		}
 	}
 	byFile := make([][]Tile, len(m.Files))
 	seenTiles := map[string]bool{}
@@ -292,23 +310,7 @@ func validateFileName(name string) error {
 // sorted object keys, no HTML escaping, no trailing newline. Objects are
 // ASCII-keyed in manifests; this is the MVP digest form for manifest IDs.
 func CanonicalJSON(v any) ([]byte, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.UseNumber()
-	var generic any
-	if err := dec.Decode(&generic); err != nil {
-		return nil, err
-	}
-	var out strings.Builder
-	enc := json.NewEncoder(&out)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(generic); err != nil {
-		return nil, err
-	}
-	return []byte(strings.TrimRight(out.String(), "\n")), nil
+	return canonical.JSON(v)
 }
 
 // Digest returns man:<sha256 hex> of the canonical payload bytes.

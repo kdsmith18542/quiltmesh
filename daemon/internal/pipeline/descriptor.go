@@ -17,7 +17,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/canonical"
 )
 
 const (
@@ -400,7 +400,7 @@ func Digest(d *Descriptor) (string, error) {
 	if d == nil {
 		return "", ErrInvalidDescriptor
 	}
-	raw, err := manifest.CanonicalJSON(d)
+	raw, err := canonical.JSON(d)
 	if err != nil {
 		return "", err
 	}

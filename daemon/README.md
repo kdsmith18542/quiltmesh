@@ -852,8 +852,15 @@ files and the chat-template SHA-256. `qm-tile` can add them with
 `-tokenizer-json FILE -tokenizer-json-source URL -tokenizer-config FILE
 -tokenizer-config-source URL`; the daemon caches verified assets under
 `<state-dir>/tokenizer-cache` (0700, files 0600, SHA-256/size checked) using
-the same HTTPS source allowlist as model files. The built-in Qwen3 preview
-manifests reference pinned Hugging Face tokenizer assets.
+the same HTTPS source allowlist as model files. The requester compiles the
+pinned chat template into a bounded interpreter (loops/conditionals,
+namespace variables, slices, safe string methods/filters including `length`,
+`tojson`, `split`, `first`/`last`; Qwen3 template fixture covered) and fails
+closed on unsupported constructs. The built-in Qwen3 preview manifests
+reference pinned Hugging Face tokenizer assets. Optional manifest `pipeline`
+descriptors are validated against manifest files/ops and drive the sequential
+pipeline-stage requester; branching DAGs, MoE expert groups, logits sampling
+and the ONNX executor remain pending.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
@@ -1036,14 +1043,19 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
   in logs/storage
 - `POST /api/models/{id}/shared-chat` — Shared-mode-only text requester
   endpoint for the app (409 in Local mode): strict JSON messages plus optional
-  limits/sampling. Fetches/verifies signed manifest tokenizer assets, tokenizes
-  locally (multi-turn messages flattened into one transcript for the current
-  single-prompt donor executor; single user messages pass through unchanged),
-  calls `RequestShared` with the manifest's tokenizer `template_hash`, and
-  detokenizes the returned output tokens locally; returns reply text plus
-  metadata-only receipt fields and daemon-derived route `labels`, never
-  logging/persisting prompt/reply/token content. Catalog entries with signed tokenizer assets report
-  `sharedReady: true`
+  limits/sampling, `enableThinking` and relay-only `routes` hints. Fetches/
+  verifies signed manifest tokenizer assets, renders the pinned chat template
+  locally with a bounded data-only Jinja subset (Qwen3/ChatML coverage;
+  unsupported constructs fail closed), tokenizes locally and detokenizes the
+  returned output tokens locally. Whole-model manifests call `RequestShared`
+  with the manifest tokenizer `template_hash`; manifests with a validated
+  optional `pipeline` descriptor run the sequential pipeline-stage requester
+  instead (i64 token-ID input tensor -> distinct relay-only stage donors ->
+  integer token-ID final output tensor -> local detokenize), with per-stage
+  receipts/credit and multi-stage metadata. Both paths return reply text plus
+  metadata-only receipt/stage fields and daemon-derived route labels, never
+  logging/persisting prompt/reply/token content. Catalog entries with signed
+  tokenizer assets report `sharedReady: true`
 - `POST /api/reciprocity/receipts` — accept a dual-signed metadata-only
   receipt (`{"receipt":"<base64 CBOR>"}` or raw `application/cbor`) and apply
   it to the local ledger; duplicate/voided/over-cap receipts return 409,

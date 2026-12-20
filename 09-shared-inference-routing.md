@@ -22,15 +22,20 @@ route labels are implemented in `internal/rolecert`, `qm-sign` and
 donor announcing and requester route selection. Signed manifest tokenizer
 assets (`tokenizer` field, format `hf-tokenizer-json-bpe/0`) are parsed and
 cached by `internal/tokenizer` for local requester tokenization and
-detokenization; `POST /api/models/{id}/shared-chat` and the app Shared
-requester chat (with local in-memory placeholder protect/restore) are wired.
-Shared warm-route hints carry optional donor role-certificate envelopes and
-session-bound node-key possession proofs verified against pinned operator
-roots/revocations; requester labels are returned by Shared APIs/app. Seeding
-tracker announces carry the same optional role certificate with an
-announce-bound possession proof, verified by pinned `qm-tracker`
-roots/revocations. Real relay/iroh rendezvous deployment, advanced
-route/operator requester UI and ONNX stage executor runtime remain pending.
+detokenization; the requester renders the pinned chat template with a bounded
+data-only Jinja subset (Qwen3/ChatML coverage), and `POST /api/models/{id}/shared-chat`
+plus the app Shared requester chat (with local in-memory placeholder
+protect/restore) are wired. Manifest `pipeline` descriptors drive a sequential
+pipeline-stage requester path (prompt token IDs -> i64 input tensor -> chained
+relay-only stage sessions -> integer output token IDs -> local detokenize)
+with per-stage receipts/credit. Shared warm-route hints carry optional donor
+role-certificate envelopes and session-bound node-key possession proofs
+verified against pinned operator roots/revocations; requester labels are
+returned by Shared APIs/app. Seeding tracker announces carry the same optional
+role certificate with an announce-bound possession proof, verified by pinned
+`qm-tracker` roots/revocations. Real relay/iroh rendezvous deployment,
+advanced route/operator requester UI, ONNX stage executor/logits sampling
+runtime and general/MoE pipeline runtime remain pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -216,11 +221,20 @@ connections. There is no central scheduler.
    `chat_template` string in `tokenizer_config.json`, and assets are cached
    content-addressed under `<state-dir>/tokenizer-cache` (0700/0600). The
    requester verifies file sizes/hashes and template hash before use; the
-   daemon's `POST /api/models/{id}/shared-chat` tokenizes text (flattening
-   multi-turn messages into one transcript for the current single-prompt
-   donor executor) and detokenizes reply tokens locally. Pipeline tokenizer
-   handling and full chat-template application on the requester remain future
-   work; if tokenizer assets are unavailable the requester fails closed.
+   daemon's `POST /api/models/{id}/shared-chat` renders the pinned
+   `chat_template` with a bounded data-only Jinja subset (loops/conditionals,
+   namespace variables, slicing, safe string methods, `length`/`tojson` and
+   related filters; Qwen3/ChatML templates covered, unsupported constructs
+   fail closed), tokenizes the rendered transcript, and detokenizes reply
+   tokens locally. `enableThinking` is passed as an explicit template variable
+   (default false). If the signed manifest carries a `pipeline` descriptor,
+   the same endpoint uses the sequential stage requester: the first stage
+   accepts an `i64` token-ID tensor (one dynamic sequence axis, fixed dims 1)
+   and the final stage returns integer token IDs (rank/shape validated against
+   the descriptor); each stage uses relay-only `stage_*` messages, distinct
+   donors and per-stage receipts/credit. Branching DAGs, MoE expert groups,
+   float logits sampling and the ONNX executor remain unsupported/fail closed.
+   If tokenizer assets are unavailable the requester fails closed.
 3. **Availability:** stage availability comes from index/tracker/rendezvous
    hints (manifest-scoped tickets with optional stage IDs/capability
    classes), LAN/local hints (only if Shared mode enabled) and peer exchange.
@@ -490,12 +504,18 @@ specs:
 1. **Tokenizer/config asset schema** in the manifest (`tokenizer` file list,
    template/version hashes) and exact client flow when assets are missing.
    The v0 `hf-tokenizer-json-bpe/0` signed schema, verified asset cache,
-   local byte-level BPE encode/decode, template hash check and fail-closed
-   missing-assets flow are implemented; pipeline tokenizer flow and arbitrary
-   tokenizer formats remain open.
+   local byte-level BPE encode/decode, template hash check, bounded
+   chat-template rendering (Qwen3 fixture plus ChatML-style templates) and
+   fail-closed missing-assets flow are implemented. The sequential pipeline
+   requester tokenizer/token-tensor path uses the same signed assets with an
+   optional v0 manifest `pipeline` descriptor (stage DAG/tensors validated);
+   arbitrary tokenizer formats and float-logits sampling remain open.
 2. **Pipeline manifest schema version bump**: exact stage DAG/descriptor
    fields, MoE expert-group metadata, allowed compression codecs, tensor
-   shape/dtype constraints and op allowlist list (SPEC §12).
+   shape/dtype constraints and op allowlist list (SPEC §12). The current
+   implementation adds an optional validated `pipeline` descriptor to schema-0
+   manifests for the linear requester path; a formal schema bump and general
+   branching/MoE runtime remain open.
 3. **KV/checkpoint representation** at stage boundaries, storage rules on
    requester/donor (opaque hashes/state, memory/disk cap, zeroization),
    recompute vs migration policy.

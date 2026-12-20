@@ -57,6 +57,7 @@ type Tokenizer struct {
 	addedList  []string
 	norm       normalizer
 	splitRegex bool // apply Qwen/GPT byte-level regex splitter
+	template   *chatTemplate
 }
 
 func normalizeFunc(n normalizer) normalizer {
@@ -302,6 +303,10 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 	if manifest.TemplateHashForChatTemplate(cfg.ChatTemplate) != spec.TemplateHash {
 		return nil, ErrTemplateMismatch
 	}
+	template, err := parseTemplate(cfg.ChatTemplate)
+	if err != nil {
+		return nil, err
+	}
 
 	var doc struct {
 		Normalizer    json.RawMessage `json:"normalizer"`
@@ -394,7 +399,19 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 		return nil, err
 	}
 	t.splitRegex = split
+	t.template = template
 	return t, nil
+}
+
+// ApplyChatTemplate renders the signed tokenizer_config.json chat template
+// with the supplied role/content messages. It supports a bounded, data-only
+// Jinja subset sufficient for Qwen/ChatML templates and fails closed on
+// unsupported constructs.
+func (t *Tokenizer) ApplyChatTemplate(messages []ChatMessage, opts ChatOptions) (string, error) {
+	if t == nil || t.template == nil {
+		return "", ErrTemplateUnsupported
+	}
+	return t.template.render(messages, opts)
 }
 
 // Chars / byte mapping helpers (GPT-2 byte-level BPE bijection).

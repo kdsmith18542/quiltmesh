@@ -97,8 +97,9 @@ scope and never uses the uncapped Local executor helper/cgroup), daemon
 requester API and over-wire signed receipt ledger/denylist wiring are
 implemented and loopback-tested; signed tracker warm-route discovery,
 sequential donor session rotation, signed manifest tokenizer assets with
-local tokenize/detokenize and the app Shared requester chat with in-memory
-placeholder protect/restore are wired, as are operator role-certificate and
+bounded chat-template rendering, local tokenize/detokenize and the app Shared
+requester chat with in-memory placeholder protect/restore are wired, plus a
+manifest-descriptor sequential pipeline-stage requester path; operator role-certificate and
 session-bound possession verification on Shared warm-route hints with
 per-route labels and on daemon seeding tracker announces verified by pinned
 tracker roots; meanwhile iroh relay/rendezvous deployment, separate-host

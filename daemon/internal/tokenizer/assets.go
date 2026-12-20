@@ -232,6 +232,23 @@ func (s *Service) Encode(ctx context.Context, m manifest.Manifest, text string) 
 	return tok.Encode(text)
 }
 
+// EncodeChat renders the signed manifest chat template with messages and
+// tokenizes the result locally. Prompt text stays in memory only.
+func (s *Service) EncodeChat(ctx context.Context, m manifest.Manifest, messages []ChatMessage, opts ChatOptions) ([]uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tok, err := s.load(ctx, &m)
+	if err != nil {
+		return nil, err
+	}
+	text, err := tok.ApplyChatTemplate(messages, opts)
+	if err != nil {
+		return nil, err
+	}
+	return tok.Encode(text)
+}
+
 // Decode detokenizes output token IDs using verified signed-manifest assets.
 func (s *Service) Decode(ctx context.Context, m manifest.Manifest, tokens []uint64) (string, error) {
 	if ctx == nil {

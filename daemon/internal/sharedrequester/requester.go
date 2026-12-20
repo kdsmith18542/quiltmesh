@@ -244,6 +244,10 @@ func sharedFailureActivity(err error) (outcome, reason string) {
 		return "denied", "invalid_request"
 	case errors.Is(err, ErrNoRoute):
 		return "denied", "no_route"
+	case errors.Is(err, ErrUnsupportedPipeline):
+		return "denied", "unsupported_pipeline"
+	case errors.Is(err, ErrUnsupportedOutput):
+		return "failed", "unsupported_output"
 	case errors.Is(err, ErrDiscoveryUnavailable):
 		return "failed", "tracker_unavailable"
 	case errors.Is(err, sharednode.ErrDeclined):

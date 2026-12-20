@@ -219,6 +219,10 @@ func TestServiceFetchesVerifiesCachesAndRejectsBadHash(t *testing.T) {
 	if err != nil || text != "hi" {
 		t.Fatalf("service decode text=%q err=%v", text, err)
 	}
+	chatIDs, err := svc.EncodeChat(ctx, m, []ChatMessage{{Role: "user", Content: "hi"}}, ChatOptions{AddGenerationPrompt: true})
+	if err != nil || len(chatIDs) != 1 || chatIDs[0] != 256 {
+		t.Fatalf("service EncodeChat ids=%v err=%v", chatIDs, err)
+	}
 	if requests.Load() != 2 {
 		t.Fatalf("asset fetch requests = %d, want 2", requests.Load())
 	}
