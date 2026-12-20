@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -33,6 +34,9 @@ const (
 	DefaultMaxBatchTokens = 16
 	DefaultCapsClass      = "cpu-small"
 	maxOutputFrames       = 1024
+	// maxPacedFrames bounds paced output to 128 frames (6.35 s at the
+	// default 50 ms cadence), so sending fits within the wire lease.
+	maxPacedFrames = 128
 )
 
 var (
@@ -514,6 +518,7 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeGenError, Lease: grant.LeaseID, Code: code})
 		return nil, fmt.Errorf("%w: pad output: %v", ErrProtocol, err)
 	}
+	batchSize = pacedBatchSize(batchSize, len(padded), len(topk) > 0)
 	batches, err := sharedflow.SplitTokenBatches(padded, batchSize)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
@@ -554,9 +559,11 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 		if err != nil {
 			return nil, fmt.Errorf("%w: encode gen_output: %v", ErrProtocol, err)
 		}
-		if len(raw) > padTo {
-			padTo = len(raw)
+		worst, err := worstCaseOutputSize(msg, topKWidth(topk))
+		if err != nil {
+			return nil, fmt.Errorf("%w: encode gen_output: %v", ErrProtocol, err)
 		}
+		padTo = max(padTo, len(raw), worst)
 		msgs[i] = msg
 		step = toStep
 	}
@@ -1457,4 +1464,55 @@ func sleepUntil(ctx context.Context, t time.Time) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// pacedBatchSize widens the output batch so a padded output of total tokens
+// takes at most maxPacedFrames frames. It depends only on the bucket, the
+// configured batch and whether top-k is sent, never on the content.
+func pacedBatchSize(batch, total int, withTopK bool) int {
+	limit := sharedflow.MaxBatchTokensLimit
+	if withTopK {
+		limit = maxFrameTopKEntries
+	}
+	if need := (total + maxPacedFrames - 1) / maxPacedFrames; need > batch {
+		batch = need
+	}
+	return min(batch, limit)
+}
+
+// topKWidth is the number of alternatives per top-k step, 0 without top-k.
+func topKWidth(topk []sharedproto.TopKEntry) int {
+	k := 0
+	for _, e := range topk {
+		k = max(k, len(e.Tokens))
+	}
+	return k
+}
+
+// worstCaseOutputSize is the encoded size msg would have if every token
+// and top-k value took its widest encoding and every step carried k
+// top-k alternatives (when k > 0). Padding each frame to at least this
+// size keeps the wire size independent of how much of a frame is real.
+func worstCaseOutputSize(msg *sharedproto.Message, k int) (int, error) {
+	w := *msg
+	w.Tokens = make([]uint64, len(msg.Tokens))
+	for i := range w.Tokens {
+		w.Tokens[i] = math.MaxUint32
+	}
+	w.TopK = nil
+	if k > 0 {
+		for s := msg.StepRange.From; s < msg.StepRange.To; s++ {
+			e := sharedproto.TopKEntry{Step: s, Tokens: make([]uint64, k), Logprobs: make([]int64, k)}
+			for j := 0; j < k; j++ {
+				e.Tokens[j] = math.MaxUint32 - uint64(j)
+				e.Logprobs[j] = minLogprob
+			}
+			w.TopK = append(w.TopK, e)
+		}
+	}
+	if w.Done {
+		w.OutLen = w.StepRange.To
+	}
+	raw, err := sharedproto.Encode(&w)
+	return len(raw), err
 }

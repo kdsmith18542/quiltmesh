@@ -332,3 +332,74 @@ func TestWholeOutputFramesShareOneWireFloor(t *testing.T) {
 		t.Fatalf("test needs a padding frame smaller than a real one: %v", link.encoded)
 	}
 }
+
+// runPadded serves one whole-model request and returns the donor's
+// per-frame PadTo values.
+func runPadded(t *testing.T, session string, out TokenLogprobOutput, batch int) (*WholeResponse, []int) {
+	t.Helper()
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, session, nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	link := &padLink{Link: donorPeer}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(ctx, link, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenLogprobExecutorFunc(func(context.Context, string, []uint64, uint64) (TokenLogprobOutput, error) {
+				return out, nil
+			}),
+			MaxBatchTokens: batch, Cadence: time.Millisecond,
+		})
+		done <- err
+	}()
+	res, err := RequestWhole(ctx, reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: session, RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 4096, MaxContext: 8192,
+	})
+	if derr := <-done; err != nil || derr != nil {
+		t.Fatalf("requester=%v donor=%v", err, derr)
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	return res, append([]int(nil), link.padTo...)
+}
+
+func logprobOutput(n, k int) TokenLogprobOutput {
+	var out TokenLogprobOutput
+	for i := 0; i < n; i++ {
+		out.Tokens = append(out.Tokens, uint64(151000+i))
+		e := sharedproto.TopKEntry{Step: uint64(i)}
+		for j := 0; j < k; j++ {
+			e.Tokens = append(e.Tokens, uint64(150000+j))
+			e.Logprobs = append(e.Logprobs, int64(-100000*j))
+		}
+		out.TopK = append(out.TopK, e)
+	}
+	return out
+}
+
+func TestOutputWireFloorIndependentOfLengthWithinBucket(t *testing.T) {
+	// 33 and 60 tokens share the 64 bucket: one frame of batch 64 each.
+	_, short := runPadded(t, "session-node-cad5", logprobOutput(33, 8), 64)
+	_, long := runPadded(t, "session-node-cad6", logprobOutput(60, 8), 64)
+	if len(short) != 1 || len(long) != 1 || short[0] != long[0] {
+		t.Fatalf("PadTo for 33 tokens %v, for 60 tokens %v: want one equal floor", short, long)
+	}
+}
+
+func TestOutputFrameCountBoundedForSmallBatch(t *testing.T) {
+	// 300 tokens pad to 512; batch 1 would take 512 frames (25 s at 50 ms).
+	res, pads := runPadded(t, "session-node-cad7", TokenLogprobOutput{Tokens: seqTokens(300)}, 1)
+	if len(res.OutputTokens) != 300 {
+		t.Fatalf("output tokens = %d, want 300", len(res.OutputTokens))
+	}
+	if len(pads) > maxPacedFrames {
+		t.Fatalf("sent %d output frames, want at most %d", len(pads), maxPacedFrames)
+	}
+}
