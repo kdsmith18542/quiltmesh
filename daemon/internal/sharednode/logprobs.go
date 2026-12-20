@@ -113,3 +113,44 @@ func validateFrameTopK(entries []sharedproto.TopKEntry, from, to, lastStep uint6
 	}
 	return nil
 }
+
+// StreamedToken is one generated token handed to the donor as soon as the
+// executor has it. TopK, when set, holds its top-k alternatives; its Step is
+// set by the donor.
+type StreamedToken struct {
+	ID   uint64
+	TopK *sharedproto.TopKEntry
+}
+
+// TokenStreamExecutor is implemented by executors that hand over each token
+// as it is generated, so the donor can stream output on its fixed beat.
+type TokenStreamExecutor interface {
+	StreamSharedTokens(ctx context.Context, leaseID string, inputTokens []uint64, maxTokens uint64, emit func(StreamedToken) error) error
+}
+
+// TokenStreamExecutorFunc adapts a function to TokenStreamExecutor. It also
+// implements TokenExecutor and TokenLogprobExecutor by collecting the stream.
+type TokenStreamExecutorFunc func(ctx context.Context, leaseID string, inputTokens []uint64, maxTokens uint64, emit func(StreamedToken) error) error
+
+func (f TokenStreamExecutorFunc) StreamSharedTokens(ctx context.Context, leaseID string, inputTokens []uint64, maxTokens uint64, emit func(StreamedToken) error) error {
+	return f(ctx, leaseID, inputTokens, maxTokens, emit)
+}
+
+func (f TokenStreamExecutorFunc) ExecuteSharedTokensLogprobs(ctx context.Context, leaseID string, inputTokens []uint64, maxTokens uint64) (TokenLogprobOutput, error) {
+	var out TokenLogprobOutput
+	err := f(ctx, leaseID, inputTokens, maxTokens, func(tok StreamedToken) error {
+		if tok.TopK != nil {
+			entry := cloneTopKEntry(*tok.TopK)
+			entry.Step = uint64(len(out.Tokens))
+			out.TopK = append(out.TopK, entry)
+		}
+		out.Tokens = append(out.Tokens, tok.ID)
+		return nil
+	})
+	return out, err
+}
+
+func (f TokenStreamExecutorFunc) ExecuteSharedTokens(ctx context.Context, leaseID string, inputTokens []uint64, maxTokens uint64) ([]uint64, error) {
+	out, err := f.ExecuteSharedTokensLogprobs(ctx, leaseID, inputTokens, maxTokens)
+	return out.Tokens, err
+}

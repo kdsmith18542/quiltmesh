@@ -2,6 +2,7 @@ package infer
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,5 +194,84 @@ func TestChatSharedGatesReasoningDeltas(t *testing.T) {
 	}
 	if snap := f.gov.Snapshot(time.Now()); snap.GPU.WindowSpent <= 0 {
 		t.Fatalf("reasoning deltas were not debited: %+v", snap.GPU)
+	}
+}
+
+func fullDutyFixture(t *testing.T, delayMS string) *sharedFixture {
+	f := newSharedFixture(t, delayMS, func(env *governor.Envelope) {
+		env.Operator = true
+		env.Resources.GPU.DutyPct = 100
+		env.Resources.GPU.BurstMs = 250
+	})
+	f.spec.Request.MaxOutputTokens = 64
+	return f
+}
+
+// The steady stream needs each token id as it is generated, not after the
+// whole reply.
+func TestChatSharedTokensStreamEmitsAsGenerated(t *testing.T) {
+	f := fullDutyFixture(t, "100")
+	var ids []uint64
+	var firstEmit time.Time
+	err := f.manager.ChatSharedTokensStream(context.Background(), "m", f.modelPath, f.spec, encodeFakeTokens("hi"),
+		func(id uint64, top []SharedTopToken) error {
+			if firstEmit.IsZero() {
+				firstEmit = time.Now()
+			}
+			if len(top) != 8 {
+				t.Errorf("token %d: %d top alternatives, want 8", len(ids), len(top))
+			} else if top[0].ID != id {
+				t.Errorf("token %d: top[0] = %d, want chosen %d", len(ids), top[0].ID, id)
+			}
+			ids = append(ids, id)
+			return nil
+		})
+	returned := time.Now()
+	if err != nil {
+		t.Fatalf("ChatSharedTokensStream: %v", err)
+	}
+	if firstEmit.IsZero() || firstEmit.Add(150*time.Millisecond).After(returned) {
+		t.Fatalf("first emit %v before return, want at least 150ms", returned.Sub(firstEmit))
+	}
+	if got := decodeFakeTokens(t, ids); got != "Hello from fake llama" {
+		t.Fatalf("emitted ids decode to %q", got)
+	}
+}
+
+func TestChatSharedTokensStreamMissingIDFails(t *testing.T) {
+	t.Setenv("QM_FAKE_LLAMA_DROP_ID", "2")
+	f := fullDutyFixture(t, "0")
+	emitted := 0
+	err := f.manager.ChatSharedTokensStream(context.Background(), "m", f.modelPath, f.spec, encodeFakeTokens("hi"),
+		func(id uint64, top []SharedTopToken) error {
+			emitted++
+			return nil
+		})
+	if err == nil {
+		t.Fatal("token without id accepted")
+	}
+	if emitted != 2 {
+		t.Fatalf("emitted %d tokens, want the 2 before the bad one", emitted)
+	}
+}
+
+func TestChatSharedTokensStreamHonoursCancel(t *testing.T) {
+	f := fullDutyFixture(t, "100")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var cancelled time.Time
+	err := f.manager.ChatSharedTokensStream(ctx, "m", f.modelPath, f.spec, encodeFakeTokens("hi"),
+		func(id uint64, top []SharedTopToken) error {
+			if cancelled.IsZero() {
+				cancelled = time.Now()
+				cancel()
+			}
+			return nil
+		})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if d := time.Since(cancelled); d > 500*time.Millisecond {
+		t.Fatalf("returned %v after cancel", d)
 	}
 }

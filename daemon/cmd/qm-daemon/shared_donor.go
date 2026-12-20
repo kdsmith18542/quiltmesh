@@ -460,7 +460,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 				DonorCapsClass: capsClass, ExpiresMs: sharedGrantExpiresMs(),
 			}, ""
 		},
-		Execute: sharednode.TokenLogprobExecutorFunc(func(execCtx context.Context, lease string, tokens []uint64, maxTokens uint64) (sharednode.TokenLogprobOutput, error) {
+		Execute: sharednode.TokenStreamExecutorFunc(func(execCtx context.Context, lease string, tokens []uint64, maxTokens uint64, emit func(sharednode.StreamedToken) error) error {
 			runCtx, cancel := context.WithCancel(execCtx)
 			defer cancel()
 			done := make(chan struct{})
@@ -482,10 +482,21 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 				}
 			}()
 			spec := plan.specFor(lease, maxTokens)
-			out, err := manager.ChatSharedTokensLogprobs(runCtx, plan.ModelID, plan.ModelPath, spec, tokens)
+			err := manager.ChatSharedTokensStream(runCtx, plan.ModelID, plan.ModelPath, spec, tokens,
+				func(id uint64, top []infer.SharedTopToken) error {
+					tok := sharednode.StreamedToken{ID: id}
+					if len(top) > 0 {
+						entry := &sharedproto.TopKEntry{Tokens: make([]uint64, len(top)), Logprobs: make([]int64, len(top))}
+						for i, t := range top {
+							entry.Tokens[i], entry.Logprobs[i] = t.ID, t.Logprob
+						}
+						tok.TopK = entry
+					}
+					return emit(tok)
+				})
 			close(done)
 			gov.RevokeLease(lease)
-			return sharednode.TokenLogprobOutput{Tokens: out.Tokens, TopK: out.TopK}, err
+			return err
 		}),
 		MaxBatchTokens: plan.MaxBatchOutputTokens,
 		DonorKey:       donorKey,

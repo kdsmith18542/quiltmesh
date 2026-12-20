@@ -750,63 +750,130 @@ func (m *Manager) sharedTopKEntries(ctx context.Context, proc *serverProc, gener
 		if gen.ID != nil {
 			chosenID = *gen.ID
 		}
-		if chosenID > math.MaxUint32 || len(gen.TopLogprobs) > 64 {
+		top, ok := m.sharedTopTokens(ctx, proc, gen, chosenID, pieceIDs, &lookups)
+		if !ok {
 			return nil
 		}
-		type candidate struct {
-			id uint64
-			lp float64
-		}
-		best := map[uint64]float64{}
-		add := func(id uint64, lp float64) bool {
-			if id > math.MaxUint32 {
-				return false
-			}
-			if prev, ok := best[id]; !ok || lp > prev {
-				best[id] = lp
-			}
-			return true
-		}
-		if !add(chosenID, gen.Logprob) {
-			return nil
-		}
-		for _, top := range gen.TopLogprobs {
-			var id uint64
-			ok := false
-			if top.ID != nil {
-				id, ok = *top.ID, true
-			} else {
-				id, ok = m.resolveTokenPieceID(ctx, proc, top.Token, pieceIDs, &lookups)
-			}
-			if !ok || !add(id, top.Logprob) {
-				return nil
-			}
-		}
-		cands := make([]candidate, 0, len(best))
-		for id, lp := range best {
-			cands = append(cands, candidate{id: id, lp: lp})
-		}
-		sort.Slice(cands, func(a, b int) bool {
-			if cands[a].lp != cands[b].lp {
-				return cands[a].lp > cands[b].lp
-			}
-			return cands[a].id < cands[b].id
-		})
-		if len(cands) > 64 {
-			cands = cands[:64]
-		}
-		entry := sharedproto.TopKEntry{Step: uint64(i), Tokens: make([]uint64, 0, len(cands)), Logprobs: make([]int64, 0, len(cands))}
-		for _, cand := range cands {
-			lp, ok := fixedLogprob(cand.lp)
-			if !ok {
-				return nil
-			}
-			entry.Tokens = append(entry.Tokens, cand.id)
-			entry.Logprobs = append(entry.Logprobs, lp)
+		entry := sharedproto.TopKEntry{Step: uint64(i), Tokens: make([]uint64, 0, len(top)), Logprobs: make([]int64, 0, len(top))}
+		for _, t := range top {
+			entry.Tokens = append(entry.Tokens, t.ID)
+			entry.Logprobs = append(entry.Logprobs, t.Logprob)
 		}
 		out = append(out, entry)
 	}
 	return out
+}
+
+// SharedTopToken is one top-k alternative of a streamed Shared token: its id
+// and its logprob scaled by 1e6 (the protocol's fixed-point logprob).
+type SharedTopToken struct {
+	ID      uint64
+	Logprob int64
+}
+
+// sharedTopTokens maps one generated token's logprob entry to its chosen id
+// plus top alternatives, best first, at most 64. Alternatives without an id
+// are resolved with a bounded per-piece /tokenize; ok is false when any
+// cannot be mapped exactly.
+func (m *Manager) sharedTopTokens(ctx context.Context, proc *serverProc, gen streamLogprobToken, chosenID uint64, pieceIDs map[string]uint64, lookups *int) ([]SharedTopToken, bool) {
+	if chosenID > math.MaxUint32 || len(gen.TopLogprobs) > 64 {
+		return nil, false
+	}
+	best := map[uint64]float64{}
+	add := func(id uint64, lp float64) bool {
+		if id > math.MaxUint32 {
+			return false
+		}
+		if prev, ok := best[id]; !ok || lp > prev {
+			best[id] = lp
+		}
+		return true
+	}
+	if !add(chosenID, gen.Logprob) {
+		return nil, false
+	}
+	for _, top := range gen.TopLogprobs {
+		var id uint64
+		ok := false
+		if top.ID != nil {
+			id, ok = *top.ID, true
+		} else {
+			id, ok = m.resolveTokenPieceID(ctx, proc, top.Token, pieceIDs, lookups)
+		}
+		if !ok || !add(id, top.Logprob) {
+			return nil, false
+		}
+	}
+	type candidate struct {
+		id uint64
+		lp float64
+	}
+	cands := make([]candidate, 0, len(best))
+	for id, lp := range best {
+		cands = append(cands, candidate{id: id, lp: lp})
+	}
+	sort.Slice(cands, func(a, b int) bool {
+		if cands[a].lp != cands[b].lp {
+			return cands[a].lp > cands[b].lp
+		}
+		return cands[a].id < cands[b].id
+	})
+	if len(cands) > 64 {
+		cands = cands[:64]
+	}
+	out := make([]SharedTopToken, 0, len(cands))
+	for _, cand := range cands {
+		lp, ok := fixedLogprob(cand.lp)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, SharedTopToken{ID: cand.id, Logprob: lp})
+	}
+	return out, true
+}
+
+// ChatSharedTokensStream runs one governed Shared donor completion and calls
+// emit with each generated token id as soon as llama-server streams it, with
+// its top-k alternatives (nil when they cannot be mapped exactly). It always
+// asks for logprobs, because they carry the token ids; a generated token
+// without an id fails the request rather than being guessed. The reply text
+// is discarded as it arrives. On cancellation it returns ctx.Err().
+func (m *Manager) ChatSharedTokensStream(ctx context.Context, modelID, modelPath string, spec SharedSpec, inputTokens []uint64, emit func(id uint64, top []SharedTopToken) error) error {
+	if len(inputTokens) == 0 || len(inputTokens) > 8192 {
+		return errors.New("shared executor: invalid input tokens")
+	}
+	err := m.runShared(ctx, modelID, modelPath, spec, func(proc *serverProc, beforeDelta func() error, maxTokens uint64) error {
+		var detok struct {
+			Content string `json:"content"`
+		}
+		if err := m.llamaRPC(ctx, proc, "/detokenize", map[string]any{"tokens": inputTokens}, &detok); err != nil {
+			return err
+		}
+		messages := []Message{{Role: "user", Content: detok.Content}}
+		detok.Content = ""
+		pieceIDs := map[string]uint64{}
+		lookups := 0
+		emitted := 0
+		return m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, func(string) error { return nil }, beforeDelta, true,
+			func(tok streamLogprobToken) error {
+				if tok.ID == nil || *tok.ID > math.MaxUint32 {
+					return errors.New("shared executor: streamed token without id")
+				}
+				if emitted >= sharedMaxLogprobEntries {
+					return errors.New("shared executor: too many output tokens")
+				}
+				emitted++
+				top, ok := m.sharedTopTokens(ctx, proc, tok, *tok.ID, pieceIDs, &lookups)
+				if !ok {
+					top = nil
+				}
+				return emit(*tok.ID, top)
+			})
+	})
+	if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
+		return ctxErr
+	}
+	return err
 }
 
 func (m *Manager) llamaRPC(ctx context.Context, proc *serverProc, path string, payload any, dst any) error {

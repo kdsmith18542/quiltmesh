@@ -157,6 +157,17 @@ func runFakeLlama() {
 				logpBias = v
 			}
 		}
+		// QM_FAKE_LLAMA_DROP_ID=n omits the id of generated token n.
+		dropID := -1
+		if raw := os.Getenv("QM_FAKE_LLAMA_DROP_ID"); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil {
+				dropID = n
+			}
+		}
+		alts := 1
+		if req.TopLogprobs > 2 {
+			alts = req.TopLogprobs - 1
+		}
 		step := 0
 		for _, piece := range pieces {
 			choice := map[string]any{"delta": map[string]any{"content": piece}}
@@ -169,13 +180,16 @@ func runFakeLlama() {
 					id := uint64(b) + 1
 					lp := -0.01*float64(step+1) + logpBias
 					tokText := string([]byte{b})
-					content = append(content, map[string]any{
-						"id": id, "token": tokText, "logprob": lp,
-						"top_logprobs": []map[string]any{
-							{"id": id, "token": tokText, "logprob": lp},
-							{"id": uint64(10000), "token": "ALT", "logprob": lp - 0.5},
-						},
-					})
+					tops := []map[string]any{{"id": id, "token": tokText, "logprob": lp}}
+					for a := 0; a < alts; a++ {
+						tops = append(tops, map[string]any{"id": uint64(10000 + a), "token": fmt.Sprintf("ALT%d", a),
+							"logprob": lp - 0.5 - 0.1*float64(a)})
+					}
+					entry := map[string]any{"id": id, "token": tokText, "logprob": lp, "top_logprobs": tops}
+					if step == dropID {
+						delete(entry, "id")
+					}
+					content = append(content, entry)
 					step++
 				}
 				choice["logprobs"] = map[string]any{"content": content}
