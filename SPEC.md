@@ -179,9 +179,11 @@ Field notes:
   stages with an `i64` token-ID input tensor and integer token-ID final
   output; the daemon can serve one signed single-input/single-output stage
   through the governed `qm-stage-exec` ONNX Runtime helper boundary
-  (`-shared-donor-config` optional `stage` field, CPU runtime, ≤1 MiB stage
-  tensor frame). Branching/MoE DAGs, larger chunked stage tensors, GPU
-  provider fail-closed validation and warm session reuse fail closed/pending.
+  (`-shared-donor-config` optional `stage` field, CPU runtime, stage tensors
+  chunked over `stage_input_chunk`/`stage_output_chunk` up to 16 MiB with
+  ≤1 MiB wire frames). Branching/MoE DAGs, multi-tensor stage messages,
+  >16 MiB streaming stage tensors, GPU provider fail-closed validation and
+  warm session reuse fail closed/pending.
 
 ### 4.1 Signatures
 
@@ -541,9 +543,12 @@ the Phase 3 spike plan are in
   strictly (`internal/onnx`), verifies signed stage files and tensor
   specs (`internal/stageexec`), and runs one stage per governed lease in a
   separate `qm-stage-exec` process using CPU ONNX Runtime over a bounded
-  stdio frame with discarded stderr and content-free errors. Chunked tensor
-  streaming, KV/checkpoint state, GPU execution-provider enforcement and
-  general branching/MoE orchestration remain open.
+  stdio frame with discarded stderr and content-free errors; stage tensors
+  larger than one data frame are split/reassembled over bounded
+  `stage_input_chunk`/`stage_output_chunk` messages (16 MiB cap). Multi-tensor
+  stage messages, >16 MiB streaming, KV/checkpoint state, GPU
+  execution-provider enforcement and general branching/MoE orchestration
+  remain open.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
   deadline) → `stage_accept` (lease id) / `stage_decline`;
   `stage_input` / `stage_output` (lease, step, tensor whose dtype and
@@ -832,7 +837,7 @@ close or a value to re-decide in 06 with evidence.
   withdrawn by configured Shared donors and consumed by requester discovery.
   Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI, branching/MoE
-  pipeline orchestration, chunked stage tensor streaming and ONNX
+  pipeline orchestration, multi-tensor/>16 MiB stage tensor streaming and ONNX
   GPU-provider enforcement, real vendor quote parsers/private-network runtime
   integration, and installer/production key custody remain pending.
 - **Publication/operations tooling:** `internal/transparency.LocalLog` +

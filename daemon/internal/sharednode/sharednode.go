@@ -514,7 +514,11 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 	}
 	if link == nil || !manRE.MatchString(req.Manifest) || req.Stage == "" ||
 		!validSafeHash(req.InputSpecDigest) || !validSafeHash(req.OutputSpecDigest) ||
-		len(req.InputData) == 0 || !idRE.MatchString(req.SessionID) || req.RelayTicket == "" || req.Input.Name == "" {
+		!idRE.MatchString(req.SessionID) || req.RelayTicket == "" || req.Input.Name == "" {
+		return nil, ErrInvalidConfig
+	}
+	if _, err := sharedproto.ValidateTensorSpec(req.Input); err != nil ||
+		sharedproto.ValidateStageTensorData(req.Input, req.InputData) != nil {
 		return nil, ErrInvalidConfig
 	}
 	if len(req.RequesterKey) > 0 {
@@ -582,11 +586,7 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 	if got.Stage != req.Stage || !idRE.MatchString(got.Lease) {
 		return nil, fmt.Errorf("%w: invalid stage accept", ErrProtocol)
 	}
-	input := &sharedproto.Message{
-		Type: sharedproto.TypeStageInput, Lease: got.Lease, Step: 0, Tensor: req.Input,
-		Data: append([]byte(nil), req.InputData...), SHA256: sharedproto.HashBytes(req.InputData),
-	}
-	if err := link.SendMessage(ctx, input); err != nil {
+	if err := sendStageInput(ctx, link, got.Lease, req.Input, req.InputData); err != nil {
 		return nil, fmt.Errorf("%w: send stage_input: %v", ErrProtocol, err)
 	}
 	limit := req.MaxOutputRows
@@ -596,7 +596,9 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 	var outData []byte
 	var outTensor sharedproto.TensorSpec
 	count := 0
-	for {
+	nextChunk := uint64(0)
+	done := false
+	for !done {
 		msg, err := link.RecvMessage(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("%w: receive stage output: %v", ErrProtocol, err)
@@ -608,7 +610,9 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 		default:
 			return nil, fmt.Errorf("%w: unexpected stage output %s", ErrProtocol, msg.Type)
 		}
-		if msg.Lease != got.Lease || msg.Step != 0 || msg.SHA256 != sharedproto.HashBytes(msg.Data) {
+		if msg.Lease != got.Lease || msg.Step != 0 ||
+			(msg.Compression != "" && msg.Compression != "none") ||
+			msg.SHA256 != sharedproto.HashBytes(msg.Data) {
 			return nil, fmt.Errorf("%w: invalid stage output", ErrProtocol)
 		}
 		if count == 0 {
@@ -616,44 +620,76 @@ func RequestStage(ctx context.Context, link Link, req StageRequest) (*StageRespo
 		} else if !sameTensor(outTensor, msg.Tensor) {
 			return nil, fmt.Errorf("%w: stage tensor changed", ErrProtocol)
 		}
-		outData = append(outData, msg.Data...)
-		count++
+		if uint64(len(outData))+uint64(len(msg.Data)) > sharedproto.MaxStageTensorBytes {
+			return nil, fmt.Errorf("%w: stage output too large", ErrProtocol)
+		}
+		switch msg.Type {
+		case sharedproto.TypeStageOutput:
+			if nextChunk != 0 {
+				return nil, fmt.Errorf("%w: mixed stage output framing", ErrProtocol)
+			}
+			outData = append(outData, msg.Data...)
+			count++
+			if msg.Done {
+				done = true
+			}
+		case sharedproto.TypeStageOutputChunk:
+			if msg.Done && !msg.Final {
+				return nil, fmt.Errorf("%w: stage output done before final chunk", ErrProtocol)
+			}
+			if msg.ChunkIndex != nextChunk {
+				return nil, fmt.Errorf("%w: stage output chunk gap", ErrProtocol)
+			}
+			if len(msg.Data) == 0 || len(msg.Data) > sharedproto.MaxStageChunkBytes {
+				return nil, fmt.Errorf("%w: invalid stage output chunk", ErrProtocol)
+			}
+			outData = append(outData, msg.Data...)
+			count++
+			nextChunk++
+			if msg.Final {
+				if !msg.Done {
+					return nil, fmt.Errorf("%w: final stage output chunk without done", ErrProtocol)
+				}
+				done = true
+			}
+		}
 		if count > limit {
 			return nil, fmt.Errorf("%w: too many stage frames", ErrProtocol)
 		}
-		if msg.Done && msg.Type == sharedproto.TypeStageOutput {
-			var receipt *reciprocity.SignedReceipt
-			if len(req.RequesterKey) > 0 {
-				end := nowFn().UTC()
-				if end.Before(start) {
-					end = start
-				}
-				requester, err := requesterID(req.RequesterKey)
-				if err != nil {
-					return nil, ErrInvalidConfig
-				}
-				steps := [2]uint64{0, 1}
-				rc := reciprocity.Receipt{
-					Version: reciprocity.ReceiptVersion, Kind: reciprocity.KindStageSteps,
-					Manifest: req.Manifest, Stage: req.Stage, Donor: req.DonorID, Requester: requester,
-					Units: 1, Lease: got.Lease, Start: start.UnixMilli(), End: end.UnixMilli(),
-					InHash: sharedproto.HashBytes(req.InputData), OutHash: sharedproto.HashBytes(outData),
-					Steps: &steps,
-				}
-				receipt, err = exchangeRequesterReceipt(ctx, link, rc, req.RequesterKey)
-				if err != nil {
-					return nil, err
-				}
-			}
-			return &StageResponse{
-				Manifest: req.Manifest, Stage: req.Stage, RequestID: requestID, LeaseID: got.Lease,
-				Output: outTensor, OutputData: outData, OutputCount: count, Receipt: receipt,
-			}, nil
-		}
-		if ctx.Err() != nil {
+		if !done && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 	}
+	if sharedproto.ValidateStageTensorData(outTensor, outData) != nil {
+		return nil, fmt.Errorf("%w: invalid stage output length", ErrProtocol)
+	}
+	var receipt *reciprocity.SignedReceipt
+	if len(req.RequesterKey) > 0 {
+		end := nowFn().UTC()
+		if end.Before(start) {
+			end = start
+		}
+		requester, err := requesterID(req.RequesterKey)
+		if err != nil {
+			return nil, ErrInvalidConfig
+		}
+		steps := [2]uint64{0, 1}
+		rc := reciprocity.Receipt{
+			Version: reciprocity.ReceiptVersion, Kind: reciprocity.KindStageSteps,
+			Manifest: req.Manifest, Stage: req.Stage, Donor: req.DonorID, Requester: requester,
+			Units: 1, Lease: got.Lease, Start: start.UnixMilli(), End: end.UnixMilli(),
+			InHash: sharedproto.HashBytes(req.InputData), OutHash: sharedproto.HashBytes(outData),
+			Steps: &steps,
+		}
+		receipt, err = exchangeRequesterReceipt(ctx, link, rc, req.RequesterKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &StageResponse{
+		Manifest: req.Manifest, Stage: req.Stage, RequestID: requestID, LeaseID: got.Lease,
+		Output: outTensor, OutputData: outData, OutputCount: count, Receipt: receipt,
+	}, nil
 }
 
 func sameTensor(a, b sharedproto.TensorSpec) bool {
@@ -815,28 +851,23 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	if err := link.SendMessage(ctx, accept); err != nil {
 		return nil, fmt.Errorf("%w: send stage_accept: %v", ErrProtocol, err)
 	}
-	input, err := link.RecvMessage(ctx)
+	validateInput := func(spec sharedproto.TensorSpec) bool {
+		if cfg.ValidateInput != nil {
+			return cfg.ValidateInput(spec) == nil
+		}
+		return sameTensor(spec, cfg.Tensor)
+	}
+	inputTensor, inputData, err := receiveStageInput(ctx, link, grant.LeaseID, cfg.Tensor, validateInput)
 	if err != nil {
-		return nil, fmt.Errorf("%w: receive stage_input: %v", ErrProtocol, err)
-	}
-	inputTensorOK := sameTensor(input.Tensor, cfg.Tensor)
-	if cfg.ValidateInput != nil {
-		inputTensorOK = cfg.ValidateInput(input.Tensor) == nil
-	}
-	if input.Type != sharedproto.TypeStageInput || input.Lease != grant.LeaseID || input.Step != 0 ||
-		!inputTensorOK || input.SHA256 != sharedproto.HashBytes(input.Data) ||
-		sharedproto.ValidateTensorData(input.Tensor, input.Data) != nil {
-		code := sharedproto.ErrCodeBadTensor
-		_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
-		return nil, fmt.Errorf("%w: invalid stage_input", ErrProtocol)
+		return nil, err
 	}
 	var outTensor sharedproto.TensorSpec
 	var outData []byte
 	if cfg.Execute != nil {
-		outTensor, outData, err = cfg.Execute.ExecuteStage(ctx, grant.LeaseID, input.Tensor, append([]byte(nil), input.Data...))
+		outTensor, outData, err = cfg.Execute.ExecuteStage(ctx, grant.LeaseID, inputTensor, append([]byte(nil), inputData...))
 		if err == nil {
 			if _, verr := sharedproto.ValidateTensorSpec(outTensor); verr != nil || len(outData) == 0 ||
-				sharedproto.ValidateTensorData(outTensor, outData) != nil {
+				sharedproto.ValidateStageTensorData(outTensor, outData) != nil {
 				err = errors.New("invalid stage executor output tensor")
 			}
 		}
@@ -852,7 +883,7 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 			return nil, fmt.Errorf("%w: stage executor failed: %s", ErrProtocol, code)
 		}
 	} else {
-		outData, err = cfg.Transform(append([]byte(nil), input.Data...))
+		outData, err = cfg.Transform(append([]byte(nil), inputData...))
 		if err != nil || len(outData) == 0 {
 			code := sharedproto.ErrCodeBadTensor
 			if err != nil && cfg.ErrorCode != nil {
@@ -866,24 +897,20 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 			outTensor = *cfg.OutputTensor
 		}
 		if _, verr := sharedproto.ValidateTensorSpec(outTensor); verr != nil ||
-			sharedproto.ValidateTensorData(outTensor, outData) != nil {
+			sharedproto.ValidateStageTensorData(outTensor, outData) != nil {
 			code := sharedproto.ErrCodeBadTensor
 			_ = link.SendMessage(ctx, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
 			return nil, fmt.Errorf("%w: invalid stage transform output", ErrProtocol)
 		}
 	}
-	out := &sharedproto.Message{
-		Type: sharedproto.TypeStageOutput, Lease: grant.LeaseID, Step: 0, Tensor: outTensor,
-		Data: append([]byte(nil), outData...), SHA256: sharedproto.HashBytes(outData), Done: true,
-	}
-	if err := link.SendMessage(ctx, out); err != nil {
+	if err := sendStageOutput(ctx, link, grant.LeaseID, outTensor, outData); err != nil {
 		return nil, fmt.Errorf("%w: send stage_output: %v", ErrProtocol, err)
 	}
 	var receipt *reciprocity.SignedReceipt
 	if len(cfg.DonorKey) > 0 {
 		donorID := identity.NodeID(cfg.DonorKey.Public().(ed25519.PublicKey))
 		steps := [2]uint64{0, 1}
-		inHash := sharedproto.HashBytes(input.Data)
+		inHash := sharedproto.HashBytes(inputData)
 		outHash := sharedproto.HashBytes(outData)
 		now := cfg.Now().UTC()
 		validate := func(r reciprocity.Receipt) error {
@@ -897,7 +924,7 @@ func ServeStageDonor(ctx context.Context, link Link, cfg StageDonor) (*StageDono
 	}
 	return &StageDonorResult{
 		Manifest: cfg.Manifest, Stage: cfg.Stage, RequestID: offer.Req, LeaseID: grant.LeaseID,
-		InputData: append([]byte(nil), input.Data...), OutputData: append([]byte(nil), outData...), Output: outTensor,
+		InputData: append([]byte(nil), inputData...), OutputData: append([]byte(nil), outData...), Output: outTensor,
 		Receipt: receipt,
 	}, nil
 }

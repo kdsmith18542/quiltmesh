@@ -19,8 +19,16 @@ import (
 const (
 	Version = 0
 
-	MaxControlFrameBytes   = 64 << 10
-	MaxDataFrameBytes      = 1 << 20
+	MaxControlFrameBytes = 64 << 10
+	MaxDataFrameBytes    = 1 << 20
+	// MaxStageTensorBytes bounds one complete stage tensor reassembled from
+	// bounded chunk frames (single-frame stage tensors stay <= 1 MiB).
+	MaxStageTensorBytes = 16 << 20
+	// MaxStageChunkBytes leaves room for CBOR headers and encrypted-frame
+	// overhead inside the 1 MiB data-frame bucket.
+	MaxStageChunkBytes = MaxDataFrameBytes - 8192
+	// MaxStageChunks bounds the number of frames used to stream one tensor.
+	MaxStageChunks         = 4096
 	MaxTokensPerFrame      = 8192
 	MaxReceiptMessageBytes = 32 << 10
 	MaxDeadlineMs          = 10 * 60 * 1000
@@ -290,16 +298,26 @@ func ValidateTensorSpec(spec TensorSpec) (uint64, error) {
 }
 
 // ValidateTensorData checks uncompressed tensor data length against spec and
-// the data-frame bound.
+// the single data-frame bound.
 func ValidateTensorData(spec TensorSpec, data []byte) error {
-	return validTensorData(data, "", spec)
+	return validTensorDataBound(data, "", spec, MaxDataFrameBytes)
+}
+
+// ValidateStageTensorData checks a complete uncompressed stage tensor after
+// chunk reassembly, up to MaxStageTensorBytes.
+func ValidateStageTensorData(spec TensorSpec, data []byte) error {
+	return validTensorDataBound(data, "", spec, MaxStageTensorBytes)
 }
 
 func validTensorData(data []byte, compression string, spec TensorSpec) error {
+	return validTensorDataBound(data, compression, spec, MaxDataFrameBytes)
+}
+
+func validTensorDataBound(data []byte, compression string, spec TensorSpec, maxBytes uint64) error {
 	if !validCompression[compression] {
 		return errors.New("unsupported compression")
 	}
-	if len(data) == 0 || len(data) > MaxDataFrameBytes {
+	if len(data) == 0 || uint64(len(data)) > maxBytes {
 		return errors.New("invalid tensor data length")
 	}
 	expected, err := validateTensorSpec(spec, true)
@@ -472,12 +490,25 @@ func Validate(m *Message) error {
 		if !leaseRE.MatchString(m.Lease) || m.Step > (1<<40) {
 			return errors.New("invalid stage data message fields")
 		}
-		if m.Type == TypeStageInputChunk || m.Type == TypeStageOutputChunk {
+		if !validCompression[m.Compression] {
+			return errors.New("unsupported compression")
+		}
+		isChunk := m.Type == TypeStageInputChunk || m.Type == TypeStageOutputChunk
+		if isChunk {
 			if m.ChunkIndex > (1 << 20) {
 				return errors.New("invalid chunk_index")
 			}
-		}
-		if err := validTensorData(m.Data, m.Compression, m.Tensor); err != nil {
+			expected, err := validateTensorSpec(m.Tensor, true)
+			if err != nil {
+				return err
+			}
+			if expected == 0 || expected > MaxStageTensorBytes {
+				return errors.New("stage tensor exceeds chunked limit")
+			}
+			if len(m.Data) == 0 || len(m.Data) > MaxStageChunkBytes || uint64(len(m.Data)) > expected {
+				return errors.New("invalid stage chunk data length")
+			}
+		} else if err := validTensorData(m.Data, m.Compression, m.Tensor); err != nil {
 			return err
 		}
 		if !validSHA(m.SHA256) || m.SHA256 != HashBytes(m.Data) {

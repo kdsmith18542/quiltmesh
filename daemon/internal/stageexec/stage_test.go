@@ -237,3 +237,47 @@ func TestStageFileTamperAndGraphPolicyRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestStageExecuteLargeTensorUpToStageLimit(t *testing.T) {
+	dir := t.TempDir()
+	const elems = 140000 // 1.12 MB i64 tensor, encoded over multiple relay chunks.
+	graph, err := onnx.SyntheticAddModel("x", "y", "i64", []int64{elems})
+	if err != nil {
+		t.Fatal(err)
+	}
+	graphPath := filepath.Join(dir, "big.onnx")
+	if err := os.WriteFile(graphPath, graph, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(graph)
+	st := pipeline.Stage{
+		ID: "stage-big", GraphFile: "big.onnx",
+		Inputs:  []pipeline.TensorSpec{{Name: "x", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: elems}}}},
+		Outputs: []pipeline.TensorSpec{{Name: "y", DType: "i64", Shape: []pipeline.ShapeDim{{Fixed: elems}}}},
+		Ops:     []string{"Add"}, MaxBatch: 1, ContextMax: 140000,
+	}
+	t.Setenv("QM_FAKE_STAGE_EXEC", "1")
+	t.Setenv("QM_FAKE_STAGE_MODE", "")
+	stage, err := New(Config{ExecutorPath: os.Args[0], Timeout: 5 * time.Second},
+		"man:"+hex.EncodeToString(make([]byte, 32)), st,
+		map[string]File{"big.onnx": {Name: "big.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}})
+	if err != nil {
+		t.Fatalf("New big stage: %v", err)
+	}
+	in := sharedproto.TensorSpec{Name: "x", DType: "i64", Shape: []uint64{elems}}
+	data := make([]byte, elems*8)
+	for i := range data {
+		data[i] = byte(i*17 + 3)
+	}
+	out, outData, err := stage.ExecuteStage(context.Background(), "lease-stage-big1", in, data)
+	if err != nil {
+		t.Fatalf("execute big stage: %v", err)
+	}
+	if out.Name != "y" || len(outData) != len(data) || outData[0] != data[0]^0x5a || outData[len(outData)-1] != data[len(data)-1]^0x5a {
+		t.Fatalf("big stage output shape=%+v len=%d", out, len(outData))
+	}
+	if _, err := New(Config{ExecutorPath: os.Args[0], MaxOutputBytes: MaxStageTensorBytes + 1}, "man:"+hex.EncodeToString(make([]byte, 32)), st,
+		map[string]File{"big.onnx": {Name: "big.onnx", Path: graphPath, Size: uint64(len(graph)), SHA256: hex.EncodeToString(sum[:])}}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("oversized MaxOutputBytes error = %v", err)
+	}
+}

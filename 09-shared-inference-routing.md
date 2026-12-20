@@ -39,9 +39,11 @@ validate one signed single-tensor stage graph/weight slice and run it through
 CPU ONNX Runtime in a separate process under governor admission/duty/leases,
 with `qm-daemon -shared-donor-config` optional `stage` config, tracker stage
 hints and a real-daemon relay test. Real relay/iroh rendezvous deployment,
-advanced route/operator requester UI, stage logits sampling, chunked >1 MiB
-stage tensor streaming, GPU-provider fail-closed checks and general
-branching/MoE orchestration remain pending.
+advanced route/operator requester UI, stage logits sampling, multi-tensor
+stage messages/>16 MiB streaming, GPU-provider fail-closed checks and general
+branching/MoE orchestration remain pending. Single-tensor stage data larger
+than one frame is implemented via bounded
+`stage_input_chunk`/`stage_output_chunk` reassembly up to 16 MiB.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -113,7 +115,7 @@ so later receipts fail closed.
 Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, real-model KV/checkpoint stage execution,
-chunked/multi-tensor and GPU-provider stage runtime, general branching/MoE
+multi-tensor/>16 MiB and GPU-provider stage runtime, general branching/MoE
 pipeline runtime and the Phase 3 spikes/gates (including DeepSeek-class MoE
 pipeline). The single-tensor CPU ONNX stage boundary (`internal/onnx`,
 `internal/stageexec`, `cmd/qm-stage-exec` and governed
@@ -257,9 +259,9 @@ connections. There is no central scheduler.
    `stage` field, `-stage-executor` and optional `-stage-onnxruntime`: the
    helper validates the graph against the stage descriptor and runs one CPU
    ONNX Runtime raw session per governed lease. Branching DAGs, MoE expert
-   groups, float logits sampling, multi-tensor/chunked stages larger than the
-   1 MiB stage frame, GPU execution-provider verification and warm session
-   reuse remain unsupported/fail closed. If tokenizer assets are unavailable
+   groups, float logits sampling, multi-tensor stages, tensors larger than
+   the 16 MiB chunked cap, GPU execution-provider verification and warm
+   session reuse remain unsupported/fail closed. If tokenizer assets are unavailable
    the requester fails closed.
 3. **Availability:** stage availability comes from index/tracker/rendezvous
    hints (manifest-scoped tickets with optional stage IDs/capability
@@ -548,9 +550,9 @@ specs:
    manifests for the linear requester path; the single-tensor stage donor
    boundary (`internal/onnx`, `internal/stageexec`, `qm-stage-exec`) is
    implemented with real CPU ONNX Runtime execution and hostile graph/tensor
-   tests. A formal schema bump, multi-tensor/chunked tensor frames, GPU
-   execution-provider enforcement and general branching/MoE orchestration
-   remain open.
+   tests, including chunked stage frames up to 16 MiB. A formal schema bump,
+   multi-tensor frames/>16 MiB streaming, GPU execution-provider enforcement
+   and general branching/MoE orchestration remain open.
 3. **KV/checkpoint representation** at stage boundaries, storage rules on
    requester/donor (opaque hashes/state, memory/disk cap, zeroization),
    recompute vs migration policy.
@@ -573,8 +575,10 @@ specs:
 8. **Stage/whole-model streaming framing under relay** (chunk sizes, back-
    pressure, timeouts/prefetch) and data-frame integrity/proof format
    (bao/BLAKE3 vs explicit digests) consistent with SPEC §7–8. Single-tensor
-   stage frames remain bounded at 1 MiB; chunked stage input/output and
-   preemption-safe mid-stage cancellation/streaming remain open.
+   stage input/output chunking is implemented up to 16 MiB with ≤1 MiB wire
+   frames, per-chunk hashes and sequence checks; multi-tensor stages,
+   >16 MiB continuation/prefetch and preemption-safe mid-tensor streaming
+   remain open.
 
 ## 10. Implementation plan and evidence to collect
 
@@ -584,8 +588,9 @@ Before Phase 3 claims Shared mode inference:
    `qm-stage-exec` runs one signed single-input/single-output ONNX subgraph
    through CPU ONNX Runtime under a governed lease; strict graph policy and
    hostile/oversize tensor/graph tests pass, and a real daemon test executes
-   an ONNX stage through the TLS relay with receipts and privacy canaries.
-   Still required: explicit hidden-state + KV tensors across steps, matching
+   an ONNX stage (including >1 MiB chunked tensors) through the TLS relay
+   with receipts and privacy canaries. Still required: explicit hidden-state
+   + KV tensors across steps, matching
    llama.cpp/reference output within tolerance on a real model, OS sandbox
    confinement of the helper, GPU-provider enforcement and hostile
    real-model/oversize tensor gates.

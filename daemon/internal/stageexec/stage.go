@@ -23,8 +23,9 @@ import (
 const (
 	DefaultTimeout        = 30 * time.Second
 	MaxTimeout            = 10 * time.Minute
-	MaxStageOutputBytes   = sharedproto.MaxDataFrameBytes
-	MaxStageInputBytes    = sharedproto.MaxDataFrameBytes
+	MaxStageTensorBytes   = sharedproto.MaxStageTensorBytes
+	MaxStageOutputBytes   = sharedproto.MaxStageTensorBytes
+	MaxStageInputBytes    = sharedproto.MaxStageTensorBytes
 	DefaultExecutorBinary = "qm-stage-exec"
 )
 
@@ -49,8 +50,8 @@ type Config struct {
 	OnnxRuntimePath string
 	// Timeout bounds one stage execution (default 30s, max 10m).
 	Timeout time.Duration
-	// MaxOutputBytes bounds a single stage output tensor (default 1 MiB,
-	// matching the stage data-frame limit).
+	// MaxOutputBytes bounds one stage output tensor (default 16 MiB,
+	// matching sharedproto.MaxStageTensorBytes; protocol frames remain ≤1 MiB).
 	MaxOutputBytes uint64
 }
 
@@ -381,7 +382,7 @@ func (s *Stage) ExecuteStage(ctx context.Context, leaseID string, input sharedpr
 	if err := s.ValidateInput(input); err != nil {
 		return sharedproto.TensorSpec{}, nil, err
 	}
-	if err := sharedproto.ValidateTensorData(input, inputData); err != nil || uint64(len(inputData)) > MaxStageInputBytes {
+	if err := sharedproto.ValidateStageTensorData(input, inputData); err != nil || uint64(len(inputData)) > MaxStageInputBytes {
 		return sharedproto.TensorSpec{}, nil, ErrInvalidInput
 	}
 	if err := s.recheckFiles(); err != nil {
@@ -470,7 +471,7 @@ func (s *Stage) ExecuteStage(ctx context.Context, leaseID string, input sharedpr
 		if !matchConcreteTensor(s.output, actual) {
 			return sharedproto.TensorSpec{}, nil, ErrInvalidOutput
 		}
-		if err := sharedproto.ValidateTensorData(actual, outData); err != nil {
+		if err := sharedproto.ValidateStageTensorData(actual, outData); err != nil {
 			return sharedproto.TensorSpec{}, nil, ErrInvalidOutput
 		}
 		return actual, outData, nil

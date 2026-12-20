@@ -82,14 +82,16 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 		}
 	}
 
-	// Real synthetic ONNX stage: y = x + 0 for i64[3].
-	graph, err := onnx.SyntheticAddModel("x", "y", "i64", []int64{3})
+	// Real synthetic ONNX stage: y = x + 0 for an i64 tensor larger than the
+	// 1 MiB single-frame protocol limit, exercising chunked stage framing.
+	const stageElems = 140000
+	graph, err := onnx.SyntheticAddModel("x", "y", "i64", []int64{stageElems})
 	if err != nil {
 		t.Fatal(err)
 	}
 	graphSHA := sha256.Sum256(graph)
 	graphSHAHex := hex.EncodeToString(graphSHA[:])
-	seq := []pipeline.ShapeDim{{Fixed: 3}}
+	seq := []pipeline.ShapeDim{{Fixed: stageElems}}
 	desc := &pipeline.Descriptor{
 		Schema: pipeline.SchemaVersion, VariantFormat: pipeline.VariantFormat,
 		AllowedCompression: []string{"none"},
@@ -283,12 +285,14 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 		t.Fatalf("announced stage hint = %+v", hint)
 	}
 
-	// Request one real ONNX stage execution through the encrypted relay.
-	body := []byte("QM-STAGE-TENSOR-CANARY!!") // 24 raw i64 tensor bytes
-	if len(body) != 24 {
-		t.Fatalf("canary length = %d", len(body))
+	// Request one real ONNX stage execution through the encrypted relay using
+	// a >1 MiB tensor so input/output chunk frames are exercised end-to-end.
+	body := make([]byte, stageElems*8)
+	for i := range body {
+		body[i] = byte(i*13 + 5)
 	}
-	inSpec := sharedproto.TensorSpec{Name: "x", DType: "i64", Shape: []uint64{3}}
+	copy(body, []byte("QM-STAGE-TENSOR-CANARY!!"))
+	inSpec := sharedproto.TensorSpec{Name: "x", DType: "i64", Shape: []uint64{stageElems}}
 	specDigest := sharedproto.HashBytes([]byte("stage-spec"))
 	_, reqKey, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -313,9 +317,12 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request stage: %v output=%s", err, output.String())
 	}
-	if resp.Output.Name != "y" || resp.Output.DType != "i64" || len(resp.Output.Shape) != 1 || resp.Output.Shape[0] != 3 ||
-		!bytes.Equal(resp.OutputData, body) {
-		t.Fatalf("stage output = %+v data=%q", resp.Output, resp.OutputData)
+	if resp.Output.Name != "y" || resp.Output.DType != "i64" || len(resp.Output.Shape) != 1 ||
+		resp.Output.Shape[0] != stageElems || len(resp.OutputData) != len(body) || !bytes.Equal(resp.OutputData, body) {
+		t.Fatalf("stage output = %+v data-bytes=%d", resp.Output, len(resp.OutputData))
+	}
+	if resp.OutputCount < 2 {
+		t.Fatalf("large stage output was not chunked: frames=%d", resp.OutputCount)
 	}
 	if resp.Receipt == nil || resp.Receipt.Receipt.Kind != "stage_steps" || resp.Receipt.Receipt.Stage != "embed" ||
 		resp.Receipt.Receipt.Manifest != digest {

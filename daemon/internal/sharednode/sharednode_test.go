@@ -430,3 +430,85 @@ func TestStageDonorDynamicExecutorAndInputValidation(t *testing.T) {
 		t.Fatalf("ServeStageDonor dynamic: %v", err)
 	}
 }
+
+func TestStageChunkedTensorOverRelay(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModePipeline, "session-node-chunk1", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	_, reqKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, donorKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	donorID := identity.NodeID(donorKey.Public().(ed25519.PublicKey))
+	// 140000 i64 elements = 1.12 MB, requiring two stage frames.
+	const elems = 140000
+	inSpec := sharedproto.TensorSpec{Name: "x", DType: "i64", Shape: []uint64{elems}}
+	outSpec := sharedproto.TensorSpec{Name: "y", DType: "i64", Shape: []uint64{elems}}
+	inData := make([]byte, elems*8)
+	for i := range inData {
+		inData[i] = byte(i*31 + 7)
+	}
+	outData := make([]byte, len(inData))
+	for i := range outData {
+		outData[i] = inData[i] ^ 0x5a
+	}
+	echo := inSpec
+	echo.Shape = []uint64{1}
+	donorCh := make(chan struct {
+		res *StageDonorResult
+		err error
+	}, 1)
+	go func() {
+		res, err := ServeStageDonor(context.Background(), donorPeer, StageDonor{
+			Manifest: nodeManifest, Stage: "big", Tensor: echo, DonorKey: donorKey,
+			ValidateInput: func(spec sharedproto.TensorSpec) error {
+				if spec.Name != "x" || spec.DType != "i64" || len(spec.Shape) != 1 || spec.Shape[0] != elems {
+					return ErrInvalidConfig
+				}
+				return nil
+			},
+			Execute: StageExecutorFunc(func(_ context.Context, _ string, spec sharedproto.TensorSpec, data []byte) (sharedproto.TensorSpec, []byte, error) {
+				if !sameTensor(spec, inSpec) || !bytes.Equal(data, inData) {
+					return sharedproto.TensorSpec{}, nil, ErrInvalidConfig
+				}
+				return outSpec, append([]byte(nil), outData...), nil
+			}),
+		})
+		donorCh <- struct {
+			res *StageDonorResult
+			err error
+		}{res, err}
+	}()
+	resp, err := RequestStage(context.Background(), reqPeer, StageRequest{
+		Manifest: nodeManifest, Stage: "big", SessionID: "session-node-chunk1", RelayTicket: nodeTicket,
+		Input: inSpec, InputData: inData, InputSpecDigest: nodeHash, OutputSpecDigest: nodeHash,
+		RequesterKey: reqKey, DonorID: donorID, DeadlineMs: 5000,
+	})
+	if err != nil {
+		t.Fatalf("RequestStage chunked: %v", err)
+	}
+	if !sameTensor(resp.Output, outSpec) || !bytes.Equal(resp.OutputData, outData) || resp.OutputCount != 2 {
+		t.Fatalf("chunked output shape=%+v bytes=%d count=%d", resp.Output, len(resp.OutputData), resp.OutputCount)
+	}
+	if resp.Receipt == nil {
+		t.Fatal("missing chunked stage receipt")
+	}
+	if _, _, err := resp.Receipt.Verify(); err != nil {
+		t.Fatalf("chunked stage receipt: %v", err)
+	}
+	done := <-donorCh
+	if done.err != nil || done.res == nil {
+		t.Fatalf("chunked donor: res=%+v err=%v", done.res, done.err)
+	}
+	if !bytes.Equal(done.res.InputData, inData) || !bytes.Equal(done.res.OutputData, outData) {
+		t.Fatalf("chunked donor data mismatch in=%d out=%d", len(done.res.InputData), len(done.res.OutputData))
+	}
+}

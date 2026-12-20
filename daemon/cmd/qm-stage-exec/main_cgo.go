@@ -14,10 +14,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageexec"
 )
 
-const (
-	maxStageDataBytes = 1 << 20
-	maxTensorElements = uint64(1) << 40
-)
+const maxTensorElements = uint64(1) << 40
 
 var dtypeSizes = map[string]uint64{
 	"f32": 4, "f16": 2, "bf16": 2, "i8": 1, "u8": 1,
@@ -183,7 +180,7 @@ func writeHelperError(out io.Writer, code string) int {
 }
 
 func readInputData(in io.Reader, n uint64) ([]byte, bool) {
-	if n == 0 || n > maxStageDataBytes {
+	if n == 0 || n > stageexec.MaxStageTensorBytes {
 		return nil, false
 	}
 	data := make([]byte, int(n))
@@ -286,7 +283,7 @@ func executeStageRequest(req *stageexec.HelperRequest, data []byte, onnxRuntime 
 	if !ok {
 		return nil, stageexec.TensorDesc{}, stageexec.HelperErrOutputInvalid
 	}
-	if uint64(len(outData)) > req.MaxOutputBytes || len(outData) > maxStageDataBytes {
+	if uint64(len(outData)) > req.MaxOutputBytes || len(outData) > stageexec.MaxStageTensorBytes {
 		zeroBytes(outData)
 		return nil, stageexec.TensorDesc{}, stageexec.HelperErrOutputTooLarge
 	}

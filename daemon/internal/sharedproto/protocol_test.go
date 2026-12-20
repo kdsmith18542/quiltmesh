@@ -214,3 +214,57 @@ func TestErrorResponsesAndKindHelpers(t *testing.T) {
 		t.Fatal("accepted empty gen_offer")
 	}
 }
+
+func TestStageChunkValidationAndCompleteTensorBounds(t *testing.T) {
+	// 200000 i64 elements = 1.6 MiB: too large for one frame, valid chunked.
+	spec := TensorSpec{Name: "hidden.big", DType: "i64", Shape: []uint64{200000}}
+	chunk := make([]byte, 4096)
+	msg := &Message{
+		Type: TypeStageInputChunk, Lease: testLease, Step: 0, Tensor: spec,
+		Data: chunk, SHA256: HashBytes(chunk), ChunkIndex: 0, Final: false,
+	}
+	if err := Validate(msg); err != nil {
+		t.Fatalf("valid stage input chunk rejected: %v", err)
+	}
+	// A partial chunk is valid, but oversized chunks and bad hashes fail.
+	tooBig := *msg
+	tooBig.Data = make([]byte, MaxStageChunkBytes+1)
+	tooBig.SHA256 = HashBytes(tooBig.Data)
+	if err := Validate(&tooBig); err == nil {
+		t.Fatal("accepted oversized stage chunk")
+	}
+	badHash := *msg
+	badHash.SHA256 = HashBytes([]byte("other"))
+	if err := Validate(&badHash); err == nil {
+		t.Fatal("accepted stage chunk hash mismatch")
+	}
+	// Complete reassembled tensors up to MaxStageTensorBytes validate, while
+	// tensors declared beyond the chunked limit fail closed.
+	full := make([]byte, 200000*8)
+	if err := ValidateStageTensorData(spec, full); err != nil {
+		t.Fatalf("valid large stage tensor rejected: %v", err)
+	}
+	if err := ValidateTensorData(spec, full); err == nil {
+		t.Fatal("single-frame validator accepted >1 MiB tensor")
+	}
+	huge := TensorSpec{Name: "hidden.huge", DType: "i64", Shape: []uint64{3000000}}
+	hugeMsg := &Message{
+		Type: TypeStageOutputChunk, Lease: testLease, Step: 0, Tensor: huge,
+		Data: chunk, SHA256: HashBytes(chunk), ChunkIndex: 0, Final: true, Done: true,
+	}
+	if err := Validate(hugeMsg); err == nil {
+		t.Fatal("accepted chunk for tensor beyond MaxStageTensorBytes")
+	}
+	// Single frames still require exact full tensor data length.
+	singleSpec, singleData, singleHash := sampleTensor()
+	short := &Message{Type: TypeStageInput, Lease: testLease, Step: 0, Tensor: singleSpec,
+		Data: singleData[:4], SHA256: HashBytes(singleData[:4])}
+	if err := Validate(short); err == nil {
+		t.Fatal("accepted short single-frame stage tensor")
+	}
+	valid := &Message{Type: TypeStageInput, Lease: testLease, Step: 0, Tensor: singleSpec,
+		Data: singleData, SHA256: singleHash}
+	if err := Validate(valid); err != nil {
+		t.Fatalf("valid single stage input rejected: %v", err)
+	}
+}
