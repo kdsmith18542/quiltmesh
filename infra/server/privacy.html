@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiltmesh — privacy and operator note</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 42rem; padding: 3rem 1.5rem; line-height: 1.6; color: #1b1f23; }
+h1 { margin-bottom: 0.25rem; }
+h2 { margin-top: 2rem; font-size: 1.15rem; }
+.muted { color: #59636e; }
+li { margin: 0.35rem 0; }
+code { font-size: 0.95em; }
+</style>
+</head>
+<body>
+<h1>Privacy and operator note</h1>
+<p class="muted">For the services at quiltmesh.com. Last updated 20 December 2026.</p>
+
+<h2>Who runs these services</h2>
+<p>The Quiltmesh project maintainers run them. They are project-operated, not
+third-party. Jurisdiction: [country to be stated].</p>
+<p>The services are <code>quiltmesh.com</code>, <code>mirror</code>,
+<code>tracker</code>, <code>requests</code>, <code>catalog</code>,
+<code>updates</code> and <code>relay1</code> (all under quiltmesh.com), plus
+one project node that shares the preview model files with other peers.</p>
+
+<h2>What we do not do</h2>
+<ul>
+  <li>No accounts, no cookies, no ads, no analytics.</li>
+  <li>No web access logs for these sites: our web server does not record
+    visitor addresses or the pages they request.</li>
+  <li>No third-party logging or analytics service receives your address.</li>
+  <li>We never see what you ask a model or what it answers. Local mode never
+    leaves your computer. In Shared mode your conversation is encrypted end to
+    end between your app and the computer running the model.</li>
+</ul>
+
+<h2>What each service keeps</h2>
+<ul>
+  <li><strong>Model mirror.</strong> Serves model files. It does not log
+    addresses; once an hour it records only totals (requests, bytes,
+    refusals).</li>
+  <li><strong>Peer tracker.</strong> Holds the announcements that let apps
+    find each other: a node's public key, how to reach it, and which models
+    it shares. This is kept in memory only and is deleted one hour after a
+    node stops announcing.</li>
+  <li><strong>Model requests board.</strong> Keeps the model requests, votes
+    and reports you choose to post. To stop spam it keeps an anonymous,
+    scrambled rate-limit counter in memory for up to 24 hours, never your
+    address. If you add a contact to a report, only the maintainers can see
+    it.</li>
+  <li><strong>Relay (relay1).</strong> Passes encrypted Shared-mode messages
+    between two apps when they cannot connect directly. It cannot read them,
+    stores nothing to disk, and forgets each session after 10 minutes without
+    traffic.</li>
+  <li><strong>Catalogue and updates.</strong> Static signed files; nothing is
+    recorded about who downloads them.</li>
+</ul>
+<p>Service logs contain only start, stop and error messages, no visitor
+addresses. A daily backup of server settings and the requests board stays on
+the same server and is deleted after 14 days.</p>
+
+<h2>Requests from authorities</h2>
+<p>We act on a legal request only when the law requires it, and hand over the
+least we can. We cannot produce anyone's conversations: they are encrypted
+end to end and never stored by us. We will publish the number of requests we
+receive, where the law allows, at least once a year.</p>
+
+<h2>Contact</h2>
+<p>Open an issue at
+<a href="https://github.com/kdsmith18542/quiltmesh/issues">github.com/kdsmith18542/quiltmesh/issues</a>.
+Issues are public: do not include personal information in them.</p>
+
+<p><a href="/">Back to quiltmesh.com</a></p>
+</body>
+</html>
