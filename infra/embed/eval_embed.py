@@ -13,6 +13,13 @@ Usage (after building both tools):
     --work /tmp/embed-eval
 
 Writes <work>/e1-report.json and prints a summary table.
+
+Note (S9, block 27 / FINAL): a "last-layer" divergence vs llama FINAL was
+misdiagnosed from scale-dependent Q8_0 gemv error. llama.cpp quantizes
+activations to Q8_0 before the weight dot; with that parity (default in
+qm-onnx-llama-ref -q8-input) NORM~FINAL cos is 0.999997 and logprob max|d|
+is ~0.05. Not a transformer bug; no untied output.weight (head is tied).
+See spikes/S9-onnx-llama/README.md.
 """
 from __future__ import annotations
 

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Compare per-layer hidden dumps from llama.cpp and our Go forward.
 
+Note (block 27 / FINAL): the last-layer gap is Q8_0 gemv scale error, not a
+transformer bug. Activations are quantized to Q8_0 in llama's mul_mat;
+with -q8-input, NORM~FINAL cos is ~0.999997. No untied output.weight.
+
 Usage:
   python3 compare-layers.py /tmp/s9-layers.txt /tmp/s9-ours-layers.txt
 """

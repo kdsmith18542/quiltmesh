@@ -551,6 +551,26 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   zeroed on send failure. Completing tensors >64 MiB and mid-tensor
   continuation are covered by real TLS relay tests.
 
+### 5.3.1 Embedding class (post-v2, 06 #44)
+
+Message set (validation in `sharedproto`; donor runtime is not built yet).
+One forward per request; **no sampling, no token stream, no top-k**.
+Vectors ride in a sealed tensor payload (stage-style), not in these headers.
+
+- `embed_offer` (requester→donor): `man`, `req`, `session`, `relay_ticket`,
+  `max_context`, `deadline`, optional `input_digest`. MUST NOT carry
+  `sampling`/`max_tokens`/`step_range`/`tokens`/`topk`.
+- `embed_input` (requester→donor): `lease`, `template_hash`, `tokens`.
+- `embed_output` (donor→requester): `lease`, `done`, `out_len` (vector dim
+  on the done frame), optional `receipt_digest`. MUST NOT carry token
+  stream fields.
+
+Padding: the vector is one tensor sealed to the worst-case size for
+`output_dim` and the request batch (08 §5 / P5). Donor-readable warning
+must cover embedding work (vectors reveal topic/similarity). Spot check
+(when runtime ships): alternate-donor re-embed, cosine ≥ 0.999 (Q8_0
+tolerance from S9). Receipts stay metadata-only — no vectors.
+
 ### 5.4 Queue and discovery hints
 
 - `queue_join` (requester→donor): `man`, `req`, `stage`/whole, `deadline`,

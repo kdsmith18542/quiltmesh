@@ -55,6 +55,10 @@ const (
 	TypeGenOutput        Type = "gen_output"
 	TypeGenCancel        Type = "gen_cancel"
 	TypeGenError         Type = "gen_error"
+	// Embedding class (SPEC §10.4, 06 #44). One forward, no sampling.
+	TypeEmbedOffer  Type = "embed_offer"
+	TypeEmbedInput  Type = "embed_input"
+	TypeEmbedOutput Type = "embed_output"
 	TypeStageOffer       Type = "stage_offer"
 	TypeStageAccept      Type = "stage_accept"
 	TypeStageDecline     Type = "stage_decline"
@@ -135,6 +139,7 @@ var validTypes = map[Type]bool{
 	TypeGenOffer: true, TypeGenAccept: true, TypeGenDecline: true,
 	TypeGenInput: true, TypeGenInputChunk: true, TypeGenOutput: true,
 	TypeGenCancel: true, TypeGenError: true,
+	TypeEmbedOffer: true, TypeEmbedInput: true, TypeEmbedOutput: true,
 	TypeStageOffer: true, TypeStageAccept: true, TypeStageDecline: true,
 	TypeStageInput: true, TypeStageInputChunk: true, TypeStageOutput: true,
 	TypeStageOutputChunk: true, TypeStageCancel: true, TypeStageError: true,
@@ -536,6 +541,45 @@ func Validate(m *Message) error {
 		if err := validateDetailMeta(m.DetailMeta); err != nil {
 			return err
 		}
+	case TypeEmbedOffer:
+		// Embedding offers are a single forward: no sampling, no token
+		// stream, no top-k (SPEC §10.4 / 06 #44).
+		if !manRE.MatchString(m.Man) || !reqRE.MatchString(m.Req) || !sessionRE.MatchString(m.Session) ||
+			!validSafeText(m.RelayTicket, 1024) || m.MaxContext == 0 || m.MaxContext > (1<<24) ||
+			m.DeadlineMs == 0 || m.DeadlineMs > MaxDeadlineMs {
+			return errors.New("invalid embed_offer fields")
+		}
+		if m.Sampling != (Sampling{}) || m.SamplingEcho != (Sampling{}) {
+			return errors.New("embed_offer must not carry sampling")
+		}
+		if m.MaxTokens != 0 || m.StepRange != (StepRange{}) || len(m.Tokens) != 0 || len(m.TopK) != 0 {
+			return errors.New("embed_offer must not carry token stream fields")
+		}
+		if m.InputDigest != "" && !validSHA(m.InputDigest) {
+			return errors.New("invalid embed_offer input_digest")
+		}
+	case TypeEmbedInput:
+		if !leaseRE.MatchString(m.Lease) || !validSHA(m.TemplateHash) || validateTokens(m.Tokens) != nil {
+			return errors.New("invalid embed_input fields")
+		}
+		if m.Sampling != (Sampling{}) {
+			return errors.New("embed_input must not carry sampling")
+		}
+	case TypeEmbedOutput:
+		if !leaseRE.MatchString(m.Lease) {
+			return errors.New("invalid embed_output lease")
+		}
+		if m.Sampling != (Sampling{}) || len(m.Tokens) != 0 || m.StepRange != (StepRange{}) {
+			return errors.New("embed_output must not carry token stream fields")
+		}
+		// out_len is the vector dimension on the done frame; vectors ride in
+		// a sealed tensor payload (stage-style), not in this header.
+		if m.Done && m.OutLen == 0 {
+			return errors.New("embed_output done requires out_len")
+		}
+		if m.Done && m.ReceiptDigest != "" && !validSHA(m.ReceiptDigest) {
+			return errors.New("invalid embed_output receipt_digest")
+		}
 	case TypeStageOffer:
 		if !manRE.MatchString(m.Man) || !stageRE.MatchString(m.Stage) || !reqRE.MatchString(m.Req) ||
 			m.MaxSteps == 0 || m.MaxSteps > (1<<40) || m.DeadlineMs == 0 || m.DeadlineMs > MaxDeadlineMs ||
@@ -775,6 +819,20 @@ func (m *Message) toMap() map[string]any {
 		if len(m.DetailMeta) > 0 {
 			out["detail_meta"] = detailMap(m.DetailMeta)
 		}
+	case TypeEmbedOffer:
+		out["man"], out["req"] = m.Man, m.Req
+		out["max_context"], out["deadline"] = m.MaxContext, m.DeadlineMs
+		out["session"], out["relay_ticket"] = m.Session, m.RelayTicket
+		setStr("input_digest", m.InputDigest)
+	case TypeEmbedInput:
+		out["lease"], out["tokens"] = m.Lease, tokenArray(m.Tokens)
+		out["template_hash"] = m.TemplateHash
+	case TypeEmbedOutput:
+		out["lease"], out["done"] = m.Lease, m.Done
+		if m.Done {
+			out["out_len"] = m.OutLen
+		}
+		setStr("receipt_digest", m.ReceiptDigest)
 	case TypeStageOffer:
 		out["man"], out["stage"], out["req"] = m.Man, m.Stage, m.Req
 		out["max_steps"], out["deadline"] = m.MaxSteps, m.DeadlineMs
@@ -1229,6 +1287,60 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 		if m.InputDigest, err = getText(top, "input_digest", true); err != nil {
+			return fail()
+		}
+	case TypeEmbedOffer:
+		if err := checkKeys(top, "man", "req", "max_context", "deadline", "session", "relay_ticket", "input_digest"); err != nil {
+			return fail()
+		}
+		if m.Man, err = getText(top, "man", false); err != nil {
+			return fail()
+		}
+		if m.Req, err = getText(top, "req", false); err != nil {
+			return fail()
+		}
+		if m.MaxContext, err = getUint(top, "max_context", false); err != nil {
+			return fail()
+		}
+		if m.DeadlineMs, err = getUint(top, "deadline", false); err != nil {
+			return fail()
+		}
+		if m.Session, err = getText(top, "session", false); err != nil {
+			return fail()
+		}
+		if m.RelayTicket, err = getText(top, "relay_ticket", false); err != nil {
+			return fail()
+		}
+		if m.InputDigest, err = getText(top, "input_digest", true); err != nil {
+			return fail()
+		}
+	case TypeEmbedInput:
+		if err := checkKeys(top, "lease", "tokens", "template_hash"); err != nil {
+			return fail()
+		}
+		if m.Lease, err = getText(top, "lease", false); err != nil {
+			return fail()
+		}
+		if m.Tokens, err = getUintArray(top["tokens"], false); err != nil {
+			return fail()
+		}
+		if m.TemplateHash, err = getText(top, "template_hash", false); err != nil {
+			return fail()
+		}
+	case TypeEmbedOutput:
+		if err := checkKeys(top, "lease", "done", "out_len", "receipt_digest"); err != nil {
+			return fail()
+		}
+		if m.Lease, err = getText(top, "lease", false); err != nil {
+			return fail()
+		}
+		if m.Done, err = getBool(top, "done", false); err != nil {
+			return fail()
+		}
+		if m.OutLen, err = getUint(top, "out_len", true); err != nil {
+			return fail()
+		}
+		if m.ReceiptDigest, err = getText(top, "receipt_digest", true); err != nil {
 			return fail()
 		}
 	case TypeGenAccept:
