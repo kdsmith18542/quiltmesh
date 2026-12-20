@@ -3,7 +3,9 @@ package reciprocity
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -87,6 +89,7 @@ func portableUnitConfig(now *time.Time, manifest string) PortableIssuerConfig {
 		DailyCreditCap:         100,
 		DailyDiminishThreshold: 50,
 		DiminishFactor:         0.5,
+		RequesterDailyCap:      1e12,
 		Weights: map[string]float64{
 			KindSeedBytes: 1, KindCacheBytes: 1, KindGenSteps: 1,
 			KindStageSteps: 1, KindSpotCheck: 1,
@@ -304,6 +307,11 @@ func TestPortableIssuerConfigValidationAndLimits(t *testing.T) {
 		{DiminishFactor: -0.1},
 		{DiminishFactor: 1.1},
 		{DiminishFactor: math.Inf(1)},
+		{RequesterDailyCap: -1},
+		{RequesterDailyCap: math.NaN()},
+		{RequesterDailyCap: math.Inf(1)},
+		{MaxTrackedRequesters: -1},
+		{MaxTrackedRequesters: MaxPortableTrackedRequesters + 1},
 		{Weights: map[string]float64{KindSeedBytes: 0}},
 		{Weights: map[string]float64{KindGenSteps: -1}},
 		{Weights: map[string]float64{KindStageSteps: math.NaN()}},
@@ -735,5 +743,99 @@ func TestPortableIssuerPersistentStateRestartTamperAndRollback(t *testing.T) {
 	}
 	if _, err := p4.Redeem(req5); !errors.Is(err, ErrBundleSpent) {
 		t.Fatalf("replay after restored path error = %v", err)
+	}
+}
+
+func TestPortableIssuerRequesterDiversityLimitsAndPersistence(t *testing.T) {
+	f := newPortableFixture(t)
+	now := f.now
+	root := t.TempDir()
+	statePath := filepath.Join(root, "diversity", "state.json")
+	cfg := portableUnitConfig(&now, f.manifest)
+	cfg.StatePath = statePath
+	cfg.DailyCreditCap = 100
+	cfg.DailyDiminishThreshold = 100
+	cfg.DiminishFactor = 1
+	cfg.RequesterDailyCap = 40
+	cfg.MaxTrackedRequesters = 3
+	p, err := NewPortableIssuer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, r2 := f.requester, f.requester2
+	r3, r4 := testKey(47), testKey(48)
+	redeem := func(requester ed25519.PrivateKey, units uint64, nonce string) ReceiptRedeemResult {
+		t.Helper()
+		sr := f.signedReceipt(KindSeedBytes, requester, units, "", nonce, now.Add(-time.Second), now)
+		res, err := p.Redeem(f.submission(f.device1, []SignedReceipt{sr}))
+		if err != nil {
+			t.Fatalf("redeem %s: %v", nonce, err)
+		}
+		return res
+	}
+	if res := redeem(r1, 30, "div-1"); !closeFloat(res.Credited, 30) || res.RequesterLimited || res.CapReached {
+		t.Fatalf("r1 first = %+v", res)
+	}
+	if res := redeem(r1, 20, "div-2"); !closeFloat(res.Credited, 10) || !res.RequesterLimited || res.CapReached {
+		t.Fatalf("r1 capped = %+v", res)
+	}
+	if res := redeem(r1, 10, "div-3"); !closeFloat(res.Credited, 0) || !res.RequesterLimited || res.CapReached {
+		t.Fatalf("r1 exhausted = %+v", res)
+	}
+	if res := redeem(r2, 30, "div-4"); !closeFloat(res.Credited, 30) || res.RequesterLimited || res.CapReached {
+		t.Fatalf("r2 = %+v", res)
+	}
+	if res := redeem(r3, 10, "div-5"); !closeFloat(res.Credited, 10) || res.RequesterLimited || res.CapReached {
+		t.Fatalf("r3 = %+v", res)
+	}
+	// The tracker table is bounded at 3; a fourth distinct requester is not
+	// tracked (best-effort heuristic, never blocks honest diversity) and can
+	// still consume remaining device daily cap.
+	if res := redeem(r4, 10, "div-6"); !closeFloat(res.Credited, 10) || res.RequesterLimited || res.CapReached {
+		t.Fatalf("r4 untracked = %+v", res)
+	}
+	if res := redeem(r4, 10, "div-7"); !closeFloat(res.Credited, 10) || res.RequesterLimited || !res.CapReached {
+		t.Fatalf("r4 device cap = %+v", res)
+	}
+	devHash := sha256.Sum256(f.device1.Public().(ed25519.PublicKey))
+	devID := hex.EncodeToString(devHash[:])
+	st := p.devices[devID]
+	if st == nil || len(st.requesters) != 3 || !closeFloat(st.credited, 100) {
+		t.Fatalf("device state = %+v", st)
+	}
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rawID := range []string{nodeID(r1), nodeID(r2), nodeID(r3), nodeID(r4)} {
+		if strings.Contains(string(raw), rawID) {
+			t.Fatalf("portable requester state leaked raw requester id %q", rawID)
+		}
+	}
+	if strings.Contains(string(raw), string(r1.Public().(ed25519.PublicKey))) {
+		t.Fatal("portable requester state leaked raw requester key bytes")
+	}
+	// Requester caps persist across restart; a fresh device gets its own caps.
+	p2, err := NewPortableIssuer(cfg)
+	if err != nil {
+		t.Fatalf("restart diversity issuer: %v", err)
+	}
+	p = p2
+	res := redeem(r1, 5, "div-8")
+	if !closeFloat(res.Credited, 0) || !res.RequesterLimited {
+		t.Fatalf("persisted requester cap = %+v", res)
+	}
+	// Next UTC day rotates per-requester and device daily caps.
+	f.now = f.now.Add(25 * time.Hour)
+	now = f.now
+	p3, err := NewPortableIssuer(cfg)
+	if err != nil {
+		t.Fatalf("next-day issuer: %v", err)
+	}
+	p = p3
+	sr := f.signedReceipt(KindSeedBytes, r1, 30, "", "div-nextday", now.Add(-time.Second), now)
+	res, err = p.Redeem(f.submission(f.device1, []SignedReceipt{sr}))
+	if err != nil || !closeFloat(res.Credited, 30) || res.RequesterLimited {
+		t.Fatalf("next-day requester diversity = %+v err=%v", res, err)
 	}
 }

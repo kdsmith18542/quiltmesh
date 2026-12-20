@@ -616,7 +616,8 @@ the Phase 3 spike plan are in
   conversation key (§10.2). Proves agreement, not correctness. Receipt
   weighting, pairwise ledger, portable receipt bundles/in-memory issuer
   (`internal/reciprocity` deterministic-CBOR bundle + TLS-only
-  `/v1/receipts/redeem`) and blind-token runtime rules are in
+  `/v1/receipts/redeem` with privacy-preserving distinct-requester caps) and
+  blind-token runtime rules are in
   [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md);
   optional strict private 0600 `StatePath` persistence is implemented for
   both issuer primitives; public issuer deployment and multi-instance/HA

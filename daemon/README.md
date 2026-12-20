@@ -686,9 +686,12 @@ with metadata-only results); blind-token issuance/redemption lives in
 `internal/blindtoken` and daemon donor queue verification is wired through
 `-shared-priority-issuers`. Optional strict private 0600 `StatePath`
 persistence (blind-token issuer caps/verifier spent digests and portable
-issuer receipt/device counters) is implemented with atomic rollback; public
-issuer deployments, multi-instance/HA state and collection/earning UX remain
-pending.
+issuer receipt/device/requester counters) is implemented with atomic rollback;
+portable receipt redemption applies privacy-preserving per-device/day
+distinct-requester caps (salted hashed requester keys, bounded tracked table,
+untracked fallback so honest ephemeral-key diversity is never blocked, and
+`requesterLimited` metadata). Public issuer deployments, multi-instance/HA
+state, Phase 4 Sybil policy tuning and collection/earning UX remain pending.
 
 ## Signed catalogue files
 

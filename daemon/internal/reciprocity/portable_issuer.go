@@ -12,19 +12,23 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	PortableReceiptIssuePath = "/v1/receipts/redeem"
-	ReceiptRedeemDomain      = "quiltmesh/receipt-redeem/v0\x00"
-	DefaultPortableMaxSpent  = 65536
-	DefaultPortableDevices   = 4096
-	MaxPortableDevices       = 65536
-	MaxPortableSpent         = 1 << 20
-	MaxPortableRequestBytes  = (MaxReceiptBundleBytes/3+1)*4 + (8 << 10)
+	PortableReceiptIssuePath         = "/v1/receipts/redeem"
+	ReceiptRedeemDomain              = "quiltmesh/receipt-redeem/v0\x00"
+	DefaultPortableMaxSpent          = 65536
+	DefaultPortableDevices           = 4096
+	MaxPortableDevices               = 65536
+	MaxPortableSpent                 = 1 << 20
+	MaxPortableRequestBytes          = (MaxReceiptBundleBytes/3+1)*4 + (8 << 10)
+	DefaultPortableRequesterShare    = 0.5
+	DefaultPortableTrackedRequesters = 64
+	MaxPortableTrackedRequesters     = 256
 )
 
 // ReceiptRedeemRequest is the strict JSON submission to a portable receipt
@@ -45,6 +49,9 @@ type ReceiptRedeemResult struct {
 	Weighted     float64           `json:"weighted"`
 	Credited     float64           `json:"credited"`
 	CapReached   bool              `json:"capReached"`
+	// RequesterLimited is true when this bundle was (partly) limited by the
+	// per-requester daily diversity cap rather than the device daily cap.
+	RequesterLimited bool `json:"requesterLimited,omitempty"`
 }
 
 // PortableIssuerConfig configures a bounded local portable receipt issuer.
@@ -57,7 +64,14 @@ type PortableIssuerConfig struct {
 	DailyCreditCap         float64
 	DailyDiminishThreshold float64
 	DiminishFactor         float64
-	Weights                map[string]float64
+	// RequesterDailyCap bounds how much daily credit one requester key can
+	// contribute per device/day (distinct-requester diversity heuristic).
+	// Zero uses DefaultPortableRequesterShare of DailyCreditCap.
+	RequesterDailyCap float64
+	// MaxTrackedRequesters bounds the per-device/day privacy-preserving
+	// requester-hash table; zero uses DefaultPortableTrackedRequesters.
+	MaxTrackedRequesters int
+	Weights              map[string]float64
 	// StatePath optionally persists only receipt IDs/expiry and hashed device
 	// keys/daily credit counters in a strict private 0600 JSON file across
 	// restarts.
@@ -77,8 +91,9 @@ type PortableIssuerConfig struct {
 }
 
 type portableDeviceState struct {
-	day      string
-	credited float64
+	day        string
+	credited   float64
+	requesters map[string]float64 // requester-key hash -> credited today
 }
 
 // PortableIssuer verifies portable receipt bundles, enforces receipt
@@ -154,9 +169,17 @@ func NewPortableIssuer(cfg PortableIssuerConfig) (*PortableIssuer, error) {
 	if cfg.DiminishFactor == 0 {
 		cfg.DiminishFactor = def.DiminishFactor
 	}
+	if cfg.RequesterDailyCap == 0 {
+		cfg.RequesterDailyCap = cfg.DailyCreditCap * DefaultPortableRequesterShare
+	}
+	if cfg.MaxTrackedRequesters == 0 {
+		cfg.MaxTrackedRequesters = DefaultPortableTrackedRequesters
+	}
 	if cfg.DailyCreditCap < 0 || math.IsNaN(cfg.DailyCreditCap) || math.IsInf(cfg.DailyCreditCap, 0) ||
 		cfg.DailyDiminishThreshold < 0 || cfg.DailyDiminishThreshold > cfg.DailyCreditCap ||
-		cfg.DiminishFactor <= 0 || cfg.DiminishFactor > 1 || math.IsNaN(cfg.DiminishFactor) {
+		cfg.DiminishFactor <= 0 || cfg.DiminishFactor > 1 || math.IsNaN(cfg.DiminishFactor) ||
+		cfg.RequesterDailyCap < 0 || math.IsNaN(cfg.RequesterDailyCap) || math.IsInf(cfg.RequesterDailyCap, 0) ||
+		cfg.MaxTrackedRequesters < 1 || cfg.MaxTrackedRequesters > MaxPortableTrackedRequesters {
 		return nil, ErrInvalidBundleConfig
 	}
 	weights, err := portableWeights(cfg.Weights)
@@ -209,17 +232,18 @@ func (p *PortableIssuer) pruneSpentLocked(nowMs int64) {
 	}
 }
 
-func creditPortableLocked(cfg PortableIssuerConfig, st *portableDeviceState, weighted float64, day string) (float64, bool) {
+func creditPortableLocked(cfg PortableIssuerConfig, st *portableDeviceState, weighted float64, day string, requesterRemaining float64, enforceRequester bool) (credited float64, capReached bool, requesterLimited bool) {
 	if st.day != day {
 		st.day = day
 		st.credited = 0
+		st.requesters = map[string]float64{}
 	}
 	if st.credited < 0 || math.IsNaN(st.credited) {
 		st.credited = 0
 	}
 	remaining := cfg.DailyCreditCap - st.credited
 	if remaining <= 0 || weighted <= 0 {
-		return 0, remaining <= 0
+		return 0, remaining <= 0, enforceRequester && requesterRemaining <= 0
 	}
 	thresholdRemaining := cfg.DailyDiminishThreshold - st.credited
 	if thresholdRemaining < 0 {
@@ -233,11 +257,45 @@ func creditPortableLocked(cfg PortableIssuerConfig, st *portableDeviceState, wei
 	if offered > remaining {
 		offered = remaining
 	}
+	if enforceRequester {
+		if requesterRemaining <= 0 {
+			return 0, st.credited >= cfg.DailyCreditCap, true
+		}
+		if offered > requesterRemaining {
+			offered = requesterRemaining
+			requesterLimited = true
+		}
+	}
 	if offered < 0 || math.IsNaN(offered) {
 		offered = 0
 	}
 	st.credited += offered
-	return offered, st.credited >= cfg.DailyCreditCap
+	return offered, st.credited >= cfg.DailyCreditCap, requesterLimited
+}
+
+func portableRequesterHash(deviceHash [32]byte, day, requester string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte("quiltmesh/portable-requester/v0\x00"))
+	_, _ = h.Write(deviceHash[:])
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(day))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(requester))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func clonePortableDeviceState(st *portableDeviceState) portableDeviceState {
+	if st == nil {
+		return portableDeviceState{}
+	}
+	out := portableDeviceState{day: st.day, credited: st.credited}
+	if st.requesters != nil {
+		out.requesters = make(map[string]float64, len(st.requesters))
+		for k, v := range st.requesters {
+			out.requesters[k] = v
+		}
+	}
+	return out
 }
 
 // Redeem validates a signed bundle submission and credits bounded portable
@@ -269,8 +327,12 @@ func (p *PortableIssuer) Redeem(req ReceiptRedeemRequest) (ReceiptRedeemResult, 
 	nowMs := now.UnixMilli()
 	skewMs := p.cfg.MaxClockSkew.Milliseconds()
 	maxAgeMs := p.cfg.MaxReceiptAge.Milliseconds()
+	deviceHash := sha256.Sum256(req.DeviceKey)
+	deviceID := hex.EncodeToString(deviceHash[:])
+	day := now.Format("2006-01-02")
 	ids := make([]string, 0, len(bundle.Receipts))
 	unitsByKind := map[string]uint64{}
+	requesterWeights := map[string]float64{}
 	var weighted float64
 	var maxEnd int64
 	for _, sr := range bundle.Receipts {
@@ -296,19 +358,19 @@ func (p *PortableIssuer) Redeem(req ReceiptRedeemRequest) (ReceiptRedeemResult, 
 		if w <= 0 || math.IsNaN(w) || math.IsInf(w, 0) {
 			return ReceiptRedeemResult{}, ErrPortableRejected
 		}
-		weighted += w * float64(receipt.Units)
+		receiptWeight := w * float64(receipt.Units)
+		weighted += receiptWeight
 		if math.IsInf(weighted, 0) || math.IsNaN(weighted) {
 			return ReceiptRedeemResult{}, ErrPortableRejected
 		}
+		reqKey := portableRequesterHash(deviceHash, day, receipt.Requester)
+		requesterWeights[reqKey] += receiptWeight
 		if receipt.End > maxEnd {
 			maxEnd = receipt.End
 		}
 		unitsByKind[receipt.Kind] += receipt.Units
 		ids = append(ids, id)
 	}
-	deviceHash := sha256.Sum256(req.DeviceKey)
-	deviceID := hex.EncodeToString(deviceHash[:])
-	day := now.Format("2006-01-02")
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pruneSpentLocked(nowMs)
@@ -329,15 +391,45 @@ func (p *PortableIssuer) Redeem(req ReceiptRedeemRequest) (ReceiptRedeemResult, 
 	existedDevice := st != nil
 	var prevDevice portableDeviceState
 	if existedDevice {
-		prevDevice = *st
+		prevDevice = clonePortableDeviceState(st)
 	} else {
 		if len(p.devices) >= p.cfg.MaxDevices {
 			return ReceiptRedeemResult{}, ErrPortableIssuerBusy
 		}
-		st = &portableDeviceState{day: day}
+		st = &portableDeviceState{day: day, requesters: map[string]float64{}}
 		p.devices[deviceID] = st
 	}
-	credited, capReached := creditPortableLocked(p.cfg, st, weighted, day)
+	if st.day != day {
+		st.day = day
+		st.credited = 0
+		st.requesters = map[string]float64{}
+	}
+	if st.requesters == nil {
+		st.requesters = map[string]float64{}
+	}
+	requesterKeys := make([]string, 0, len(requesterWeights))
+	for key := range requesterWeights {
+		requesterKeys = append(requesterKeys, key)
+	}
+	sort.Strings(requesterKeys)
+	var credited float64
+	var capReached, requesterLimited bool
+	for _, key := range requesterKeys {
+		reqCredited, tracked := st.requesters[key]
+		if !tracked && len(st.requesters) < p.cfg.MaxTrackedRequesters {
+			st.requesters[key] = 0
+			reqCredited = 0
+			tracked = true
+		}
+		remaining := p.cfg.RequesterDailyCap - reqCredited
+		got, capHit, reqHit := creditPortableLocked(p.cfg, st, requesterWeights[key], day, remaining, tracked)
+		credited += got
+		capReached = capReached || capHit
+		requesterLimited = requesterLimited || reqHit
+		if tracked {
+			st.requesters[key] = reqCredited + got
+		}
+	}
 	// A receipt remains redeemable through End+MaxReceiptAge (even if its
 	// End is slightly ahead of now within clock skew), so spent entries must
 	// outlive that full window rather than just now+MaxReceiptAge.
@@ -362,6 +454,7 @@ func (p *PortableIssuer) Redeem(req ReceiptRedeemRequest) (ReceiptRedeemResult, 
 	return ReceiptRedeemResult{
 		ReceiptIDs: ids, ReceiptCount: len(ids), UnitsByKind: unitsByKind,
 		Weighted: weighted, Credited: credited, CapReached: capReached,
+		RequesterLimited: requesterLimited,
 	}, nil
 }
 

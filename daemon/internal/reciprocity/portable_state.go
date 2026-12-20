@@ -103,10 +103,16 @@ type portableSpentState struct {
 	ExpiresMs int64  `json:"expires_ms"`
 }
 
+type portableRequesterState struct {
+	Hash     string  `json:"hash"`
+	Credited float64 `json:"credited"`
+}
+
 type portableDeviceStateRecord struct {
-	DeviceHash string  `json:"device_hash"`
-	Day        string  `json:"day"`
-	Credited   float64 `json:"credited"`
+	DeviceHash string                   `json:"device_hash"`
+	Day        string                   `json:"day"`
+	Credited   float64                  `json:"credited"`
+	Requesters []portableRequesterState `json:"requesters,omitempty"`
 }
 
 type portableIssuerStateFile struct {
@@ -167,10 +173,24 @@ func (p *PortableIssuer) loadStateLocked() error {
 		if _, dup := devices[row.DeviceHash]; dup {
 			return errors.New("reciprocity: duplicate portable device state")
 		}
+		if len(row.Requesters) > p.cfg.MaxTrackedRequesters {
+			return errors.New("reciprocity: portable requester state exceeds limit")
+		}
+		requesters := make(map[string]float64, len(row.Requesters))
+		for _, req := range row.Requesters {
+			if !portableStateHexHash(req.Hash) ||
+				math.IsNaN(req.Credited) || math.IsInf(req.Credited, 0) || req.Credited < 0 {
+				return errors.New("reciprocity: invalid portable requester state")
+			}
+			if _, dup := requesters[req.Hash]; dup {
+				return errors.New("reciprocity: duplicate portable requester state")
+			}
+			requesters[req.Hash] = req.Credited
+		}
 		if row.Day != day {
 			continue
 		}
-		devices[row.DeviceHash] = &portableDeviceState{day: row.Day, credited: row.Credited}
+		devices[row.DeviceHash] = &portableDeviceState{day: row.Day, credited: row.Credited, requesters: requesters}
 	}
 	if len(devices) > p.cfg.MaxDevices {
 		return errors.New("reciprocity: portable device state exceeds limit")
@@ -194,7 +214,14 @@ func (p *PortableIssuer) saveStateLocked() error {
 		if st == nil {
 			continue
 		}
-		deviceRows = append(deviceRows, portableDeviceStateRecord{DeviceHash: hash, Day: st.day, Credited: st.credited})
+		reqRows := make([]portableRequesterState, 0, len(st.requesters))
+		for reqHash, reqCredited := range st.requesters {
+			reqRows = append(reqRows, portableRequesterState{Hash: reqHash, Credited: reqCredited})
+		}
+		sort.Slice(reqRows, func(i, j int) bool { return reqRows[i].Hash < reqRows[j].Hash })
+		deviceRows = append(deviceRows, portableDeviceStateRecord{
+			DeviceHash: hash, Day: st.day, Credited: st.credited, Requesters: reqRows,
+		})
 	}
 	sort.Slice(deviceRows, func(i, j int) bool { return deviceRows[i].DeviceHash < deviceRows[j].DeviceHash })
 	return writePortablePrivateState(p.statePath, portableIssuerStateFile{

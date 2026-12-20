@@ -135,8 +135,8 @@ API/CLI, app page and embedded `qm-requests /admin` maintainer console are
 implemented), portable receipt issuer deployment/collection UX and blind
 priority credits (whole-model/stage signed receipt exchange, daemon receipt
 collection/denylist lease voiding, local ledger, RFC 9474 blind-token runtime
-and portable receipt bundle/issuer primitives with TLS-only redemption are
-implemented and tested), manual cross-OS native-dialog
+and portable receipt bundle/issuer primitives with TLS-only redemption and
+privacy-preserving distinct-requester caps are implemented and tested), manual cross-OS native-dialog
 validation (persisted governor-owned envelope, lower-only UI updates, Tauri
 OS-native approval dialog and token-gated native raise/enable path are wired
 into seeding, donor `ChatShared` execution and status metadata),

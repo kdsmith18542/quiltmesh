@@ -242,17 +242,28 @@ no state mutation on failure. It keeps only receipt IDs/digest hashes and
 per-device-key-hash daily credit counters in bounded memory (default 65536
 spent IDs / 4096 device keys, hard caps 1M/65536), applies the same
 diminishing/daily-cap credit curve per device and prunes spent entries only
-after the full `End+MaxReceiptAge` replay window. Optional `StatePath`
-persists only receipt IDs/expiry and hashed device-key/day-credit counters in
-a strict private 0600 atomic JSON file; malformed/unknown-field/insecure
-files fail closed, old-day device rows and expired spent IDs are pruned on
-load, and failed writes roll back the in-memory spent/device mutation. `PortableIssuer.Handler()`
+after the full `End+MaxReceiptAge` replay window. A privacy-preserving
+distinct-requester diversity heuristic bounds each requester key's daily
+contribution per device to 50% of `DailyCreditCap` by default
+(`RequesterDailyCap` overrides), keyed by a per-device/day salted SHA-256
+(`sha256("quiltmesh/portable-requester/v0\x00" || deviceHash || day ||
+requester)`) so raw requester keys are never stored or persisted. Per-device
+requester tables are bounded (default 64, hard max 256 tracked requesters):
+once full, new requester keys are untracked best-effort and can still consume
+the device daily cap rather than blocking honest ephemeral-key diversity;
+`RequesterLimited` reports per-requester limiting in metadata-only results.
+Optional `StatePath`
+persists only receipt IDs/expiry and hashed device-key/day-credit counters
+(plus hashed requester counters) in a strict private 0600 atomic JSON file;
+malformed/unknown-field/insecure files fail closed, old-day device rows and
+expired spent IDs are pruned on load, and failed writes roll back the
+in-memory spent/device/requester mutation. `PortableIssuer.Handler()`
 serves TLS-only strict JSON `POST /v1/receipts/redeem` (426 plain HTTP, 415
 wrong content type, 409 spent/replay, 403 policy/signature/voided lease, 400
 malformed/expired, 503 spent/device capacity) with generic content-free errors
 and metadata-only responses. Public issuer deployment, multi-instance/HA
-state coordination, bundle collection/earning UX and distinct-requester
-Sybil heuristics remain open.
+state coordination, bundle collection/earning UX and Phase 4 distinct-
+requester Sybil policy tuning remain open.
 
 ### 4.2 Blind priority tokens (Privacy Pass-style)
 
@@ -507,7 +518,7 @@ non-canonical rejection and privacy canaries.
   issuer state, public blind-token issuer deployment/governance, leaderboards
   (I6), Phase 4 farming gate (I7). `internal/reciprocity` implements portable
   receipt bundles and a TLS redemption issuer primitive with optional
-  0600 state persistence
+  0600 state persistence and privacy-preserving distinct-requester caps
   (§4.1 above); `internal/blindtoken`
   implements the RFC 9474 RSA blind-token runtime primitive with
   device-authenticated issuance requests, pluggable `IssueAuthorizer`,
@@ -562,11 +573,12 @@ non-canonical rejection and privacy canaries.
   `StatePath` persistence across restarts with atomic rollback. Portable
   receipt bundle/issuer primitives (`ReceiptBundle`, `PortableIssuer`,
   TLS-only `/v1/receipts/redeem` handler with signed atomic redemption,
-  policies, bounded spent/device tables, optional 0600 `StatePath`
+  policies, bounded spent/device tables, privacy-preserving distinct-requester
+  caps with bounded hashed requester tracking, optional 0600 `StatePath`
   persistence and privacy canary tests) are implemented; public issuer
-  deployment/collection UX, multi-instance/HA issuer state, signed denylist
-  publication by auditors and real-model stage hidden-state/logit tolerance
-  calibration remain pending.
+  deployment/collection UX, multi-instance/HA issuer state, Phase 4 Sybil
+  policy tuning, signed denylist publication by auditors and real-model stage
+  hidden-state/logit tolerance calibration remain pending.
 - **Reciprocity meter API/UI (19 Dec 2026):** `qm-daemon` passes the local
   ledger to the API; `GET /api/reciprocity?limit=1..100` returns sorted
   metadata-only peer stats (node id, decayed balance, verified/served units,
