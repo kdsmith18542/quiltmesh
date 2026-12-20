@@ -556,8 +556,12 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   wiring). These are loopback/primitive-level evidence. Cross-host P4 passed
   on 20 Dec 2026 with a real donor (`llama-server`, Qwen3 0.6B) behind the
   public relay and a header-only donor capture (`spikes/results/P4.md`,
-  `infra/p4/p4_crosshost.py`); still pending: cross-host P5 measurements,
-  IPv6, iroh relay/rendezvous deployment, advanced route/operator
+  `infra/p4/p4_crosshost.py`). Cross-host P5 was measured on 20 Dec 2026
+  (`spikes/results/P5.md`, `infra/p5/p5_crosshost.py`) and fails: wire-size
+  buckets hold on the wire, but the production donor sends output only after
+  the whole generation, back to back rather than on the fixed cadence, and the
+  output frame count reveals the output length in 8-token steps. Still
+  pending: fixed-cadence output and output count padding in the donor, IPv6, iroh relay/rendezvous deployment, advanced route/operator
   requester UI, real ONNX GPU-provider execution (non-CPU provider requests fail closed),
   real-model DeepSeek-class MoE scale and
   vendor/real-attestation runtime integration remain pending; the
@@ -650,7 +654,8 @@ above (must not be claimed as shipped):
   traffic), GPU/real-model-MoE ONNX stage runtime, public
   blind-token issuer deployment/multi-instance state (optional private 0600
   persistence across restarts is implemented), and cross-host P5 acceptance
-  evidence (cross-host P4 passed, `spikes/results/P4.md`)
+  (cross-host P4 passed, `spikes/results/P4.md`; cross-host P5 measured and
+  failing on output cadence and frame count, `spikes/results/P5.md`)
   (loopback TLS transport/requester/donor drivers, over-wire receipt
   exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
   are implemented and tested; donor queue entries/positions/rate windows and
