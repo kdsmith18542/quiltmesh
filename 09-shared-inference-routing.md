@@ -295,12 +295,16 @@ connections. There is no central scheduler.
    donors and per-stage receipts/credit. The daemon can also serve one such
    signed stage as a donor through `qm-daemon -shared-donor-config` with a
    `stage` field, `-stage-executor` and optional `-stage-onnxruntime`: the
-   helper validates the graph against the stage descriptor and runs one CPU
-   ONNX Runtime raw session per governed lease with named multi-input/
-   multi-output tensors and descriptor-driven branching DAGs (one prompt
-   root, one token sink, multi-output stages, fan-in joins). MoE expert
-   groups, float logits sampling, >64 MiB payloads, GPU execution-provider
-   verification and warm session reuse remain unsupported/fail closed. If tokenizer assets are unavailable
+   helper validates the graph against the stage descriptor and keeps a warm
+   `qm-stage-exec` process with a bounded LRU cache (up to 4) of CPU ONNX
+   Runtime sessions keyed by graph/input-output/op/weight policy, while
+   re-validating signed files and graph policy before every execution;
+   named multi-input/multi-output tensors and descriptor-driven branching
+   DAGs (one prompt root, one token sink, multi-output stages, fan-in joins)
+   are supported, and the helper is killed/restarted on error/timeout or
+   daemon shutdown. MoE expert groups, float logits sampling, >64 MiB
+   payloads and GPU execution-provider verification remain unsupported/fail
+   closed. If tokenizer assets are unavailable
    the requester fails closed.
 3. **Availability:** stage availability comes from index/tracker/rendezvous
    hints (manifest-scoped tickets with optional stage IDs/capability

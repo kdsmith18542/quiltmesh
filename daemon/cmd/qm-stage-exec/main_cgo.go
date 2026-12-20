@@ -3,9 +3,13 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"unsafe"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -188,11 +192,6 @@ func readInputData(in io.Reader, n uint64) ([]byte, bool) {
 		zeroBytes(data)
 		return nil, false
 	}
-	var extra [1]byte
-	if got, err := in.Read(extra[:]); got != 0 || (err != nil && err != io.EOF) {
-		zeroBytes(data)
-		return nil, false
-	}
 	return data, true
 }
 
@@ -280,20 +279,97 @@ func zeroTensorOutputs(outputs [][]byte) {
 	}
 }
 
-func executeStageRequest(req *stageexec.HelperRequest, inputDescs []stageexec.TensorDesc, outputNames []string, data []byte, onnxRuntime string) ([]byte, []stageexec.TensorDesc, string) {
-	if _, ok := validateGraphForRequest(req, inputDescs, outputNames); !ok {
-		return nil, nil, stageexec.HelperErrGraphRejected
+const maxCachedStageSessions = 4
+
+type cachedSession struct {
+	key     string
+	session *ort.DynamicAdvancedSession
+	opts    *ort.SessionOptions
+}
+
+type stageHelperRuntime struct {
+	onnxRuntime string
+	ortReady    bool
+	sessions    map[string]*cachedSession
+	order       []string
+}
+
+func (h *stageHelperRuntime) close() {
+	if h == nil {
+		return
 	}
-	ort.SetSharedLibraryPath(onnxRuntime)
-	if err := ort.InitializeEnvironment(ort.WithLogLevelFatal()); err != nil {
-		return nil, nil, stageexec.HelperErrRuntimeUnavail
+	for _, key := range append([]string(nil), h.order...) {
+		if cs := h.sessions[key]; cs != nil {
+			if cs.session != nil {
+				_ = cs.session.Destroy()
+			}
+			if cs.opts != nil {
+				_ = cs.opts.Destroy()
+			}
+		}
 	}
-	defer ort.DestroyEnvironment()
+	h.sessions = nil
+	h.order = nil
+	if h.ortReady {
+		ort.DestroyEnvironment()
+		h.ortReady = false
+	}
+}
+
+func stageSessionKey(req *stageexec.HelperRequest, inputDescs []stageexec.TensorDesc, outputNames []string) string {
+	ops := append([]string(nil), req.AllowedOps...)
+	weights := append([]string(nil), req.AllowedWeightFiles...)
+	sort.Strings(ops)
+	sort.Strings(weights)
+	var b strings.Builder
+	b.WriteString(req.GraphPath)
+	for _, in := range inputDescs {
+		b.WriteByte(0)
+		b.WriteString(in.Name)
+	}
+	for _, out := range outputNames {
+		b.WriteByte(0)
+		b.WriteString(out)
+	}
+	for _, op := range ops {
+		b.WriteByte(1)
+		b.WriteString(op)
+	}
+	for _, w := range weights {
+		b.WriteByte(2)
+		b.WriteString(w)
+	}
+	return b.String()
+}
+
+func (h *stageHelperRuntime) sessionFor(req *stageexec.HelperRequest, inputDescs []stageexec.TensorDesc, outputNames []string) (*ort.DynamicAdvancedSession, string) {
+	if h.sessions == nil {
+		h.sessions = map[string]*cachedSession{}
+	}
+	key := stageSessionKey(req, inputDescs, outputNames)
+	if cs := h.sessions[key]; cs != nil {
+		// Touch on hit so the bounded cache evicts the least-recently-used
+		// session rather than merely the oldest created.
+		reordered := make([]string, 0, len(h.order))
+		for _, k := range h.order {
+			if k != key {
+				reordered = append(reordered, k)
+			}
+		}
+		h.order = append(reordered, key)
+		return cs.session, ""
+	}
+	if !h.ortReady {
+		ort.SetSharedLibraryPath(h.onnxRuntime)
+		if err := ort.InitializeEnvironment(ort.WithLogLevelFatal()); err != nil {
+			return nil, stageexec.HelperErrRuntimeUnavail
+		}
+		h.ortReady = true
+	}
 	opts, err := ort.NewSessionOptions()
 	if err != nil {
-		return nil, nil, stageexec.HelperErrSessionFailed
+		return nil, stageexec.HelperErrSessionFailed
 	}
-	defer opts.Destroy()
 	_ = opts.SetLogSeverityLevel(ort.LoggingLevelFatal)
 	_ = opts.SetIntraOpNumThreads(1)
 	_ = opts.SetInterOpNumThreads(1)
@@ -301,9 +377,35 @@ func executeStageRequest(req *stageexec.HelperRequest, inputDescs []stageexec.Te
 	_ = opts.SetMemPattern(false)
 	session, err := ort.NewDynamicAdvancedSession(req.GraphPath, tensorNames(inputDescs), append([]string(nil), outputNames...), opts)
 	if err != nil {
-		return nil, nil, stageexec.HelperErrSessionFailed
+		_ = opts.Destroy()
+		return nil, stageexec.HelperErrSessionFailed
 	}
-	defer session.Destroy()
+	for len(h.order) >= maxCachedStageSessions {
+		oldKey := h.order[0]
+		h.order = h.order[1:]
+		if old := h.sessions[oldKey]; old != nil {
+			if old.session != nil {
+				_ = old.session.Destroy()
+			}
+			if old.opts != nil {
+				_ = old.opts.Destroy()
+			}
+			delete(h.sessions, oldKey)
+		}
+	}
+	h.sessions[key] = &cachedSession{key: key, session: session, opts: opts}
+	h.order = append(h.order, key)
+	return session, ""
+}
+
+func (h *stageHelperRuntime) executeStageRequest(req *stageexec.HelperRequest, inputDescs []stageexec.TensorDesc, outputNames []string, data []byte) ([]byte, []stageexec.TensorDesc, string) {
+	if _, ok := validateGraphForRequest(req, inputDescs, outputNames); !ok {
+		return nil, nil, stageexec.HelperErrGraphRejected
+	}
+	session, errCode := h.sessionFor(req, inputDescs, outputNames)
+	if errCode != "" {
+		return nil, nil, errCode
+	}
 	inputValues := make([]ort.Value, 0, len(inputDescs))
 	inputCopies := make([][]byte, 0, len(inputDescs))
 	cleanupInputs := func() {
@@ -390,55 +492,68 @@ func tensorNames(descs []stageexec.TensorDesc) []string {
 }
 
 func runStageHelper(in io.Reader, out io.Writer, onnxRuntime string) int {
-	var req stageexec.HelperRequest
-	if err := stageexec.ReadHeader(in, &req); err != nil {
-		return writeHelperError(out, stageexec.HelperErrInvalidRequest)
-	}
-	if err := stageexec.ValidateHelperRequest(&req); err != nil {
-		return writeHelperError(out, stageexec.HelperErrInvalidRequest)
-	}
-	inputDescs, outputNames, multi, ok := helperInputsOutputs(&req)
-	if !ok {
-		return writeHelperError(out, stageexec.HelperErrInvalidRequest)
-	}
-	var expected uint64
-	for _, desc := range inputDescs {
-		sz, ok := tensorDataBytes(desc)
-		if !ok || sz == 0 || expected > stageexec.MaxStageTensorBytes-sz {
+	helper := &stageHelperRuntime{onnxRuntime: onnxRuntime}
+	defer helper.close()
+	reader := bufio.NewReader(in)
+	for {
+		if _, err := reader.Peek(1); err != nil {
+			if errors.Is(err, io.EOF) {
+				return 0
+			}
+			return 2
+		}
+		var req stageexec.HelperRequest
+		if err := stageexec.ReadHeader(reader, &req); err != nil {
 			return writeHelperError(out, stageexec.HelperErrInvalidRequest)
 		}
-		expected += sz
-	}
-	if expected != req.DataBytes {
-		return writeHelperError(out, stageexec.HelperErrInvalidRequest)
-	}
-	data, ok := readInputData(in, req.DataBytes)
-	if !ok {
-		return writeHelperError(out, stageexec.HelperErrInputInvalid)
-	}
-	defer zeroBytes(data)
-	outData, outputs, errCode := executeStageRequest(&req, inputDescs, outputNames, data, onnxRuntime)
-	if errCode != "" {
-		zeroBytes(outData)
-		return writeHelperError(out, errCode)
-	}
-	defer zeroBytes(outData)
-	resp := stageexec.HelperResponse{
-		Schema: stageexec.ProtocolSchema, OK: true, DataBytes: uint64(len(outData)),
-	}
-	if multi {
-		resp.Outputs = outputs
-	} else {
-		if len(outputs) != 1 {
-			return writeHelperError(out, stageexec.HelperErrOutputInvalid)
+		if err := stageexec.ValidateHelperRequest(&req); err != nil {
+			return writeHelperError(out, stageexec.HelperErrInvalidRequest)
 		}
-		resp.Output = &outputs[0]
+		inputDescs, outputNames, multi, ok := helperInputsOutputs(&req)
+		if !ok {
+			return writeHelperError(out, stageexec.HelperErrInvalidRequest)
+		}
+		var expected uint64
+		for _, desc := range inputDescs {
+			sz, ok := tensorDataBytes(desc)
+			if !ok || sz == 0 || expected > stageexec.MaxStageTensorBytes-sz {
+				return writeHelperError(out, stageexec.HelperErrInvalidRequest)
+			}
+			expected += sz
+		}
+		if expected != req.DataBytes {
+			return writeHelperError(out, stageexec.HelperErrInvalidRequest)
+		}
+		data, ok := readInputData(reader, req.DataBytes)
+		if !ok {
+			return writeHelperError(out, stageexec.HelperErrInputInvalid)
+		}
+		outData, outputs, errCode := helper.executeStageRequest(&req, inputDescs, outputNames, data)
+		zeroBytes(data)
+		if errCode != "" {
+			zeroBytes(outData)
+			return writeHelperError(out, errCode)
+		}
+		resp := stageexec.HelperResponse{
+			Schema: stageexec.ProtocolSchema, OK: true, DataBytes: uint64(len(outData)),
+		}
+		if multi {
+			resp.Outputs = outputs
+		} else {
+			if len(outputs) != 1 {
+				zeroBytes(outData)
+				return writeHelperError(out, stageexec.HelperErrOutputInvalid)
+			}
+			resp.Output = &outputs[0]
+		}
+		if err := stageexec.WriteHeader(out, resp); err != nil {
+			zeroBytes(outData)
+			return 2
+		}
+		if _, err := out.Write(outData); err != nil {
+			zeroBytes(outData)
+			return 2
+		}
+		zeroBytes(outData)
 	}
-	if err := stageexec.WriteHeader(out, resp); err != nil {
-		return 2
-	}
-	if _, err := out.Write(outData); err != nil {
-		return 2
-	}
-	return 0
 }

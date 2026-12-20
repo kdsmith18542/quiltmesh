@@ -109,6 +109,14 @@ type sharedDonorPlan struct {
 	Cache                *donorSliceCachePopulator
 }
 
+// Close releases the persistent stage helper process (if any) when the
+// daemon shuts down. It is nil-safe.
+func (p *sharedDonorPlan) Close() {
+	if p != nil && p.StageRunner != nil {
+		p.StageRunner.Close()
+	}
+}
+
 func (p *sharedDonorPlan) routeStage() string {
 	if p != nil && p.Stage != "" {
 		return p.Stage

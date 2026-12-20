@@ -1,0 +1,197 @@
+package stageexec
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"os/exec"
+	"time"
+)
+
+// stageProc is one warm persistent qm-stage-exec helper process for a Stage.
+// The helper keeps its ONNX Runtime environment and loaded sessions alive
+// between requests while the daemon re-validates signed files/policies before
+// every execution.
+type stageProc struct {
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	reader  *bufio.Reader
+	done    chan struct{}
+	waitErr error
+}
+
+func (s *Stage) startProc() (*stageProc, error) {
+	args := []string(nil)
+	if s.cfg.OnnxRuntimePath != "" {
+		args = append(args, "-onnxruntime", s.cfg.OnnxRuntimePath)
+	}
+	cmd := exec.Command(s.cfg.ExecutorPath, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, ErrInvalidConfig
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, ErrInvalidConfig
+	}
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, ErrInvalidConfig
+		}
+		return nil, ErrExecutor
+	}
+	p := &stageProc{cmd: cmd, stdin: stdin, reader: bufio.NewReader(stdout), done: make(chan struct{})}
+	go func() {
+		p.waitErr = cmd.Wait()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+func (p *stageProc) kill() {
+	if p == nil {
+		return
+	}
+	_ = p.stdin.Close()
+	if p.cmd != nil && p.cmd.Process != nil {
+		_ = p.cmd.Process.Kill()
+	}
+}
+
+func (p *stageProc) exited() bool {
+	if p == nil {
+		return true
+	}
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// dropProc kills and forgets the current helper process. Caller must hold
+// s.execMu.
+func (s *Stage) dropProc() {
+	if s.proc == nil {
+		return
+	}
+	p := s.proc
+	s.proc = nil
+	p.kill()
+	select {
+	case <-p.done:
+	case <-time.After(time.Second):
+	}
+}
+
+// Close stops the warm helper process. It is safe to call multiple times; a
+// later ExecuteStageTensors starts a fresh helper lazily.
+func (s *Stage) Close() {
+	if s == nil {
+		return
+	}
+	s.execMu.Lock()
+	s.dropProc()
+	s.execMu.Unlock()
+}
+
+// executeHelper sends one framed request to the warm helper (starting it if
+// needed) and reads one bounded response. On protocol/helper errors the
+// process is dropped so the next call starts cleanly. The caller must hold
+// s.execMu.
+func (s *Stage) executeHelperLocked(ctx context.Context, header, payload []byte) (HelperResponse, []byte, error) {
+	if s.proc == nil || s.proc.exited() {
+		s.dropProc()
+		p, err := s.startProc()
+		if err != nil {
+			return HelperResponse{}, nil, err
+		}
+		s.proc = p
+	}
+	proc := s.proc
+	reqCtx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	defer cancel()
+	// Kill the helper on cancellation/timeout; a later request starts a fresh
+	// process/session rather than reusing a half-written frame stream.
+	stopKill := context.AfterFunc(reqCtx, func() {
+		proc.kill()
+	})
+	defer stopKill()
+	writeFailed := func(err error) error {
+		s.dropProc()
+		switch {
+		case reqCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil:
+			return ErrTimeout
+		case ctx.Err() != nil:
+			return ctx.Err()
+		default:
+			return ErrExecutor
+		}
+	}
+	if _, err := proc.stdin.Write(header); err != nil {
+		return HelperResponse{}, nil, writeFailed(err)
+	}
+	if len(payload) > 0 {
+		if _, err := proc.stdin.Write(payload); err != nil {
+			return HelperResponse{}, nil, writeFailed(err)
+		}
+	}
+	var resp HelperResponse
+	if err := ReadHeader(proc.reader, &resp); err != nil {
+		if reqCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			s.dropProc()
+			return HelperResponse{}, nil, ErrTimeout
+		}
+		if ctx.Err() != nil {
+			s.dropProc()
+			return HelperResponse{}, nil, ctx.Err()
+		}
+		if proc.exited() {
+			s.dropProc()
+			return HelperResponse{}, nil, ErrExecutor
+		}
+		s.dropProc()
+		return HelperResponse{}, nil, ErrProtocol
+	}
+	if resp.Schema != ProtocolSchema || resp.DataBytes > s.cfg.MaxOutputBytes {
+		s.dropProc()
+		if resp.Schema != ProtocolSchema {
+			return HelperResponse{}, nil, ErrProtocol
+		}
+		return HelperResponse{}, nil, ErrOutputTooLarge
+	}
+	if !resp.OK {
+		// Error responses are terminal for the helper (it exits non-zero);
+		// drop the process so the next request starts cleanly.
+		s.dropProc()
+		return resp, nil, nil
+	}
+	if resp.DataBytes == 0 {
+		s.dropProc()
+		return HelperResponse{}, nil, ErrProtocol
+	}
+	data := make([]byte, int(resp.DataBytes))
+	if _, err := io.ReadFull(proc.reader, data); err != nil {
+		if reqCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			zeroBytes(data)
+			s.dropProc()
+			return HelperResponse{}, nil, ErrTimeout
+		}
+		if ctx.Err() != nil {
+			zeroBytes(data)
+			s.dropProc()
+			return HelperResponse{}, nil, ctx.Err()
+		}
+		zeroBytes(data)
+		s.dropProc()
+		if proc.exited() {
+			return HelperResponse{}, nil, ErrExecutor
+		}
+		return HelperResponse{}, nil, ErrProtocol
+	}
+	return resp, data, nil
+}

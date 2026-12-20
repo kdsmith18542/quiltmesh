@@ -83,7 +83,9 @@ type Stage struct {
 	ops       []string
 	echoInput sharedproto.TensorSpec
 
-	mu sync.Mutex
+	mu     sync.Mutex
+	execMu sync.Mutex
+	proc   *stageProc
 }
 
 // ResolveExecutorPath resolves an explicit path or looks up qm-stage-exec in
@@ -513,53 +515,20 @@ func (s *Stage) ExecuteStageTensors(ctx context.Context, leaseID string, inputs 
 	if err := ValidateHelperRequest(&req); err != nil {
 		return nil, ErrInvalidConfig
 	}
-	var payload bytes.Buffer
-	if err := WriteHeader(&payload, &req); err != nil {
+	var header bytes.Buffer
+	if err := WriteHeader(&header, &req); err != nil {
 		return nil, ErrProtocol
 	}
-	if _, err := payload.Write(payloadData); err != nil {
-		return nil, ErrProtocol
+	if !single {
+		defer zeroBytes(payloadData)
 	}
-	defer zeroBytes(payload.Bytes())
-	args := []string(nil)
-	if s.cfg.OnnxRuntimePath != "" {
-		args = append(args, "-onnxruntime", s.cfg.OnnxRuntimePath)
+	s.execMu.Lock()
+	resp, rawData, err := s.executeHelperLocked(ctx, header.Bytes(), payloadData)
+	s.execMu.Unlock()
+	if err != nil {
+		return nil, err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, s.cfg.ExecutorPath, args...)
-	cmd.Stdin = bytes.NewReader(payload.Bytes())
-	outLimit := MaxHeaderBytes + int(s.cfg.MaxOutputBytes) + 1
-	out := &boundedBuffer{limit: outLimit}
-	cmd.Stdout = out
-	cmd.Stderr = io.Discard
-	runErr := cmd.Run()
-	if out.overflow {
-		return nil, ErrOutputTooLarge
-	}
-	if runCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
-		return nil, ErrTimeout
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	raw := out.buf.Bytes()
-	defer zeroBytes(raw)
-	reader := bytes.NewReader(raw)
-	var resp HelperResponse
-	headerErr := ReadHeader(reader, &resp)
-	if headerErr != nil {
-		if runErr != nil {
-			if errors.Is(runErr, exec.ErrNotFound) {
-				return nil, ErrInvalidConfig
-			}
-			return nil, ErrExecutor
-		}
-		return nil, ErrProtocol
-	}
-	if resp.Schema != ProtocolSchema {
-		return nil, ErrProtocol
-	}
+	defer zeroBytes(rawData)
 	if resp.DataBytes > s.cfg.MaxOutputBytes {
 		return nil, ErrOutputTooLarge
 	}
@@ -569,20 +538,14 @@ func (s *Stage) ExecuteStageTensors(ctx context.Context, leaseID string, inputs 
 		}
 		return nil, fmt.Errorf("%w: %s", ErrHelperRejected, resp.ErrorCode)
 	}
-	if runErr != nil {
-		return nil, ErrExecutor
-	}
-	if resp.ErrorCode != "" || resp.DataBytes == 0 {
+	if resp.ErrorCode != "" || resp.DataBytes == 0 || uint64(len(rawData)) != resp.DataBytes {
 		return nil, ErrProtocol
 	}
 	if single {
-		if resp.Output == nil || len(resp.Outputs) != 0 || uint64(reader.Len()) != resp.DataBytes {
+		if resp.Output == nil || len(resp.Outputs) != 0 {
 			return nil, ErrProtocol
 		}
-		outData := make([]byte, int(resp.DataBytes))
-		if _, err := io.ReadFull(reader, outData); err != nil {
-			return nil, ErrProtocol
-		}
+		outData := append([]byte(nil), rawData...)
 		actual := sharedproto.TensorSpec{Name: resp.Output.Name, DType: resp.Output.DType, Shape: append([]uint64(nil), resp.Output.Shape...)}
 		if _, err := sharedproto.ValidateTensorSpec(actual); err != nil {
 			return nil, ErrInvalidOutput
@@ -592,13 +555,10 @@ func (s *Stage) ExecuteStageTensors(ctx context.Context, leaseID string, inputs 
 		}
 		return []sharedproto.StageTensor{{Tensor: actual, Data: outData}}, nil
 	}
-	if resp.Output != nil || len(resp.Outputs) != len(s.outputs) || uint64(reader.Len()) != resp.DataBytes {
+	if resp.Output != nil || len(resp.Outputs) != len(s.outputs) {
 		return nil, ErrInvalidOutput
 	}
-	allData := make([]byte, int(resp.DataBytes))
-	if _, err := io.ReadFull(reader, allData); err != nil {
-		return nil, ErrProtocol
-	}
+	allData := rawData
 	patterns := make(map[string]pipeline.TensorSpec, len(s.outputs))
 	for _, p := range s.outputs {
 		patterns[p.Name] = p

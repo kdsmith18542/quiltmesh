@@ -915,10 +915,13 @@ checks, bounded local spent set, <=512-byte proofs), and
 `-shared-priority-issuers FILE` (or `QUILTMESH_PRIORITY_ISSUERS`) loads strict
 issuer public-key JSON to give donor queues a concrete `PriorityVerifier`.
 Logits sampling, >64 MiB continuation/preemption-safe streaming, GPU
-execution-provider enforcement, warm
-session reuse, public blind-token issuer deployment/persistent caps,
-real-model stage hidden-state spot checks/signed denylist publication and
-real-model DeepSeek-class MoE scale remain pending.
+execution-provider enforcement, public blind-token issuer deployment/
+persistent caps, real-model stage hidden-state spot checks/signed denylist
+publication and real-model DeepSeek-class MoE scale remain pending.
+`qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX
+Runtime sessions cached by graph/IO/op/weight policy; the helper is killed
+on error/timeout and closed on daemon shutdown, while signed files/policy
+are re-validated before every request.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 
@@ -994,9 +997,11 @@ receipts; each stage execution runs in the separate `qm-stage-exec` process
 ≤1 MiB wire frames, output/timeout bounds, stderr discarded, content-free
 error codes and best-effort buffer zeroization). `-relay-config`/
 `-operator-roots` relay validation applies to both donor and requester paths.
-Warm session reuse, >64 MiB continuation/preemption-safe streaming, GPU
-execution-provider enforcement
-and real-model DeepSeek-class MoE scale remain open. Prompt/answer/tensor content is never logged or
+Warm helper process/session reuse (up to 4 cached CPU ONNX Runtime sessions,
+revalidated files/policy per request, helper killed on error/timeout or
+daemon shutdown) is implemented. >64 MiB continuation/preemption-safe
+streaming, GPU execution-provider enforcement and real-model
+DeepSeek-class MoE scale remain open. Prompt/answer/tensor content is never logged or
 persisted; errors are content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local

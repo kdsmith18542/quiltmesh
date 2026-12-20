@@ -1,6 +1,7 @@
 package stageexec
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,65 +30,77 @@ func TestMain(m *testing.M) {
 }
 
 func runFakeStageExec() {
-	var req HelperRequest
-	if err := ReadHeader(os.Stdin, &req); err != nil {
-		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInvalidRequest})
-		os.Exit(2)
-	}
-	data := make([]byte, req.DataBytes)
-	if _, err := io.ReadFull(os.Stdin, data); err != nil {
-		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInputInvalid})
-		os.Exit(2)
-	}
-	switch os.Getenv("QM_FAKE_STAGE_MODE") {
-	case "error":
-		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrRunFailed})
-		os.Exit(2)
-	case "sleep":
-		time.Sleep(5 * time.Second)
-		os.Exit(2)
-	case "wrongshape":
-		out := TensorDesc{Name: req.OutputName, DType: req.Input.DType, Shape: []uint64{1}}
-		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Output: &out, DataBytes: 1})
-		_, _ = os.Stdout.Write([]byte{0})
-		os.Exit(0)
-	}
-	multi := len(req.Inputs) > 0 || len(req.Outputs) > 0
-	if multi {
-		if len(req.Outputs) > len(req.Inputs) {
-			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrOutputInvalid})
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		if _, err := reader.Peek(1); err != nil {
+			os.Exit(0)
+		}
+		var req HelperRequest
+		if err := ReadHeader(reader, &req); err != nil {
+			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInvalidRequest})
 			os.Exit(2)
 		}
-		offsets := make([]int, len(req.Inputs)+1)
-		for i := range req.Inputs {
-			sz, ok := TensorDescBytes(req.Inputs[i])
-			if !ok || sz == 0 {
-				_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInputInvalid})
+		data := make([]byte, req.DataBytes)
+		if _, err := io.ReadFull(reader, data); err != nil {
+			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInputInvalid})
+			os.Exit(2)
+		}
+		if pidPath := os.Getenv("QM_FAKE_STAGE_PIDFILE"); pidPath != "" {
+			f, err := os.OpenFile(pidPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			if err == nil {
+				_, _ = f.WriteString(strconv.Itoa(os.Getpid()) + "\n")
+				_ = f.Close()
+			}
+		}
+		switch os.Getenv("QM_FAKE_STAGE_MODE") {
+		case "error":
+			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrRunFailed})
+			os.Exit(2)
+		case "sleep":
+			time.Sleep(5 * time.Second)
+			os.Exit(2)
+		case "wrongshape":
+			out := TensorDesc{Name: req.OutputName, DType: req.Input.DType, Shape: []uint64{1}}
+			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Output: &out, DataBytes: 1})
+			_, _ = os.Stdout.Write([]byte{0})
+			os.Exit(0)
+		}
+		multi := len(req.Inputs) > 0 || len(req.Outputs) > 0
+		if multi {
+			if len(req.Outputs) > len(req.Inputs) {
+				_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrOutputInvalid})
 				os.Exit(2)
 			}
-			offsets[i+1] = offsets[i] + int(sz)
-		}
-		var out []byte
-		outs := make([]TensorDesc, 0, len(req.Outputs))
-		for i, name := range req.Outputs {
-			chunk := append([]byte(nil), data[offsets[i]:offsets[i+1]]...)
-			for j := range chunk {
-				chunk[j] ^= 0x5a
+			offsets := make([]int, len(req.Inputs)+1)
+			for i := range req.Inputs {
+				sz, ok := TensorDescBytes(req.Inputs[i])
+				if !ok || sz == 0 {
+					_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInputInvalid})
+					os.Exit(2)
+				}
+				offsets[i+1] = offsets[i] + int(sz)
 			}
-			out = append(out, chunk...)
-			outs = append(outs, TensorDesc{Name: name, DType: req.Inputs[i].DType, Shape: append([]uint64(nil), req.Inputs[i].Shape...)})
+			var out []byte
+			outs := make([]TensorDesc, 0, len(req.Outputs))
+			for i, name := range req.Outputs {
+				chunk := append([]byte(nil), data[offsets[i]:offsets[i+1]]...)
+				for j := range chunk {
+					chunk[j] ^= 0x5a
+				}
+				out = append(out, chunk...)
+				outs = append(outs, TensorDesc{Name: name, DType: req.Inputs[i].DType, Shape: append([]uint64(nil), req.Inputs[i].Shape...)})
+			}
+			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Outputs: outs, DataBytes: uint64(len(out))})
+			_, _ = os.Stdout.Write(out)
+			continue
 		}
-		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Outputs: outs, DataBytes: uint64(len(out))})
-		_, _ = os.Stdout.Write(out)
-		os.Exit(0)
+		out := TensorDesc{Name: req.OutputName, DType: req.Input.DType, Shape: req.Input.Shape}
+		for i := range data {
+			data[i] ^= 0x5a
+		}
+		_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Output: &out, DataBytes: uint64(len(data))})
+		_, _ = os.Stdout.Write(data)
 	}
-	out := TensorDesc{Name: req.OutputName, DType: req.Input.DType, Shape: req.Input.Shape}
-	for i := range data {
-		data[i] ^= 0x5a
-	}
-	_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Output: &out, DataBytes: uint64(len(data))})
-	_, _ = os.Stdout.Write(data)
-	os.Exit(0)
 }
 
 func testStage(t *testing.T) (*Stage, File) {
@@ -112,6 +127,7 @@ func testStage(t *testing.T) (*Stage, File) {
 	if err != nil {
 		t.Fatalf("New stage: %v", err)
 	}
+	t.Cleanup(stage.Close)
 	return stage, file
 }
 
@@ -202,6 +218,7 @@ func TestStageExecuteRejectsHelperErrorsWrongOutputAndTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(small.Close)
 	if _, _, err := small.ExecuteStage(context.Background(), "lease-stage-0001", in, data); !errors.Is(err, ErrOutputTooLarge) {
 		t.Fatalf("oversized output error = %v", err)
 	}
@@ -211,6 +228,7 @@ func TestStageExecuteRejectsHelperErrorsWrongOutputAndTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(slow.Close)
 	t.Setenv("QM_FAKE_STAGE_MODE", "sleep")
 	if _, _, err := slow.ExecuteStage(context.Background(), "lease-stage-0001", in, data); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("timeout error = %v", err)
@@ -293,6 +311,7 @@ func TestStageExecuteLargeTensorUpToStageLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New big stage: %v", err)
 	}
+	t.Cleanup(stage.Close)
 	in := sharedproto.TensorSpec{Name: "x", DType: "i64", Shape: []uint64{elems}}
 	data := make([]byte, elems*8)
 	for i := range data {
@@ -350,6 +369,7 @@ func TestStageExecuteMultiTensorInputsAndOutputs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New multi stage: %v", err)
 	}
+	t.Cleanup(stage.Close)
 	aData := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
 	bData := make([]byte, 16)
 	for i := range bData {
@@ -376,5 +396,39 @@ func TestStageExecuteMultiTensorInputsAndOutputs(t *testing.T) {
 		if outs[0].Data[i] != aData[i]^0x5a || outs[1].Data[i] != bData[i]^0x5a {
 			t.Fatalf("multi output byte %d mismatch", i)
 		}
+	}
+}
+
+func TestStageWarmHelperProcessReuseAndClose(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	t.Setenv("QM_FAKE_STAGE_PIDFILE", pidFile)
+	stage, _ := testStage(t)
+	in, data := testInput()
+	for i := 0; i < 2; i++ {
+		if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-warm1", in, data); err != nil {
+			t.Fatalf("warm execute %d: %v", i, err)
+		}
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 || lines[0] != lines[1] || lines[0] == "" {
+		t.Fatalf("warm helper pids = %q, want same process for both requests", raw)
+	}
+	firstPID := lines[0]
+	stage.Close()
+	// After Close the next execution starts a fresh helper process.
+	if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-warm2", in, data); err != nil {
+		t.Fatalf("post-close execute: %v", err)
+	}
+	raw, err = os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines = strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 || lines[2] == firstPID {
+		t.Fatalf("post-close helper pids = %q (first %s)", raw, firstPID)
 	}
 }

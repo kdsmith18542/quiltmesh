@@ -186,8 +186,11 @@ Field notes:
   expert slice stages to fan out to distinct donors, unselected slices are
   zero-filled for the combine stage, and combine aggregation/executed-stage
   receipts are recorded. Multi-sink/multi-root DAGs, >64 MiB payloads, GPU
-  provider fail-closed validation, warm session reuse and real-model
-  DeepSeek-class MoE scale/feasibility fail closed/pending.
+  provider fail-closed validation and real-model DeepSeek-class MoE
+  scale/feasibility fail closed/pending; `qm-stage-exec` reuses one warm
+  process with a bounded LRU cache of up to 4 CPU ONNX Runtime sessions
+  (revalidating signed files/policy per request, killed on error/timeout or
+  daemon shutdown).
 
 ### 4.1 Signatures
 

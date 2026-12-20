@@ -688,7 +688,10 @@ Blocking before Phase 0 development starts:
   are now implemented: `tensor_index`/`tensor_count` name up to 64 inputs/
   outputs per step and `stage_input_chunk`/`stage_output_chunk` split/
   reassemble tensors up to 64 MiB total per side over ≤1 MiB wire frames with
-  per-chunk hashes, sequence checks and full-tensor validation. Descriptor-
+  per-chunk hashes, sequence checks and full-tensor validation. A warm
+  persistent `qm-stage-exec` process keeps up to 4 ONNX Runtime sessions
+  cached per stage policy and restarts on error/timeout/daemon close while
+  still re-validating signed files before each request. Descriptor-
   driven branching DAG orchestration (single prompt root, single token sink,
   multi-output stages, fan-in joins) is implemented with relay tests and a
   real-daemon multi-input ONNX join stage in a branching pipeline.
@@ -721,9 +724,10 @@ Blocking before Phase 0 development starts:
   and signed denylist publication remain pending. Remaining: real-model
   accuracy vs llama.cpp, explicit KV/checkpoint tensors across steps, >64 MiB
   continuation/preemption-safe streaming, GPU execution-provider fail-closed
-  enforcement, warm session
-  reuse and real DeepSeek-class MoE scale/placement measurements (Phase 3
-  gates in 05 still unpassed).
+  enforcement and real DeepSeek-class MoE scale/placement measurements
+  (Phase 3 gates in 05 still unpassed). Warm `qm-stage-exec` process/session
+  reuse (bounded LRU of 4 CPU sessions, revalidation per request) is
+  implemented and tested.
 - **Shared mode inference measurements:** set Phase 3 throughput targets
   from spikes under default 10% duty caps; measure full DeepSeek-class MoE
   home-swarm bandwidth/latency (start co-located/boost, then volunteers);
