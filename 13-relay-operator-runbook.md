@@ -201,14 +201,15 @@ Operational endpoints/checks:
 - log alerts for errors/rate-limit spikes without logging payloads/IPs
   beyond minimal temporary operational records.
 
-Implemented for `relay1.quiltmesh.com` (20 Dec 2026): `qm-relay-probe`
+Implemented for `relay1.quiltmesh.com` and `relay2.quiltmesh.com` (20 Dec
+2026): `qm-relay-probe`
 (`daemon/cmd/qm-relay-probe`) verifies the public TLS chain, fails below 14
 days to certificate expiry, and relays one random 256-byte canary frame in
 each direction between throwaway requester/donor mailboxes, reporting one
-JSON line. The `relay1 monitor` workflow
-(`.github/workflows/relay1-monitor.yml`) runs it every 10 minutes from
-GitHub-hosted runners, retries once after 30 s, and on failure opens or
-updates a single "Monitor: relay1.quiltmesh.com is failing" issue and fails
+JSON line. The `Relay monitor` workflow
+(`.github/workflows/relay-monitor.yml`) runs it for each relay every 10
+minutes from GitHub-hosted runners, retries once after 30 s, and on failure
+opens or updates one "Monitor: <relay> is failing" issue per relay and fails
 the run (GitHub's failed-workflow notification is the alert); the next
 passing run closes the issue. Still open against the targets above: probes
 from a second region (scheduled runs come from one provider region and can be
@@ -288,5 +289,5 @@ relay URL never changes catalogue signing trust or user donation/caps.
   relay outage leaves other configured relays working; fail-closed Shared
   path verified.
 - [ ] Metrics/alerts/status and incident/legal/rotation runbooks in place
-  (relay1: external probe + issue alert in place, §5);
+  (relay1/relay2: external probe + issue alert in place, §5);
   operator contact and privacy/retention note published.

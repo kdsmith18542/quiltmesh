@@ -12,8 +12,8 @@ premium servers) that never paywalls access.
 
 Public project infrastructure (20 Dec 2026): `https://mirror.quiltmesh.com`,
 `https://tracker.quiltmesh.com`, `https://requests.quiltmesh.com`,
-`https://catalog.quiltmesh.com`, `https://updates.quiltmesh.com` and
-`https://relay1.quiltmesh.com`, plus an operator seed node announcing the two
+`https://catalog.quiltmesh.com`, `https://updates.quiltmesh.com`,
+`https://relay1.quiltmesh.com` and `https://relay2.quiltmesh.com`, plus an operator seed node announcing the two
 built-in preview models to the tracker (see `infra/server/README.md`).
 
 **Status (18 Dec 2026): local + LAN/tracker P2P MVP working.** Design

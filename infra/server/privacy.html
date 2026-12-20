@@ -22,7 +22,8 @@ code { font-size: 0.95em; }
 third-party. Jurisdiction: United States.</p>
 <p>The services are <code>quiltmesh.com</code>, <code>mirror</code>,
 <code>tracker</code>, <code>requests</code>, <code>catalog</code>,
-<code>updates</code> and <code>relay1</code> (all under quiltmesh.com), plus
+<code>updates</code>, <code>relay1</code> and <code>relay2</code> (all under
+quiltmesh.com), plus
 one project node that shares the preview model files with other peers.</p>
 
 <h2>What we do not do</h2>
@@ -50,9 +51,9 @@ one project node that shares the preview model files with other peers.</p>
     scrambled rate-limit counter in memory for up to 24 hours, never your
     address. If you add a contact to a report, only the maintainers can see
     it.</li>
-  <li><strong>Relay (relay1).</strong> Passes encrypted Shared-mode messages
-    between two apps when they cannot connect directly. It cannot read them,
-    stores nothing to disk, and forgets each session after 10 minutes without
+  <li><strong>Relays (relay1, relay2).</strong> Pass encrypted Shared-mode messages
+    between two apps when they cannot connect directly. They cannot read them,
+    store nothing to disk, and forget each session after 10 minutes without
     traffic.</li>
   <li><strong>Catalogue and updates.</strong> Static signed files; nothing is
     recorded about who downloads them.</li>

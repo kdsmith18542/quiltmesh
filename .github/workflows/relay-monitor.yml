@@ -1,6 +1,6 @@
-name: relay1 monitor
+name: Relay monitor
 
-# Synthetic external check of relay1.quiltmesh.com: TLS chain and expiry plus
+# Synthetic external check of each public relay: TLS chain and expiry plus
 # a random canary frame relayed in both directions (qm-relay-probe). A failing
 # run opens (or updates) one open issue and fails the job, which also sends
 # GitHub's failed-workflow notification; the next passing run closes it.
@@ -15,17 +15,20 @@ permissions:
   issues: write
 
 concurrency:
-  group: relay1-monitor
+  group: relay-monitor
   cancel-in-progress: false
-
-env:
-  RELAY_URL: https://relay1.quiltmesh.com
-  ISSUE_TITLE: "Monitor: relay1.quiltmesh.com is failing"
 
 jobs:
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        relay: [relay1.quiltmesh.com, relay2.quiltmesh.com]
+    env:
+      RELAY_URL: https://${{ matrix.relay }}
+      ISSUE_TITLE: "Monitor: ${{ matrix.relay }} is failing"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -35,7 +38,7 @@ jobs:
       - name: Build probe
         working-directory: daemon
         run: go build -o "$RUNNER_TEMP/qm-relay-probe" ./cmd/qm-relay-probe
-      - name: Probe relay1 (one retry after 30s)
+      - name: Probe ${{ matrix.relay }} (one retry after 30s)
         id: probe
         run: |
           set +e
@@ -56,7 +59,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
-            echo "The relay1 synthetic probe failed twice, 30 seconds apart."
+            echo "The synthetic probe of $RELAY_URL failed twice, 30 seconds apart."
             echo
             echo '```json'
             cat "$RUNNER_TEMP/result.json"
