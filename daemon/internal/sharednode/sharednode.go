@@ -522,17 +522,13 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 	if cadence <= 0 {
 		cadence = sharedflow.DefaultBatchCadence
 	}
-	sendAt, err := sharedflow.CadenceTimes(time.Now(), len(batches), cadence)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
-	}
+	// Build every frame first so all of them can be padded to the size of
+	// the largest: padding frames carry no top-k and only zero tokens, and
+	// would otherwise seal into a smaller wire bucket.
+	msgs := make([]*sharedproto.Message, len(batches))
+	padTo := 0
 	var step uint64
 	for i, batch := range batches {
-		if i > 0 {
-			if err := sleepUntil(ctx, sendAt[i]); err != nil {
-				return nil, err
-			}
-		}
 		done := i == len(batches)-1
 		toStep := step + uint64(len(batch))
 		msg := &sharedproto.Message{
@@ -554,10 +550,30 @@ func ServeWholeDonor(ctx context.Context, link Link, cfg WholeDonor) (*WholeDono
 				msg.TopK = frameTopK
 			}
 		}
+		raw, err := sharedproto.Encode(msg)
+		if err != nil {
+			return nil, fmt.Errorf("%w: encode gen_output: %v", ErrProtocol, err)
+		}
+		if len(raw) > padTo {
+			padTo = len(raw)
+		}
+		msgs[i] = msg
+		step = toStep
+	}
+	sendAt, err := sharedflow.CadenceTimes(time.Now(), len(batches), cadence)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	for i, msg := range msgs {
+		if i > 0 {
+			if err := sleepUntil(ctx, sendAt[i]); err != nil {
+				return nil, err
+			}
+		}
+		msg.PadTo = padTo
 		if err := link.SendMessage(ctx, msg); err != nil {
 			return nil, fmt.Errorf("%w: send gen_output: %v", ErrProtocol, err)
 		}
-		step += uint64(len(batch))
 	}
 	var receipt *reciprocity.SignedReceipt
 	if len(cfg.DonorKey) > 0 {

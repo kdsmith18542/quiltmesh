@@ -473,6 +473,10 @@ func frameHeader(kind FrameKind, seq uint64) []byte {
 // Seal pads, encrypts and authenticates one frame. Ciphertext length reveals
 // only the padded bucket, not exact plaintext size.
 func (s *Session) Seal(kind FrameKind, plaintext []byte) ([]byte, error) {
+	return s.seal(kind, plaintext, 0)
+}
+
+func (s *Session) seal(kind FrameKind, plaintext []byte, minPlaintext int) ([]byte, error) {
 	if s == nil {
 		return nil, ErrInvalidConfig
 	}
@@ -483,10 +487,14 @@ func (s *Session) Seal(kind FrameKind, plaintext []byte) ([]byte, error) {
 	if kind == FrameData {
 		limit = MaxDataPayload
 	}
-	if len(plaintext) > limit {
+	if len(plaintext) > limit || minPlaintext > limit {
 		return nil, ErrFrameTooLarge
 	}
-	paddedLen, err := sharedflow.PadWireBytes(uint64(4 + len(plaintext)))
+	size := len(plaintext)
+	if minPlaintext > size {
+		size = minPlaintext
+	}
+	paddedLen, err := sharedflow.PadWireBytes(uint64(4 + size))
 	if err != nil || int(paddedLen) > limit+4+3 {
 		return nil, ErrFrameTooLarge
 	}
@@ -513,6 +521,12 @@ func (s *Session) Seal(kind FrameKind, plaintext []byte) ([]byte, error) {
 	frame = append(frame, sealed...)
 	s.sendSeq++
 	return frame, nil
+}
+
+// SealPadded is Seal with a floor: the frame is padded to the bucket of
+// at least minPlaintext bytes of plaintext.
+func (s *Session) SealPadded(kind FrameKind, plaintext []byte, minPlaintext int) ([]byte, error) {
+	return s.seal(kind, plaintext, minPlaintext)
 }
 
 // Open authenticates/decrypts one frame, rejects reorder/replay and strips

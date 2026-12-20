@@ -187,6 +187,11 @@ type StageTensor struct {
 // Message is the strict union of Phase 3 wire message fields. Only fields
 // allowed for Type are encoded/decoded; unknown keys/fields are rejected.
 type Message struct {
+	// PadTo is local to the sender and never encoded: the minimum plaintext
+	// size its encrypted frame is padded to, so frames of one kind can be
+	// made one wire size whatever they carry. Zero means no floor.
+	PadTo int
+
 	Type Type
 	Man  string
 	Req  string

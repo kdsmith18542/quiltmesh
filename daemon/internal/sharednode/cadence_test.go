@@ -107,9 +107,11 @@ func TestWholeOutputPaddedToBucketOnCadence(t *testing.T) {
 	if run.res.Batches != 8 || len(run.sends) != 8 {
 		t.Fatalf("frames: requester %d, donor sent %d, want 8", run.res.Batches, len(run.sends))
 	}
+	// Frames follow a fixed schedule from the first one: frame i never goes
+	// out before first + i*cadence (a late send shortens only the next gap).
 	for i := 1; i < len(run.sends); i++ {
-		if gap := run.sends[i].Sub(run.sends[i-1]); gap < 18*time.Millisecond {
-			t.Fatalf("frame %d sent %v after the previous one, want >= 18ms", i, gap)
+		if at := run.sends[i].Sub(run.sends[0]); at < time.Duration(i)*20*time.Millisecond-time.Millisecond {
+			t.Fatalf("frame %d sent %v after the first, want >= %v", i, at, time.Duration(i)*20*time.Millisecond)
 		}
 	}
 	if run.receipt == nil || run.receipt.Receipt.Units != 48 || run.receipt.Receipt.OutHash != tokenDigest(output) {
@@ -245,5 +247,88 @@ func TestRequesterRejectsBadPadding(t *testing.T) {
 	})
 	if err != nil || len(res.OutputTokens) != 3 {
 		t.Fatalf("valid padded output: res=%+v err=%v", res, err)
+	}
+}
+
+// padLink records each gen_output frame's PadTo and encoded size.
+type padLink struct {
+	Link
+	mu      sync.Mutex
+	padTo   []int
+	encoded []int
+}
+
+func (l *padLink) SendMessage(ctx context.Context, msg *sharedproto.Message) error {
+	if msg.Type == sharedproto.TypeGenOutput {
+		raw, err := sharedproto.Encode(msg)
+		if err != nil {
+			return err
+		}
+		l.mu.Lock()
+		l.padTo = append(l.padTo, msg.PadTo)
+		l.encoded = append(l.encoded, len(raw))
+		l.mu.Unlock()
+	}
+	return l.Link.SendMessage(ctx, msg)
+}
+
+func TestWholeOutputFramesShareOneWireFloor(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-cad4", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	output := []uint64{151000, 151001, 151002, 151003, 151004}
+	var topk []sharedproto.TopKEntry
+	for i := range output {
+		topk = append(topk, sharedproto.TopKEntry{Step: uint64(i), Tokens: []uint64{output[i], 150000},
+			Logprobs: []int64{-1000, -900000}})
+	}
+	link := &padLink{Link: donorPeer}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(ctx, link, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenLogprobExecutorFunc(func(context.Context, string, []uint64, uint64) (TokenLogprobOutput, error) {
+				return TokenLogprobOutput{Tokens: append([]uint64(nil), output...), TopK: topk}, nil
+			}),
+			MaxBatchTokens: 2, Cadence: time.Millisecond,
+		})
+		done <- err
+	}()
+	res, err := RequestWhole(ctx, reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-cad4", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
+	})
+	if derr := <-done; err != nil || derr != nil {
+		t.Fatalf("requester=%v donor=%v", err, derr)
+	}
+	if len(res.OutputTokens) != 5 || len(res.TopK) != 5 {
+		t.Fatalf("output %v topk %d", res.OutputTokens, len(res.TopK))
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	// 5 tokens pad to 8: frames 1-2 carry top-k, frame 3 is half real,
+	// frame 4 is padding only. All must share one floor that fits the largest.
+	if len(link.padTo) != 4 {
+		t.Fatalf("sent %d output frames, want 4", len(link.padTo))
+	}
+	largest := 0
+	for _, n := range link.encoded {
+		if n > largest {
+			largest = n
+		}
+	}
+	for i, p := range link.padTo {
+		if p != link.padTo[0] || p < largest {
+			t.Fatalf("frame %d PadTo %d (frames %v, encoded %v): want one floor >= %d", i, p, link.padTo, link.encoded, largest)
+		}
+	}
+	if link.encoded[3] >= link.encoded[0] {
+		t.Fatalf("test needs a padding frame smaller than a real one: %v", link.encoded)
 	}
 }

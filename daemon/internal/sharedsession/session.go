@@ -73,7 +73,7 @@ func (s *Session) Send(msg *sharedproto.Message) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.transport.Seal(kindFor(msg.Type), raw)
+	return s.transport.SealPadded(kindFor(msg.Type), raw, msg.PadTo)
 }
 
 // Receive opens/authenticates a frame, strict-decodes the message, verifies

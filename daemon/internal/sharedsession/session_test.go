@@ -171,3 +171,33 @@ func TestP4P5EncryptedPipelineSessionFlow(t *testing.T) {
 		t.Fatal("unexpected content in session state")
 	}
 }
+
+func TestSendPadsToMessageFloor(t *testing.T) {
+	p := newPair(t, sharedflow.ModeWhole)
+	exchange(t, p.req, p.donor, &sharedproto.Message{Type: sharedproto.TypeGenOffer, Man: sMan, Req: sReq, MaxTokens: 32,
+		MaxContext: 1024, DeadlineMs: 1000, Session: sSession, RelayTicket: sTicket})
+	exchange(t, p.donor, p.req, &sharedproto.Message{Type: sharedproto.TypeGenAccept, Lease: sLease, MaxTokens: 32,
+		ContextLen: 1024, Budget: sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250}, DonorCapsClass: "cpu-small",
+		ExpiresMs: 2000})
+	exchange(t, p.req, p.donor, &sharedproto.Message{Type: sharedproto.TypeGenInput, Lease: sLease, Tokens: []uint64{1}, TemplateHash: sHash})
+	plain, err := p.donor.Send(&sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: sLease,
+		StepRange: sharedproto.StepRange{From: 0, To: 1}, Tokens: []uint64{0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.req.Receive(plain); err != nil {
+		t.Fatal(err)
+	}
+	floored, err := p.donor.Send(&sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: sLease,
+		StepRange: sharedproto.StepRange{From: 1, To: 2}, Tokens: []uint64{0}, PadTo: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain) >= 1024 || len(floored) <= 2000 {
+		t.Fatalf("frame sizes: plain %d (want < 1024), floored %d (want > 2000)", len(plain), len(floored))
+	}
+	got, err := p.req.Receive(floored)
+	if err != nil || got.PadTo != 0 || len(got.Tokens) != 1 {
+		t.Fatalf("receive floored = %+v, %v", got, err)
+	}
+}

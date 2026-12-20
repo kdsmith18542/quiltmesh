@@ -448,8 +448,11 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   (IDs), optional `topk` logprobs at sampled steps for spot checks, `done`,
   `receipt_digest`/receipt when done, and `out_len` (done frame only): the
   real output token count. Frames are padded with token 0 to
-  `PadOutputTokens(out_len)` and sent on the fixed cadence (default 50 ms),
-  so frame count and timing reveal only the output bucket; top-k entries
+  `PadOutputTokens(out_len)` and sent on the fixed cadence (default 50 ms).
+  The donor builds every frame before sending and seals each one padded to
+  the largest frame's size, so padding-only frames (no top-k, zero tokens)
+  are not smaller on the wire. Frame count, size and timing reveal only the
+  output bucket; top-k entries
   cover only steps below `out_len`. Streaming chunks are bounded and
   sequenced; gaps/duplicates detected by step range.
 - `gen_cancel` (both): `lease`, `reason` (`user_cancel`, `timeout`,
