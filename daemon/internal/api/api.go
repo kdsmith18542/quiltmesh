@@ -121,6 +121,46 @@ type ReceiptCollector interface {
 type DenylistController interface {
 	Entries() []audit.Entry
 	Add(raw []byte) (audit.Entry, error)
+	AddBundle(raw []byte) ([]audit.Entry, error)
+}
+
+// PortableCollectionStatus is the metadata-only view of earned portable
+// receipts and optional issuer redemption state.
+type PortableCollectionStatus struct {
+	ReceiptCount     int                        `json:"receiptCount"`
+	MaxReceipts      int                        `json:"maxReceipts"`
+	ReceiptIDs       []string                   `json:"receiptIds"`
+	UnitsByKind      map[string]uint64          `json:"unitsByKind"`
+	TotalSignedBytes int                        `json:"totalSignedBytes"`
+	Persistent       bool                       `json:"persistent"`
+	IssuerConfigured bool                       `json:"issuerConfigured"`
+	LastRedemption   *PortableRedemptionSummary `json:"lastRedemption,omitempty"`
+}
+
+// PortableRedemptionSummary reports metadata-only counts/flags from the last
+// successful portable receipt redemption, never receipt bundles or content.
+type PortableRedemptionSummary struct {
+	ReceiptCount     int               `json:"receiptCount"`
+	UnitsByKind      map[string]uint64 `json:"unitsByKind"`
+	Weighted         float64           `json:"weighted"`
+	Credited         float64           `json:"credited"`
+	CapReached       bool              `json:"capReached"`
+	RequesterLimited bool              `json:"requesterLimited,omitempty"`
+}
+
+// PortableRedeemOutcome reports one wallet redemption attempt's metadata.
+type PortableRedeemOutcome struct {
+	RedeemedCount int                             `json:"redeemedCount"`
+	Remaining     int                             `json:"remaining"`
+	Result        reciprocity.ReceiptRedeemResult `json:"result"`
+}
+
+// PortableReceiptController exposes the local earned-receipt wallet and
+// optional configured issuer redemption. It never returns raw signatures or
+// prompt/content data.
+type PortableReceiptController interface {
+	PortableStatus() PortableCollectionStatus
+	RedeemPortable(ctx context.Context) (PortableRedeemOutcome, error)
 }
 
 // SpotCheckReporter exposes metadata-only runtime spot-check counts/results
@@ -208,6 +248,8 @@ type Config struct {
 	Reciprocity ReciprocityReporter
 	// Receipts optionally accepts dual-signed receipts into the local ledger.
 	Receipts ReceiptCollector
+	// PortableReceipts exposes collected donor receipts and issuer redemption.
+	PortableReceipts PortableReceiptController
 	// Denylist is the optional pinned-auditor denylist store.
 	Denylist DenylistController
 	// SharedRequester enables POST /api/shared/chat over sharednet.
@@ -251,6 +293,7 @@ type Server struct {
 	routeLabels     RouteLabelSource
 	reciprocity     ReciprocityReporter
 	receipts        ReceiptCollector
+	portable        PortableReceiptController
 	denylist        DenylistController
 	sharedRequester SharedRequester
 	sharedTokenizer SharedTokenizer
@@ -292,6 +335,7 @@ func New(cfg Config) (*Server, error) {
 		routeLabels:     cfg.RouteLabels,
 		reciprocity:     cfg.Reciprocity,
 		receipts:        cfg.Receipts,
+		portable:        cfg.PortableReceipts,
 		denylist:        cfg.Denylist,
 		sharedRequester: cfg.SharedRequester,
 		sharedTokenizer: cfg.SharedTokenizer,
@@ -338,10 +382,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/cache/{id}", s.handleCacheDelete)
 	mux.HandleFunc("GET /api/reciprocity", s.handleReciprocity)
 	mux.HandleFunc("POST /api/reciprocity/receipts", s.handleReciprocityReceipt)
+	mux.HandleFunc("GET /api/reciprocity/portable", s.handlePortableStatus)
+	mux.HandleFunc("POST /api/reciprocity/portable/redeem", s.handlePortableRedeem)
 	mux.HandleFunc("GET /api/spot-checks", s.handleSpotChecks)
 	mux.HandleFunc("POST /api/shared/chat", s.handleSharedChat)
 	mux.HandleFunc("GET /api/denylist", s.handleDenylistList)
 	mux.HandleFunc("POST /api/denylist", s.handleDenylistAdd)
+	mux.HandleFunc("POST /api/denylist/bundle", s.handleDenylistAddBundle)
 	mux.HandleFunc("GET /api/update", s.handleUpdateStatus)
 	mux.HandleFunc("POST /api/update/observe", s.handleUpdateObserve)
 	mux.HandleFunc("POST /api/update/install", s.handleUpdateInstall)
@@ -556,6 +603,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			total += p.Balance
 		}
 		resp["reciprocity"] = map[string]any{"peerCount": len(peers), "totalBalance": total}
+	}
+	if s.portable != nil {
+		resp["portable"] = s.portable.PortableStatus()
 	}
 	if s.spotChecks != nil {
 		resp["spotChecks"] = s.spotChecks.Stats()
@@ -787,6 +837,47 @@ func (s *Server) handleReciprocityReceipt(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handlePortableStatus(w http.ResponseWriter, r *http.Request) {
+	if s.portable == nil {
+		writeError(w, http.StatusNotFound, "portable receipts not enabled")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.portable.PortableStatus())
+}
+
+func (s *Server) handlePortableRedeem(w http.ResponseWriter, r *http.Request) {
+	if s.portable == nil {
+		writeError(w, http.StatusNotFound, "portable receipts not enabled")
+		return
+	}
+	outcome, err := s.portable.RedeemPortable(r.Context())
+	if err != nil {
+		switch {
+		case errors.Is(err, reciprocity.ErrWalletEmpty), errors.Is(err, reciprocity.ErrBundleSpent):
+			writeError(w, http.StatusConflict, "no unspent portable receipts to redeem")
+		case errors.Is(err, reciprocity.ErrPortableIssuerNotConfigured):
+			writeError(w, http.StatusServiceUnavailable, "portable issuer not configured")
+		case errors.Is(err, context.DeadlineExceeded):
+			writeError(w, http.StatusGatewayTimeout, "portable issuer timed out")
+		case errors.Is(err, reciprocity.ErrPortableRejected),
+			errors.Is(err, reciprocity.ErrPortableSignature),
+			errors.Is(err, reciprocity.ErrPortableManifest),
+			errors.Is(err, reciprocity.ErrPortableExpired),
+			errors.Is(err, reciprocity.ErrReceiptVoided):
+			writeError(w, http.StatusForbidden, "portable redemption rejected")
+		case errors.Is(err, reciprocity.ErrPortableRequest),
+			errors.Is(err, reciprocity.ErrInvalidBundle),
+			errors.Is(err, reciprocity.ErrInvalidWalletConfig),
+			errors.Is(err, reciprocity.ErrWalletInvalid):
+			writeError(w, http.StatusBadRequest, "invalid portable receipt bundle")
+		default:
+			writeError(w, http.StatusServiceUnavailable, "portable issuer unavailable")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, outcome)
 }
 
 func (s *Server) manifestSigned(digest string) bool {
@@ -1091,6 +1182,34 @@ func (s *Server) handleDenylistAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"entry": entry})
+}
+
+func (s *Server) handleDenylistAddBundle(w http.ResponseWriter, r *http.Request) {
+	if s.denylist == nil {
+		writeError(w, http.StatusNotFound, "denylist not enabled")
+		return
+	}
+	maxJSON := int64(audit.MaxDenyBundleBytes/3+1)*4 + (16 << 10)
+	raw, ok := decodeBase64FieldRequest(w, r, "bundle", audit.MaxDenyBundleBytes, maxJSON)
+	if !ok {
+		return
+	}
+	added, err := s.denylist.AddBundle(raw)
+	if err != nil {
+		switch {
+		case errors.Is(err, audit.ErrFull):
+			writeError(w, http.StatusConflict, "denylist full")
+		case errors.Is(err, audit.ErrFutureRecord):
+			writeError(w, http.StatusBadRequest, "denylist record timestamp in the future")
+		default:
+			writeError(w, http.StatusBadRequest, "invalid denylist bundle")
+		}
+		return
+	}
+	if added == nil {
+		added = []audit.Entry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"added": added, "addedCount": len(added), "count": len(s.denylist.Entries())})
 }
 
 func decodeUpdateEnvelope(w http.ResponseWriter, r *http.Request) (*provenance.Envelope, bool) {

@@ -63,6 +63,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runDenylist(args[1:])
 	case "verify-denylist":
 		return runVerifyDenylist(args[1:], stdout)
+	case "denylist-bundle":
+		return runDenylistBundle(args[1:])
+	case "verify-denylist-bundle":
+		return runVerifyDenylistBundle(args[1:], stdout)
 	case "log-append":
 		return runLogAppend(args[1:], stdout)
 	case "log-proof":
@@ -91,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func usageError() error {
-	return errors.New("usage: qm-sign <keygen|manifest|tiler-list|tombstone|role-cert|role-revoke|verify-role-cert|verify-inclusion|release|verify-update|denylist|verify-denylist|log-append|log-proof|update-roots|update-observe|update-install|update-status|catalog-publish|verify-index-policy|verify-relay-config|image-record|verify-image-policy|version> [flags]")
+	return errors.New("usage: qm-sign <keygen|manifest|tiler-list|tombstone|role-cert|role-revoke|verify-role-cert|verify-inclusion|release|verify-update|denylist|verify-denylist|denylist-bundle|verify-denylist-bundle|log-append|log-proof|update-roots|update-observe|update-install|update-status|catalog-publish|verify-index-policy|verify-relay-config|image-record|verify-image-policy|version> [flags]")
 }
 
 func runKeygen(args []string, stdout io.Writer) error {

@@ -2556,3 +2556,14 @@ h3 {
     grid-template-columns: 1fr;
   }
 }
+
+.portable-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.portable-row .fine-print {
+  margin: 6px 0 0;
+}

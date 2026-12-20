@@ -13,10 +13,10 @@ Key words MUST, SHOULD, MAY are used as in RFC 2119. Credits have **no
 monetary value**, are **not transferable, sellable or cashable**, and never
 gate free access. This document specifies identity, reciprocity, receipt
 accounting, optional privacy-preserving priority tokens and their acceptance
-tests. Portable receipt bundles/issuer primitives and RFC 9474 blind priority
-token runtime are implemented as local library primitives; public issuer
-service deployment, multi-instance/HA issuer state, collection/earning UX
-and premium conversion (Phase 3/4) remain open.
+tests. Portable receipt bundles/issuer primitives, donor receipt collection
+with daemon API/UI redemption, and the RFC 9474 blind priority token runtime
+are implemented; public issuer service deployment, multi-instance/HA issuer
+state, multi-issuer policy and premium conversion (Phase 3/4) remain open.
 
 ## 1. Goals and honest limits
 
@@ -261,9 +261,22 @@ in-memory spent/device/requester mutation. `PortableIssuer.Handler()`
 serves TLS-only strict JSON `POST /v1/receipts/redeem` (426 plain HTTP, 415
 wrong content type, 409 spent/replay, 403 policy/signature/voided lease, 400
 malformed/expired, 503 spent/device capacity) with generic content-free errors
-and metadata-only responses. Public issuer deployment, multi-instance/HA
-state coordination, bundle collection/earning UX and Phase 4 distinct-
-requester Sybil policy tuning remain open.
+and metadata-only responses. Donor-side collection is implemented by a
+bounded `ReceiptWallet` (default 128 / hard max 256 receipts and 4 MiB signed
+bytes) that verifies and de-duplicates donor-node receipts, builds a signed
+deterministic-CBOR bundle redemption request with the donor/device key, and
+optionally persists only metadata-only signed receipts in a strict private
+0600 state file (daemon default `<state-dir>/portable-receipts.json`).
+`PortableRedeemClient` submits over HTTPS-only fixed endpoints with strict
+bounded JSON response validation and maps failures without echoing body text.
+The daemon collects whole-model/pipeline-stage donor receipts in the wallet,
+exposes metadata-only `GET /api/reciprocity/portable` (also
+`/api/status.portable`) and `POST /api/reciprocity/portable/redeem`, wires an
+optional `-portable-issuer URL` (or `QUILTMESH_PORTABLE_ISSUER`), and the app
+Share & donate panel shows collected receipt counts/units and a redeeming
+action when an issuer is configured. Public issuer deployment, multi-instance/
+HA state coordination, multi-issuer selection/settlement policy and Phase 4
+distinct-requester Sybil policy tuning remain open.
 
 ### 4.2 Blind priority tokens (Privacy Pass-style)
 
@@ -284,7 +297,8 @@ fixed denomination rank; `qm-daemon -shared-priority-issuers FILE` loads the
 strict issuer-key JSON and wires it into donor `queue_join`. Issuer HTTP
 endpoint (`/v1/tokens/issue`) is TLS-only, strict JSON, bounded and
 content-free on errors. Public issuer service deployment/governance,
-multi-instance/HA state coordination and client earning UX remain open.
+multi-instance/HA state coordination and client blind-token earning/spend UX
+remain open.
 
 Priority tokens MUST satisfy:
 
@@ -514,8 +528,9 @@ non-canonical rejection and privacy canaries.
   `Ledger.ApplyAsRequester` inbound credit are implemented over encrypted
   Shared sessions.
   **Not yet implemented:** permanent global replay prevention, public
-  portable receipt issuer deployment/collection UX and multi-instance/HA
-  issuer state, public blind-token issuer deployment/governance, leaderboards
+  portable receipt issuer deployment and multi-instance/HA issuer state,
+  multi-issuer settlement policy, public blind-token issuer
+  deployment/governance, leaderboards
   (I6), Phase 4 farming gate (I7). `internal/reciprocity` implements portable
   receipt bundles and a TLS redemption issuer primitive with optional
   0600 state persistence and privacy-preserving distinct-requester caps
@@ -554,7 +569,13 @@ non-canonical rejection and privacy canaries.
   optional pinned-auditor store (`-auditor-keys FILE` / `qm-sign`-signed
   records, default `<state-dir>/denylist.json`, optional `-denylist-state`),
   reconciles persisted lease voids at startup, exposes `GET/POST /api/denylist`
-  and wires `OnRevoke` into `Ledger.VoidLease`; `POST
+  plus atomic bundle import `POST /api/denylist/bundle`, and wires
+  `OnRevoke` into `Ledger.VoidLease`. Auditor publication bundles use
+  canonical deterministic CBOR (`qm-sign denylist-bundle` /
+  `verify-denylist-bundle`, `audit.BuildDenyBundle` /
+  `DecodeDenyBundle`), reject untrusted/tampered/unsorted/smuggled records,
+  skip identical re-imports idempotently, and roll back on persistence
+  failure; `POST
   /api/reciprocity/receipts` collects dual-signed receipts with replay/party/
   lease-void checks. Whole-model and pipeline-stage sessions exchange
   requester-signed receipt proposals over the encrypted link, donor
@@ -575,10 +596,12 @@ non-canonical rejection and privacy canaries.
   TLS-only `/v1/receipts/redeem` handler with signed atomic redemption,
   policies, bounded spent/device tables, privacy-preserving distinct-requester
   caps with bounded hashed requester tracking, optional 0600 `StatePath`
-  persistence and privacy canary tests) are implemented; public issuer
-  deployment/collection UX, multi-instance/HA issuer state, Phase 4 Sybil
-  policy tuning, signed denylist publication by auditors and real-model stage
-  hidden-state/logit tolerance calibration remain pending.
+  persistence and privacy canary tests) plus `ReceiptWallet` collection and
+  `PortableRedeemClient` daemon/API/UI redemption are implemented; public
+  issuer deployment, multi-instance/HA issuer state, multi-issuer settlement
+  policy, Phase 4 Sybil policy tuning, external denylist distribution channels
+  and real-model stage hidden-state/logit tolerance calibration remain
+  pending.
 - **Reciprocity meter API/UI (19 Dec 2026):** `qm-daemon` passes the local
   ledger to the API; `GET /api/reciprocity?limit=1..100` returns sorted
   metadata-only peer stats (node id, decayed balance, verified/served units,
@@ -592,6 +615,7 @@ non-canonical rejection and privacy canaries.
   deployment/governance and multi-instance/HA issuer state remain pending;
   optional private state persistence across restarts is implemented); portable
   receipt bundle/issuer primitives are implemented in `internal/reciprocity`
-  (public issuer deployment/collection UX and multi-instance/HA state remain
-  pending); the Phase 4 farming gate remains pending.
+  (public issuer deployment, multi-issuer settlement policy and
+  multi-instance/HA state remain pending); the Phase 4 farming gate remains
+  pending.
 Credits still have no monetary value or transfer API.

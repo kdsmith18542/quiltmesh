@@ -531,6 +531,27 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	if donorMeter.PeerCount != 2 {
 		t.Fatalf("donor reciprocity meter = %+v, want 2 ephemeral conversation peers", donorMeter)
 	}
+	// The donor's earned metadata-only receipts are collected in its portable
+	// wallet across both sessions, exposed as counts only, and redemption
+	// fails closed when no issuer URL is configured.
+	resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/reciprocity/portable", "", nil)
+	var donorPortable struct {
+		ReceiptCount     int               `json:"receiptCount"`
+		UnitsByKind      map[string]uint64 `json:"unitsByKind"`
+		Persistent       bool              `json:"persistent"`
+		IssuerConfigured bool              `json:"issuerConfigured"`
+	}
+	decodeJSON(t, resp, &donorPortable)
+	if donorPortable.ReceiptCount != 2 || donorPortable.UnitsByKind["gen_steps"] == 0 ||
+		!donorPortable.Persistent || donorPortable.IssuerConfigured {
+		t.Fatalf("donor portable wallet = %+v", donorPortable)
+	}
+	resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodPost, "/api/reciprocity/portable/redeem", "", nil)
+	rawPortableRedeem, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || bytes.Contains(rawPortableRedeem, []byte(promptText)) || bytes.Contains(rawPortableRedeem, []byte(replyText)) {
+		t.Fatalf("unconfigured portable redeem = %d %s", resp.StatusCode, rawPortableRedeem)
+	}
 
 	// Denylist API voids the lease in the requester ledger via OnRevoke.
 	denyRec := audit.DenyRecord{

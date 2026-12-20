@@ -609,7 +609,7 @@ the Phase 3 spike plan are in
   verifier into donor `queue_join`; optional strict private 0600 `StatePath`
   persistence keeps issuer caps and verifier spent digests across restarts
   with atomic rollback, while public issuer service deployment/governance,
-  multi-instance/HA state and earning UX remain open. Local inference is not
+  multi-instance/HA state and client blind-token spend UX remain open. Local inference is not
   donation and runs at the user's chosen rate/settings. Memory must fit
   caps; Shared mode throughput is not full-GPU speed, while operator
   boost/premium nodes are outside the volunteer 10% envelope.
@@ -623,8 +623,10 @@ the Phase 3 spike plan are in
   blind-token runtime rules are in
   [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md);
   optional strict private 0600 `StatePath` persistence is implemented for
-  both issuer primitives; public issuer deployment and multi-instance/HA
-  state remain pending.
+  both issuer primitives; donor `ReceiptWallet` collection, `-portable-issuer`
+  TLS redemption, daemon `GET/POST /api/reciprocity/portable[ /redeem]` API
+  and app Share & donate redemption UX are implemented; public issuer
+  deployment and multi-instance/HA state remain pending.
 - **Spot checks:** auditors re-run 2% of steps, and 100% of a new
   donor's first 20 leases. Pass = cosine similarity ≥0.999 for fp16
   hidden states (starting value; tune in Phase 3). A failure voids the
@@ -643,7 +645,9 @@ the Phase 3 spike plan are in
   replay/close, ignoring replay receipts, voiding mismatched leases and
   exposing metadata-only `stageStats`/`stageResults` plus
   `/api/status.stageSpotChecks`; real-model tolerance calibration and
-  auditor-signed denylist publication remain pending.
+  external auditor denylist distribution channels remain pending (canonical
+  signed bundle CLI `qm-sign denylist-bundle`/`verify-denylist-bundle` and
+  atomic daemon `POST /api/denylist/bundle` import are implemented).
 
 ## 11. Versioning
 
@@ -847,7 +851,8 @@ close or a value to re-decide in 06 with evidence.
   key and non-double-counted receipts, in-memory withheld replay data wiped
   after use, metadata-only results, lease voiding on mismatch and
   `GET /api/spot-checks`). `internal/update` + `qm-sign release`/`verify-update`/
-  `denylist`/`verify-denylist` implement hybrid 2-of-3 threshold release
+  `denylist`/`verify-denylist`/`denylist-bundle`/`verify-denylist-bundle`
+  implement hybrid 2-of-3 threshold release
   verification (all pinned keys for emergency), canonical payload binding,
   48 h first-seen delay and monotonic per-channel rollback protection with
   strict 0600 state. Warm-route planning/cache (`internal/warmroute`, with
@@ -904,7 +909,8 @@ close or a value to re-decide in 06 with evidence.
   installer execution), app consumption of daemon-decided SSE route labels,
   and bounded `reciprocity.Ledger.VoidLease` rejection of denylisted lease
   receipts are wired. The daemon optionally opens a pinned-auditor denylist
-  (`-auditor-keys`/`-denylist-state`, `GET/POST /api/denylist`), reconciles
+  (`-auditor-keys`/`-denylist-state`, `GET/POST /api/denylist`, atomic
+  canonical publication bundles at `POST /api/denylist/bundle`), reconciles
   persisted leased voids at startup and calls `Ledger.VoidLease` on revoke;
   `POST /api/reciprocity/receipts` accepts dual-signed receipts into the local
   ledger with replay/party/lease-void checks. Production transport/executor

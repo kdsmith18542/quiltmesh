@@ -147,10 +147,14 @@ DeepSeek-class MoE scale/placement remain pending.
   Close.
 
 Daemon-side audit/receipt wiring is implemented: `POST /api/reciprocity/receipts`
-collects dual-signed metadata-only receipts into the local ledger and
-`-auditor-keys`/`-denylist-state` open a pinned-auditor denylist store with
-`GET/POST /api/denylist`, startup reconciliation and `OnRevoke` lease voiding
-so later receipts fail closed.
+collects dual-signed metadata-only receipts into the local ledger,
+`POST /api/reciprocity/receipts` plus the donor receipt wallet
+(`GET /api/reciprocity/portable`, `POST /api/reciprocity/portable/redeem`,
+optional `-portable-issuer`) support earned portable receipt collection and
+redemption, and `-auditor-keys`/`-denylist-state` open a pinned-auditor
+denylist store with `GET/POST /api/denylist`, atomic bundle import
+`POST /api/denylist/bundle`, startup reconciliation and `OnRevoke` lease
+voiding so later receipts fail closed.
 
 Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
@@ -586,10 +590,12 @@ the flow; denylisted leases remain voided and rejected.
   exact equality, mismatches void the audited lease (`Ledger.VoidLease`) and
   emit metadata-only activity (`stage_spot_check`) and API
   `stageStats`/`stageResults` plus `/api/status.stageSpotChecks`. Real-model
-  tolerance calibration and signed denylist publication by auditors remain
-  open.
+  tolerance calibration and external denylist publication/distribution channel
+  deployment remain open.
 - **Denylist:** auditors the user follows publish deterministic CBOR
-  `{ v, donor, lease, reason, evidence_hash, time }` signed by the auditor;
+  `{ v, donor, lease, reason, evidence_hash, time }` signed by the auditor
+  (canonical publication bundles via `qm-sign denylist-bundle` /
+  `verify-denylist-bundle` and atomic daemon `POST /api/denylist/bundle`);
   receipts for that lease are voided locally. No fraud proofs/slashing —
   floating-point kernels differ across GPUs; repeated/scripted failures lead
   to local denylist trust updates, not automatic global consensus.

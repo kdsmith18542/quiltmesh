@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import type {
   ApiActivityEvent,
   ApiCacheStats,
   ApiDutySnapshot,
   ApiGovernorSnapshot,
   ApiIdleState,
+  ApiPortableStatus,
   ApiPowerState,
   ApiReciprocitySummary,
   ApiSandboxReport,
@@ -32,6 +34,8 @@ interface ShareDonateProps {
   downloadBytes?: number;
   cache?: ApiCacheStats | null;
   reciprocity?: ApiReciprocitySummary | null;
+  portable?: ApiPortableStatus | null;
+  onRedeemPortable?: () => Promise<void>;
   onChange: (next: DonationSettings) => void;
 }
 
@@ -96,8 +100,11 @@ export function ShareDonate({
   downloadBytes = 0,
   cache,
   reciprocity,
+  portable,
+  onRedeemPortable,
   onChange,
 }: ShareDonateProps) {
+  const [redeemingPortable, setRedeemingPortable] = useState(false);
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const stateLabel = !settings.sharedMode
     ? 'Local inference'
@@ -133,6 +140,25 @@ export function ShareDonate({
   const diskFree = Math.min(diskTotal > 0 ? diskTotal : device?.diskFreeBytes ?? 0, device?.diskFreeBytes ?? 0);
   const diskUsedPct = diskTotal > 0 ? Math.min(100, ((diskTotal - diskFree) / diskTotal) * 100) : 0;
   const diskCap = governor?.envelope.resources.disk.maxBytes;
+  const portableUnits = Object.values(portable?.unitsByKind ?? {}).reduce(
+    (sum, value) => sum + (Number.isFinite(value) ? value : 0),
+    0,
+  );
+  const portablePct = portable && portable.maxReceipts > 0
+    ? Math.min(100, Math.round((portable.receiptCount / portable.maxReceipts) * 100))
+    : 0;
+  const canRedeemPortable = Boolean(
+    portable && portable.issuerConfigured && portable.receiptCount > 0 && onRedeemPortable && !redeemingPortable,
+  );
+  const redeemPortable = async () => {
+    if (!onRedeemPortable || redeemingPortable) return;
+    setRedeemingPortable(true);
+    try {
+      await onRedeemPortable();
+    } finally {
+      setRedeemingPortable(false);
+    }
+  };
 
   return (
     <div className="page">
@@ -394,6 +420,39 @@ export function ShareDonate({
                   </span>
                 </div>
                 <div className="meter-track"><span style={{ width: reciprocity && reciprocity.totalBalance > 0 ? '100%' : '0%' }} /></div>
+              </div>
+              <div>
+                <div className="meter-head">
+                  <span>Portable receipts · earned</span>
+                  <span>
+                    {portable
+                      ? `${portable.receiptCount} collected · ${portableUnits} units`
+                      : 'Unavailable'}
+                  </span>
+                </div>
+                <div className="meter-track"><span style={{ width: `${portablePct}%` }} /></div>
+                <div className="portable-row">
+                  <p className="fine-print">
+                    {portable
+                      ? portable.receiptCount > 0
+                        ? `Metadata-only receipts stored ${portable.persistent ? 'privately on this device' : 'in memory'}.${portable.issuerConfigured ? ' Redeem with the configured issuer for portable credit.' : ' No redemption issuer is configured.'}`
+                        : `No earned receipts collected yet.${portable.issuerConfigured ? ' Serve Shared work to earn portable credit.' : ' No redemption issuer is configured.'}`
+                      : 'Portable receipt wallet unavailable.'}
+                    {portable?.lastRedemption
+                      ? ` Last redemption: ${portable.lastRedemption.receiptCount} receipt${portable.lastRedemption.receiptCount === 1 ? '' : 's'} · ${portable.lastRedemption.credited.toFixed(2)} credit${portable.lastRedemption.requesterLimited ? ' · requester cap reached' : ''}${portable.lastRedemption.capReached ? ' · daily cap reached' : ''}.`
+                      : ''}
+                  </p>
+                  {canRedeemPortable && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void redeemPortable()}
+                      disabled={redeemingPortable}
+                    >
+                      {redeemingPortable ? 'Redeeming…' : 'Redeem receipts'}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
             <p className="fine-print">

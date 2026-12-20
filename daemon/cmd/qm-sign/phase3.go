@@ -135,6 +135,91 @@ func runDenylist(args []string) error {
 	return os.WriteFile(*out, raw, 0o644)
 }
 
+func runDenylistBundle(args []string) error {
+	fs := flag.NewFlagSet("denylist-bundle", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var inputs []string
+	fs.Func("in", "signed CBOR denylist record (repeatable)", func(v string) error {
+		if v != "" {
+			inputs = append(inputs, v)
+		}
+		return nil
+	})
+	var auditors []string
+	fs.Func("auditor", "trusted auditor node id (repeatable)", func(v string) error {
+		if v != "" {
+			auditors = append(auditors, v)
+		}
+		return nil
+	})
+	out := fs.String("out", "", "output canonical CBOR denylist publication bundle")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if len(inputs) == 0 || len(auditors) == 0 || *out == "" {
+		return errors.New("denylist-bundle: at least one -in, -auditor and -out are required")
+	}
+	records := make([][]byte, 0, len(inputs))
+	for _, path := range inputs {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		records = append(records, raw)
+	}
+	bundle, err := audit.BuildDenyBundle(records, auditors)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(*out, bundle, 0o644)
+}
+
+func runVerifyDenylistBundle(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("verify-denylist-bundle", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	in := fs.String("in", "", "canonical CBOR denylist publication bundle")
+	var auditors []string
+	fs.Func("auditor", "trusted auditor node id (repeatable)", func(v string) error {
+		if v != "" {
+			auditors = append(auditors, v)
+		}
+		return nil
+	})
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *in == "" || len(auditors) == 0 {
+		return errors.New("verify-denylist-bundle: -in and at least one -auditor are required")
+	}
+	raw, err := os.ReadFile(*in)
+	if err != nil {
+		return err
+	}
+	entries, err := audit.DecodeDenyBundle(raw, auditors)
+	if err != nil {
+		return err
+	}
+	outEntries := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		outEntries = append(outEntries, map[string]any{
+			"auditor": entry.Auditor, "donor": entry.Record.Donor, "lease": entry.Record.Lease,
+			"reason": entry.Record.Reason, "evidence_hash": entry.Record.EvidenceHash,
+			"time_ms": entry.Record.TimeMs,
+		})
+	}
+	out, err := json.MarshalIndent(map[string]any{
+		"ok": true, "count": len(outEntries), "entries": outEntries,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, string(out))
+	return err
+}
+
 func runLogAppend(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("log-append", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

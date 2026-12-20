@@ -555,6 +555,43 @@ func TestReleaseAndDenylistCLI(t *testing.T) {
 	if err := run([]string{"verify-denylist", "-in", signedPath, "-auditor", identity.NodeID(otherPub)}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
 		t.Fatal("verify-denylist accepted untrusted auditor")
 	}
+	// Deterministic publication bundle build/verify CLI.
+	recPath2 := filepath.Join(dir, "deny2.json")
+	writeJSONTest(t, recPath2, map[string]any{
+		"v": 0, "donor": auditorID, "lease": "lease-9876543210", "reason": "garbage_output",
+		"evidence_hash": "sha256:" + strings.Repeat("ab", 32), "time_ms": now.UnixMilli(),
+	})
+	signedPath2 := filepath.Join(dir, "deny2.cbor")
+	if err := run([]string{"denylist", "-key", keyPaths[0], "-in", recPath2, "-out", signedPath2}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	bundlePath := filepath.Join(dir, "deny-bundle.cbor")
+	if err := run([]string{"denylist-bundle", "-in", signedPath, "-in", signedPath2, "-auditor", auditorID, "-out", bundlePath}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("denylist-bundle CLI: %v", err)
+	}
+	out.Reset()
+	if err := run([]string{"verify-denylist-bundle", "-in", bundlePath, "-auditor", auditorID}, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("verify-denylist-bundle CLI: %v", err)
+	}
+	if !strings.Contains(out.String(), `"count": 2`) || !strings.Contains(out.String(), "lease-0123456789") ||
+		!strings.Contains(out.String(), "lease-9876543210") {
+		t.Fatalf("verify-denylist-bundle output = %s", out.String())
+	}
+	if err := run([]string{"verify-denylist-bundle", "-in", bundlePath, "-auditor", identity.NodeID(otherPub)}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("verify-denylist-bundle accepted untrusted auditor")
+	}
+	tamperedBundle, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tamperedBundle[len(tamperedBundle)-1] ^= 0xff
+	tamperedPath := filepath.Join(dir, "deny-bundle-bad.cbor")
+	if err := os.WriteFile(tamperedPath, tamperedBundle, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"verify-denylist-bundle", "-in", tamperedPath, "-auditor", auditorID}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("verify-denylist-bundle accepted tampered bundle")
+	}
 }
 
 func writeJSONTest(t *testing.T, path string, v any) {

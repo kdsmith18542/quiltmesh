@@ -307,9 +307,10 @@ Go daemon behind the Tauri UI.
   into sidecar fetch weighting and upload-slot priority (tit-for-tat), exposes
   metadata-only stats/UI, and accepts dual-signed receipts at
   `POST /api/reciprocity/receipts`. The optional pinned-auditor denylist
-  (`-auditor-keys`, `-denylist-state`) exposes `/api/denylist`, reconciles
-  persisted records at startup and voids matching lease IDs in the ledger via
-  `OnRevoke` so future receipts carrying those leases fail closed. Receipt
+  (`-auditor-keys`, `-denylist-state`) exposes `/api/denylist` and atomic
+  canonical bundle import `/api/denylist/bundle`, reconciles persisted records
+  at startup and voids matching lease IDs in the ledger via `OnRevoke` so
+  future receipts carrying those leases fail closed. Receipt
   generation is wired into `sharednode`/`-shared-donor-config` and the daemon
   requester API (`POST /api/shared/chat` applies inbound credit via
   `Ledger.ApplyAsRequester`); RFC 9474 blind-token issuance/redemption is
@@ -321,8 +322,10 @@ Go daemon behind the Tauri UI.
   CBOR bundles and an issuer with a TLS-only `/v1/receipts/redeem` handler
   (atomic signed redemption, manifest/lease/spot-check policy hooks, bounded
   spent/device tables, metadata-only responses and optional strict private
-  0600 `StatePath` persistence across restarts); public issuer
-  deployment/collection UX and multi-instance/HA state remain pending.
+  0600 `StatePath` persistence across restarts), plus donor `ReceiptWallet`
+  collection, `-portable-issuer` TLS redemption client, daemon
+  `/api/reciprocity/portable` API and app redemption UX; public issuer
+  deployment and multi-instance/HA state remain pending.
 - Operator role-certificate and revocation primitives exist in
   `internal/rolecert` and `qm-sign` (`role-cert`, `role-revoke`,
   `verify-role-cert`; see `12-identity-reciprocity-credits.md` §2.1/§10) with
@@ -350,7 +353,8 @@ Go daemon behind the Tauri UI.
   `internal/sharednode`, `internal/sharedrun`,
   `internal/relayconfig`, `internal/attest` and `internal/privacy` wipe helpers
   (with `qm-sign` `release`, `verify-update`, `denylist`, `verify-denylist`,
-  `log-append`, `log-proof`, `verify-relay-config`, `image-record`,
+  `denylist-bundle`, `verify-denylist-bundle`, `log-append`, `log-proof`,
+  `verify-relay-config`, `image-record`,
   `verify-image-policy` commands): strict deterministic-CBOR wire messages,
   requester/donor state machines and padded fixed-cadence batching, relay-only
   X25519/AES-GCM frame sessions, signed denylist store + spot-check
@@ -676,13 +680,19 @@ stats; `POST /api/reciprocity/receipts` accepts a dual-signed receipt
 returning metadata only. With `-auditor-keys FILE` (and optional
 `-denylist-state FILE`, default `<state-dir>/denylist.json`), `qm-daemon`
 opens the strict denylist store, reconciles voided leases on startup, exposes
-`GET/POST /api/denylist`, and wires `OnRevoke` into `Ledger.VoidLease`.
+`GET/POST /api/denylist`, `POST /api/denylist/bundle` for atomic canonical
+publication-bundle import, and wires `OnRevoke` into `Ledger.VoidLease`.
 Receipt generation from inference protocol flows is wired into whole-model
 and pipeline-stage Shared sessions and exposed through requester APIs; inbound
 credit uses `Ledger.ApplyAsRequester` with the ephemeral conversation key.
 Portable receipt bundles/issuer primitives live in `internal/reciprocity`
 (`ReceiptBundle`, `PortableIssuer`, TLS-only `POST /v1/receipts/redeem` handler
-with metadata-only results); blind-token issuance/redemption lives in
+with metadata-only results); donors collect earned receipts in a bounded
+`ReceiptWallet` (metadata-only signed receipts, default private 0600
+`<state-dir>/portable-receipts.json`), and `-portable-issuer URL` enables
+`GET /api/reciprocity/portable` plus `POST /api/reciprocity/portable/redeem`
+through the HTTPS-only strict client (`PortableRedeemClient`);
+blind-token issuance/redemption lives in
 `internal/blindtoken` and daemon donor queue verification is wired through
 `-shared-priority-issuers`. Optional strict private 0600 `StatePath`
 persistence (blind-token issuer caps/verifier spent digests and portable
@@ -691,7 +701,8 @@ portable receipt redemption applies privacy-preserving per-device/day
 distinct-requester caps (salted hashed requester keys, bounded tracked table,
 untracked fallback so honest ephemeral-key diversity is never blocked, and
 `requesterLimited` metadata). Public issuer deployments, multi-instance/HA
-state, Phase 4 Sybil policy tuning and collection/earning UX remain pending.
+state, multi-issuer settlement policy, Phase 4 Sybil policy tuning and
+external denylist distribution channels remain pending.
 
 ## Signed catalogue files
 
@@ -825,6 +836,9 @@ go build -p 8 -o qm-sign ./cmd/qm-sign
   [-at 2026-12-19T12:00:00Z]
 ./qm-sign denylist -key auditor.key.json -in deny-record.json -out deny.cbor
 ./qm-sign verify-denylist -in deny.cbor -auditor ed25519:<base64url>
+./qm-sign denylist-bundle -in deny-a.cbor -in deny-b.cbor \
+  -auditor ed25519:<base64url> -out deny-bundle.cbor
+./qm-sign verify-denylist-bundle -in deny-bundle.cbor -auditor ed25519:<base64url>
 ./qm-sign log-append -dir signed/log -manifest man:<hex>
 ./qm-sign log-proof -dir signed/log -manifest man:<hex> -key log.key.json \
   -log-id project-log -origin project/quiltmesh/transparency/v0 \
@@ -972,7 +986,7 @@ argmax); real GPU execution-provider support, real-model transformer hidden/KV
 validation, public
 blind-token issuer deployment/multi-instance state (optional private 0600
 persistence across restarts is implemented), real-model stage hidden-state
-tolerance calibration/signed denylist publication and real-model
+tolerance calibration/external denylist distribution and real-model
 DeepSeek-class MoE scale remain pending.
 `qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX
 Runtime sessions cached by graph/IO/op/weight policy; the helper is killed
@@ -1100,7 +1114,9 @@ threshold release envelope (`internal/update`); `verify-update` verifies a
 releases require every pinned key), canonical payload and metadata bounds, and
 prints metadata only. `denylist` signs a fixed-field denylist record as
 canonical CBOR; `verify-denylist` checks a pinned auditor Ed25519 node id and
-prints metadata only (`internal/audit`). `verify-relay-config` validates a
+prints metadata only (`internal/audit`); `denylist-bundle` /
+`verify-denylist-bundle` canonicalize and verify deterministic-CBOR
+publication bundles for `POST /api/denylist/bundle` atomic import. `verify-relay-config` validates a
 strict relay config against pinned operator roots, relay-only role
 certificates/revocations, retention/privacy metadata and split-trust/at-least-
 two-independent-relay requirements (`internal/relayconfig`); the same config
@@ -1283,11 +1299,20 @@ returns `runtime_unavailable`.
   Receipt proposals/countersignatures are exchanged over encrypted Shared
   sessions (`sharedproto.TypeReceipt`); daemon requester applies inbound credit
   with the ephemeral conversation key (`Ledger.ApplyAsRequester`)
-- `GET /api/denylist` / `POST /api/denylist` — optional pinned-auditor
+- `GET /api/denylist` / `POST /api/denylist` /
+  `POST /api/denylist/bundle` — optional pinned-auditor
   denylist (`-auditor-keys FILE`, optional `-denylist-state FILE`): list
-  verified metadata entries and ingest a signed CBOR record (base64 JSON or
-  raw `application/cbor`); valid records persist at 0600 and void the lease id
-  in the local reciprocity ledger so later receipts fail closed
+  verified metadata entries and ingest a signed CBOR record or canonical
+  publication bundle (base64 JSON or raw `application/cbor`); bundle import is
+  atomic/idempotent for identical entries; valid records persist at 0600 and
+  void lease ids in the local reciprocity ledger so later receipts fail closed
+- `GET /api/reciprocity/portable` / `POST /api/reciprocity/portable/redeem`
+  — metadata-only view of the donor's earned `ReceiptWallet` (receipt count,
+  IDs, units by kind, persistence/issuer-configured flags, last redemption
+  summary) and redemption of up to 64 receipts per bundle through the
+  optional HTTPS-only `-portable-issuer URL`; no raw signatures, prompts,
+  answers, tokens or tensors are returned; `/api/status.portable` carries the
+  same metadata
 - `GET /api/update[?channel=stable]`, `POST /api/update/observe`,
   `POST /api/update/install` — optional threshold-update verification state
   (enabled by `-update-state FILE -update-keys FILE` or

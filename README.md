@@ -85,7 +85,8 @@ publication/index-policy primitives, maintainer
 maintainer console (same-origin CSP assets, token only in page memory),
 metadata-only reciprocity meter API/UI + daemon receipt-collection API +
 pinned-auditor denylist lease voiding (`/api/reciprocity/receipts`,
-`/api/denylist`), `qm-cache` (add/list/stats/remove/enforce/prune) and
+`/api/denylist` plus canonical bundle import, `/api/reciprocity/portable`),
+`qm-cache` (add/list/stats/remove/enforce/prune) and
 cache-backed seeding, activity/cache retention pruning, Linux AMD sysfs
 fallback GPU metering, daemon update verification API, app consumption of
 daemon SSE trust labels, local sensitive-content warning + placeholder-swap
@@ -126,18 +127,20 @@ churn, explicit fixed-shape hidden/KV state bindings across
 requester-driven decode steps and bounded per-tensor zstd/lz4 stage wire
 compression with raw fallback are implemented); public blind-token issuer
 deployment/multi-instance state remain pending (optional private 0600
-persistence across restarts is implemented); signed denylist publication by
-auditors and real-model stage hidden-state tolerance calibration also remain
-pending),
+persistence across restarts is implemented, as are canonical signed denylist
+publication bundles with CLI/API atomic import); external denylist
+distribution channels and real-model stage hidden-state tolerance calibration
+remain pending),
 vendor attestation quote parsers/daemon
 private-route wiring and attested image deployment, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are
-implemented), portable receipt issuer deployment/collection UX and blind
-priority credits (whole-model/stage signed receipt exchange, daemon receipt
-collection/denylist lease voiding, local ledger, RFC 9474 blind-token runtime
-and portable receipt bundle/issuer primitives with TLS-only redemption and
-privacy-preserving distinct-requester caps are implemented and tested), manual cross-OS native-dialog
+implemented), portable receipt issuer deployment and blind priority credits
+(whole-model/stage signed receipt exchange, donor receipt wallet/API/UI
+redemption, daemon receipt collection/denylist lease voiding, local ledger,
+RFC 9474 blind-token runtime and portable receipt bundle/issuer primitives
+with TLS-only redemption and privacy-preserving distinct-requester caps are
+implemented and tested), manual cross-OS native-dialog
 validation (persisted governor-owned envelope, lower-only UI updates, Tauri
 OS-native approval dialog and token-gated native raise/enable path are wired
 into seeding, donor `ChatShared` execution and status metadata),

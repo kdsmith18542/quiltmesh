@@ -101,6 +101,18 @@ export default function App() {
     void load(true);
   }, [load]);
 
+  const redeemPortable = useCallback(async () => {
+    try {
+      const outcome = await daemonApi.redeemPortable();
+      await refresh();
+      setNotice(
+        `Portable receipts redeemed: ${outcome.redeemedCount} receipt${outcome.redeemedCount === 1 ? '' : 's'}, ${outcome.result.credited.toFixed(2)} credit`,
+      );
+    } catch (err) {
+      setNotice(errorMessage(err));
+    }
+  }, [refresh]);
+
   useEffect(() => {
     return () => {
       abortRef.current.forEach((controller) => controller.abort());
@@ -606,6 +618,8 @@ export default function App() {
             downloadBytes={status?.downloadBytes}
             cache={status?.cache}
             reciprocity={status?.reciprocity}
+            portable={status?.portable}
+            onRedeemPortable={redeemPortable}
             onChange={(next) => void changeSettings(next)}
           />
         )}

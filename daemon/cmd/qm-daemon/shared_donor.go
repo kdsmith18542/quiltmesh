@@ -411,12 +411,12 @@ func (p *sharedDonorPlan) specFor(leaseID string, maxTokens uint64) infer.Shared
 }
 
 func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
-	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client) error {
+	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, portable *portableReceipts, httpClient *http.Client) error {
 	if ctx == nil || plan == nil || gov == nil || guards == nil || len(donorKey) != ed25519.PrivateKeySize {
 		return errors.New("shared donor session misconfigured")
 	}
 	if plan.StageRunner != nil {
-		return runSharedStageDonorSession(ctx, plan, gov, guards, donorKey, ledger, httpClient)
+		return runSharedStageDonorSession(ctx, plan, gov, guards, donorKey, ledger, portable, httpClient)
 	}
 	if manager == nil {
 		return errors.New("shared donor session misconfigured")
@@ -501,13 +501,14 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 			if ledger != nil {
 				_, _ = ledger.Apply(sr, time.Now())
 			}
+			portable.Add(sr)
 		},
 	})
 	return err
 }
 
 func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
-	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client,
+	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, portable *portableReceipts, httpClient *http.Client,
 	trackerURLs []string, operatorTrust *rolecert.RouteVerifier) {
 	if plan == nil {
 		return
@@ -590,7 +591,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				}).run(sessionCtx)
 			}()
 			log.Printf("shared donor session starting for model %s", current.ModelID)
-			err := runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, httpClient)
+			err := runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, portable, httpClient)
 			activeAfter := sharedDonorActive(gov.Envelope(), current.Resource)
 			cancel()
 			watcher.Wait()

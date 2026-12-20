@@ -184,6 +184,40 @@ export interface ApiReciprocityList {
   totalBalance: number;
 }
 
+export interface ApiPortableRedemptionSummary {
+  receiptCount: number;
+  unitsByKind: Record<string, number>;
+  weighted: number;
+  credited: number;
+  capReached: boolean;
+  requesterLimited?: boolean;
+}
+
+export interface ApiPortableStatus {
+  receiptCount: number;
+  maxReceipts: number;
+  receiptIds: string[];
+  unitsByKind: Record<string, number>;
+  totalSignedBytes: number;
+  persistent: boolean;
+  issuerConfigured: boolean;
+  lastRedemption?: ApiPortableRedemptionSummary;
+}
+
+export interface ApiPortableRedeemOutcome {
+  redeemedCount: number;
+  remaining: number;
+  result: {
+    receiptIds: string[];
+    receiptCount: number;
+    unitsByKind: Record<string, number>;
+    weighted: number;
+    credited: number;
+    capReached: boolean;
+    requesterLimited?: boolean;
+  };
+}
+
 export interface ApiStatus {
   version: string;
   mode?: 'local' | 'shared';
@@ -203,6 +237,7 @@ export interface ApiStatus {
   cache?: ApiCacheStats | null;
   labels?: ApiTrustLabels | null;
   reciprocity?: ApiReciprocitySummary | null;
+  portable?: ApiPortableStatus | null;
 }
 
 export interface ApiDonationSettings {
@@ -403,6 +438,10 @@ export const daemonApi = {
   status: () => getJson<ApiStatus>('/api/status'),
   activity: (limit = 50) => getJson<ApiActivityList>(`/api/activity?limit=${limit}`),
   reciprocity: (limit = 50) => getJson<ApiReciprocityList>(`/api/reciprocity?limit=${limit}`),
+  redeemPortable: async (): Promise<ApiPortableRedeemOutcome> => {
+    const res = await apiFetch('/api/reciprocity/portable/redeem', { method: 'POST' });
+    return (await res.json()) as ApiPortableRedeemOutcome;
+  },
   catalog: () => getJson<ApiModel[]>('/api/catalog'),
   settings: () => getJson<ApiDonationSettings>('/api/settings'),
   governor: () => getJson<ApiGovernorEnvelope>('/api/governor'),

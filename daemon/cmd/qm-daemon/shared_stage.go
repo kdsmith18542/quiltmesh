@@ -22,7 +22,7 @@ import (
 // the signed manifest descriptor at startup; each execution is admitted and
 // metered by the governor and runs in the separate qm-stage-exec process.
 func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov governor.Controller,
-	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client) error {
+	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, portable *portableReceipts, httpClient *http.Client) error {
 	if ctx == nil || plan == nil || plan.StageRunner == nil || gov == nil || guards == nil || len(donorKey) != ed25519.PrivateKeySize {
 		return errors.New("shared stage donor session misconfigured")
 	}
@@ -155,6 +155,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			if ledger != nil {
 				_, _ = ledger.Apply(sr, nowFn())
 			}
+			portable.Add(sr)
 		},
 	})
 	return err
