@@ -23,7 +23,7 @@ const (
 	MaxDataFrameBytes    = 1 << 20
 	// MaxStageTensorBytes bounds one complete stage tensor reassembled from
 	// bounded chunk frames (single-frame stage tensors stay <= 1 MiB).
-	MaxStageTensorBytes = 16 << 20
+	MaxStageTensorBytes = 64 << 20
 	// MaxStageChunkBytes leaves room for CBOR headers and encrypted-frame
 	// overhead inside the 1 MiB data-frame bucket.
 	MaxStageChunkBytes = MaxDataFrameBytes - 8192

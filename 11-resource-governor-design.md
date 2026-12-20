@@ -398,7 +398,8 @@ attribution).
   codes and validates ONNX ops/external data against the signed stage
   descriptor; a real-daemon loopback TLS test covers Local-mode zero-relay
   behavior, stage execution (including multi-input/multi-output named tensors
-  and chunked >1 MiB payloads up to 16 MiB total per side), branching DAG
+  and chunked >1 MiB payloads up to 64 MiB total per side including a
+  real-daemon >16 MiB tensor), branching DAG
   orchestration, MoE router-selected slice fan-out/combine, bounded donor
   queue/rate/fairness control (metadata-only queue entries, priority verifier
   hook, sliding-window rate limit), whole-model runtime spot-check scheduling/
@@ -407,7 +408,8 @@ attribution).
   receipts/canary scans of logs/activity/state, plus RFC 9474 blind-token
   issuance/redemption and donor `queue_join` priority verification
   (`internal/blindtoken` + `-shared-priority-issuers`). Explicit hidden/KV
-  state, >16 MiB streaming, GPU-provider verification, stage hidden-state
+  state, >64 MiB continuation/preemption-safe streaming, GPU-provider
+  verification, stage hidden-state
   spot checks and public issuer deployment/persistent caps remain open.
 - `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
   range reads to the Shared-mode envelope download cap (independent

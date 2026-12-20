@@ -50,7 +50,7 @@ type Config struct {
 	OnnxRuntimePath string
 	// Timeout bounds one stage execution (default 30s, max 10m).
 	Timeout time.Duration
-	// MaxOutputBytes bounds one stage output tensor (default 16 MiB,
+	// MaxOutputBytes bounds one stage output tensor (default 64 MiB,
 	// matching sharedproto.MaxStageTensorBytes; protocol frames remain ≤1 MiB).
 	MaxOutputBytes uint64
 }

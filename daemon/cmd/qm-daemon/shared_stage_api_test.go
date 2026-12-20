@@ -84,8 +84,8 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 	}
 
 	// Real synthetic ONNX stage: y = x + 0 for an i64 tensor larger than the
-	// 1 MiB single-frame protocol limit, exercising chunked stage framing.
-	const stageElems = 140000
+	// former 16 MiB chunked cap, exercising chunked stage framing beyond 16 MiB.
+	const stageElems = 2_200_000
 	graph, err := onnx.SyntheticAddModel("x", "y", "i64", []int64{stageElems})
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +270,24 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 	}
 	waitNativeEnabled(t, client, cfg, govState, true)
 	enableNativeDisk(t, client, cfg, govState, 1<<30)
+	// A >16 MiB encrypted stage transfer under the race detector can take more
+	// than the default 2s lease; raise the test envelope lease TTL explicitly.
+	rawToken, err := os.ReadFile(filepath.Join(govState, "native-approval.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env map[string]any
+	decodeJSONToMap(t, daemonRequest(t, client, cfg, http.MethodGet, "/api/governor", "", nil), &env)
+	env["leaseMs"] = 10000
+	leaseBody, _ := json.Marshal(env)
+	leaseResp := daemonRequest(t, client, cfg, http.MethodPut, "/api/governor/native", string(leaseBody), map[string]string{
+		"X-QM-Native-Approval": strings.TrimSpace(string(rawToken)),
+	})
+	leaseRaw, _ := io.ReadAll(leaseResp.Body)
+	leaseResp.Body.Close()
+	if leaseResp.StatusCode != http.StatusOK {
+		t.Fatalf("native lease TTL update status=%d body=%s", leaseResp.StatusCode, leaseRaw)
+	}
 
 	trackerClient := tracker.NewClient(trackerSrv.URL, trackerSrv.Client())
 	var hint tracker.RouteHint

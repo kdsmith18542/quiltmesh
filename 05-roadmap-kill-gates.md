@@ -189,12 +189,14 @@ private-network stages run only on attested confidential hardware.
   `internal/stageexec` verified stage binding/stdio framing,
   `cmd/qm-stage-exec` ONNX Runtime helper, governed
   `-shared-donor-config` stage donor and real-daemon TLS relay test with
-  receipts/canary checks, including chunked tensors >1 MiB up to the 16 MiB
-  stage cap, a branching multi-input/multi-output stage DAG with a real
+  receipts/canary checks, including chunked tensors >1 MiB up to the 64 MiB
+  stage cap (including a >16 MiB real-daemon tensor), a branching
+  multi-input/multi-output stage DAG with a real
   daemon join stage, and descriptor-driven synthetic MoE expert-group
   routing/fan-out/combine with per-stage receipts); explicit KV/checkpoint
-  tensors, real-model tolerance comparison, OS sandbox confinement, >16 MiB
-  frames, GPU execution-provider enforcement, real DeepSeek-class MoE
+  tensors, real-model tolerance comparison, OS sandbox confinement, >64 MiB
+  continuation/preemption-safe streaming, GPU execution-provider enforcement,
+  real DeepSeek-class MoE
   partition/placement measurements and the multi-donor throughput/churn
   gates below remain unpassed.
 - Gate: measure pipeline throughput under default 10% caps across ≥4

@@ -292,7 +292,7 @@ Go daemon behind the Tauri UI.
   tracker warm-route discovery is wired into donor announcing and requester
   selection, and the app has a Shared requester chat path (signed tokenizer
   assets tokenize/detokenize locally, with in-memory placeholder masking).
-  Advanced route/operator UI, >16 MiB/GPU ONNX pipeline runtime and
+  Advanced route/operator UI, >64 MiB/GPU ONNX pipeline runtime and
   real-model MoE scale, hosted request-board deployment, private-network
   runtime and separate-host/real-OS Phase 2/3 gate evidence (08) remain
   pending
@@ -376,7 +376,7 @@ Go daemon behind the Tauri UI.
   stage mode and `qm-stage-exec` with receipt verification and tensor-canary
   scans. Separate-host packet-capture evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI,
-  >16 MiB/GPU ONNX pipeline runtime and real-model MoE scale, real vendor
+  >64 MiB/GPU ONNX pipeline runtime and real-model MoE scale, real vendor
   quote parsers/private-network runtime and update installer/key custody
   still do not exist.
 - Catalogue/operations tooling added in `internal/catalog` and `cmd`:
@@ -914,7 +914,8 @@ blind-token issuance/redemption (device-signed TLS issue endpoint, pluggable
 checks, bounded local spent set, <=512-byte proofs), and
 `-shared-priority-issuers FILE` (or `QUILTMESH_PRIORITY_ISSUERS`) loads strict
 issuer public-key JSON to give donor queues a concrete `PriorityVerifier`.
-Logits sampling, >16 MiB streaming, GPU execution-provider enforcement, warm
+Logits sampling, >64 MiB continuation/preemption-safe streaming, GPU
+execution-provider enforcement, warm
 session reuse, public blind-token issuer deployment/persistent caps,
 real-model stage hidden-state spot checks/signed denylist publication and
 real-model DeepSeek-class MoE scale remain pending.
@@ -988,11 +989,13 @@ tensor specs, governor admission/duty/lease renew/revoke, and per-stage
 receipts; each stage execution runs in the separate `qm-stage-exec` process
 (CPU ONNX Runtime, up to 64 named input/output tensors using
 `tensor_index`/`tensor_count`, stage data chunked over
-`stage_input_chunk`/`stage_output_chunk` up to 16 MiB total per side with
+`stage_input_chunk`/`stage_output_chunk` up to 64 MiB total per side
+(including >16 MiB real-daemon tensor execution) with
 ≤1 MiB wire frames, output/timeout bounds, stderr discarded, content-free
 error codes and best-effort buffer zeroization). `-relay-config`/
 `-operator-roots` relay validation applies to both donor and requester paths.
-Warm session reuse, >16 MiB streaming, GPU execution-provider enforcement
+Warm session reuse, >64 MiB continuation/preemption-safe streaming, GPU
+execution-provider enforcement
 and real-model DeepSeek-class MoE scale remain open. Prompt/answer/tensor content is never logged or
 persisted; errors are content-free codes. Successful sessions exchange a requester-signed receipt
 proposal and donor-countersigned dual-signed receipt over the encrypted link

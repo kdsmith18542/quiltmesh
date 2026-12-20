@@ -616,7 +616,8 @@ Blocking before Phase 0 development starts:
   pipeline descriptors drive a sequential token-ID pipeline-stage requester
   over relay-only `stage_*` sessions (separate-host packet capture, iroh
   relay/rendezvous deployment, advanced route/operator requester UI, and
-  >16 MiB stage tensors/GPU provider enforcement/real-model MoE scale remain
+  >64 MiB continuation/preemption-safe stage streaming/GPU provider
+  enforcement/real-model MoE scale remain
   pending);
   cache-backed seeding (StorageCache consent required, immediate stop, and
   verified donor-slice subsets seeded from populated slice entries) +
@@ -686,7 +687,7 @@ Blocking before Phase 0 development starts:
   canary scans of logs/activity/state. Multi-tensor and chunked stage framing
   are now implemented: `tensor_index`/`tensor_count` name up to 64 inputs/
   outputs per step and `stage_input_chunk`/`stage_output_chunk` split/
-  reassemble tensors up to 16 MiB total per side over ≤1 MiB wire frames with
+  reassemble tensors up to 64 MiB total per side over ≤1 MiB wire frames with
   per-chunk hashes, sequence checks and full-tensor validation. Descriptor-
   driven branching DAG orchestration (single prompt root, single token sink,
   multi-output stages, fan-in joins) is implemented with relay tests and a
@@ -718,8 +719,9 @@ Blocking before Phase 0 development starts:
   `-shared-spot-checks` daemon wiring, `GET /api/spot-checks` and a real
   two-donor TLS relay test; hidden-state/logit capture for stage spot checks
   and signed denylist publication remain pending. Remaining: real-model
-  accuracy vs llama.cpp, explicit KV/checkpoint tensors across steps, >16 MiB
-  streaming, GPU execution-provider fail-closed enforcement, warm session
+  accuracy vs llama.cpp, explicit KV/checkpoint tensors across steps, >64 MiB
+  continuation/preemption-safe streaming, GPU execution-provider fail-closed
+  enforcement, warm session
   reuse and real DeepSeek-class MoE scale/placement measurements (Phase 3
   gates in 05 still unpassed).
 - **Shared mode inference measurements:** set Phase 3 throughput targets

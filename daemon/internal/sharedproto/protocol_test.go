@@ -247,7 +247,17 @@ func TestStageChunkValidationAndCompleteTensorBounds(t *testing.T) {
 	if err := ValidateTensorData(spec, full); err == nil {
 		t.Fatal("single-frame validator accepted >1 MiB tensor")
 	}
-	huge := TensorSpec{Name: "hidden.huge", DType: "i64", Shape: []uint64{3000000}}
+	// Chunked validation supports tensors beyond the old 16 MiB cap up to
+	// MaxStageTensorBytes (64 MiB).
+	over16 := TensorSpec{Name: "hidden.over16", DType: "i64", Shape: []uint64{2_200_000}}
+	over16Data := make([]byte, 2_200_000*8)
+	if len(over16Data) <= 16<<20 {
+		t.Fatal("test tensor is not larger than 16 MiB")
+	}
+	if err := ValidateStageTensorData(over16, over16Data); err != nil {
+		t.Fatalf("valid >16 MiB stage tensor rejected: %v", err)
+	}
+	huge := TensorSpec{Name: "hidden.huge", DType: "i64", Shape: []uint64{10_000_000}}
 	hugeMsg := &Message{
 		Type: TypeStageOutputChunk, Lease: testLease, Step: 0, Tensor: huge,
 		Data: chunk, SHA256: HashBytes(chunk), ChunkIndex: 0, Final: true, Done: true,

@@ -44,13 +44,15 @@ config, tracker stage hints and real-daemon relay tests. The requester
 orchestrates descriptor-driven branching DAGs (single prompt-token root,
 single token-output sink, multi-output stages and fan-in joins) over
 relay-only stage sessions with per-stage receipts/credit; named tensors use
-`tensor_index`/`tensor_count` and chunked frames up to 16 MiB total per side.
+`tensor_index`/`tensor_count` and chunked frames up to 64 MiB total per side
+(including >16 MiB payloads).
 Descriptor `experts` groups execute MoE routing: the router stage's signed
 integer `routing_tensor` (`top_k` IDs per token) selects covering expert-slice
 stages, only selected slices fan out to their distinct donors, unselected
 slices are zero-filled for the multi-input combine stage, and malformed/
 out-of-range routing fails closed. Real relay/iroh rendezvous deployment,
-advanced route/operator requester UI, stage logits sampling, >16 MiB
+advanced route/operator requester UI, stage logits sampling, >64 MiB
+continuation/preemption-safe
 streaming, GPU-provider fail-closed checks and real DeepSeek-class MoE
 scale/placement remain pending.
 
@@ -141,7 +143,8 @@ Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, private-network vendor quote
 parsers/daemon route wiring/attested image deployment, real-model
-KV/checkpoint stage execution, >16 MiB and GPU-provider stage runtime,
+KV/checkpoint stage execution, >64 MiB continuation and GPU-provider stage
+runtime,
 real-model hidden-state/logit capture for stage spot checks and real-model
 tolerance calibration, real-model DeepSeek-class MoE scale/placement and the
 Phase 3 spikes/gates. The
@@ -296,7 +299,7 @@ connections. There is no central scheduler.
    ONNX Runtime raw session per governed lease with named multi-input/
    multi-output tensors and descriptor-driven branching DAGs (one prompt
    root, one token sink, multi-output stages, fan-in joins). MoE expert
-   groups, float logits sampling, >16 MiB payloads, GPU execution-provider
+   groups, float logits sampling, >64 MiB payloads, GPU execution-provider
    verification and warm session reuse remain unsupported/fail closed. If tokenizer assets are unavailable
    the requester fails closed.
 3. **Availability:** stage availability comes from index/tracker/rendezvous
@@ -628,11 +631,13 @@ specs:
    shape/dtype constraints and op allowlist list (SPEC §12). The current
    implementation adds an optional validated `pipeline` descriptor to schema-0
    manifests for linear and branching single-root/single-sink DAGs; multi-
-   tensor stage messages, chunked frames up to 16 MiB total per side,
+   tensor stage messages, chunked frames up to 64 MiB total per side (with
+   real-daemon >16 MiB execution),
    descriptor-driven branching and MoE expert-group routing/fan-out/combine
    orchestration are implemented with real CPU ONNX Runtime, TLS relay MoE
-   tests and real-daemon branch-stage tests. A formal schema bump, >16 MiB
-   streaming, GPU execution-provider enforcement and real DeepSeek-class MoE
+   tests and real-daemon branch-stage tests. A formal schema bump, >64 MiB
+   continuation/preemption-safe streaming, GPU execution-provider enforcement
+   and real DeepSeek-class MoE
    scale/placement remain open.
 3. **KV/checkpoint representation** at stage boundaries, storage rules on
    requester/donor (opaque hashes/state, memory/disk cap, zeroization),
@@ -666,10 +671,11 @@ specs:
 8. **Stage/whole-model streaming framing under relay** (chunk sizes, back-
    pressure, timeouts/prefetch) and data-frame integrity/proof format
    (bao/BLAKE3 vs explicit digests) consistent with SPEC §7–8. Multi-tensor
-   stage messages and single-tensor input/output chunking up to 16 MiB total
+   stage messages and single-tensor input/output chunking up to 64 MiB total
    per side with ≤1 MiB wire frames, per-chunk hashes and sequence checks are
-   implemented; >16 MiB continuation/prefetch and preemption-safe mid-tensor
-   streaming remain open.
+   implemented (including a real-daemon >16 MiB stage tensor);
+   >64 MiB continuation/prefetch and preemption-safe mid-tensor streaming
+   remain open.
 
 ## 10. Implementation plan and evidence to collect
 

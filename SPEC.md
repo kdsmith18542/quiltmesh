@@ -180,12 +180,12 @@ Field notes:
   can serve signed stages through the governed `qm-stage-exec` ONNX Runtime
   helper boundary (`-shared-donor-config` optional `stage` field, CPU
   runtime, named tensors with chunked `stage_input_chunk`/
-  `stage_output_chunk` frames up to 16 MiB total per side and ≤1 MiB wire
-  frames). Descriptor `experts` groups drive MoE execution: a router stage's
+  `stage_output_chunk` frames up to 64 MiB total per side and ≤1 MiB wire
+  frames, including real-daemon >16 MiB tensor execution). Descriptor `experts` groups drive MoE execution: a router stage's
   signed integer `routing_tensor` (`top_k` expert IDs per token) selects the
   expert slice stages to fan out to distinct donors, unselected slices are
   zero-filled for the combine stage, and combine aggregation/executed-stage
-  receipts are recorded. Multi-sink/multi-root DAGs, >16 MiB payloads, GPU
+  receipts are recorded. Multi-sink/multi-root DAGs, >64 MiB payloads, GPU
   provider fail-closed validation, warm session reuse and real-model
   DeepSeek-class MoE scale/feasibility fail closed/pending.
 
@@ -551,14 +551,15 @@ the Phase 3 spike plan are in
   input/output tensors per stage step are carried with `tensor_index`/
   `tensor_count` and stage tensors larger than one data frame are split/
   reassembled over bounded `stage_input_chunk`/`stage_output_chunk` messages
-  (16 MiB total side cap). Descriptor-driven branching DAG orchestration
+  (64 MiB total side cap). Descriptor-driven branching DAG orchestration
   supports multi-output stages and fan-in joins with a single root prompt
   input and single sink token output. MoE `experts` groups execute the router
   stage, decode its signed integer routing tensor (`routing_tensor`/`top_k`),
   select and fan out only the covering expert-slice stages to distinct
   donors, zero-fill unselected slice outputs for the multi-input combine
   stage and apply per-executed-stage receipts; malformed/out-of-range
-  routing selections fail closed. >16 MiB streaming, KV/checkpoint state,
+  routing selections fail closed. >64 MiB continuation/preemption-safe
+  streaming, KV/checkpoint state,
   GPU execution-provider enforcement and real-model DeepSeek-class MoE
   scale/placement remain open.
 - **Stage messages:** `stage_offer` (man, stage id, max tokens,
@@ -877,7 +878,8 @@ close or a value to re-decide in 06 with evidence.
   withdrawn by configured Shared donors and consumed by requester discovery.
   Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI, MoE
-  expert-group routing, >16 MiB stage tensor streaming and ONNX
+  expert-group routing, >64 MiB continuation/preemption-safe stage tensor
+  streaming and ONNX
   GPU-provider enforcement, real vendor quote parsers/private-network daemon
   route wiring and attested image deployment, public blind-token issuer
   deployment/persistent caps and installer/production key custody remain pending.
