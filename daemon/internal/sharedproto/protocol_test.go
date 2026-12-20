@@ -39,7 +39,7 @@ func validMessages() []*Message {
 		{Type: TypeGenInput, Lease: testLease, Tokens: []uint64{1, 2, 3}, TemplateHash: testHash, Sampling: Sampling{Seed: 7}},
 		{Type: TypeGenInputChunk, Lease: testLease, Tokens: []uint64{4, 5}, TemplateHash: testHash, Sampling: Sampling{Seed: 7}, ChunkIndex: 1, Final: true},
 		{Type: TypeGenOutput, Lease: testLease, StepRange: StepRange{From: 0, To: 2}, Tokens: []uint64{10, 11},
-			TopK: []TopKEntry{{Step: 0, Tokens: []uint64{10, 11}, Logprobs: []int64{-100, -200}}}, Done: true, ReceiptDigest: testHash},
+			TopK: []TopKEntry{{Step: 0, Tokens: []uint64{10, 11}, Logprobs: []int64{-100, -200}}}, Done: true, OutLen: 2, ReceiptDigest: testHash},
 		{Type: TypeGenCancel, Lease: testLease, Reason: "user_cancel"},
 		{Type: TypeGenError, Lease: testLease, Code: ErrCodeCap, DetailMeta: map[string]uint64{"retry_after_ms": 1000, "queue_position": 3}},
 		{Type: TypeStageOffer, Man: testMan, Stage: testStage, Req: testReq, MaxSteps: 64, DeadlineMs: 1000,
@@ -352,6 +352,34 @@ func TestStageTensorPositionValidationAndRoundTrip(t *testing.T) {
 		mutate(&bad)
 		if err := Validate(&bad); err == nil {
 			t.Fatalf("accepted %s", name)
+		}
+	}
+}
+
+func TestGenOutputOutLen(t *testing.T) {
+	done := &Message{Type: TypeGenOutput, Lease: testLease, StepRange: StepRange{From: 0, To: 4},
+		Tokens: []uint64{5, 6, 0, 0}, Done: true, OutLen: 2}
+	raw, err := Encode(done)
+	if err != nil {
+		t.Fatalf("encode done frame with out_len: %v", err)
+	}
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatalf("decode done frame with out_len: %v", err)
+	}
+	if got.OutLen != 2 {
+		t.Fatalf("out_len round trip = %d, want 2", got.OutLen)
+	}
+	for name, m := range map[string]*Message{
+		"out_len on non-done frame": {Type: TypeGenOutput, Lease: testLease, StepRange: StepRange{From: 0, To: 2},
+			Tokens: []uint64{5, 6}, OutLen: 2},
+		"done frame without out_len": {Type: TypeGenOutput, Lease: testLease, StepRange: StepRange{From: 0, To: 2},
+			Tokens: []uint64{5, 6}, Done: true},
+		"out_len past the last step": {Type: TypeGenOutput, Lease: testLease, StepRange: StepRange{From: 0, To: 2},
+			Tokens: []uint64{5, 6}, Done: true, OutLen: 3},
+	} {
+		if err := Validate(m); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }

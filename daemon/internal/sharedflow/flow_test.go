@@ -105,7 +105,7 @@ func TestWholeModelStateMachineAndIllegalTransitions(t *testing.T) {
 		t.Fatalf("requester duplicate step error = %v", err)
 	}
 	out1 := &sharedproto.Message{Type: sharedproto.TypeGenOutput, Lease: fLease, StepRange: sharedproto.StepRange{From: 2, To: 3},
-		Tokens: []uint64{14}, Done: true}
+		Tokens: []uint64{14}, Done: true, OutLen: 3}
 	if err := donor.Handle(out1); err != nil {
 		t.Fatal(err)
 	}

@@ -237,12 +237,17 @@ type Message struct {
 	TensorCount uint64
 
 	ReceiptDigest string
-	Tensor        TensorSpec
-	Data          []byte
-	SHA256        string
-	Compression   string
-	Routing       []uint64
-	TopK          []TopKEntry
+	// OutLen is the real output token count, carried only on the done
+	// gen_output frame. Frames are padded with token 0 to
+	// sharedflow.PadOutputTokens(OutLen) so their count reveals only the
+	// output bucket (SPEC §10.2).
+	OutLen      uint64
+	Tensor      TensorSpec
+	Data        []byte
+	SHA256      string
+	Compression string
+	Routing     []uint64
+	TopK        []TopKEntry
 
 	Position      uint64
 	ETAMs         uint64
@@ -498,6 +503,9 @@ func Validate(m *Message) error {
 		if m.Done && m.ReceiptDigest != "" && !validSHA(m.ReceiptDigest) {
 			return errors.New("invalid gen_output receipt_digest")
 		}
+		if m.Done != (m.OutLen != 0) || m.OutLen > m.StepRange.To {
+			return errors.New("invalid gen_output out_len")
+		}
 		if m.ReceiptDigest != "" && !validSHA(m.ReceiptDigest) {
 			return errors.New("invalid gen_output receipt_digest")
 		}
@@ -739,6 +747,9 @@ func (m *Message) toMap() map[string]any {
 	case TypeGenOutput:
 		out["lease"], out["step_range"] = m.Lease, stepRangeArray(m.StepRange)
 		out["tokens"], out["done"] = tokenArray(m.Tokens), m.Done
+		if m.Done {
+			out["out_len"] = m.OutLen
+		}
 		if len(m.TopK) > 0 {
 			out["topk"] = topKArray(m.TopK)
 		}
@@ -1284,7 +1295,7 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 	case TypeGenOutput:
-		if err := checkKeys(top, "lease", "step_range", "tokens", "topk", "done", "receipt_digest"); err != nil {
+		if err := checkKeys(top, "lease", "step_range", "tokens", "topk", "done", "receipt_digest", "out_len"); err != nil {
 			return fail()
 		}
 		if m.Lease, err = getText(top, "lease", false); err != nil {
@@ -1297,6 +1308,9 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 		if m.Done, err = getBool(top, "done", false); err != nil {
+			return fail()
+		}
+		if m.OutLen, err = getUint(top, "out_len", true); err != nil {
 			return fail()
 		}
 		if v, ok := top["topk"]; ok {

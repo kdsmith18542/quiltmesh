@@ -446,7 +446,11 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   context limit; rejects with content-free error.
 - `gen_output` (donor→requester): `lease`, `step_range` `[from,to)`, `tokens`
   (IDs), optional `topk` logprobs at sampled steps for spot checks, `done`,
-  `receipt_digest`/receipt when done. Streaming chunks are bounded and
+  `receipt_digest`/receipt when done, and `out_len` (done frame only): the
+  real output token count. Frames are padded with token 0 to
+  `PadOutputTokens(out_len)` and sent on the fixed cadence (default 50 ms),
+  so frame count and timing reveal only the output bucket; top-k entries
+  cover only steps below `out_len`. Streaming chunks are bounded and
   sequenced; gaps/duplicates detected by step range.
 - `gen_cancel` (both): `lease`, `reason` (`user_cancel`, `timeout`,
   `foreground`, `cap`, `relay_lost`). Donor stops work promptly at next

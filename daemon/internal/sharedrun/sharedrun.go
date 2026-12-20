@@ -539,6 +539,7 @@ func RunWholeModel(ctx context.Context, cfg WholeConfig) (*WholeResult, error) {
 		}
 		if done {
 			out.ReceiptDigest = receiptDigest
+			out.OutLen = out.StepRange.To // this harness sends no padding
 		}
 		got, err := pair.sendRecv(ctx, pair.donor, pair.donorWire, pair.req, pair.reqWire, out)
 		if err != nil {
