@@ -728,6 +728,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	}
 	var spotRuntime *audit.SpotRuntime
 	var stageSpotRuntime *audit.StageSpotRuntime
+	var embedSpotRuntime *audit.EmbedSpotRuntime
 	if sharedSpotChecks {
 		spotRuntime, err = audit.NewSpotRuntime(audit.SpotRuntimeConfig{
 			Replay: sharedService.ReplaySpot,
@@ -769,6 +770,27 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		}
 		defer stageSpotRuntime.Close()
 		sharedService.StageSpot = stageSpotRuntime
+		embedSpotRuntime, err = audit.NewEmbedSpotRuntime(audit.EmbedSpotRuntimeConfig{
+			Replay: sharedService.ReplayEmbedSpot,
+			OnResult: func(res audit.EmbedSpotResult) {
+				if res.Outcome == "failed" {
+					_ = ledger.VoidLease(res.Lease)
+				}
+				if activityLog != nil {
+					// Metadata only: never the input or vector.
+					_ = activityLog.Add(activity.Event{
+						Kind: "embed_spot_check", Outcome: res.Outcome, Reason: res.Reason,
+						Manifest: res.Manifest, Lease: res.Lease,
+						DurationMs: res.DurationMs,
+					})
+				}
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("shared embed spot checks: %w", err)
+		}
+		defer embedSpotRuntime.Close()
+		sharedService.EmbedSpot = embedSpotRuntime
 	}
 	var tilePlans *plan.File
 	if strings.TrimSpace(tilePlanPath) != "" {
@@ -943,6 +965,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		SharedTokenizer:  sharedTokenizer,
 		SpotChecks:       spotRuntime,
 		StageSpotChecks:  stageSpotRuntime,
+		EmbedSpotChecks:  embedSpotRuntime,
 		Updates:          updateController,
 	})
 	if err != nil {

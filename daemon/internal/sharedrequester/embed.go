@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
@@ -87,6 +88,10 @@ func (s *Service) RequestEmbedShared(ctx context.Context, req EmbedRequest) (*Em
 }
 
 func (s *Service) requestEmbedShared(ctx context.Context, req EmbedRequest) (*EmbedResponse, error) {
+	return s.requestEmbedSharedOpts(ctx, req, requestOptions{})
+}
+
+func (s *Service) requestEmbedSharedOpts(ctx context.Context, req EmbedRequest, opts requestOptions) (*EmbedResponse, error) {
 	if s == nil || s.Ledger == nil {
 		return nil, ErrInvalidRequest
 	}
@@ -212,15 +217,78 @@ func (s *Service) requestEmbedShared(ctx context.Context, req EmbedRequest) (*Em
 	if resp.Receipt == nil {
 		return nil, ErrReceiptRejected
 	}
-	requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
-	applied, err := s.Ledger.ApplyAsRequester(*resp.Receipt, requesterID, nowFn())
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
+	var applied reciprocity.ApplyResult
+	if !opts.skipReceiptApply {
+		requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
+		applied, err = s.Ledger.ApplyAsRequester(*resp.Receipt, requesterID, nowFn())
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
+		}
 	}
-	return &EmbedResponse{
+	if !opts.skipSpot {
+		s.scheduleEmbedSpotCheck(req, chosen.DonorID, resp.LeaseID, resp.Vector)
+	}
+	out := &EmbedResponse{
 		Manifest: req.Manifest, RequestID: resp.RequestID, SessionID: sessionID,
 		LeaseID: resp.LeaseID, DonorID: chosen.DonorID,
 		Dim: resp.Dim, Vector: resp.Vector,
 		ReceiptID: applied.ReceiptID, Receipt: &applied, Labels: labels,
-	}, nil
+	}
+	if opts.skipReceiptApply {
+		out.Receipt = nil
+	}
+	return out, nil
+}
+
+// scheduleEmbedSpotCheck enqueues a best-effort alternate-donor re-embed
+// (09 §5.3.1). A full queue or missing alternate route never fails the
+// already-completed user request.
+func (s *Service) scheduleEmbedSpotCheck(req EmbedRequest, donorID, leaseID string, vec []float32) {
+	if s == nil || s.EmbedSpot == nil || len(vec) == 0 {
+		return
+	}
+	_, _ = s.EmbedSpot.Submit(audit.EmbedSpotCandidate{
+		Manifest: req.Manifest, TemplateHash: req.TemplateHash,
+		Donor: donorID, Lease: leaseID,
+		Input: append([]uint64(nil), req.Input...),
+		// The expected copy is wiped inside the runtime after compare.
+		Expected:   append([]float32(nil), vec...),
+		MaxContext: req.MaxContext, DeadlineMs: req.DeadlineMs, OutputDim: req.OutputDim,
+	})
+}
+
+// ReplayEmbedSpot re-embeds the same input on another donor via a fresh
+// ephemeral conversation key and relay-only session. The replay receipt is
+// ignored (not applied) and the returned vector is caller-owned (wipe after).
+func (s *Service) ReplayEmbedSpot(ctx context.Context, replay audit.EmbedSpotReplay) (audit.EmbedSpotObservation, error) {
+	if s == nil || s.Ledger == nil || len(replay.Input) == 0 {
+		return audit.EmbedSpotObservation{}, fmt.Errorf("%w: invalid embed service", audit.ErrEmbedSpotInput)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	nowFn := s.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	routes, err := s.replayRoutes(ctx, replay.Manifest, "model", replay.Donor, now)
+	if err != nil {
+		return audit.EmbedSpotObservation{}, fmt.Errorf("%w: %v", audit.ErrEmbedSpotInput, err)
+	}
+	req := EmbedRequest{
+		Manifest: replay.Manifest, TemplateHash: replay.TemplateHash,
+		Input:      append([]uint64(nil), replay.Input...),
+		MaxContext: replay.MaxContext, DeadlineMs: replay.DeadlineMs,
+		OutputDim: replay.OutputDim, Routes: routes,
+		ManifestSigned: true,
+	}
+	resp, err := s.requestEmbedSharedOpts(ctx, req, requestOptions{skipSpot: true, skipReceiptApply: true})
+	if err != nil {
+		return audit.EmbedSpotObservation{}, err
+	}
+	if resp == nil {
+		return audit.EmbedSpotObservation{}, fmt.Errorf("%w: empty embed replay", audit.ErrEmbedSpotInput)
+	}
+	return audit.EmbedSpotObservation{ReplayDonor: resp.DonorID, Vector: resp.Vector}, nil
 }

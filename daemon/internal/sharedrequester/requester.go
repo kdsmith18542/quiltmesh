@@ -119,6 +119,10 @@ type Service struct {
 	// whole-model leases that include top-k logprobs. Replay data stays in
 	// memory and results are metadata-only.
 	Spot *audit.SpotRuntime
+	// EmbedSpot optionally schedules and replays alternate-donor re-embed
+	// spot checks (cosine >= 0.999). Replay vectors stay in memory and
+	// results are metadata-only.
+	EmbedSpot *audit.EmbedSpotRuntime
 	// StageSpot optionally schedules and replays hidden-state/logit spot
 	// checks for completed pipeline stages with float outputs.
 	StageSpot *audit.StageSpotRuntime

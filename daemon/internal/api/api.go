@@ -178,6 +178,13 @@ type StageSpotCheckReporter interface {
 	Results(limit int) []audit.StageSpotResult
 }
 
+// EmbedSpotCheckReporter exposes metadata-only alternate-donor re-embed
+// spot-check outcomes (cosine, never vectors).
+type EmbedSpotCheckReporter interface {
+	Stats() audit.EmbedSpotStats
+	Results(limit int) []audit.EmbedSpotResult
+}
+
 // SharedRequester executes a relay-only Shared-mode request through explicit
 // route hints or configured tracker discovery and applies the verified
 // receipt to the local ledger.
@@ -264,6 +271,8 @@ type Config struct {
 	SpotChecks SpotCheckReporter
 	// StageSpotChecks is the optional pipeline-stage spot-check reporter.
 	StageSpotChecks StageSpotCheckReporter
+	// EmbedSpotChecks is the optional embedding re-embed spot-check reporter.
+	EmbedSpotChecks EmbedSpotCheckReporter
 	// Updates is the optional update verification state controller.
 	Updates UpdateController
 }
@@ -301,6 +310,7 @@ type Server struct {
 	sharedTokenizer SharedTokenizer
 	spotChecks      SpotCheckReporter
 	stageSpotChecks StageSpotCheckReporter
+	embedSpotChecks EmbedSpotCheckReporter
 	updates         UpdateController
 }
 
@@ -343,6 +353,7 @@ func New(cfg Config) (*Server, error) {
 		sharedTokenizer: cfg.SharedTokenizer,
 		spotChecks:      cfg.SpotChecks,
 		stageSpotChecks: cfg.StageSpotChecks,
+		embedSpotChecks: cfg.EmbedSpotChecks,
 		updates:         cfg.Updates,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
@@ -618,6 +629,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if s.stageSpotChecks != nil {
 		resp["stageSpotChecks"] = s.stageSpotChecks.Stats()
 	}
+	if s.embedSpotChecks != nil {
+		resp["embedSpotChecks"] = s.embedSpotChecks.Stats()
+	}
 	if len(s.sandbox) > 0 && json.Valid(s.sandbox) {
 		resp["sandbox"] = s.sandbox
 	}
@@ -658,7 +672,7 @@ func (s *Server) handleCacheDelete(w http.ResponseWriter, r *http.Request) {
 // handleSpotChecks returns metadata-only runtime spot-check counts and recent
 // replay results; prompts, token values and logprob lists are never exposed.
 func (s *Server) handleSpotChecks(w http.ResponseWriter, r *http.Request) {
-	if s.spotChecks == nil && s.stageSpotChecks == nil {
+	if s.spotChecks == nil && s.stageSpotChecks == nil && s.embedSpotChecks == nil {
 		writeError(w, http.StatusNotFound, "spot checks not enabled")
 		return
 	}
@@ -687,6 +701,14 @@ func (s *Server) handleSpotChecks(w http.ResponseWriter, r *http.Request) {
 		}
 		out["stageStats"] = s.stageSpotChecks.Stats()
 		out["stageResults"] = results
+	}
+	if s.embedSpotChecks != nil {
+		results := s.embedSpotChecks.Results(limit)
+		if results == nil {
+			results = []audit.EmbedSpotResult{}
+		}
+		out["embedStats"] = s.embedSpotChecks.Stats()
+		out["embedResults"] = results
 	}
 	writeJSON(w, http.StatusOK, out)
 }
