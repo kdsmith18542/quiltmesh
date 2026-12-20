@@ -57,12 +57,70 @@ func main() {
 	llama := flag.String("llama-logprobs", "", "optional JSON file with llama-server top_logprobs")
 	dump := flag.String("dump-layers", "", "write per-layer hidden (L0..Ln) to this file and exit")
 	eps := flag.Float64("rms-eps", 1e-6, "RMSNorm epsilon")
+	list := flag.Bool("list-tensors", false, "print all tensor names and exit")
+	rows := flag.String("dump-emb-rows", "", "comma-separated token ids; print their embedding rows as JSON and exit")
 	flag.Parse()
 	if *model == "" {
 		fmt.Fprintln(os.Stderr, "usage: qm-onnx-llama-ref -model file.gguf [-token N] [-llama-logprobs top.json]")
 		os.Exit(2)
 	}
 	rmsNormEps = float32(*eps)
+	if *rows != "" {
+		f, err := os.Open(*model)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		defer f.Close()
+		st, _ := f.Stat()
+		g, err := gguf.Parse(f, uint64(st.Size()))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		embT := g.Tensors
+		var emb *gguf.Tensor
+		for i := range embT {
+			if embT[i].Name == "token_embd.weight" {
+				emb = &embT[i]
+			}
+		}
+		dim := int(emb.Dims[0])
+		mat, err := readF32(f, g, emb)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		out := map[string][]float32{}
+		for _, part := range strings.Split(*rows, ",") {
+			id, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil {
+				continue
+			}
+			out[strconv.Itoa(id)] = mat[id*dim : (id+1)*dim]
+		}
+		raw, _ := json.Marshal(out)
+		fmt.Println(string(raw))
+		return
+	}
+	if *list {
+		f, err := os.Open(*model)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		defer f.Close()
+		st, _ := f.Stat()
+		g, err := gguf.Parse(f, uint64(st.Size()))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for _, tt := range g.Tensors {
+			fmt.Printf("%s\t%v\ttype=%d\tbytes=%d\toff=%d\n", tt.Name, tt.Dims, tt.Type, tt.Bytes, tt.Offset)
+		}
+		return
+	}
 	if *dump != "" {
 		if err := dumpLayers(*model, *token, *dump); err != nil {
 			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
@@ -343,26 +401,30 @@ func readF32(f *os.File, g *gguf.File, t *gguf.Tensor) ([]float32, error) {
 	}
 }
 
+// f16ToF32 is a bit-exact port of ggml_compute_fp16_to_fp32 (ggml-impl.h).
+// The previous hand-rolled exp/mant path could disagree with ggml on
+// subnormals and some mid-range values, which showed up as Q8_0 scale error.
 func f16ToF32(h uint16) float32 {
-	sign := uint32(h&0x8000) << 16
-	exp := int((h >> 10) & 0x1f)
-	mant := uint32(h & 0x3ff)
-	if exp == 0 {
-		if mant == 0 {
-			return math.Float32frombits(sign)
-		}
-		exp = 1
-		for mant&0x400 == 0 {
-			mant <<= 1
-			exp--
-		}
-		mant &= 0x3ff
-		return math.Float32frombits(sign | uint32(exp+127-15)<<23 | mant<<13)
+	w := uint32(h) << 16
+	sign := w & 0x80000000
+	twoW := w + w
+
+	const expOffset = 0xE0 << 23
+	expScale := math.Float32frombits(0x7800000) // 0x1.0p-112
+	normalized := math.Float32frombits((twoW>>4)+expOffset) * expScale
+
+	const magicMask = 126 << 23
+	magicBias := float32(0.5)
+	denormalized := math.Float32frombits((twoW>>17)|magicMask) - magicBias
+
+	const denormalizedCutoff = 1 << 27
+	var result uint32
+	if twoW < denormalizedCutoff {
+		result = sign | math.Float32bits(denormalized)
+	} else {
+		result = sign | math.Float32bits(normalized)
 	}
-	if exp == 0x1f {
-		return math.Float32frombits(sign | 0x7f800000 | mant<<13)
-	}
-	return math.Float32frombits(sign | uint32(exp+127-15)<<23 | mant<<13)
+	return math.Float32frombits(result)
 }
 
 // matVec computes y = Wᵀ x for a GGUF weight packed as [n_in, n_out] with

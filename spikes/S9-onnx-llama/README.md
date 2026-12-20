@@ -64,6 +64,26 @@ python3 compare-layers.py /tmp/s9-layers.txt /tmp/s9-ours-layers.txt
 
 Min aligned cosine: **0.999818**. Offset scan: ours `L_i` ≡ llama `L_i`.
 
+## Q8_0 dequant and output.weight (20 Dec 2026)
+
+**No separate `output.weight`.** The GGUF has `token_embd.weight`
+(1024×151936, Q8_0) and `output_norm.weight` (1024, F32) only — the lm_head
+is tied to the embedding. `-list-tensors` prints the full inventory.
+
+**Embedding Q8_0 dequant is already exact.** `L0` (our token vector) matches
+llama.cpp’s layer-0 input **bit-for-bit** (cos 1.0, max \|Δ\| 0). The f16
+scale conversion is now a bit-exact port of `ggml_compute_fp16_to_fp32`
+(0 mismatches vs IEEE half over a 9k sample). Re-running the logprob compare
+after that port is **unchanged** (mean Δ 0.41, max 1.26, top-1 still `1479`) —
+so the remaining logprob drift is **not** Q8_0 scale and **not** a missing
+untied head.
+
+**Where the drift lives.** Ranking llama’s own `FINAL` vector through the
+tied embedding reproduces llama’s top-15 **order** exactly
+(`1479, 198, 9, 477, 271`). Our post-norm `NORM` reorders the tail
+(`1479, 477, 21806, 198, 9`). So the head math is fine; the **last hidden /
+final-norm tap** still differs (our `L28` vs llama `FINAL` cos 0.485).
+
 ## Logprob calibration (20 Dec 2026)
 
 Top-1 stays `1479` across RMSNorm eps ∈ {1e-6 … 1e-2}; **1e-6 is best**
@@ -77,8 +97,10 @@ post-norm hidden once the FINAL tap is identified.
 
 ## Open (05 Phase 3b real-model hidden/KV gate)
 
-1. **Logprob calibration (residual)** — mean 0.41 Δ after eps sweep; next
-   is Q8_0 dequant exactness and the FINAL/lm_head tap.
+1. **Logprob calibration (residual)** — mean 0.41 Δ after eps sweep and
+   exact Q8_0/f16; the remaining gap is the last-block hidden vs llama
+   `FINAL` (cos 0.485). Not the tied head (LLama `FINAL` through our
+   embedding ranks correctly).
 2. **Per-layer K/V** — hidden layer *inputs* are compared; raw K/V tensors
    still need a dump (eval callback) if the gate wants cache equality.
 3. **Multi-token / RoPE** — pos > 0 needs the real RoPE. Only pos 0 is
