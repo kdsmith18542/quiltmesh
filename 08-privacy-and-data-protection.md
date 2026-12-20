@@ -133,7 +133,11 @@ path MUST satisfy all of the following:
   the request queues or fails closed with a clear message; it MUST NOT
   silently use a direct path. This supersedes the tile-transfer direct-path
   preference for inference traffic only (bulk tile transfer remains
-  direct/never-relayed).
+  direct/never-relayed). A daemon configured with `-relay-config` plus pinned
+  operator roots accepts a Shared route only when its relay URL matches a
+  configured relay with a currently valid relay-role certificate/revocation
+  state; unlisted, expired, revoked or untrusted relay endpoints are excluded
+  fail-closed before any session opens.
 - **Split trust:** relay operator and donor are separate parties; the relay
   sees the requester's IP/timing/volume and encrypted bytes, not content;
   the donor sees content, not the requester's IP. If they collude or are

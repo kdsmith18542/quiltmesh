@@ -124,6 +124,14 @@ func TestRequestPipelineSharedValidationAndUnsupportedShapes(t *testing.T) {
 		t.Fatalf("same-donor pipeline error = %v, want ErrNoRoute", err)
 	}
 
+	// Relay policy verification excludes non-matching/expired relays before
+	// any stage session starts.
+	svc.RelayAllowed = func(url string, at time.Time) bool { return false }
+	if _, err := svc.RequestPipelineShared(context.Background(), base); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("relay-policy pipeline error = %v, want ErrNoRoute", err)
+	}
+	svc.RelayAllowed = nil
+
 	// Denied stage route yields no route; activity stays metadata-only.
 	log, err := activity.Open(filepath.Join(t.TempDir(), "pipeline-activity.json"))
 	if err != nil {

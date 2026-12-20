@@ -472,8 +472,10 @@ only behind passed gates.
     session/announce-scoped node-key possession proofs; daemons publish only
     locally verified certificates, and requesters/trackers verify pinned
     roots, revocations and possession independently. Shared route-label
-    responses are wired into the APIs/app, and relay split-trust config
-    verification is exposed via `qm-sign verify-relay-config`.
+    responses are wired into the APIs/app; relay split-trust config
+    verification is exposed via `qm-sign verify-relay-config`, and daemon
+    `-relay-config` pinning rejects unlisted/expired/revoked relay endpoints
+    at Shared request time.
 ## Still open
 
 Blocking before Phase 0 development starts:
@@ -629,7 +631,9 @@ Blocking before Phase 0 development starts:
   warm-route churn re-planning (`warmroute.Replan`/`Cache.Replan`) +
   `qm-route` CLI, private-network attestation policy/image-record primitives
   (`internal/attest`, `qm-sign image-record`/`verify-image-policy`) and
-  `qm-sign verify-relay-config` are implemented; P2/P8/P10 privacy acceptance
+  `qm-sign verify-relay-config` are implemented, with daemon `-relay-config`
+  request-time relay certificate/revocation route filtering; P2/P8/P10
+  privacy acceptance
   tests are wired into daemon/app CI; the daemon
   persists a bounded metadata-only 0600 activity log (fixed validated fields,
   no free text) merged with the watchdog's own bounded 0600 activity log

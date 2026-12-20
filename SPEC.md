@@ -781,9 +781,11 @@ close or a value to re-decide in 06 with evidence.
   requester chat path and a sequential pipeline-stage requester
   (manifest `pipeline` descriptor -> token-ID input tensor -> relay-only
   `stage_*` sessions -> integer output token tensor -> local detokenize,
-  with per-stage receipts/credit), relay
-  config/role-cert/split-trust validation (`internal/relayconfig`, plus
-  `qm-sign verify-relay-config`) and best-effort key/buffer wipe
+  with per-stage receipts/credit), relay config/role-cert/split-trust
+  validation (`internal/relayconfig`, `qm-sign verify-relay-config`, and
+  daemon `-relay-config` request-time relay certificate/revocation pinning
+  that excludes unlisted/expired/revoked relay routes fail-closed) and
+  best-effort key/buffer wipe
   (`internal/privacy.Zero*`, relaywire Close) are implemented with tests.
   Loopback TLS network P4/P5 tests cover whole-model and pipeline sessions over
   real loopback sockets with relay ciphertext/canary checks and

@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +153,90 @@ func TestRelayConfigValidationRevocationsAndSplitTrust(t *testing.T) {
 	}
 	if _, err := ParseConfig(nil); err == nil {
 		t.Fatal("accepted empty config")
+	}
+}
+
+func TestRelayVerifierRuntimeURLMatchingRevocationAndLoad(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cfg, root, signer := validConfig(t, now)
+	verifier, err := NewVerifier(cfg, []rolecert.Root{root})
+	if err != nil {
+		t.Fatalf("new relay verifier: %v", err)
+	}
+	if relays, err := verifier.Verify(now); err != nil || len(relays) != 2 {
+		t.Fatalf("verify relays = %+v err=%v", relays, err)
+	}
+	for _, url := range []string{
+		"https://relay-a.example:443",
+		"https://RELAY-A.EXAMPLE/",
+		"wss://relay-b.example/relay",
+		"https://relay-b.example/relay/",
+	} {
+		if !verifier.AllowsURL(url, now) {
+			t.Fatalf("verifier rejected configured relay URL %q", url)
+		}
+	}
+	for _, url := range []string{
+		"http://relay-a.example",
+		"https://relay-a.example:8443",
+		"https://relay-c.example",
+		"https://relay-b.example/other",
+		"https://user@relay-a.example",
+		"https://relay-a.example/?q=1",
+	} {
+		if verifier.AllowsURL(url, now) {
+			t.Fatalf("verifier accepted unconfigured relay URL %q", url)
+		}
+	}
+	// Expired relay certificates fail closed at request time.
+	if verifier.AllowsURL("https://relay-a.example", now.Add(2*time.Hour)) {
+		t.Fatal("verifier accepted expired relay certificate")
+	}
+	// Revocation lists are re-checked and only affect the revoked relay.
+	revList := rolecert.RevocationList{
+		V: rolecert.SchemaVersion, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+		Revoked: []string{"relay-a-1"},
+	}
+	revEnv, err := rolecert.SignRevocationList(signer, &revList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedCfg := *cfg
+	revokedCfg.Relays = append([]RelayEntry(nil), cfg.Relays...)
+	revokedCfg.Relays[0].Revocations = []*provenance.Envelope{revEnv}
+	revokedVerifier, err := NewVerifier(&revokedCfg, []rolecert.Root{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revokedVerifier.AllowsURL("https://relay-a.example", now) {
+		t.Fatal("verifier accepted revoked relay certificate")
+	}
+	if !revokedVerifier.AllowsURL("wss://relay-b.example/relay", now) {
+		t.Fatal("revoked relay affected unrelated relay")
+	}
+	// Strict Verifier loading accepts a config/roots pair on disk.
+	dir := t.TempDir()
+	cfgRaw, _ := json.Marshal(cfg)
+	cfgPath := filepath.Join(dir, "relays.json")
+	if err := os.WriteFile(cfgPath, cfgRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rootsRaw, _ := json.Marshal(map[string]any{"schema": 0, "operator_roots": []rolecert.Root{root}})
+	rootsPath := filepath.Join(dir, "roots.json")
+	if err := os.WriteFile(rootsPath, rootsRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadVerifier(cfgPath, rootsPath)
+	if err != nil || !loaded.AllowsURL("https://relay-a.example", now) {
+		t.Fatalf("LoadVerifier = %v err=%v", loaded, err)
+	}
+	if _, err := NewVerifier(cfg, nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("nil roots error = %v", err)
+	}
+	dupURL := *cfg
+	dupURL.Relays = append([]RelayEntry(nil), cfg.Relays...)
+	dupURL.Relays[1].URL = "https://relay-a.example"
+	if _, err := NewVerifier(&dupURL, []rolecert.Root{root}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("duplicate canonical URL error = %v", err)
 	}
 }

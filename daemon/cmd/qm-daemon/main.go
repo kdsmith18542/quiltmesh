@@ -41,6 +41,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relayconfig"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
@@ -125,6 +126,7 @@ func main() {
 	activityRetention := flag.Duration("activity-retention", 30*24*time.Hour, "prune metadata-only local activity events older than this duration (0 disables)")
 	sharedDonorConfig := flag.String("shared-donor-config", os.Getenv("QUILTMESH_SHARED_DONOR_CONFIG"), "optional strict JSON config to run one production Shared donor network session through the shared executor")
 	sharedCAFile := flag.String("shared-ca-cert", os.Getenv("QUILTMESH_SHARED_CA_CERT"), "optional PEM CA certificate for Shared relay TLS (tests/private relays)")
+	relayConfig := flag.String("relay-config", os.Getenv("QUILTMESH_RELAY_CONFIG"), "optional strict relay operator config JSON verified against -operator-roots; Shared routes only use matching currently valid relays")
 	var operatorRevocations []string
 	for _, p := range strings.Split(os.Getenv("QUILTMESH_OPERATOR_REVOCATIONS"), ",") {
 		if p = strings.TrimSpace(p); p != "" {
@@ -177,7 +179,7 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -473,7 +475,7 @@ func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHe
 	return b.client.UpdateNative(next, approvalHeader)
 }
 
-func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile string) error {
+func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig string) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -527,6 +529,21 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			log.Printf("operator route: certificate is not valid (unknown root/expired/revoked); using ordinary donor labels")
 		}
 		routeLabels = labeler
+	}
+	relayConfig = strings.TrimSpace(relayConfig)
+	if relayConfig != "" && strings.TrimSpace(operatorRoots) == "" {
+		return errors.New("-operator-roots is required with -relay-config")
+	}
+	var relayVerifier *relayconfig.Verifier
+	if relayConfig != "" {
+		verifier, err := relayconfig.LoadVerifier(relayConfig, strings.TrimSpace(operatorRoots))
+		if err != nil {
+			return fmt.Errorf("relay config: %w", err)
+		}
+		if _, err := verifier.Verify(time.Now()); err != nil {
+			log.Printf("relay config: no currently valid relay endpoints (Shared routes will fail closed)")
+		}
+		relayVerifier = verifier
 	}
 	updateState = strings.TrimSpace(updateState)
 	updateKeys = strings.TrimSpace(updateKeys)
@@ -673,6 +690,9 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		Ledger: ledger, Denied: deniedDonor, HTTP: sharedClient,
 		TrackerURLs: append([]string(nil), trackerURLs...), Activity: activityLog,
 		OperatorTrust: operatorVerifier,
+	}
+	if relayVerifier != nil {
+		sharedService.RelayAllowed = relayVerifier.AllowsURL
 	}
 	var tilePlans *plan.File
 	if strings.TrimSpace(tilePlanPath) != "" {

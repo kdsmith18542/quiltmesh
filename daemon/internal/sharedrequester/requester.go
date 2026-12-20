@@ -101,6 +101,10 @@ type Service struct {
 	TrackerURLs   []string
 	Activity      *activity.Log
 	OperatorTrust *rolecert.RouteVerifier
+	// RelayAllowed optionally pins relay endpoints to a verified relay
+	// operator config. Routes whose relay URL does not match a currently valid
+	// relay role certificate/revocation state are excluded.
+	RelayAllowed func(relayURL string, now time.Time) bool
 }
 
 func randomSessionID() (string, error) {
@@ -115,6 +119,9 @@ func (s *Service) selectRoute(req Request, stage string, contextLen uint32, batc
 	entries := make([]warmroute.RouteEntry, 0, len(req.Routes))
 	for _, entry := range req.Routes {
 		if s.Denied != nil && s.Denied(entry.DonorID) {
+			continue
+		}
+		if s.RelayAllowed != nil && !s.RelayAllowed(entry.RelayURL, now) {
 			continue
 		}
 		if req.SessionID != "" && entry.SessionID != "" && entry.SessionID != req.SessionID {
@@ -143,6 +150,9 @@ func (s *Service) selectRoute(req Request, stage string, contextLen uint32, batc
 	}
 	chosen := plan.Routes[0].Entry
 	if s.Denied != nil && s.Denied(chosen.DonorID) {
+		return warmroute.RouteEntry{}, ErrNoRoute
+	}
+	if s.RelayAllowed != nil && !s.RelayAllowed(chosen.RelayURL, now) {
 		return warmroute.RouteEntry{}, ErrNoRoute
 	}
 	return chosen, nil

@@ -136,9 +136,14 @@ Recommended starting topology (06 #12: two relays, more regional later):
    relay-vs-compute split-trust/at-least-two-independent-relays for
    unlinkability labels; operators can run preflight validation with
    `qm-sign verify-relay-config -config relay-config.json -roots
-   operator-roots.json [-compute-operator ID]`. Roll out one relay, verify, add second independent
-   relay. Never put relay credentials/private keys in this repo; publish only
-   public relay URLs and operator/retention metadata.
+   operator-roots.json [-compute-operator ID]`. Clients/daemons can pin the
+   same config with `qm-daemon -relay-config relay-config.json -operator-roots
+   operator-roots.json`; the daemon revalidates each configured relay's role
+   certificate, revocations and expiry per Shared request and excludes route
+   hints whose relay URL is unlisted/expired/revoked (fail-closed no-route).
+   Roll out one relay, verify, add second independent relay. Never put relay
+   credentials/private keys in this repo; publish only public relay URLs and
+   operator/retention metadata.
 
 ## 4. Privacy, logging and legal operations
 

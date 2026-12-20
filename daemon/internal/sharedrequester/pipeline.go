@@ -428,12 +428,16 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 			routes = append(routes, found...)
 		}
 	}
-	if s.Denied != nil {
+	if s.Denied != nil || s.RelayAllowed != nil {
 		filtered := routes[:0]
 		for _, r := range routes {
-			if !s.Denied(r.DonorID) {
-				filtered = append(filtered, r)
+			if s.Denied != nil && s.Denied(r.DonorID) {
+				continue
 			}
+			if s.RelayAllowed != nil && !s.RelayAllowed(r.RelayURL, now) {
+				continue
+			}
+			filtered = append(filtered, r)
 		}
 		routes = filtered
 	}
@@ -477,6 +481,9 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 			return nil, ErrNoRoute
 		}
 		if s.Denied != nil && s.Denied(plan.Routes[i].Entry.DonorID) {
+			return nil, ErrNoRoute
+		}
+		if s.RelayAllowed != nil && !s.RelayAllowed(plan.Routes[i].Entry.RelayURL, now) {
 			return nil, ErrNoRoute
 		}
 	}

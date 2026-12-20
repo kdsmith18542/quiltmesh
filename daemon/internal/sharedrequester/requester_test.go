@@ -452,3 +452,37 @@ func TestRouteLabelsVerifyOperatorCertificateAndPossession(t *testing.T) {
 		t.Fatalf("untrusted operator labels = %+v", got)
 	}
 }
+
+func TestRequestSharedRelayPolicyFiltersRoutes(t *testing.T) {
+	svc := testService(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+	deniedRelay := testRoute(testNodeID(testKey(2)), manifest, now)
+	allowedRelay := testRoute(testNodeID(testKey(3)), manifest, now)
+	allowedRelay.RelayURL = "https://relay-allowed.example:8443"
+	allowedRelay.RelayTicket = "relay-ticket-allowed-01"
+	var checked []string
+	svc.RelayAllowed = func(relayURL string, at time.Time) bool {
+		checked = append(checked, relayURL)
+		return relayURL == allowedRelay.RelayURL && at.Equal(now)
+	}
+	req := Request{
+		Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{1},
+		Routes: []warmroute.RouteEntry{deniedRelay, allowedRelay},
+	}
+	chosen, err := svc.selectRoute(req, "model", 1024, 1, now)
+	if err != nil || chosen.RelayURL != allowedRelay.RelayURL || chosen.DonorID != allowedRelay.DonorID {
+		t.Fatalf("relay policy chosen = %+v err=%v checked=%v", chosen, err, checked)
+	}
+	if len(checked) < 1 {
+		t.Fatalf("relay policy not consulted: %v", checked)
+	}
+	// No route may connect when the only candidate relay is not pinned/valid.
+	onlyDenied := req
+	onlyDenied.Routes = []warmroute.RouteEntry{deniedRelay}
+	if _, err := svc.RequestShared(context.Background(), onlyDenied); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("unapproved relay request error = %v, want ErrNoRoute", err)
+	}
+}

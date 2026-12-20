@@ -64,7 +64,8 @@ requester/donor drivers + `infer.ChatSharedTokens` and daemon
 requester API with warmroute selection + over-wire signed receipt exchange +
 ephemeral-conversation-key ledger credit/denylist voiding,
 `internal/sharedrun` in-process encrypted whole/pipeline protocol harness,
-`internal/relayconfig` + `qm-sign verify-relay-config`, `internal/attest` +
+`internal/relayconfig` + `qm-sign verify-relay-config` and daemon
+`-relay-config` relay-role/revocation route pinning, `internal/attest` +
 `qm-sign image-record`/`verify-image-policy`), verified catalogue
 publication/index-policy primitives, maintainer
 `qm-requests-admin`/tombstone automation + embedded `qm-requests /admin`

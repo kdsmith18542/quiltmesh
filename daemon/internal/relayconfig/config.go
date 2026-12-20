@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
@@ -215,4 +216,114 @@ func ValidateUnlinkableSplitTrust(relays []VerifiedRelay, computeOperators []str
 		return ErrSplitTrust
 	}
 	return nil
+}
+
+// canonicalRelayURL normalizes relay URLs for config matching. wss is treated
+// as the TLS web-transport equivalent of https; scheme/host case, default port
+// 443 and trailing path slashes are normalized. Userinfo/query/fragment are
+// rejected so one config entry cannot be abused to match another endpoint.
+func canonicalRelayURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "wss") || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return "", ErrInvalidRelay
+	}
+	u.Scheme = "https"
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", ErrInvalidRelay
+	}
+	port := u.Port()
+	if port != "" && port != "443" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	u.Host = host
+	u.Path = strings.TrimRight(u.Path, "/")
+	if u.Path == "/" {
+		u.Path = ""
+	}
+	return u.String(), nil
+}
+
+// Verifier wraps a parsed relay config and pinned roots for request-time
+// revalidation of relay role certificates, revocations and expiry.
+type Verifier struct {
+	cfg   *Config
+	roots []rolecert.Root
+}
+
+// NewVerifier validates the static config shape/pinned roots and returns a
+// verifier whose AllowsURL/Verify methods fail closed on invalid, expired,
+// revoked or untrusted certificates.
+func NewVerifier(c *Config, roots []rolecert.Root) (*Verifier, error) {
+	if c == nil || c.Schema != SchemaVersion || len(c.Relays) == 0 || len(c.Relays) > MaxRelays || len(roots) == 0 {
+		return nil, ErrInvalidConfig
+	}
+	if _, err := rolecert.NewRouteVerifier(roots, nil, nil); err != nil {
+		return nil, ErrInvalidConfig
+	}
+	ids := map[string]bool{}
+	urls := map[string]bool{}
+	for _, entry := range c.Relays {
+		if err := validateEntryFields(entry); err != nil {
+			return nil, err
+		}
+		canon, err := canonicalRelayURL(entry.URL)
+		if err != nil {
+			return nil, err
+		}
+		if ids[entry.ID] || urls[canon] {
+			return nil, ErrDuplicate
+		}
+		ids[entry.ID] = true
+		urls[canon] = true
+	}
+	cp := *c
+	cp.Relays = append([]RelayEntry(nil), c.Relays...)
+	return &Verifier{cfg: &cp, roots: append([]rolecert.Root(nil), roots...)}, nil
+}
+
+// LoadVerifier loads a strict relay config file and pinned operator roots.
+func LoadVerifier(configPath, rootsPath string) (*Verifier, error) {
+	cfg, err := LoadConfigFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	roots, err := rolecert.LoadRootsFile(rootsPath)
+	if err != nil {
+		return nil, err
+	}
+	return NewVerifier(cfg, roots)
+}
+
+// Verify revalidates all relay certificates/revocations at now.
+func (v *Verifier) Verify(now time.Time) ([]VerifiedRelay, error) {
+	if v == nil || v.cfg == nil {
+		return nil, ErrInvalidConfig
+	}
+	return ValidateConfig(v.cfg, v.roots, now)
+}
+
+// AllowsURL reports whether rawURL matches a configured relay whose role
+// certificate and revocations are valid at now. Any invalid config/cert fails
+// closed for that relay.
+func (v *Verifier) AllowsURL(rawURL string, now time.Time) bool {
+	if v == nil || v.cfg == nil {
+		return false
+	}
+	target, err := canonicalRelayURL(rawURL)
+	if err != nil {
+		return false
+	}
+	for _, entry := range v.cfg.Relays {
+		canon, err := canonicalRelayURL(entry.URL)
+		if err != nil || canon != target {
+			continue
+		}
+		_, err = ValidateConfig(&Config{Schema: v.cfg.Schema, Relays: []RelayEntry{entry}}, v.roots, now)
+		return err == nil
+	}
+	return false
 }

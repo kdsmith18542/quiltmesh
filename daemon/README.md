@@ -946,7 +946,11 @@ canonical CBOR; `verify-denylist` checks a pinned auditor Ed25519 node id and
 prints metadata only (`internal/audit`). `verify-relay-config` validates a
 strict relay config against pinned operator roots, relay-only role
 certificates/revocations, retention/privacy metadata and split-trust/at-least-
-two-independent-relay requirements (`internal/relayconfig`). `image-record`
+two-independent-relay requirements (`internal/relayconfig`); the same config
+can be pinned by `qm-daemon -relay-config FILE -operator-roots FILE`, whose
+requester revalidates configured relay URLs/role certs/revocations at each
+Shared request and fails closed with no route for unlisted or invalid relays.
+`image-record`
 combines threshold hybrid signers over a canonical attested image record and
 `verify-image-policy` checks it against pinned update keys, a transparency-log
 inclusion proof, expiry/revocation and rollback epochs (`internal/attest`);
@@ -997,8 +1001,13 @@ Operator route labels use `-operator-roots FILE` (or
 (`QUILTMESH_OPERATOR_REVOCATIONS`, comma-separated); `qm-tracker` accepts
 `-operator-roots`/`QUILTMESH_OPERATOR_ROOTS` and
 `-operator-revocation`/`QUILTMESH_OPERATOR_REVOCATIONS` to verify seeding
-announces and route hints. Signed catalogue transparency proofs use
-`-transparency-roots FILE` (or `QUILTMESH_TRANSPARENCY_ROOTS`).
+announces and route hints. Daemons can pin relay operator metadata with
+`-relay-config FILE` (or `QUILTMESH_RELAY_CONFIG`, requires
+`-operator-roots`): Shared route selection requires the relay URL to match a
+configured relay whose role certificate, revocations and expiry revalidate per
+request, excluding unlisted/expired/revoked relays fail-closed. Signed
+catalogue transparency proofs use `-transparency-roots FILE` (or
+`QUILTMESH_TRANSPARENCY_ROOTS`).
 
 The daemon writes `<state-dir>/daemon.json` with `{url, token, pid}` (0600).
 All API routes require `Authorization: Bearer <token>`, an exact loopback

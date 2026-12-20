@@ -23,6 +23,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relayconfig"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
@@ -247,6 +248,30 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 	if err := os.WriteFile(caPath, caPEM, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Pinned relay operator config: the requester accepts the tracker hint's
+	// relay URL only because this config carries a currently valid relay role
+	// certificate signed by the pinned operator root.
+	_, relayKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayCert := rolecert.Certificate{
+		V: rolecert.SchemaVersion, Role: rolecert.RoleRelay,
+		NodeKey:      rolecert.FormatNodeKey(relayKey.Public().(ed25519.PublicKey)),
+		PrivacyClass: rolecert.PrivacyRelayOnly, Capabilities: []string{"setup", "inference"},
+		IssuedAt: nowCert.Add(-time.Minute), ExpiresAt: nowCert.Add(time.Hour),
+		Serial: "text-relay-1", RevocationRef: "https://example.invalid/revocations/text-relay-1",
+	}
+	relayCertEnv, err := rolecert.SignCertificate(rootSigner, &relayCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayCfgPath := filepath.Join(dir, "relay-config.json")
+	writeFile(relayCfgPath, relayconfig.Config{Schema: relayconfig.SchemaVersion, Relays: []relayconfig.RelayEntry{{
+		ID: "relay-text", Name: "Relay Text", Operator: "project-ops", URL: relaySrv.URL,
+		RoleCert: relayCertEnv, RetentionDays: 7,
+		PrivacyNoteURL: "https://example.invalid/privacy", Contact: "ops@example.invalid",
+	}}})
 	donorCfgPath := filepath.Join(dir, "donor-session.json")
 	donorCfg, _ := json.Marshal(map[string]any{
 		"schema": 0, "relay_url": relaySrv.URL, "relay_ticket": relayTicket, "session_id": sessionID,
@@ -326,7 +351,7 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 		[]string{"QM_FAKE_LLAMA=1", "QM_FAKE_LLAMA_REPLY=" + replyText})
 	defer stopDaemon(donorDaemon)
 	reqDaemon := startDaemon(reqState, reqGovState,
-		[]string{"-operator-roots", operatorRootsPath, "-operator-revocation", revPath}, nil)
+		[]string{"-operator-roots", operatorRootsPath, "-operator-revocation", revPath, "-relay-config", relayCfgPath}, nil)
 	defer stopDaemon(reqDaemon)
 
 	client := &http.Client{Timeout: 10 * time.Second}

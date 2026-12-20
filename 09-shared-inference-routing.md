@@ -81,7 +81,8 @@ runtime and general/MoE pipeline runtime remain pending.
   network transport); `internal/relayconfig`:
   relay role-cert/revocation validation, retention/privacy metadata and
   relay-vs-compute split-trust/unlinkability checks (`qm-sign
-  verify-relay-config`); `internal/attest`: client-side private-network image
+  verify-relay-config`) with runtime daemon relay-URL pinning
+  (`-relay-config`); `internal/attest`: client-side private-network image
   policy (threshold update-key signed + transparency-logged image records,
   freshness, expiry/revocation, rollback epochs and session-key/nonce binding
   with a pluggable vendor `ReportVerifier`; `qm-sign image-record`/
@@ -244,8 +245,13 @@ connections. There is no central scheduler.
    stage, donor node id, relay URL/ticket, per-session `session_id`, coarse
    capability class, admission bounds, optional telemetry and short expiry;
    donors withdraw hints when Shared mode is disabled or the session ends, and
-   clients re-verify signatures/expiry independently of the tracker. Iroh
-   rendezvous transport and multi-relay ticket rotation remain open.
+   clients re-verify signatures/expiry independently of the tracker.
+   Requesters configured with a pinned relay-operator config
+   (`qm-daemon -relay-config` + operator roots) additionally require the
+   selected relay URL to match a configured relay whose role certificate,
+   revocations and expiry revalidate at request time; unlisted/invalid relays
+   fail closed as no route. Iroh rendezvous transport and multi-relay ticket
+   rotation remain open.
 4. **Plan:** the requester selects one 3a donor (if it fits) or builds a 3b
    pipeline in stage DAG order. Placement prefers:
    - donor memory/context fit and live warm cache;
