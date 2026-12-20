@@ -4,13 +4,17 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"math"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
@@ -38,6 +42,7 @@ type sharedRouteAnnouncer struct {
 	nodeKey     ed25519.PrivateKey
 	trackerURLs []string
 	httpClient  *http.Client
+	operator    *rolecert.RouteVerifier
 	now         func() time.Time
 	tick        time.Duration
 	ttl         time.Duration
@@ -104,13 +109,29 @@ func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (
 	if maxBatch > (1 << 20) {
 		maxBatch = 1 << 20
 	}
-	return tracker.RouteHint{
+	hint := tracker.RouteHint{
 		Manifest: a.plan.Manifest, Stage: "model",
 		RelayURL: a.plan.RelayURL, RelayTicket: a.plan.RelayTicket, SessionID: a.plan.SessionID,
 		CapsClass: capsClass, Loaded: true, MemoryBytes: memoryCap,
 		ContextMax: uint32(ctxMax), MaxBatch: maxBatch,
 		LeaseExpiresMs: expires, ExpiresAtMs: expires,
-	}, true
+	}
+	if len(a.nodeKey) == ed25519.PrivateKeySize {
+		hint.DonorID = identity.NodeID(a.nodeKey.Public().(ed25519.PublicKey))
+		if a.operator != nil {
+			if certEnv := a.operator.CertificateEnvelope(); certEnv != nil {
+				if verified := a.operator.Verified(now); verified != nil && verified.NodeKeyID() == hint.DonorID {
+					if rawCert, err := json.Marshal(certEnv); err == nil {
+						if sig, err := rolecert.SignPossession(a.nodeKey, tracker.RoutePossessionContext(hint)); err == nil {
+							hint.OperatorCert = base64.StdEncoding.EncodeToString(rawCert)
+							hint.OperatorPossession = base64.StdEncoding.EncodeToString(sig)
+						}
+					}
+				}
+			}
+		}
+	}
+	return hint, true
 }
 
 func (a *sharedRouteAnnouncer) announce(ctx context.Context, hint tracker.RouteHint, now time.Time) {

@@ -260,3 +260,57 @@ func TestRouteOperatorPossessionAndRevocation(t *testing.T) {
 		t.Fatalf("revoked route operator error = %v", err)
 	}
 }
+
+func TestRouteVerifierCertificateEnvelopeCopyAndPeerOperatorCheck(t *testing.T) {
+	root, signer := testRoot(t, "project", true)
+	roots := []Root{root}
+	now := baseTime()
+	nodePub, nodePriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := validCert(t, RoleBoost, PrivacyOperatorReadable)
+	cert.NodeKey = FormatNodeKey(nodePub)
+	certEnv, err := SignCertificate(signer, &cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := NewRouteVerifier(roots, certEnv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := verifier.CertificateEnvelope()
+	if got == nil || got.PayloadType != CertificatePayloadType || len(got.Signatures) != len(certEnv.Signatures) {
+		t.Fatalf("certificate envelope = %+v", got)
+	}
+	// Mutating the returned copy must not mutate verifier-owned state.
+	got.Payload = "tampered"
+	if verifier.CertificateEnvelope().Payload == "tampered" {
+		t.Fatal("CertificateEnvelope returned internal state")
+	}
+	ctx := []byte("route-possession-context")
+	sig, err := SignPossession(nodePriv, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := verifier.VerifyRouteOperator(certEnv, ctx, sig, now)
+	if err != nil || verified.NodeKeyID() != FormatNodeKey(nodePub) {
+		t.Fatalf("peer operator verification = %+v err=%v", verified, err)
+	}
+	rev := RevocationList{V: SchemaVersion, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour), Revoked: []string{cert.Serial}}
+	revEnv, err := SignRevocationList(signer, &rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := NewRouteVerifier(roots, nil, []*provenance.Envelope{revEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := revoked.VerifyRouteOperator(certEnv, ctx, sig, now); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("revoked peer operator error = %v", err)
+	}
+	var nilVerifier *RouteVerifier
+	if _, err := nilVerifier.VerifyRouteOperator(certEnv, ctx, sig, now); !errors.Is(err, ErrUntrustedRoot) {
+		t.Fatalf("nil verifier error = %v", err)
+	}
+}

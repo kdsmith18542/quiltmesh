@@ -24,8 +24,11 @@ assets (`tokenizer` field, format `hf-tokenizer-json-bpe/0`) are parsed and
 cached by `internal/tokenizer` for local requester tokenization and
 detokenization; `POST /api/models/{id}/shared-chat` and the app Shared
 requester chat (with local in-memory placeholder protect/restore) are wired.
-Real relay/iroh rendezvous deployment, advanced route/operator requester UI,
-ONNX stage executor runtime and role-certificate handshake binding remain
+Shared warm-route hints carry optional donor role-certificate envelopes and
+session-bound node-key possession proofs verified against pinned operator
+roots/revocations; requester labels are returned by Shared APIs/app. Real
+relay/iroh rendezvous deployment, advanced route/operator requester UI, ONNX
+stage executor runtime and seeding tracker-announce role binding remain
 pending.
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
@@ -465,8 +468,13 @@ the session with a content-free error and not count receipts.
   role certificates and conversations. The daemon currently derives these
   labels from configured verified route certificates/revocations via
   `rolecert.RouteVerifier`/`RouteLabeler` and exposes them in `/api/status` and
-  Local chat SSE; binding verified operator certificates/possession proofs
-  into the Shared protocol handshake/routing remains pending.
+  Local chat SSE. Shared warm-route hints bind optional operator certificates
+  to the donor node key with a session-bound possession proof; requesters
+  verify them against pinned roots/revocations (`RouteVerifier.VerifyRouteOperator`),
+  reject relay roles on compute routes and derive per-route labels returned
+  by `/api/shared/chat` and `/api/models/{id}/shared-chat` (invalid/untrusted
+  credentials fall back to ordinary-donor labels). Seeding announce role
+  binding remains pending.
 
 ## 9. Open design items
 

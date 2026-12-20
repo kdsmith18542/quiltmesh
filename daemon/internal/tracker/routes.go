@@ -20,6 +20,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
 
@@ -28,6 +29,7 @@ const (
 	maxRouteHintBytes    = 64 << 10
 	maxRouteHorizon      = 24 * time.Hour
 	maxRouteHintsPerMan  = 1024
+	maxOperatorCertBytes = 32 << 10
 )
 
 var (
@@ -42,22 +44,24 @@ var (
 // donor node key signs the canonical announcement so clients can verify it
 // independently of the tracker they received it from.
 type RouteHint struct {
-	Manifest       string  `json:"manifest"`
-	Stage          string  `json:"stage"`
-	DonorID        string  `json:"donor_id"`
-	RelayURL       string  `json:"relay_url"`
-	RelayTicket    string  `json:"relay_ticket"`
-	SessionID      string  `json:"session_id"`
-	CapsClass      string  `json:"caps_class,omitempty"`
-	Loaded         bool    `json:"loaded,omitempty"`
-	MemoryBytes    uint64  `json:"memory_bytes"`
-	ContextMax     uint32  `json:"context_max"`
-	MaxBatch       uint64  `json:"max_batch"`
-	RTTMs          uint64  `json:"rtt_ms,omitempty"`
-	BandwidthMbps  float64 `json:"bandwidth_mbps,omitempty"`
-	QueuePosition  uint64  `json:"queue_position,omitempty"`
-	LeaseExpiresMs int64   `json:"lease_expires_ms"`
-	ExpiresAtMs    int64   `json:"expires_at_ms"`
+	Manifest           string  `json:"manifest"`
+	Stage              string  `json:"stage"`
+	DonorID            string  `json:"donor_id"`
+	RelayURL           string  `json:"relay_url"`
+	RelayTicket        string  `json:"relay_ticket"`
+	SessionID          string  `json:"session_id"`
+	CapsClass          string  `json:"caps_class,omitempty"`
+	Loaded             bool    `json:"loaded,omitempty"`
+	MemoryBytes        uint64  `json:"memory_bytes"`
+	ContextMax         uint32  `json:"context_max"`
+	MaxBatch           uint64  `json:"max_batch"`
+	RTTMs              uint64  `json:"rtt_ms,omitempty"`
+	BandwidthMbps      float64 `json:"bandwidth_mbps,omitempty"`
+	QueuePosition      uint64  `json:"queue_position,omitempty"`
+	LeaseExpiresMs     int64   `json:"lease_expires_ms"`
+	ExpiresAtMs        int64   `json:"expires_at_ms"`
+	OperatorCert       string  `json:"operator_cert,omitempty"`       // base64 DSSE role certificate envelope
+	OperatorPossession string  `json:"operator_possession,omitempty"` // base64 Ed25519 session possession proof
 }
 
 // WarmRouteEntry converts the hint into a planner route entry.
@@ -71,7 +75,28 @@ func (h RouteHint) WarmRouteEntry() warmroute.RouteEntry {
 		BandwidthMbps: h.BandwidthMbps, QueuePosition: h.QueuePosition,
 		LeaseExpires: time.UnixMilli(h.LeaseExpiresMs).UTC(),
 		ExpiresAt:    time.UnixMilli(h.ExpiresAtMs).UTC(),
+		OperatorCert: h.OperatorCert, OperatorPossession: h.OperatorPossession,
 	}
+}
+
+// RoutePossessionContext is the canonical session-bound context signed by a
+// donor node key to prove possession of the key certified by its optional
+// operator role certificate. It binds manifest/stage, donor id, relay path and
+// session id so proofs cannot be replayed on another route or session.
+func RoutePossessionContext(h RouteHint) []byte {
+	raw, _ := manifest.CanonicalJSON(struct {
+		V           int    `json:"v"`
+		Manifest    string `json:"manifest"`
+		Stage       string `json:"stage"`
+		DonorID     string `json:"donor_id"`
+		RelayURL    string `json:"relay_url"`
+		RelayTicket string `json:"relay_ticket"`
+		SessionID   string `json:"session_id"`
+	}{
+		V: 0, Manifest: h.Manifest, Stage: h.Stage, DonorID: h.DonorID,
+		RelayURL: h.RelayURL, RelayTicket: h.RelayTicket, SessionID: h.SessionID,
+	})
+	return raw
 }
 
 // RouteAnnounceRequest is one signed donor warm-route announcement.
@@ -118,6 +143,27 @@ func validateRouteHint(h RouteHint, now time.Time) error {
 	horizon := now.Add(maxRouteHorizon).UnixMilli()
 	if h.LeaseExpiresMs <= nowMs || h.LeaseExpiresMs > horizon || h.ExpiresAtMs <= nowMs || h.ExpiresAtMs > horizon {
 		return errors.New("invalid route expiry")
+	}
+	if (h.OperatorCert == "") != (h.OperatorPossession == "") {
+		return errors.New("invalid route operator credential pairing")
+	}
+	if h.OperatorCert != "" {
+		rawCert, err := base64.StdEncoding.DecodeString(h.OperatorCert)
+		if err != nil || len(rawCert) == 0 || len(rawCert) > maxOperatorCertBytes {
+			return errors.New("invalid route operator certificate")
+		}
+		env, err := rolecert.DecodeEnvelope(rawCert)
+		if err != nil || env.PayloadType != rolecert.CertificatePayloadType {
+			return errors.New("invalid route operator certificate")
+		}
+		rawSig, err := base64.StdEncoding.DecodeString(h.OperatorPossession)
+		if err != nil || len(rawSig) != ed25519.SignatureSize {
+			return errors.New("invalid route operator possession proof")
+		}
+		pub, err := identity.ParseNodeID(h.DonorID)
+		if err != nil || rolecert.VerifyPossession(pub, RoutePossessionContext(h), rawSig) != nil {
+			return errors.New("invalid route operator possession proof")
+		}
 	}
 	return nil
 }

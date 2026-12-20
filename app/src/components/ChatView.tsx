@@ -39,8 +39,7 @@ const PROVENANCE_LABELS: Record<string, string> = {
 };
 
 function trustLabelText(labels: ApiTrustLabels | undefined, sharedMode: boolean): string {
-  if (sharedMode) return 'Shared mode · donor-readable · relay-only';
-  if (!labels) return 'Local · private on this device';
+  if (!labels) return sharedMode ? 'Shared mode · donor-readable · relay-only' : 'Local · private on this device';
   const readability = READABILITY_LABELS[labels.contentReadability];
   if (!readability) return 'Trust label unavailable';
   if (labels.contentReadability === 'local-private') return readability;

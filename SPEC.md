@@ -688,10 +688,15 @@ close or a value to re-decide in 06 with evidence.
   revoked or tampered certificates; `qm-daemon -operator-roots -operator-cert
   -operator-revocation` configures the route, `GET /api/status` exposes the
   three independent labels, and Local chat SSE streams begin with daemon-
-  derived Local labels. `VerifyRouteOperator` adds node-key possession
-  verification for the shared session handshake; binding verified operator
-  certificates/possession proofs into the Shared protocol handshake and
-  routing remains pending.
+  derived Local labels. Shared donors can attach their role certificate and
+  a canonical session-bound node-key possession proof (`RoutePossessionContext`
+  over manifest/stage/donor/relay/session) to signed tracker route hints;
+  requesters verify the certificate against pinned roots and revocation lists
+  plus `VerifyRouteOperator` possession, reject relay-role credentials for
+  compute routes, and expose daemon-derived route labels in Shared API
+  responses/app chat. Unknown/expired/revoked/tampered or unpinned operator
+  credentials fall back to ordinary-donor labels. Seeding tracker-announce
+  role binding remains pending.
 - **Transparency-log inclusion proofs:** `internal/transparency` implements
   RFC 6962 leaf/internal hashing, Merkle inclusion-proof verification,
   hybrid-signed canonical checkpoints with pinned log roots, bounded TTLs and

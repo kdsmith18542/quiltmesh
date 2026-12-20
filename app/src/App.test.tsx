@@ -788,6 +788,11 @@ describe('Quiltmesh app with daemon API', () => {
           donorId: 'ed25519:donor',
           receiptId: 'rcpt-shared-1',
           receipt: null,
+          labels: {
+            operatorProvenance: 'project-boost',
+            contentReadability: 'operator-readable',
+            verification: { manifest: 'preview', operatorRole: true, spotCheck: 'none' },
+          },
         });
       }
       if (url.endsWith('/api/models/qwen3-0.6b-q8/chat')) {
@@ -810,6 +815,7 @@ describe('Quiltmesh app with daemon API', () => {
     expect((await screen.findByText(/Shared mode donors can read prompts/)).textContent).toContain('masked locally');
     fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
     await screen.findByText('Hello Alice Smith at alice@example.com');
+    expect(screen.getByText('Project boost · operator-readable · operator role verified')).toBeTruthy();
     expect(screen.getByText(sensitivePrompt)).toBeTruthy();
     expect(sharedBodies).toHaveLength(1);
     expect(sharedBodies[0]).toContain('__QM_EMAIL_1__');

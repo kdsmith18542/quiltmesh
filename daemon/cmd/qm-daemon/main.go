@@ -515,11 +515,13 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		return errors.New("-operator-roots is required with -operator-cert/-operator-revocation")
 	}
 	var routeLabels api.RouteLabelSource
+	var operatorVerifier *rolecert.RouteVerifier
 	if operatorRoots != "" {
 		verifier, err := rolecert.LoadRouteVerifier(operatorRoots, operatorCert, operatorRevocations)
 		if err != nil {
 			return fmt.Errorf("operator route labels: %w", err)
 		}
+		operatorVerifier = verifier
 		labeler := rolecert.NewRouteLabeler(verifier, nil)
 		if operatorCert != "" && verifier.Verified(time.Now()) == nil {
 			log.Printf("operator route: certificate is not valid (unknown root/expired/revoked); using ordinary donor labels")
@@ -670,6 +672,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	sharedService := &sharedrequester.Service{
 		Ledger: ledger, Denied: deniedDonor, HTTP: sharedClient,
 		TrackerURLs: append([]string(nil), trackerURLs...), Activity: activityLog,
+		OperatorTrust: operatorVerifier,
 	}
 	var tilePlans *plan.File
 	if strings.TrimSpace(tilePlanPath) != "" {
@@ -843,7 +846,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if sharedDonor != nil {
-		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, sharedClient, trackerURLs)
+		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, sharedClient, trackerURLs, operatorVerifier)
 	}
 	if watchStdin {
 		go func() {

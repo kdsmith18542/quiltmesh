@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 )
 
 func testRouteHint(now time.Time) RouteHint {
@@ -179,5 +182,91 @@ func TestRouteHintExpiryAndCapacity(t *testing.T) {
 	}
 	if err := VerifyRouteAnnounce(signedUpdate, now); err == nil {
 		t.Fatal("verified expired route hint")
+	}
+}
+
+func TestRouteOperatorCertificatePossessionAndBounds(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	rootSigner, err := provenance.GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeKey := testKey(t)
+	nodePub := nodeKey.Public().(ed25519.PublicKey)
+	donorID := identity.NodeID(nodePub)
+	root := rolecert.Root{Name: "project", Project: true, Keys: rootSigner.Keys()}
+	cert := rolecert.Certificate{
+		V: rolecert.SchemaVersion, Role: rolecert.RoleBoost, NodeKey: rolecert.FormatNodeKey(nodePub),
+		PrivacyClass: rolecert.PrivacyOperatorReadable, Capabilities: []string{"inference"},
+		IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+		Serial: "route-boost-1", RevocationRef: "https://example.invalid/revocations",
+	}
+	certEnv, err := rolecert.SignCertificate(rootSigner, &cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certRaw, err := json.Marshal(certEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint := testRouteHint(now)
+	hint.DonorID = donorID
+	possession, err := rolecert.SignPossession(nodeKey, RoutePossessionContext(hint))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint.OperatorCert = base64.StdEncoding.EncodeToString(certRaw)
+	hint.OperatorPossession = base64.StdEncoding.EncodeToString(possession)
+	signed, err := SignRouteAnnounce(hint, nodeKey, now)
+	if err != nil {
+		t.Fatalf("sign operator route: %v", err)
+	}
+	if err := VerifyRouteAnnounce(signed, now); err != nil {
+		t.Fatalf("verify operator route: %v", err)
+	}
+	entry := signed.Hint.WarmRouteEntry()
+	if entry.OperatorCert != hint.OperatorCert || entry.OperatorPossession != hint.OperatorPossession {
+		t.Fatalf("warm route entry lost operator credentials: %+v", entry)
+	}
+	// Tracker query preserves credentials for independent client verification.
+	tr := New(time.Hour, 1800)
+	tr.now = func() time.Time { return now }
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	cli := NewClient(srv.URL, srv.Client())
+	if _, err := cli.AnnounceRoute(context.Background(), signed); err != nil {
+		t.Fatalf("announce operator route: %v", err)
+	}
+	listed, err := cli.Routes(context.Background(), testMan(), "model")
+	if err != nil || len(listed.Routes) != 1 || listed.Routes[0].Hint.OperatorCert != hint.OperatorCert {
+		t.Fatalf("listed operator route = %+v err=%v", listed.Routes, err)
+	}
+	if _, err := rolecert.VerifyRouteOperator(certEnv, []rolecert.Root{root}, nil, RoutePossessionContext(signed.Hint), possession, now); err != nil {
+		t.Fatalf("client operator/possession verification: %v", err)
+	}
+	// Tampered possession proof, unpaired credential and malformed cert fail
+	// closed at route validation.
+	badProof := append([]byte(nil), possession...)
+	badProof[0] ^= 0xff
+	badHint := hint
+	badHint.OperatorPossession = base64.StdEncoding.EncodeToString(badProof)
+	if _, err := SignRouteAnnounce(badHint, nodeKey, now); err == nil {
+		t.Fatal("signed route with tampered possession proof")
+	}
+	unpaired := hint
+	unpaired.OperatorPossession = ""
+	if _, err := SignRouteAnnounce(unpaired, nodeKey, now); err == nil {
+		t.Fatal("signed route with unpaired operator cert")
+	}
+	badCert := hint
+	badCert.OperatorCert = base64.StdEncoding.EncodeToString([]byte("not-an-envelope"))
+	if _, err := SignRouteAnnounce(badCert, nodeKey, now); err == nil {
+		t.Fatal("signed route with malformed operator cert")
+	}
+	// Possession proof is bound to the session/route context.
+	otherSession := hint
+	otherSession.SessionID = "session-donor-0002"
+	if _, err := SignRouteAnnounce(otherSession, nodeKey, now); err == nil {
+		t.Fatal("accepted possession proof replayed onto another session")
 	}
 }

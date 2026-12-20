@@ -15,6 +15,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
@@ -130,6 +131,10 @@ func TestSharedChatTextAPIAndDiscovery(t *testing.T) {
 		Manifest: "man:test", RequestID: "req-1", SessionID: "session-1", LeaseID: "lease-1",
 		DonorID: "ed25519:donor", OutputTokens: []uint64{33, 44}, ReceiptID: "rcpt:test",
 		Receipt: &reciprocity.ApplyResult{ReceiptID: "rcpt:test", Direction: "peer_served_us", Credited: 2},
+		Labels: &rolecert.Labels{
+			OperatorProvenance: rolecert.OperatorProjectBoost, ContentReadability: rolecert.ReadabilityOperatorReadable,
+			Verification: rolecert.VerificationLabels{Manifest: rolecert.ManifestSigned, OperatorRole: true, SpotCheck: rolecert.SpotCheckNone},
+		},
 	}}
 	fakeTok := &fakeSharedTokenizer{encodeTokens: []uint64{11, 22}, decodeText: "restored reply"}
 	env.srv.sharedRequester = fakeReq
@@ -159,7 +164,9 @@ func TestSharedChatTextAPIAndDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resp.Reply != "restored reply" || resp.RequestID != "req-1" || resp.LeaseID != "lease-1" ||
-		resp.DonorID != "ed25519:donor" || resp.ReceiptID != "rcpt:test" || resp.Receipt == nil {
+		resp.DonorID != "ed25519:donor" || resp.ReceiptID != "rcpt:test" || resp.Receipt == nil ||
+		resp.Labels == nil || resp.Labels.OperatorProvenance != rolecert.OperatorProjectBoost ||
+		resp.Labels.ContentReadability != rolecert.ReadabilityOperatorReadable || !resp.Labels.Verification.OperatorRole {
 		t.Fatalf("shared text response = %+v", resp)
 	}
 	entry, _ := env.srv.entries["qwen3-0.6b-q8"]

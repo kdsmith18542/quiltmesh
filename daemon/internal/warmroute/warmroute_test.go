@@ -2,6 +2,7 @@ package warmroute
 
 import (
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -298,5 +299,21 @@ func TestRouteEntrySessionIDValidation(t *testing.T) {
 	good.CapsClass = "Bad Caps"
 	if _, err := Build(req, []RouteEntry{good}, now); !errors.Is(err, ErrNoRoute) {
 		t.Fatalf("bad caps class error = %v, want ErrNoRoute", err)
+	}
+	good.CapsClass = "cpu-small"
+	good.OperatorCert = base64.StdEncoding.EncodeToString([]byte(`{"payloadType":"cert"}`))
+	good.OperatorPossession = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	if _, err := Build(req, []RouteEntry{good}, now); err != nil {
+		t.Fatalf("valid operator credential fields rejected: %v", err)
+	}
+	unpaired := good
+	unpaired.OperatorPossession = ""
+	if _, err := Build(req, []RouteEntry{unpaired}, now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("unpaired operator credentials error = %v, want ErrNoRoute", err)
+	}
+	badSig := good
+	badSig.OperatorPossession = base64.StdEncoding.EncodeToString(make([]byte, 8))
+	if _, err := Build(req, []RouteEntry{badSig}, now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("bad operator possession length error = %v, want ErrNoRoute", err)
 	}
 }

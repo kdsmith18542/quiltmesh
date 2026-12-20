@@ -3,6 +3,7 @@ package sharedrequester
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
@@ -335,5 +338,117 @@ func TestRequestSharedRecordsMetadataOnlyActivity(t *testing.T) {
 	events = log.List(10)
 	if len(events) != 2 || events[0].Outcome != "denied" || events[0].Reason != "no_route" {
 		t.Fatalf("no-route activity events = %+v", events)
+	}
+}
+
+func TestRouteLabelsVerifyOperatorCertificateAndPossession(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	manifestDigest := "man:" + strings.Repeat("a", 64)
+	rootSigner, err := provenance.GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rolecert.Root{Name: "project", Project: true, Keys: rootSigner.Keys()}
+	donorKey := testKey(9)
+	donorID := testNodeID(donorKey)
+	baseHint := tracker.RouteHint{
+		Manifest: manifestDigest, Stage: "model", DonorID: donorID,
+		RelayURL: "https://relay.example:443", RelayTicket: "relay-ticket-0123456789",
+		SessionID: "session-warm-0001",
+	}
+	entry := warmroute.RouteEntry{
+		Manifest: manifestDigest, DonorID: donorID, Stage: "model",
+		RelayURL: "https://relay.example:443", RelayTicket: "relay-ticket-0123456789",
+		SessionID: "session-warm-0001", MemoryBytes: 4096, ContextMax: 4096, MaxBatch: 8,
+		LeaseExpires: now.Add(time.Minute), ExpiresAt: now.Add(2 * time.Minute),
+	}
+	signOperator := func(role rolecert.Role, privacy rolecert.PrivacyClass, serial string) (string, string) {
+		t.Helper()
+		cert := rolecert.Certificate{
+			V: rolecert.SchemaVersion, Role: role, NodeKey: rolecert.FormatNodeKey(donorKey.Public().(ed25519.PublicKey)),
+			PrivacyClass: privacy, Capabilities: []string{"inference"},
+			IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+			Serial: serial, RevocationRef: "https://example.invalid/revocations",
+		}
+		certEnv, err := rolecert.SignCertificate(rootSigner, &cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawCert, err := json.Marshal(certEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		possession, err := rolecert.SignPossession(donorKey, tracker.RoutePossessionContext(baseHint))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.StdEncoding.EncodeToString(rawCert), base64.StdEncoding.EncodeToString(possession)
+	}
+	verifier, err := rolecert.NewRouteVerifier([]rolecert.Root{root}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := testService(t)
+	svc.OperatorTrust = verifier
+	jointEntry := entry
+	jointEntry.OperatorCert, jointEntry.OperatorPossession = signOperator(rolecert.RoleBoost, rolecert.PrivacyOperatorReadable, "op-boost-1")
+	labels := svc.routeLabelsFor(Request{Manifest: manifestDigest, ManifestSigned: true}, jointEntry, now)
+	if labels == nil || labels.OperatorProvenance != rolecert.OperatorProjectBoost ||
+		labels.ContentReadability != rolecert.ReadabilityOperatorReadable ||
+		!labels.Verification.OperatorRole || labels.Verification.Manifest != rolecert.ManifestSigned {
+		t.Fatalf("verified operator labels = %+v", labels)
+	}
+	previewLabels := svc.routeLabelsFor(Request{Manifest: manifestDigest}, jointEntry, now)
+	if previewLabels == nil || previewLabels.Verification.Manifest != rolecert.ManifestPreview || !previewLabels.Verification.OperatorRole {
+		t.Fatalf("preview manifest operator labels = %+v", previewLabels)
+	}
+
+	// Invalid possession proof falls back to ordinary donor labels.
+	tampered := jointEntry
+	sigRaw, _ := base64.StdEncoding.DecodeString(jointEntry.OperatorPossession)
+	sigRaw[0] ^= 0xff
+	tampered.OperatorPossession = base64.StdEncoding.EncodeToString(sigRaw)
+	if got := svc.routeLabelsFor(Request{Manifest: manifestDigest, ManifestSigned: true}, tampered, now); got == nil ||
+		got.OperatorProvenance != rolecert.OperatorOrdinaryDonor || got.Verification.OperatorRole {
+		t.Fatalf("tampered possession labels = %+v", got)
+	}
+	// A possession proof from another session cannot be replayed.
+	replayed := jointEntry
+	replayed.SessionID = "session-warm-0002"
+	if got := svc.routeLabelsFor(Request{Manifest: manifestDigest}, replayed, now); got == nil ||
+		got.OperatorProvenance != rolecert.OperatorOrdinaryDonor || got.Verification.OperatorRole {
+		t.Fatalf("replayed possession labels = %+v", got)
+	}
+	// Relay-only role certificates cannot label compute routes.
+	relayCert, relaySig := signOperator(rolecert.RoleRelay, rolecert.PrivacyRelayOnly, "op-relay-1")
+	relayEntry := entry
+	relayEntry.OperatorCert, relayEntry.OperatorPossession = relayCert, relaySig
+	if got := svc.routeLabelsFor(Request{Manifest: manifestDigest}, relayEntry, now); got == nil ||
+		got.OperatorProvenance != rolecert.OperatorOrdinaryDonor || got.Verification.OperatorRole {
+		t.Fatalf("relay role on compute route labels = %+v", got)
+	}
+	// Revoked operator certificates fall back to ordinary donor labels.
+	revList := rolecert.RevocationList{
+		V: rolecert.SchemaVersion, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+		Revoked: []string{"op-boost-1"},
+	}
+	revEnv, err := rolecert.SignRevocationList(rootSigner, &revList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revVerifier, err := rolecert.NewRouteVerifier([]rolecert.Root{root}, nil, []*provenance.Envelope{revEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.OperatorTrust = revVerifier
+	if got := svc.routeLabelsFor(Request{Manifest: manifestDigest}, jointEntry, now); got == nil ||
+		got.OperatorProvenance != rolecert.OperatorOrdinaryDonor || got.Verification.OperatorRole {
+		t.Fatalf("revoked operator labels = %+v", got)
+	}
+	// Without pinned trust roots an operator certificate is never trusted.
+	svc.OperatorTrust = nil
+	if got := svc.routeLabelsFor(Request{Manifest: manifestDigest}, jointEntry, now); got == nil ||
+		got.OperatorProvenance != rolecert.OperatorOrdinaryDonor || got.Verification.OperatorRole {
+		t.Fatalf("untrusted operator labels = %+v", got)
 	}
 }

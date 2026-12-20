@@ -287,9 +287,12 @@ Go daemon behind the Tauri UI.
   hybrid root signatures, strict canonical payloads, bounded TTLs/fields,
   fail-closed revocation and node-key possession proofs. Daemon route labels
   are derived per request via `RouteVerifier`/`RouteLabeler` and exposed in
-  `/api/status` and chat SSE; binding verified route certificates and
-  possession proofs into the Shared session handshake/routing is still
-  pending.
+  `/api/status` and chat SSE. Shared warm-route hints carry optional donor
+  role certificates and session-bound node-key possession proofs; requesters
+  verify pinned roots/revocations/possession, reject relay roles for compute
+  routes and return derived labels in Shared API responses/app chat, falling
+  back to ordinary-donor labels on any invalid credential. Seeding
+  tracker-announce role binding remains pending.
 - Transparency-log inclusion-proof verification exists in
   `internal/transparency` (RFC 6962 Merkle paths, hybrid-signed checkpoints
   with pinned log roots, strict proof bundles; `qm-sign verify-inclusion`,
@@ -894,7 +897,7 @@ payload checks, strict expiry, trusted-root and fail-closed revocation
 verification plus node-key possession-proof helpers. `verify-role-cert` prints
 metadata only; daemon route labels derive per request via
 `RouteVerifier`/`RouteLabeler` (`/api/status` and chat SSE) while Shared
-protocol handshake integration remains pending.
+protocol handshake integration for seeding announcements remains pending.
 `verify-inclusion` verifies a proof bundle's embedded hybrid-signed checkpoint
 against pinned `log-roots.json` keys and RFC 6962 inclusion path for the
 manifest digest (`internal/transparency`); `keygen -transparency-roots` writes
@@ -1007,8 +1010,10 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
   (excluding locally denied donors), opens `sharednet` peer with a fresh
   conversation key, runs `sharednode.RequestWhole` with over-wire signed
   receipt exchange, and applies inbound credit via `Ledger.ApplyAsRequester`;
-  returns output tokens + metadata-only receipt result, never prompt/reply
-  content in logs/storage
+  returns output tokens + metadata-only receipt result plus daemon-derived
+  route `labels` (verified operator role/privacy class when pinned roots and
+  possession succeed, otherwise ordinary-donor), never prompt/reply content
+  in logs/storage
 - `POST /api/models/{id}/shared-chat` — Shared-mode-only text requester
   endpoint for the app (409 in Local mode): strict JSON messages plus optional
   limits/sampling. Fetches/verifies signed manifest tokenizer assets, tokenizes
@@ -1016,8 +1021,8 @@ Do not point the MVP at a GPU build with large context on the 8 GB dev card.
   single-prompt donor executor; single user messages pass through unchanged),
   calls `RequestShared` with the manifest's tokenizer `template_hash`, and
   detokenizes the returned output tokens locally; returns reply text plus
-  metadata-only receipt fields, never logging/persisting prompt/reply/token
-  content. Catalog entries with signed tokenizer assets report
+  metadata-only receipt fields and daemon-derived route `labels`, never
+  logging/persisting prompt/reply/token content. Catalog entries with signed tokenizer assets report
   `sharedReady: true`
 - `POST /api/reciprocity/receipts` — accept a dual-signed metadata-only
   receipt (`{"receipt":"<base64 CBOR>"}` or raw `application/cbor`) and apply

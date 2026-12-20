@@ -98,10 +98,11 @@ requester API and over-wire signed receipt ledger/denylist wiring are
 implemented and loopback-tested; signed tracker warm-route discovery,
 sequential donor session rotation, signed manifest tokenizer assets with
 local tokenize/detokenize and the app Shared requester chat with in-memory
-placeholder protect/restore are wired, while iroh relay/rendezvous
-deployment, separate-host packet-capture P4/P5 evidence, advanced
-route/operator requester UI and ONNX stage executor remain pending), runtime
-private network mode/vendor
+placeholder protect/restore are wired, as are operator role-certificate and
+session-bound possession verification on Shared warm-route hints with
+per-route labels; meanwhile iroh relay/rendezvous deployment, separate-host
+packet-capture P4/P5 evidence, advanced route/operator requester UI and ONNX
+stage executor remain pending), runtime private network mode/vendor
 attestation quote parsers, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are

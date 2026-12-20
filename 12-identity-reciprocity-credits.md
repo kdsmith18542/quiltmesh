@@ -69,8 +69,13 @@ Implemented cryptographic primitives and daemon route labels:
 `verify-role-cert`, and the daemon `RouteVerifier`/`RouteLabeler`
 (`qm-daemon -operator-roots -operator-cert -operator-revocation`,
 `/api/status` labels, Local chat SSE route labels, fail-closed
-ordinary-donor fallback). Binding verified operator certificates and
-possession proofs into the Shared inference protocol handshake/routing remains
+ordinary-donor fallback). Shared warm-route hints carry optional donor role
+certificate envelopes plus a canonical session-bound node-key possession
+proof; requesters verify pinned roots/revocations and possession
+(`RouteVerifier.VerifyRouteOperator`), reject relay-role credentials for
+compute routes, and return daemon-derived route labels in Shared API responses
+and app chat. Unknown/expired/revoked/tampered/unpinned credentials fall back
+to ordinary-donor labels. Seeding tracker-announce role binding remains
 pending.
 
 Project/maintainer and third-party operator infrastructure separates three
@@ -440,12 +445,13 @@ non-canonical rejection and privacy canaries.
   label fail-closed/Local cases; `qm-sign` tests cover keygen operator roots,
   signing and CLI verification.
   **Not yet implemented:** wiring route certificates/possession into the
-  seeding/Shared inference protocol handshake and routing flows, permanent
-  global replay prevention, portable receipt collection/issuers, blind
-  priority tokens (I4/I5), leaderboards (I6), Phase 4 farming gate (I7).
-  Whole-model/pipeline-stage receipt proposals/countersignatures and
-  `Ledger.ApplyAsRequester` inbound credit are implemented over encrypted
-  Shared sessions.
+  seeding tracker-announce handshake, permanent global replay prevention,
+  portable receipt collection/issuers, blind priority tokens (I4/I5),
+  leaderboards (I6), Phase 4 farming gate (I7). Shared warm-route hints now
+  bind verified operator certificates and session possession proofs into
+  route selection/labels; whole-model/pipeline-stage receipt
+  proposals/countersignatures and `Ledger.ApplyAsRequester` inbound credit
+  are implemented over encrypted Shared sessions.
   (The metadata-only reciprocity meter is implemented in the daemon API/UI.)
 - **Audit/spot-check primitives (`internal/audit`):** deterministic CBOR
   signed denylist records verified against pinned auditor node keys, bounded

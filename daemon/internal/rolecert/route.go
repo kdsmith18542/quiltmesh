@@ -145,6 +145,30 @@ func LoadRouteVerifier(rootsPath, certPath string, revocationPaths []string) (*R
 	return NewRouteVerifier(roots, cert, revs)
 }
 
+// CertificateEnvelope returns a defensive copy of the configured route role
+// certificate envelope (nil when none is configured). Callers must still
+// verify it and prove possession of its node key before trusting or forwarding
+// it as an operator credential.
+func (v *RouteVerifier) CertificateEnvelope() *provenance.Envelope {
+	if v == nil || v.cert == nil {
+		return nil
+	}
+	c := *v.cert
+	c.Signatures = append([]provenance.Signature(nil), v.cert.Signatures...)
+	return &c
+}
+
+// VerifyRouteOperator verifies a peer's role certificate against this
+// verifier's pinned operator roots and revocation lists, including the
+// session-bound node-key possession challenge. It is used by Shared route
+// verification to derive daemon-owned operator labels and fails closed.
+func (v *RouteVerifier) VerifyRouteOperator(certEnv *provenance.Envelope, possessionContext, possessionSig []byte, now time.Time) (*VerifiedCertificate, error) {
+	if v == nil || len(v.roots) == 0 {
+		return nil, ErrUntrustedRoot
+	}
+	return VerifyRouteOperator(certEnv, v.roots, v.revocations, possessionContext, possessionSig, now)
+}
+
 // Verified returns the currently valid operator certificate for this route,
 // or nil if the certificate is absent, unknown-root, malformed, expired or
 // revoked. Revocation-list errors also fail closed (nil).

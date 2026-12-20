@@ -265,6 +265,7 @@ export interface ApiSharedChatResult {
   donorId: string;
   receiptId: string;
   receipt?: unknown;
+  labels?: ApiTrustLabels;
 }
 
 export type ApiRequestStatus =

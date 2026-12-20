@@ -7,6 +7,8 @@
 package warmroute
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"math"
 	"regexp"
@@ -68,23 +70,25 @@ type PlanRequest struct {
 // RouteEntry is one donor/stage availability hint. It contains coarse
 // metadata only (no hardware fingerprint or prompt content).
 type RouteEntry struct {
-	Manifest      string    `json:"manifest"`
-	DonorID       string    `json:"donorId"`
-	RelayURL      string    `json:"relayUrl"`
-	RelayTicket   string    `json:"relayTicket"`
-	SessionID     string    `json:"sessionId,omitempty"`
-	CapsClass     string    `json:"capsClass,omitempty"`
-	Direct        bool      `json:"direct,omitempty"`
-	Stage         string    `json:"stage"`
-	Loaded        bool      `json:"loaded,omitempty"`
-	MemoryBytes   uint64    `json:"memoryBytes"`
-	ContextMax    uint32    `json:"contextMax"`
-	MaxBatch      uint64    `json:"maxBatch"`
-	RTTMs         uint64    `json:"rttMs,omitempty"`
-	BandwidthMbps float64   `json:"bandwidthMbps,omitempty"`
-	QueuePosition uint64    `json:"queuePosition,omitempty"`
-	LeaseExpires  time.Time `json:"leaseExpires"`
-	ExpiresAt     time.Time `json:"expiresAt"`
+	Manifest           string    `json:"manifest"`
+	DonorID            string    `json:"donorId"`
+	RelayURL           string    `json:"relayUrl"`
+	RelayTicket        string    `json:"relayTicket"`
+	SessionID          string    `json:"sessionId,omitempty"`
+	CapsClass          string    `json:"capsClass,omitempty"`
+	Direct             bool      `json:"direct,omitempty"`
+	Stage              string    `json:"stage"`
+	Loaded             bool      `json:"loaded,omitempty"`
+	MemoryBytes        uint64    `json:"memoryBytes"`
+	ContextMax         uint32    `json:"contextMax"`
+	MaxBatch           uint64    `json:"maxBatch"`
+	RTTMs              uint64    `json:"rttMs,omitempty"`
+	BandwidthMbps      float64   `json:"bandwidthMbps,omitempty"`
+	QueuePosition      uint64    `json:"queuePosition,omitempty"`
+	LeaseExpires       time.Time `json:"leaseExpires"`
+	ExpiresAt          time.Time `json:"expiresAt"`
+	OperatorCert       string    `json:"operatorCert,omitempty"`
+	OperatorPossession string    `json:"operatorPossession,omitempty"`
 }
 
 // SelectedRoute is the chosen entry for one stage or whole-model request.
@@ -113,6 +117,19 @@ func validateRelay(entry RouteEntry) error {
 	}
 	if entry.CapsClass != "" && !capsRE.MatchString(entry.CapsClass) {
 		return ErrInvalidRoute
+	}
+	if (entry.OperatorCert == "") != (entry.OperatorPossession == "") {
+		return ErrInvalidRoute
+	}
+	if entry.OperatorCert != "" {
+		cert, err := base64.StdEncoding.DecodeString(entry.OperatorCert)
+		if err != nil || len(cert) == 0 || len(cert) > 32<<10 {
+			return ErrInvalidRoute
+		}
+		sig, err := base64.StdEncoding.DecodeString(entry.OperatorPossession)
+		if err != nil || len(sig) != ed25519.SignatureSize {
+			return ErrInvalidRoute
+		}
 	}
 	return nil
 }

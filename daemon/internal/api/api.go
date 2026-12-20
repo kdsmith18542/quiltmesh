@@ -720,6 +720,15 @@ func (s *Server) handleReciprocityReceipt(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusCreated, res)
 }
 
+func (s *Server) manifestSigned(digest string) bool {
+	for _, e := range s.catalog {
+		if d, err := manifest.Digest(&e.Manifest); err == nil && d == digest {
+			return strings.HasPrefix(e.Trust, "Signed manifest")
+		}
+	}
+	return false
+}
+
 func (s *Server) handleSharedChat(w http.ResponseWriter, r *http.Request) {
 	if s.sharedRequester == nil {
 		writeError(w, http.StatusNotFound, "shared requester not enabled")
@@ -742,6 +751,7 @@ func (s *Server) handleSharedChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad shared request JSON")
 		return
 	}
+	req.ManifestSigned = s.manifestSigned(req.Manifest)
 	resp, err := s.sharedRequester.RequestShared(r.Context(), req)
 	if err != nil {
 		writeSharedRequestError(w, err)
@@ -786,6 +796,7 @@ type sharedChatTextResponse struct {
 	DonorID   string                   `json:"donorId"`
 	ReceiptID string                   `json:"receiptId"`
 	Receipt   *reciprocity.ApplyResult `json:"receipt"`
+	Labels    *rolecert.Labels         `json:"labels,omitempty"`
 }
 
 func flattenSharedChatPrompt(messages []infer.Message) string {
@@ -914,6 +925,7 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 		Manifest: manifestDigest, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
 		PromptTokens: promptTokens, MaxTokens: maxTokens, MaxContext: maxContext,
 		DeadlineMs: deadlineMs, Sampling: req.Sampling,
+		ManifestSigned: strings.HasPrefix(entry.Trust, "Signed manifest"),
 	})
 	if err != nil {
 		writeSharedRequestError(w, err)
@@ -931,7 +943,7 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sharedChatTextResponse{
 		Reply: reply, Manifest: resp.Manifest, RequestID: resp.RequestID,
 		LeaseID: resp.LeaseID, DonorID: resp.DonorID, ReceiptID: resp.ReceiptID,
-		Receipt: resp.Receipt,
+		Receipt: resp.Receipt, Labels: resp.Labels,
 	})
 }
 

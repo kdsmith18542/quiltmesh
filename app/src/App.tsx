@@ -401,6 +401,9 @@ export default function App() {
       daemonApi
         .sharedChat(modelId, protectedMessages, controller.signal)
         .then((result) => {
+          if (result.labels) {
+            setTrustLabels((prev) => ({ ...prev, [modelId]: result.labels as ApiTrustLabels }));
+          }
           const restored = vault.restore(typeof result.reply === 'string' ? result.reply : '');
           finishCompleted(restored);
         })

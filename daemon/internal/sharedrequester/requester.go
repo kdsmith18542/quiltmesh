@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
@@ -69,6 +71,9 @@ type Request struct {
 	MinBandwidthMbps    float64                `json:"minBandwidthMbps,omitempty"`
 	MaxRTTMs            uint64                 `json:"maxRttMs,omitempty"`
 	Routes              []warmroute.RouteEntry `json:"routes"`
+	// ManifestSigned is set by the daemon from the verified catalogue entry;
+	// it is not accepted from the strict HTTP JSON body.
+	ManifestSigned bool `json:"-"`
 }
 
 // Response is metadata plus output tokens; the verified receipt is applied to
@@ -83,17 +88,19 @@ type Response struct {
 	Batches      int                      `json:"batches"`
 	ReceiptID    string                   `json:"receiptId"`
 	Receipt      *reciprocity.ApplyResult `json:"receipt"`
+	Labels       *rolecert.Labels         `json:"labels,omitempty"`
 }
 
 // Service executes Shared requester requests using explicit route hints. It
 // never reads a local model file and never persists prompt/output tokens.
 type Service struct {
-	Ledger      *reciprocity.Ledger
-	Denied      func(donorID string) bool
-	HTTP        *http.Client
-	Now         func() time.Time
-	TrackerURLs []string
-	Activity    *activity.Log
+	Ledger        *reciprocity.Ledger
+	Denied        func(donorID string) bool
+	HTTP          *http.Client
+	Now           func() time.Time
+	TrackerURLs   []string
+	Activity      *activity.Log
+	OperatorTrust *rolecert.RouteVerifier
 }
 
 func randomSessionID() (string, error) {
@@ -139,6 +146,34 @@ func (s *Service) selectRoute(req Request, stage string, contextLen uint32, batc
 		return warmroute.RouteEntry{}, ErrNoRoute
 	}
 	return chosen, nil
+}
+
+func (s *Service) routeLabelsFor(req Request, chosen warmroute.RouteEntry, now time.Time) *rolecert.Labels {
+	var verified *rolecert.VerifiedCertificate
+	if s != nil && s.OperatorTrust != nil && chosen.OperatorCert != "" && chosen.OperatorPossession != "" {
+		rawCert, certErr := base64.StdEncoding.DecodeString(chosen.OperatorCert)
+		rawSig, sigErr := base64.StdEncoding.DecodeString(chosen.OperatorPossession)
+		if certErr == nil && sigErr == nil {
+			if env, err := rolecert.DecodeEnvelope(rawCert); err == nil {
+				ctx := tracker.RoutePossessionContext(tracker.RouteHint{
+					Manifest: chosen.Manifest, Stage: chosen.Stage, DonorID: chosen.DonorID,
+					RelayURL: chosen.RelayURL, RelayTicket: chosen.RelayTicket, SessionID: chosen.SessionID,
+				})
+				if v, err := s.OperatorTrust.VerifyRouteOperator(env, ctx, rawSig, now); err == nil &&
+					v.NodeKeyID() == chosen.DonorID &&
+					(v.Certificate.Role == rolecert.RoleBoost || v.Certificate.Role == rolecert.RolePremium) {
+					verified = v
+				}
+			}
+		}
+	}
+	labels, err := rolecert.DeriveLabels(rolecert.LabelInput{
+		Operator: verified, ManifestSigned: req.ManifestSigned, SpotCheck: rolecert.SpotCheckNone,
+	})
+	if err != nil {
+		return nil
+	}
+	return &labels
 }
 
 func (s *Service) discoverRoutes(ctx context.Context, manifest, stage string, now time.Time) ([]warmroute.RouteEntry, error) {
@@ -350,6 +385,7 @@ func (s *Service) requestShared(ctx context.Context, req Request) (*Response, er
 			return nil, fmt.Errorf("%w: session id", ErrInvalidRequest)
 		}
 	}
+	labels := s.routeLabelsFor(req, chosen, now)
 	// Validate the final selected relay/session fields before connecting.
 	if err := sharedproto.Validate(&sharedproto.Message{
 		Type: sharedproto.TypeGenOffer, Man: req.Manifest, Req: "req-validate-00000000",
@@ -397,6 +433,6 @@ func (s *Service) requestShared(ctx context.Context, req Request) (*Response, er
 	return &Response{
 		Manifest: req.Manifest, RequestID: resp.RequestID, SessionID: sessionID,
 		LeaseID: resp.LeaseID, DonorID: chosen.DonorID, OutputTokens: resp.OutputTokens,
-		Batches: resp.Batches, ReceiptID: applied.ReceiptID, Receipt: &applied,
+		Batches: resp.Batches, ReceiptID: applied.ReceiptID, Receipt: &applied, Labels: labels,
 	}, nil
 }

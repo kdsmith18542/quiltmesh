@@ -24,6 +24,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
@@ -312,7 +313,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 
 func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
 	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client,
-	trackerURLs []string) {
+	trackerURLs []string, operatorTrust *rolecert.RouteVerifier) {
 	if plan == nil {
 		return
 	}
@@ -390,6 +391,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				(&sharedRouteAnnouncer{
 					plan: current, gov: gov, nodeKey: donorKey,
 					trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
+					operator: operatorTrust,
 				}).run(sessionCtx)
 			}()
 			log.Printf("shared donor session starting for model %s", current.ModelID)

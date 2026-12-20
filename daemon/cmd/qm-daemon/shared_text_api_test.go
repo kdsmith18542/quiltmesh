@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -20,6 +22,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
@@ -66,6 +69,16 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Seeded donor node key so the operator role certificate can certify it.
+	donorSeed := make([]byte, ed25519.SeedSize)
+	for i := range donorSeed {
+		donorSeed[i] = byte(0x30 + i)
+	}
+	donorPriv := ed25519.NewKeyFromSeed(donorSeed)
+	donorPub := donorPriv.Public().(ed25519.PublicKey)
+	if err := os.WriteFile(filepath.Join(donorState, "node.key"), []byte(base64.RawURLEncoding.EncodeToString(donorSeed)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	// Synthetic signed manifest + tokenizer assets. The synthetic tokenizer maps
@@ -165,6 +178,38 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 	if entries, _, _, err := catalog.LoadSignedDir(signedDir, []provenance.SignerKeys{index.Keys()}, time.Now()); err != nil || len(entries) != 1 || entries[0].ID != entryID {
 		t.Fatalf("signed catalog fixture: entries=%+v err=%v want id=%s", entries, err, entryID)
 	}
+
+	// Pinned project operator root + certified donor node role certificate and
+	// a fresh signed revocation snapshot.
+	rootSigner, err := provenance.GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorRoot := rolecert.Root{Name: "project", Project: true, Keys: rootSigner.Keys()}
+	operatorRootsPath := filepath.Join(dir, "operator-roots.json")
+	writeFile(operatorRootsPath, map[string]any{"schema": 0, "operator_roots": []rolecert.Root{operatorRoot}})
+	nowCert := time.Now().UTC()
+	cert := rolecert.Certificate{
+		V: rolecert.SchemaVersion, Role: rolecert.RoleBoost, NodeKey: rolecert.FormatNodeKey(donorPub),
+		PrivacyClass: rolecert.PrivacyOperatorReadable, Capabilities: []string{"inference"},
+		IssuedAt: nowCert.Add(-time.Minute), ExpiresAt: nowCert.Add(time.Hour),
+		Serial: "text-boost-1", RevocationRef: "https://example.invalid/revocations",
+	}
+	certEnv, err := rolecert.SignCertificate(rootSigner, &cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(dir, "operator-cert.json")
+	writeFile(certPath, certEnv)
+	revEnv, err := rolecert.SignRevocationList(rootSigner, &rolecert.RevocationList{
+		V: rolecert.SchemaVersion, IssuedAt: nowCert.Add(-time.Minute), ExpiresAt: nowCert.Add(24 * time.Hour),
+		Revoked: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revPath := filepath.Join(dir, "operator-revocation.json")
+	writeFile(revPath, revEnv)
 
 	// Donor store record + model path for loadSharedDonorConfig.
 	donorStore, err := store.Open(donorState)
@@ -271,10 +316,14 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 		}
 	}
 	donorDaemon := startDaemon(donorState, donorGovState,
-		[]string{"-llama-server", fakeLlama, "-shared-donor-config", donorCfgPath},
+		[]string{
+			"-llama-server", fakeLlama, "-shared-donor-config", donorCfgPath,
+			"-operator-roots", operatorRootsPath, "-operator-cert", certPath, "-operator-revocation", revPath,
+		},
 		[]string{"QM_FAKE_LLAMA=1", "QM_FAKE_LLAMA_REPLY=" + replyText})
 	defer stopDaemon(donorDaemon)
-	reqDaemon := startDaemon(reqState, reqGovState, nil, nil)
+	reqDaemon := startDaemon(reqState, reqGovState,
+		[]string{"-operator-roots", operatorRootsPath, "-operator-revocation", revPath}, nil)
 	defer stopDaemon(reqDaemon)
 
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -284,17 +333,22 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 
 	trackerClient := tracker.NewClient(trackerSrv.URL, trackerSrv.Client())
 	deadline := time.Now().Add(8 * time.Second)
+	var announcedHint tracker.RouteHint
 	for {
 		lookupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		listed, err := trackerClient.Routes(lookupCtx, digest, "model")
 		cancel()
 		if err == nil && len(listed.Routes) == 1 && listed.Routes[0].Hint.DonorID != "" {
+			announcedHint = listed.Routes[0].Hint
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("signed catalog donor route not announced (err=%v)", err)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if announcedHint.OperatorCert == "" || announcedHint.OperatorPossession == "" {
+		t.Fatalf("donor route hint missing operator certificate/possession: %+v", announcedHint)
 	}
 
 	body, _ := json.Marshal(map[string]any{
@@ -308,12 +362,13 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 			resp.StatusCode, rawResp, reqDaemon.output.String(), donorDaemon.output.String())
 	}
 	var result struct {
-		Reply     string `json:"reply"`
-		Manifest  string `json:"manifest"`
-		RequestID string `json:"requestId"`
-		LeaseID   string `json:"leaseId"`
-		DonorID   string `json:"donorId"`
-		ReceiptID string `json:"receiptId"`
+		Reply     string           `json:"reply"`
+		Manifest  string           `json:"manifest"`
+		RequestID string           `json:"requestId"`
+		LeaseID   string           `json:"leaseId"`
+		DonorID   string           `json:"donorId"`
+		ReceiptID string           `json:"receiptId"`
+		Labels    *rolecert.Labels `json:"labels"`
 	}
 	if err := json.Unmarshal(rawResp, &result); err != nil {
 		t.Fatal(err)
@@ -321,6 +376,11 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 	if result.Reply != replyText || result.Manifest != digest || result.RequestID == "" ||
 		result.LeaseID == "" || result.DonorID == "" || result.ReceiptID == "" {
 		t.Fatalf("shared-chat response = %+v", result)
+	}
+	if result.Labels == nil || result.Labels.OperatorProvenance != rolecert.OperatorProjectBoost ||
+		result.Labels.ContentReadability != rolecert.ReadabilityOperatorReadable ||
+		!result.Labels.Verification.OperatorRole || result.Labels.Verification.Manifest != rolecert.ManifestSigned {
+		t.Fatalf("shared-chat operator labels = %+v", result.Labels)
 	}
 	// Verifier/cache state contains only public tokenizer assets at 0600 and
 	// never prompt/reply canaries.
