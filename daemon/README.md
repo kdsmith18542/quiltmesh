@@ -811,16 +811,19 @@ Warm-route hint CLI:
 ```bash
 go build -p 8 -o qm-route ./cmd/qm-route
 ./qm-route plan -request request.json -routes routes.json -out plan.json
+./qm-route plan -request request.json -tracker https://tracker.example -out plan.json
 ./qm-route replan -request request.json -routes routes.json \
   -previous plan.json -failed-stage layer-1 -failed-donor ed25519:... \
   -out replanned.json
 ```
 
 `qm-route` reads strict metadata-only JSON request/route hints (route entries
-may carry the donor's relay `sessionId`), enforces relay-only
-paths/leases/fit/TTL and distinct/adjacent-donor pipeline constraints, and on
-churn excludes failed donors and previous donors of failed stages. It never
-contacts donors/relays or handles prompt content.
+may carry the donor's relay `sessionId`), or discovers signed donor hints from
+one or more `-tracker` base URLs (re-verifying each announcement's signature
+and expiry), enforces relay-only paths/leases/fit/TTL and
+distinct/adjacent-donor pipeline constraints, and on churn excludes failed
+donors and previous donors of failed stages. It never contacts donors/relays
+or handles prompt content.
 
 Reference HTTPS opaque-frame relay for `internal/sharednet`:
 

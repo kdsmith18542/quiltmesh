@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
 
@@ -122,5 +125,66 @@ func TestQMRouteCLIPlanAndReplan(t *testing.T) {
 		if err := run(args, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
 			t.Fatalf("accepted invalid args %v", args)
 		}
+	}
+}
+
+func TestQMRouteCLITrackerDiscovery(t *testing.T) {
+	now := time.Now().UTC()
+	manifest := "man:" + strings.Repeat("cd", 32)
+	req := warmroute.PlanRequest{
+		Manifest: manifest, Mode: warmroute.ModeWhole,
+		Stages: []warmroute.StageRequirement{{ID: "model", MemoryBytes: 128, ContextLen: 512, Batch: 1}},
+	}
+	dir := t.TempDir()
+	reqRaw, _ := json.Marshal(req)
+	reqPath := filepath.Join(dir, "request.json")
+	if err := os.WriteFile(reqPath, reqRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr := tracker.New(time.Hour, 1800)
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	cli := tracker.NewClient(srv.URL, srv.Client())
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint := tracker.RouteHint{
+		Manifest: manifest, Stage: "model",
+		RelayURL: "https://relay.example:443", RelayTicket: "relay-ticket-0123456789",
+		SessionID: "session-route-0001", CapsClass: "cpu-small", Loaded: true,
+		MemoryBytes: 4096, ContextMax: 4096, MaxBatch: 8, RTTMs: 5, BandwidthMbps: 20,
+		LeaseExpiresMs: now.Add(time.Minute).UnixMilli(),
+		ExpiresAtMs:    now.Add(2 * time.Minute).UnixMilli(),
+	}
+	signed, err := tracker.SignRouteAnnounce(hint, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.AnnounceRoute(context.Background(), signed); err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"plan", "-request", reqPath, "-tracker", srv.URL}, &out, &errBuf); err != nil {
+		t.Fatalf("discover plan: %v stderr=%s", err, errBuf.String())
+	}
+	var plan warmroute.Plan
+	if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Routes) != 1 || plan.Routes[0].Entry.SessionID != "session-route-0001" ||
+		plan.Routes[0].Entry.CapsClass != "cpu-small" {
+		t.Fatalf("discovered plan = %+v", plan)
+	}
+	// Both explicit routes and tracker discovery can be combined; unreachable
+	// trackers fail closed.
+	if err := run([]string{"plan", "-request", reqPath, "-routes", reqPath, "-tracker", srv.URL}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("accepted invalid routes JSON combined with tracker")
+	}
+	closed := httptest.NewServer(tr.Handler())
+	closedURL := closed.URL
+	closed.Close()
+	if err := run([]string{"plan", "-request", reqPath, "-tracker", closedURL}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("accepted unreachable tracker")
 	}
 }

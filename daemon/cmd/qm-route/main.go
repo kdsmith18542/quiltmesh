@@ -1,14 +1,18 @@
 // qm-route builds and re-plans metadata-only warm-route hints for Shared mode
 // requests from signed manifest metadata and donor availability hints (09 §3).
-// It never contacts donors or relays and never emits or reads prompt content.
+// It can read explicit route JSON and/or discover signed hints from configured
+// trackers; it never contacts donors or relays and never emits or reads prompt
+// content.
 //
 //	qm-route plan -request request.json -routes routes.json [-out plan.json]
+//	qm-route plan -request request.json -tracker URL [-out plan.json]
 //	qm-route replan -request request.json -routes routes.json \
 //	  [-previous plan.json] [-failed-stage stage] [-failed-donor ed25519:...]
 package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
 
@@ -75,6 +80,52 @@ func decodeStrictFile(path string, dst any) error {
 	return nil
 }
 
+func discoverRoutes(req warmroute.PlanRequest, trackerURLs []string, now time.Time) ([]warmroute.RouteEntry, error) {
+	out := make([]warmroute.RouteEntry, 0, 8)
+	seen := map[string]bool{}
+	responded := false
+	var lastErr error
+	for _, raw := range trackerURLs {
+		base := strings.TrimSpace(raw)
+		if base == "" {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		resp, err := tracker.NewClient(base, nil).Routes(ctx, req.Manifest, "")
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		responded = true
+		for _, ann := range resp.Routes {
+			if len(out) >= 256 {
+				break
+			}
+			if err := tracker.VerifyRouteAnnounce(ann, now); err != nil {
+				continue
+			}
+			if ann.Hint.Manifest != req.Manifest {
+				continue
+			}
+			entry := ann.Hint.WarmRouteEntry()
+			key := strings.Join([]string{entry.Stage, entry.DonorID, entry.SessionID, entry.RelayURL, entry.RelayTicket}, "\x00")
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, entry)
+		}
+	}
+	if !responded && len(out) == 0 {
+		if lastErr != nil {
+			return nil, fmt.Errorf("tracker unavailable: %v", lastErr)
+		}
+		return nil, errors.New("no tracker responded")
+	}
+	return out, nil
+}
+
 func runPlan(args []string, stdout, stderr io.Writer, replan bool) error {
 	name := "plan"
 	if replan {
@@ -83,9 +134,16 @@ func runPlan(args []string, stdout, stderr io.Writer, replan bool) error {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	requestPath := fs.String("request", "", "warm-route plan request JSON")
-	routesPath := fs.String("routes", "", "route availability hints JSON array")
+	routesPath := fs.String("routes", "", "optional route availability hints JSON array (or use -tracker discovery)")
 	outPath := fs.String("out", "", "optional output plan JSON path (0600)")
 	previousPath := fs.String("previous", "", "previous plan JSON for replan stage-to-donor mapping")
+	var trackerURLs []string
+	fs.Func("tracker", "tracker base URL for signed metadata-only warm-route hint discovery (repeatable)", func(v string) error {
+		if v = strings.TrimSpace(v); v != "" {
+			trackerURLs = append(trackerURLs, v)
+		}
+		return nil
+	})
 	var failedStages, failedDonors []string
 	if replan {
 		fs.Func("failed-stage", "stage that failed and should be re-planned (repeatable)", func(v string) error {
@@ -109,18 +167,27 @@ func runPlan(args []string, stdout, stderr io.Writer, replan bool) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("usage: qm-route %s [flags]", name)
 	}
-	if strings.TrimSpace(*requestPath) == "" || strings.TrimSpace(*routesPath) == "" {
-		return fmt.Errorf("%s: -request and -routes are required", name)
+	if strings.TrimSpace(*requestPath) == "" || (strings.TrimSpace(*routesPath) == "" && len(trackerURLs) == 0) {
+		return fmt.Errorf("%s: -request and at least one of -routes/-tracker are required", name)
 	}
 	var req warmroute.PlanRequest
 	if err := decodeStrictFile(*requestPath, &req); err != nil {
 		return fmt.Errorf("request: %w", err)
 	}
-	var routes []warmroute.RouteEntry
-	if err := decodeStrictFile(*routesPath, &routes); err != nil {
-		return fmt.Errorf("routes: %w", err)
-	}
 	now := time.Now().UTC()
+	var routes []warmroute.RouteEntry
+	if strings.TrimSpace(*routesPath) != "" {
+		if err := decodeStrictFile(*routesPath, &routes); err != nil {
+			return fmt.Errorf("routes: %w", err)
+		}
+	}
+	if len(trackerURLs) > 0 {
+		discovered, err := discoverRoutes(req, trackerURLs, now)
+		if err != nil {
+			return fmt.Errorf("route discovery: %w", err)
+		}
+		routes = append(routes, discovered...)
+	}
 	var plan warmroute.Plan
 	var err error
 	if replan {
