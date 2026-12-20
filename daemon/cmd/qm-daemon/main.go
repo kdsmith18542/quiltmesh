@@ -197,7 +197,7 @@ func defaultRequestsURL() string {
 	if v := strings.TrimSpace(os.Getenv("QUILTMESH_REQUESTS_URL")); v != "" {
 		return v
 	}
-	return "http://127.0.0.1:8788"
+	return "https://requests.quiltmesh.com"
 }
 
 type localOnlyGovernorBackend struct {

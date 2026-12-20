@@ -19,6 +19,17 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 )
 
+func TestDefaultRequestsURLUsesProductionAndEnvOverride(t *testing.T) {
+	t.Setenv("QUILTMESH_REQUESTS_URL", "")
+	if got := defaultRequestsURL(); got != "https://requests.quiltmesh.com" {
+		t.Fatalf("default requests URL = %q", got)
+	}
+	t.Setenv("QUILTMESH_REQUESTS_URL", "https://requests.example.test")
+	if got := defaultRequestsURL(); got != "https://requests.example.test" {
+		t.Fatalf("overridden requests URL = %q", got)
+	}
+}
+
 func TestLocalOnlyGovernorBackendFailsClosed(t *testing.T) {
 	b, err := newLocalOnlyGovernorBackend()
 	if err != nil {

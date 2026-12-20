@@ -116,6 +116,8 @@ fn daemon_args() -> Vec<String> {
         "-addr".to_string(),
         "127.0.0.1:0".to_string(),
         "-watch-stdin".to_string(),
+        "-tracker".to_string(),
+        "https://tracker.quiltmesh.com".to_string(),
     ];
     if cfg!(debug_assertions) {
         args.push("-allow-origin".to_string());
@@ -954,6 +956,18 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains("dialog unavailable"));
+    }
+
+    #[test]
+    fn daemon_args_include_loopback_api_and_production_tracker() {
+        let args = daemon_args();
+        let has_pair = |flag: &str, value: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        assert!(has_pair("-addr", "127.0.0.1:0"));
+        assert!(has_pair("-tracker", "https://tracker.quiltmesh.com"));
+        assert!(args.iter().any(|arg| arg == "-watch-stdin"));
     }
 
     #[test]

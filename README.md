@@ -10,6 +10,11 @@ target), opt-in hard-capped resource donation, reciprocity credits
 instead of a token, and light monetization (sponsor zone, ad-boost,
 premium servers) that never paywalls access.
 
+Public project infrastructure (20 Dec 2026): `https://mirror.quiltmesh.com`,
+`https://tracker.quiltmesh.com`, `https://requests.quiltmesh.com`,
+`https://catalog.quiltmesh.com` and `https://updates.quiltmesh.com`
+(see `infra/server/README.md`).
+
 **Status (18 Dec 2026): local + LAN/tracker P2P MVP working.** Design
 documents, the protocol draft (v0.3) and six of the eight pre-Phase 0
 spike reports (S1, S2, S3, S5, S6, S8; with open follow-ups
@@ -133,9 +138,9 @@ distribution channels and real-model stage hidden-state tolerance calibration
 remain pending),
 vendor attestation quote parsers/daemon
 private-route wiring and attested image deployment, the
-curated model request/vote hosted deployment (the metadata-only request/vote
-API/CLI, app page and embedded `qm-requests /admin` maintainer console are
-implemented), portable receipt issuer deployment and blind priority credits
+curated model request/vote workflow (the metadata-only request/vote API/CLI,
+app page and embedded `qm-requests /admin` maintainer console are implemented
+and hosted at `requests.quiltmesh.com`), portable receipt issuer deployment and blind priority credits
 (whole-model/stage signed receipt exchange, donor receipt wallet/API/UI
 redemption, daemon receipt collection/denylist lease voiding, local ledger,
 RFC 9474 blind-token runtime and portable receipt bundle/issuer primitives

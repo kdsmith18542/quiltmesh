@@ -155,7 +155,7 @@ func run(args []string, stdout io.Writer) error {
 
 func addCommonFlags(fs *flag.FlagSet) (baseURL, tokenPath *string) {
 	fs.SetOutput(io.Discard)
-	baseURL = fs.String("url", "http://127.0.0.1:8788", "qm-requests base URL")
+	baseURL = fs.String("url", "https://requests.quiltmesh.com", "qm-requests base URL")
 	tokenPath = fs.String("admin-token-file", os.Getenv("QUILTMESH_REQUESTS_ADMIN_TOKEN_FILE"), "0600 file with admin bearer token")
 	return
 }

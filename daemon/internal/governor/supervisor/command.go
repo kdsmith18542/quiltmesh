@@ -320,7 +320,9 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 			ports[p] = true
 		}
 	} else {
-		ports[8788] = true
+		// The daemon default is the public HTTPS requests board (port 443,
+		// already allowed above); local/loopback services remain opt-in.
+		ports[443] = true
 	}
 	for _, raw := range parsed.trackers {
 		if p, ok := urlPort(raw); ok {

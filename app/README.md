@@ -36,8 +36,11 @@ src-tauri/target/debug/quiltmesh
 ```
 
 (`qm-daemon` is built with `go build -p 8 -o qm-daemon ./cmd/qm-daemon` in
-`../daemon`.) The desktop shell starts the daemon on a random loopback port
-and reads its config from `<state-dir>/daemon.json`.
+`../daemon`.) The desktop shell starts the daemon on a random loopback port,
+passes `-tracker https://tracker.quiltmesh.com` (only contacted after opt-in
+Shared/seeding activity; never in Local mode), and reads its config from
+`<state-dir>/daemon.json`. The daemon defaults its requests-board proxy to
+`https://requests.quiltmesh.com` unless overridden.
 
 ## Build and checks
 
@@ -112,9 +115,10 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   plain-language warning; leaving it stops sharing and clears contribution
   toggles. The Model requests page is wired to the metadata-only
   `qm-requests` backend through the daemon proxy. The embedded maintainer
-  console is served by `qm-requests` at `/admin` when an admin token is
-  configured; Shared mode requester chat is wired to the daemon tokenizer and
-  encrypted relay path, while hosted project-index deployment and advanced
+  console is served by `qm-requests` at `/admin` with the admin token
+  configured (project instance at `https://requests.quiltmesh.com`);
+  Shared mode requester chat is wired to the daemon tokenizer and encrypted
+  relay path, while hosted project-index deployment and advanced
   route/operator controls remain pending.
 
 ## Still pending

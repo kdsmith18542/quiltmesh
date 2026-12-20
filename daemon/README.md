@@ -147,11 +147,12 @@ Go daemon behind the Tauri UI.
   `GET/POST /api/requests`, `GET /api/requests/{id}`,
   `POST /api/requests/{id}/vote` and `POST /api/requests/{id}/report` to the
   configured `qm-requests` base URL (`-requests-url` or
-  `QUILTMESH_REQUESTS_URL`, default `http://127.0.0.1:8788`; empty disables
-  with 503). Admin routes are never proxied and the local bearer token is not
+  `QUILTMESH_REQUESTS_URL`, default `https://requests.quiltmesh.com`; empty
+  disables with 503). Admin routes are never proxied and the local bearer token is not
   forwarded. The app **Model requests** page uses this proxy with a
   metadata-only form, advisory voting, private report form and in-memory
-  anonymous bucket. Hosted deployment is still pending.
+  anonymous bucket. The project-hosted instance runs at
+  `https://requests.quiltmesh.com` behind Caddy with a private admin token.
 - **Metadata-only Model requests/votes service (`qm-requests`):** implements
   `GET/POST /v0/requests`, `GET /v0/requests/{id}`,
   `POST /v0/requests/{id}/vote`, `POST /v0/requests/{id}/report`, plus
@@ -173,7 +174,9 @@ Go daemon behind the Tauri UI.
 - **Tracker:** `qm-tracker` implements `POST /v0/announce` per SPEC §6 plus
   `GET /v0/peers?man=...` for lookups; run it with
   `go run ./cmd/qm-tracker -addr 127.0.0.1:8787` and pass
-  `-tracker http://127.0.0.1:8787` to daemons. Announces are Ed25519-signed
+  `-tracker https://tracker.quiltmesh.com` (or `-tracker http://127.0.0.1:8787`
+  locally) to daemons. The packaged desktop shell passes the public tracker;
+  Local mode does not contact it. Announces are Ed25519-signed
   with the daemon's persistent node key (`<state-dir>/node.key`, 0600) and
   include a timestamp (15-minute skew window); the tracker rejects unsigned,
   tampered, wrong-key or stale announces. It also rate-limits each signed node
@@ -293,12 +296,12 @@ Go daemon behind the Tauri UI.
   selection, and the app has a Shared requester chat path (signed tokenizer
   assets tokenize/detokenize locally, with in-memory placeholder masking).
   Advanced route/operator UI, real GPU ONNX pipeline runtime and
-  real-model MoE scale, hosted request-board deployment, private-network
-  runtime and separate-host/real-OS Phase 2/3 gate evidence (08) remain
-  pending
+  real-model MoE scale, private-network runtime and separate-host/real-OS
+  Phase 2/3 gate evidence (08) remain pending
   (06 #33–#37). The `qm-requests`
-  maintainer console is implemented (`/admin` when an admin token is
-  configured); hosted request-board deployment remains pending.
+  maintainer console is implemented (`/admin` with the server-side admin
+  token configured) and hosted at `https://requests.quiltmesh.com`; public
+  moderation/SLA policy remains pending.
 - v1 pairwise receipt and local reciprocity ledger primitives exist in
   `internal/reciprocity` (deterministic CBOR receipts with dual Ed25519
   signatures/ids, strict decode, metadata-only local ledger with decay/caps/
@@ -782,7 +785,7 @@ rarest-first and manifest order.
 
 The app reaches the board through the local daemon's `/api/requests` proxy
 (configured via `-requests-url` / `QUILTMESH_REQUESTS_URL`, default
-`http://127.0.0.1:8788`). The proxy forwards only public metadata routes and
+`https://requests.quiltmesh.com`). The proxy forwards only public metadata routes and
 never forwards the daemon bearer token or exposes admin routes.
 
 `qm-requests` serves the metadata-only request/vote API and private report
@@ -863,10 +866,10 @@ Maintainer request-board CLI:
 
 ```bash
 go build -p 8 -o qm-requests-admin ./cmd/qm-requests-admin
-./qm-requests-admin reports -url https://requests.example -admin-token-file admin.token
-./qm-requests-admin patch req-2026-0001 -url https://requests.example \
+./qm-requests-admin reports -url https://requests.quiltmesh.com -admin-token-file admin.token
+./qm-requests-admin patch req-2026-0001 -url https://requests.quiltmesh.com \
   -admin-token-file admin.token -status accepted -manifest man:<hex>
-./qm-requests-admin tombstone -url https://requests.example \
+./qm-requests-admin tombstone -url https://requests.quiltmesh.com \
   -admin-token-file admin.token -manifest man:<hex> -note "upstream takedown"
 ```
 
