@@ -15,7 +15,9 @@ llama-server token executor are implemented in `internal/sharedproto`,
 `internal/sharedflow`, `internal/relaywire`, `internal/warmroute` (with
 `qm-route`), `internal/audit`, `internal/sharednet`, `internal/sharednode`,
 `internal/sharedrequester`, `internal/infer` and `qm-daemon`; private-network
-attestation policy/image verification primitives are in `internal/attest`, and
+attestation policy/image verification primitives are in `internal/attest`, the
+runtime nonce/session-key attestation handshake and pinned attested relay peer
+are in `internal/attested` + `internal/sharednet`, and
 operator role-certificate/revocation/possession primitives plus daemon-derived
 route labels are implemented in `internal/rolecert`, `qm-sign` and
 `qm-daemon`. Signed metadata-only tracker warm-route discovery is wired into
@@ -120,8 +122,14 @@ scale/placement remain pending.
   policy (threshold update-key signed + transparency-logged image records,
   freshness, expiry/revocation, rollback epochs and session-key/nonce binding
   with a pluggable vendor `ReportVerifier`; `qm-sign image-record`/
-  `verify-image-policy`); `internal/privacy` wipe helpers + relaywire key
-  zeroization on Close.
+  `verify-image-policy`); `internal/attested`: HTTPS nonce-bound attestation
+  endpoint with pluggable report issuer, bounded/expiring pending server
+  session keys, client policy verification, replay/TLS/redirect refusal and
+  `Dial` returning a relay peer only after binding the attested X25519 key
+  (`sharednet.PeerConfig.OwnKey`/`ExpectedPeerKey` pinning) so `gen_*`/
+  `stage_*` messages run inside the attested encrypted session with no Shared
+  fallback; `internal/privacy` wipe helpers + relaywire key zeroization on
+  Close.
 
 Daemon-side audit/receipt wiring is implemented: `POST /api/reciprocity/receipts`
 collects dual-signed metadata-only receipts into the local ledger and
@@ -131,10 +139,12 @@ so later receipts fail closed.
 
 Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
-advanced route/operator requester UI, real-model KV/checkpoint stage execution,
->16 MiB and GPU-provider stage runtime, real-model hidden-state/logit capture
-for stage spot checks and real-model tolerance calibration, real-model
-DeepSeek-class MoE scale/placement and the Phase 3 spikes/gates. The
+advanced route/operator requester UI, private-network vendor quote
+parsers/daemon route wiring/attested image deployment, real-model
+KV/checkpoint stage execution, >16 MiB and GPU-provider stage runtime,
+real-model hidden-state/logit capture for stage spot checks and real-model
+tolerance calibration, real-model DeepSeek-class MoE scale/placement and the
+Phase 3 spikes/gates. The
 multi-tensor/branching-DAG/MoE-expert-group CPU ONNX stage boundary
 (`internal/onnx`, `internal/stageexec`, `cmd/qm-stage-exec`, `sharednode`,
 `sharedrequester` and governed `-shared-donor-config` stage mode) is

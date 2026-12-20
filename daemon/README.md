@@ -923,7 +923,15 @@ in-memory per-session requester/donor mailboxes, forwards opaque padded frames
 without decrypting/logging payloads, and expires idle mailboxes. It is the
 reference transport for `sharednode`/`sharednet` loopback and deployment
 tests; iroh-relay deployment from `13-relay-operator-runbook.md` remains
-separate operational work.
+separate operational work. `internal/attested` adds the private-network
+attestation runtime primitive: a TLS-only `/v1/attest` handler issuing
+nonce-bound reports for bounded expiring X25519 session keys through a
+pluggable report issuer, a matching client that verifies policy/vendor
+`ReportVerifier` and pins the attested peer key during `sharednet` introduce,
+and tests running whole-model/stage protocol sessions only inside a verified
+attested channel with fail-closed no-Shared-fallback behavior. Real vendor
+quote parsers/daemon private-route flags/UI and attested image deployment
+remain pending.
 
 Single-session production Shared donor wiring:
 

@@ -182,8 +182,15 @@ unlinkability, not the donor's machine:
   policy/image-record verification primitives (`internal/attest`,
   `qm-sign image-record`/`verify-image-policy`) enforce fresh nonce +
   session-key binding against threshold-signed, transparency-logged image
-  records with expiry/revocation/rollback; vendor quote parsers and runtime
-  private-network session wiring remain pending.
+  records with expiry/revocation/rollback. `internal/attested` adds the
+  runtime handshake: an HTTPS nonce-bound attestation endpoint with a
+  pluggable report issuer, client verification through the pluggable vendor
+  `ReportVerifier`/image policy, pinned attested X25519 session key in the
+  relay introduce handshake, and `gen_*`/`stage_*` messages only inside the
+  verified session; failures return no peer and never fall back to Shared
+  mode. Vendor quote parsers (real SEV-SNP/TDX/CC-GPU issuers/verifiers),
+  public private-network route discovery/UI wiring and attested image
+  deployment remain pending.
 - **Shared mode (explicit opt-in, labelled):** runs on ordinary donors
   with the SPEC §10.2 measures: unlinkability (fresh conversation key,
   relayed traffic hides IP linkage), blind-token credits, placeholder

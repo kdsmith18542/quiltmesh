@@ -632,8 +632,12 @@ Blocking before Phase 0 development starts:
   warning/download; no Web Storage), AMD sysfs GPU fallback sampler,
   warm-route churn re-planning (`warmroute.Replan`/`Cache.Replan`) +
   `qm-route` CLI, private-network attestation policy/image-record primitives
-  (`internal/attest`, `qm-sign image-record`/`verify-image-policy`) and
-  `qm-sign verify-relay-config` are implemented, with daemon `-relay-config`
+  (`internal/attest`, `qm-sign image-record`/`verify-image-policy`), the
+  `internal/attested` nonce-bound HTTPS attestation endpoint/client runtime
+  with pluggable report issuer/`ReportVerifier`, attested X25519 key pinning
+  in `sharednet` and whole/stage protocol sessions inside attested channels
+  (vendor quote parsers and private-route daemon/UI wiring remain pending)
+  and `qm-sign verify-relay-config` are implemented, with daemon `-relay-config`
   request-time relay certificate/revocation route filtering; P2/P8/P10
   privacy acceptance
   tests are wired into daemon/app CI; the daemon
@@ -651,12 +655,13 @@ Blocking before Phase 0 development starts:
   work. The embedded maintainer console is served by `qm-requests /admin` when
   an admin token is configured.
   Warm-route whole-model/pipeline executor runtime (including DeepSeek-class
-  MoE; protocol in `09`), runtime private-network attested mode, and hosted
-  third-party curated index workflow are not yet in the MVP. The remaining
+  MoE; protocol in `09`), production vendor-parser/route-deployed private
+  network mode, and hosted third-party curated index workflow are not yet in
+  the MVP. The remaining
   privacy requirements and tests in `08-privacy-and-data-protection.md`
   (cross-OS network capture P1, relay-only Shared inference transport,
-  vendor attestation quote parsers/runtime private mode, swap/runtime-wipe
-  tests and full OS memory-wipe tests) are likewise not yet implemented
+  vendor attestation quote parsers/daemon private-route deployment,
+  swap/runtime-wipe tests and full OS memory-wipe tests) are likewise not yet implemented
   or passing, except where noted in that document; local sensitive-content
   warning, explicit opt-in chat export and metadata/cache retention pruning
   are implemented.

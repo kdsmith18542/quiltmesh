@@ -68,7 +68,9 @@ requester API with warmroute selection + over-wire signed receipt exchange +
 ephemeral-conversation-key ledger credit/denylist voiding,
 `internal/sharedrun` in-process encrypted whole/pipeline protocol harness,
 `internal/relayconfig` + `qm-sign verify-relay-config` and daemon
-`-relay-config` relay-role/revocation route pinning, bounded
+`-relay-config` relay-role/revocation route pinning, private-network
+nonce/session-key attestation handshake + pinned attested relay peers
+(`internal/attested` + `internal/sharednet`), bounded
 donor-queue/rate/fairness runtime (`sharednode` queue + daemon `queue` config
 / `-shared-request-queue`), runtime whole-model spot-check scheduling/replay
 loop (`internal/audit` + `infer.ChatSharedTokensLogprobs` + daemon
@@ -116,8 +118,8 @@ packet-capture P4/P5 evidence, advanced route/operator requester UI and
 >16 MiB and GPU-provider ONNX pipeline runtime and real-model MoE scale
 remain pending; blind-token issuance/redemption remains pending; signed denylist publication
 by auditors and real-model stage hidden-state spot checks also remain
-pending), runtime private network mode/vendor
-attestation quote parsers, the
+pending), vendor attestation quote parsers/daemon private-route wiring and
+attested image deployment, the
 curated model request/vote hosted deployment (the metadata-only request/vote
 API/CLI, app page and embedded `qm-requests /admin` maintainer console are
 implemented), portable receipt issuers/collection and blind priority credits

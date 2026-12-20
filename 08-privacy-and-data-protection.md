@@ -511,7 +511,15 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   `verify-image-policy`) verify fresh nonce + session-key binding against
   threshold-signed transparency-logged image records with expiry/revocation/
   rollback (a pluggable vendor `ReportVerifier` remains pending real quote
-  parsers). `internal/sharednet` implements a TLS-only HTTPS opaque-frame
+  parsers). `internal/attested` wires the runtime handshake: HTTPS
+  nonce-bound attestation requests with bounded pending session keys,
+  client-side policy/verifier checks, pinned attested X25519 relay key and
+  `gen_*`/`stage_*` messages only inside the verified session; any
+  attestation/key/relay failure returns no peer (no Shared fallback). Tests
+  cover nonce/session-key mismatch, stale/future reports, untrusted/expired
+  images, replay/TLS/redirect/malformed-request refusal, bounded pending
+  expiry and an end-to-end attested whole/stage session over the TLS relay.
+  `internal/sharednet` implements a TLS-only HTTPS opaque-frame
   relay transport with bounded in-memory mailboxes and introduces exchanged
   through the relay; `internal/sharednode` provides separate production
   requester/donor whole-model and pipeline-stage drivers over it;
@@ -650,7 +658,8 @@ above (must not be claimed as shipped):
   `ApplyAsRequester` credit and denylist lease voiding are implemented);
   permanent replay protection remains pending;
 - private network mode runtime/deployment: vendor attestation quote parsers,
-  attested image build/transparency publication and attested-session runtime
-  wiring (the policy/image-record verifier and CLI primitives exist);
+  attested image build/transparency publication and private-route daemon/UI
+  wiring (the policy/image-record verifier, CLI primitives and
+  `internal/attested` nonce/session-key/runtime handshake exist);
 - remaining CI regression wiring for P4/P5/P9 as the corresponding features
   land (P1, P2, P3, P6, P7, P8 and P10 privacy tests are wired into CI).

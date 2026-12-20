@@ -14,6 +14,7 @@ package sharednet
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -59,6 +60,15 @@ var (
 var (
 	sessionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$`)
 )
+
+func isAllZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
 
 func safeTicket(s string) bool {
 	if len(s) == 0 || len(s) > relaywire.MaxRelayTicketLen {
@@ -513,6 +523,14 @@ type PeerConfig struct {
 	Now         func() time.Time
 	TTL         time.Duration
 	Wait        time.Duration
+	// OwnKey optionally supplies the local X25519 conversation key pair.
+	// Attested private-network donors use the exact key bound into their
+	// vendor attestation report; nil creates a fresh ephemeral key.
+	OwnKey *relaywire.KeyPair
+	// ExpectedPeerKey optionally pins the peer's 32-byte X25519 public key
+	// after introduces are exchanged. Private-network clients set this to the
+	// attested server session key so relay substitution fails closed.
+	ExpectedPeerKey []byte
 }
 
 // Peer is an established sharedsession over a relay-only HTTPS endpoint.
@@ -539,6 +557,9 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 	if !ok || (cfg.Mode != sharedflow.ModeWhole && cfg.Mode != sharedflow.ModePipeline) {
 		return nil, ErrInvalidConfig
 	}
+	if len(cfg.ExpectedPeerKey) != 0 && (len(cfg.ExpectedPeerKey) != 32 || isAllZero(cfg.ExpectedPeerKey)) {
+		return nil, ErrInvalidConfig
+	}
 	endpoint, err := NewEndpoint(EndpointConfig{
 		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID,
 		Role: role, HTTP: cfg.HTTP, Wait: cfg.Wait,
@@ -546,9 +567,13 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 	if err != nil {
 		return nil, err
 	}
-	kp, err := relaywire.GenerateKey()
-	if err != nil {
-		return nil, err
+	kp := cfg.OwnKey
+	if kp == nil {
+		var err error
+		kp, err = relaywire.GenerateKey()
+		if err != nil {
+			return nil, err
+		}
 	}
 	intro, err := relaywire.NewIntroduce(cfg.SessionID, cfg.RelayTicket, kp, cfg.Now().UTC())
 	if err != nil {
@@ -571,6 +596,9 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 	}
 	if peerIntro.SessionID != cfg.SessionID || peerIntro.RelayTicket != cfg.RelayTicket {
 		return nil, fmt.Errorf("%w: peer session mismatch", ErrPeerRejected)
+	}
+	if len(cfg.ExpectedPeerKey) > 0 && subtle.ConstantTimeCompare(peerIntro.PublicKey, cfg.ExpectedPeerKey) != 1 {
+		return nil, fmt.Errorf("%w: peer key mismatch", ErrPeerRejected)
 	}
 	path := relaywire.Path{RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket}
 	transport, err := relaywire.Establish(relaywire.EstablishConfig{

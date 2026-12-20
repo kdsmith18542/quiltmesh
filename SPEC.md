@@ -844,6 +844,11 @@ close or a value to re-decide in 06 with evidence.
   reports via a pluggable vendor `ReportVerifier`, session-key binding,
   2-of-3 threshold signed and transparency-logged image records, expiry/
   revocation and rollback epochs, failing closed with no Shared fallback.
+  `internal/attested` provides the runtime HTTPS attestation endpoint/client
+  handshake with bounded expiring pending X25519 session keys, pluggable
+  report issuer/verifier, redirect/TLS/replay refusal, and attested-peer key
+  pinning in `sharednet` (`OwnKey`/`ExpectedPeerKey`) so `gen_*`/`stage_*`
+  messages execute only inside the verified encrypted session.
   Linux AMD amdgpu sysfs busy/VRAM sampling with NVIDIA-then-AMD fallback
   (`FallbackGPUSampler`; no per-process attribution, so active donation fails
   closed) is implemented; daemon update verification state endpoints
@@ -868,8 +873,9 @@ close or a value to re-decide in 06 with evidence.
   Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
   integration/deployment, advanced route/operator requester UI, MoE
   expert-group routing, >16 MiB stage tensor streaming and ONNX
-  GPU-provider enforcement, real vendor quote parsers/private-network runtime
-  integration, and installer/production key custody remain pending.
+  GPU-provider enforcement, real vendor quote parsers/private-network daemon
+  route wiring and attested image deployment, and installer/production key
+  custody remain pending.
 - **Publication/operations tooling:** `internal/transparency.LocalLog` +
   `qm-sign log-append`/`log-proof` produce append-only local log checkpoints
   and inclusion-proof bundles verifiable by `verify-inclusion` (public Rekor
