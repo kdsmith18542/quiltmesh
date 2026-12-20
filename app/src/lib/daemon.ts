@@ -9,6 +9,7 @@ export interface DeviceProfile {
   ramTotalBytes: number;
   ramAvailableBytes: number;
   diskFreeBytes: number;
+  diskTotalBytes?: number;
   gpu: string;
   vramGb: number;
 }
@@ -73,6 +74,115 @@ export interface ApiSandboxReport {
   supervised?: boolean;
 }
 
+export interface ApiDutySnapshot {
+  dutyPct: number;
+  window: number;
+  burst: number;
+  windowBudget: number;
+  hardWindowLimit: number;
+  tokens: number;
+  available: number;
+  debt: number;
+  windowSpent: number;
+  lastOvershoot: number;
+  totalOvershoot: number;
+  refillRate: number;
+}
+
+export interface ApiResourceSnapshot {
+  sampledAt?: string;
+  available: boolean;
+  source?: string;
+  reason?: string;
+  gpuBusy?: number;
+  gpuDutyOvershoot?: number;
+  gpuUtilPct?: number;
+  vramUsedBytes?: number;
+  vramTrackedBytes?: number;
+  vramTotalBytes?: number;
+  vramLimitBytes?: number;
+  vramOvershootBytes?: number;
+  processesAttributed?: boolean;
+  approximate?: boolean;
+  uncertainty?: number;
+  counterResets?: number;
+  trackedProcesses?: number;
+  killCount?: number;
+  killFailures?: number;
+  lastKillReason?: string;
+  lastKillAt?: string;
+  lastKillBytes?: number;
+}
+
+export interface ApiGovernorSnapshot {
+  envelope: ApiGovernorEnvelope;
+  cpu: ApiDutySnapshot;
+  gpu: ApiDutySnapshot;
+  activeLeases: number;
+  resources?: ApiResourceSnapshot | null;
+}
+
+export interface ApiActivityEvent {
+  time: string;
+  kind: string;
+  outcome: string;
+  reason?: string;
+  manifest?: string;
+  lease?: string;
+  bytes?: number;
+  durationMs?: number;
+  tokens?: number;
+  tiles?: number;
+  steps?: number;
+}
+
+export interface ApiActivityList {
+  events: ApiActivityEvent[];
+}
+
+export interface ApiTrustVerification {
+  manifest: string;
+  operatorRole: boolean;
+  spotCheck: string;
+}
+
+export interface ApiTrustLabels {
+  operatorProvenance: string;
+  contentReadability: string;
+  verification: ApiTrustVerification;
+}
+
+export interface ApiCacheStats {
+  cacheBytes: number;
+  entries: number;
+  maxBytes: number;
+  maxFreePct: number;
+  diskTotalBytes: number;
+  diskFreeBytes: number;
+}
+
+export interface ApiReciprocitySummary {
+  peerCount: number;
+  totalBalance: number;
+}
+
+export interface ApiReciprocityPeer {
+  node_id: string;
+  verified_units: number;
+  served_us_units: number;
+  served_by_us_units: number;
+  balance: number;
+  daily_credited: number;
+  last_receipts: string[];
+  updated_at: string;
+}
+
+export interface ApiReciprocityList {
+  peers: ApiReciprocityPeer[];
+  peerCount: number;
+  totalBalance: number;
+}
+
 export interface ApiStatus {
   version: string;
   mode?: 'local' | 'shared';
@@ -83,9 +193,15 @@ export interface ApiStatus {
   uploadMonth: string;
   uploadBytes: number;
   uploadCapBytes: number;
+  downloadBytes?: number;
   idle?: ApiIdleState | null;
   power?: ApiPowerState | null;
   sandbox?: ApiSandboxReport | null;
+  governor?: ApiGovernorSnapshot | null;
+  activity?: ApiActivityEvent[];
+  cache?: ApiCacheStats | null;
+  labels?: ApiTrustLabels | null;
+  reciprocity?: ApiReciprocitySummary | null;
 }
 
 export interface ApiDonationSettings {
@@ -95,6 +211,7 @@ export interface ApiDonationSettings {
   cpu: boolean;
   gpu: boolean;
   uploadCapPct: number;
+  downCapPct: number;
   diskCapGb: number;
   idleOnly: boolean;
   paused: boolean;
@@ -272,6 +389,8 @@ async function getJson<T>(path: string): Promise<T> {
 
 export const daemonApi = {
   status: () => getJson<ApiStatus>('/api/status'),
+  activity: (limit = 50) => getJson<ApiActivityList>(`/api/activity?limit=${limit}`),
+  reciprocity: (limit = 50) => getJson<ApiReciprocityList>(`/api/reciprocity?limit=${limit}`),
   catalog: () => getJson<ApiModel[]>('/api/catalog'),
   settings: () => getJson<ApiDonationSettings>('/api/settings'),
   governor: () => getJson<ApiGovernorEnvelope>('/api/governor'),
@@ -298,6 +417,7 @@ export const daemonApi = {
     messages: ApiChatMessage[],
     onDelta: (delta: string) => void,
     signal?: AbortSignal,
+    onLabels?: (labels: ApiTrustLabels) => void,
   ): Promise<void> => {
     const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/chat`, {
       method: 'POST',
@@ -320,13 +440,25 @@ export const daemonApi = {
           const payload = line.slice(5).trim();
           if (!payload) continue;
           if (payload === '[DONE]') return;
-          let parsed: { delta?: string; error?: string };
+          let parsed: { delta?: string; error?: string; labels?: ApiTrustLabels };
           try {
-            parsed = JSON.parse(payload) as { delta?: string; error?: string };
+            parsed = JSON.parse(payload) as { delta?: string; error?: string; labels?: ApiTrustLabels };
           } catch {
             continue;
           }
           if (parsed.error) throw new DaemonError(parsed.error);
+          if (
+            parsed.labels &&
+            typeof parsed.labels.operatorProvenance === 'string' &&
+            typeof parsed.labels.contentReadability === 'string' &&
+            parsed.labels.verification &&
+            typeof parsed.labels.verification.manifest === 'string' &&
+            typeof parsed.labels.verification.operatorRole === 'boolean' &&
+            typeof parsed.labels.verification.spotCheck === 'string'
+          ) {
+            onLabels?.(parsed.labels);
+            continue;
+          }
           if (parsed.delta) onDelta(parsed.delta);
         }
       }

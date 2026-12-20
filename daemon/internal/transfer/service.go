@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,13 +13,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
@@ -29,7 +37,10 @@ type Config struct {
 	TrackerURLs []string
 	SidecarPath string
 	UplinkMbps  float64
-	RelayURLs   []string
+	// DownlinkMbps is the assumed/measured downlink capacity used for the
+	// P2P fetch download cap (pct% of this, default 20 Mbit/s).
+	DownlinkMbps float64
+	RelayURLs    []string
 	// P2PPort is the stable UDP port used for seeding endpoints; 0 picks a
 	// random port per sidecar process.
 	P2PPort int
@@ -55,12 +66,25 @@ type Config struct {
 	// time.Now and store.MonthlyUploadLimitBytes (50 GiB per UTC month).
 	Now            func() time.Time
 	UploadCapBytes uint64
+	// Reciprocity is the local metadata-only pairwise ledger used to give
+	// peer priority/tit-for-tat weights in the transfer scheduler.
+	Reciprocity *reciprocity.Ledger
+	// PlanFor supplies optional compiler/session tile priority plans keyed by
+	// manifest digest (SPEC §7). Nil or empty specs use manifest defaults.
+	PlanFor func(manDigest string) plan.Spec
+	// Activity is the optional metadata-only local activity log.
+	Activity *activity.Log
+	// Cache is the donor-managed verified cache used to seed opted-in cached
+	// model files when Shared mode + seeding + storage cache are enabled.
+	Cache *cache.Manager
 }
 
 type seedState struct {
-	seedIDs []uint64
-	ticket  json.RawMessage
-	pending bool
+	seedIDs      []uint64
+	ticket       json.RawMessage
+	digest       string
+	nextAnnounce map[int]time.Time
+	pending      bool
 }
 
 type Service struct {
@@ -70,6 +94,7 @@ type Service struct {
 	path         string
 	trackers     []*tracker.Client
 	uplink       float64
+	downlink     float64
 	p2pPort      int
 	onBattery    func() bool
 	userIdle     func() bool
@@ -80,6 +105,10 @@ type Service struct {
 	logf         func(format string, args ...any)
 	now          func() time.Time
 	gov          governor.Controller
+	reciprocity  *reciprocity.Ledger
+	planFor      func(manDigest string) plan.Spec
+	activity     *activity.Log
+	cache        *cache.Manager
 
 	mu             sync.Mutex
 	settings       store.DonationSettings
@@ -94,6 +123,7 @@ type Service struct {
 	guardPaused    bool
 	stopWatch      chan struct{}
 	stopWatchOnce  sync.Once
+	downloadBytes  atomic.Uint64
 }
 
 func findSidecar(explicit string) string {
@@ -127,6 +157,10 @@ func New(cfg Config) *Service {
 	u := cfg.UplinkMbps
 	if u <= 0 {
 		u = 20 // conservative default assumption until a real uplink measurement exists
+	}
+	d := cfg.DownlinkMbps
+	if d <= 0 {
+		d = 20 // conservative default assumption until a real downlink measurement exists
 	}
 	now := cfg.Now
 	if now == nil {
@@ -168,6 +202,7 @@ func New(cfg Config) *Service {
 		store:          cfg.Store,
 		trackers:       nil,
 		uplink:         u,
+		downlink:       d,
 		p2pPort:        cfg.P2PPort,
 		onBattery:      onBattery,
 		userIdle:       userIdle,
@@ -177,6 +212,10 @@ func New(cfg Config) *Service {
 		nodeKey:        nodeKey,
 		logf:           logf,
 		now:            now,
+		reciprocity:    cfg.Reciprocity,
+		planFor:        cfg.PlanFor,
+		activity:       cfg.Activity,
+		cache:          cfg.Cache,
 		settings:       settings,
 		seeds:          map[string]*seedState{},
 		uploadCapBytes: capBytes,
@@ -214,6 +253,7 @@ func New(cfg Config) *Service {
 		s.sidecar = newSidecar(s.path, cfg.RelayURLs)
 		s.sidecar.setOnExit(s.handleSidecarExit)
 		s.sidecar.setOnUpload(s.handleUploadBytes)
+		s.sidecar.setOnDownload(s.handleDownloadBytes)
 	}
 	if cfg.Store != nil {
 		s.uploadMonth, s.uploadBytes = cfg.Store.UploadUsage(now())
@@ -238,13 +278,23 @@ func (s *Service) SidecarPath() string {
 // the user's 10% ceiling). Real link measurement is a follow-up; the default
 // assumption is conservative (20 Mbit/s uplink -> 2 Mbit/s at 10%).
 func uploadRateMbit(pct int, uplink float64) float64 {
-	if pct <= 0 || uplink <= 0 {
+	return effectiveRateMbit(float64(pct), nil, uplink)
+}
+
+// effectiveRateMbit resolves the envelope's per-direction speed cap: an
+// explicit Kbit/s override wins; otherwise pct% of the configured link
+// capacity, clamped to the 10% hard ceiling. 0 means no cap / disabled.
+func effectiveRateMbit(pct float64, kbpsOverride *int64, capacityMbit float64) float64 {
+	if kbpsOverride != nil && *kbpsOverride > 0 {
+		return float64(*kbpsOverride) / 1000.0
+	}
+	if pct <= 0 || capacityMbit <= 0 {
 		return 0
 	}
-	if pct > 10 {
-		pct = 10
+	if pct > governor.MaxDutyPct {
+		pct = governor.MaxDutyPct
 	}
-	return uplink * float64(pct) / 100.0
+	return capacityMbit * pct / 100.0
 }
 
 func (s *Service) refreshUploadLocked(now time.Time) {
@@ -352,16 +402,41 @@ func (s *Service) pushSidecarRate(settings store.DonationSettings) {
 	if s.sidecar == nil {
 		return
 	}
-	ratePct := settings.UploadCapPct
-	if !settings.Seeding || settings.Paused {
-		ratePct = 0
+	upMbit := 0.0
+	downMbit := 0.0
+	if s.gov != nil {
+		env := s.gov.Envelope()
+		net := env.Resources.Network
+		if env.SharedMode && net.Enabled {
+			if settings.SharedMode && settings.Seeding && !settings.Paused {
+				upMbit = effectiveRateMbit(net.UpPct, net.UpKbpsOverride, s.uplink)
+			}
+			downMbit = effectiveRateMbit(net.DownPct, net.DownKbpsOverride, s.downlink)
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := s.sidecar.SetRate(ctx, uploadRateMbit(ratePct, s.uplink))
+	err := s.sidecar.SetRate(ctx, upMbit, downMbit)
 	cancel()
 	if err != nil {
 		s.logf("transfer: set_rate failed: %v", err)
 	}
+}
+
+// handleDownloadBytes accumulates peer-fetch bytes delivered by the sidecar
+// for the live network meter.
+func (s *Service) handleDownloadBytes(n uint64) {
+	if s == nil || n == 0 {
+		return
+	}
+	s.downloadBytes.Add(n)
+}
+
+// DownloadBytes returns peer-fetch bytes observed in this sidecar session.
+func (s *Service) DownloadBytes() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.downloadBytes.Load()
 }
 
 // GovernorSnapshot returns metadata-only governor state for daemon status/UI.
@@ -370,6 +445,28 @@ func (s *Service) GovernorSnapshot(now time.Time) governor.GovernorSnapshot {
 		return governor.GovernorSnapshot{}
 	}
 	return s.gov.Snapshot(now)
+}
+
+// recordActivity appends one metadata-only event; errors are content-free
+// because event fields are fixed tokens/counts only.
+func (s *Service) recordActivity(e activity.Event) {
+	if s == nil || s.activity == nil {
+		return
+	}
+	if e.Time.IsZero() {
+		e.Time = s.now().UTC()
+	}
+	if err := s.activity.Add(e); err != nil && s.logf != nil {
+		s.logf("transfer: activity log: %v", err)
+	}
+}
+
+func manifestBytes(m *manifest.Manifest) uint64 {
+	var total uint64
+	for _, f := range m.Files {
+		total += f.Size
+	}
+	return total
 }
 
 func (s *Service) sharedModeEnabled() bool {
@@ -416,6 +513,12 @@ func (s *Service) handleUploadBytes(n uint64) {
 	if reached {
 		s.logf("transfer: monthly upload quota reached (%d GiB); pausing seeding", s.uploadCapBytes>>30)
 		s.stopAllSeeds()
+		s.recordActivity(activity.Event{
+			Kind:    "seed",
+			Outcome: "paused",
+			Reason:  "monthly_quota",
+			Bytes:   s.uploadCapBytes,
+		})
 	}
 }
 
@@ -430,6 +533,7 @@ func (s *Service) watchUploadMonth() {
 			return
 		case <-ticker.C:
 			s.guardTick()
+			s.reannounceDue()
 		}
 	}
 }
@@ -466,20 +570,27 @@ func (s *Service) guardTick() {
 		s.revokeLeaseLocked()
 		s.mu.Unlock()
 		if active {
+			pauseReason := "guard"
 			switch {
 			case !shared:
+				pauseReason = "shared_off"
 				s.logf("transfer: Shared mode disabled; stopping seeding")
 			case guard.Foreground:
+				pauseReason = "foreground"
 				s.logf("transfer: user foreground; pausing seeding")
 			case guard.Metered:
+				pauseReason = "metered"
 				s.logf("transfer: metered connection; pausing seeding")
 			case !guard.PowerKnown || guard.OnBattery:
+				pauseReason = "battery"
 				s.logf("transfer: on battery/unknown power; pausing seeding")
 			case guard.IdleKnown && guard.IdleFor < time.Duration(s.gov.Envelope().Guards.IdleThresholdSec)*time.Second:
+				pauseReason = "idle"
 				s.logf("transfer: user active (idle-only); pausing seeding")
 			default:
 				s.logf("transfer: guard paused; stopping seeding")
 			}
+			s.recordActivity(activity.Event{Kind: "seed", Outcome: "paused", Reason: pauseReason})
 			s.stopAllSeeds()
 		}
 		return
@@ -510,12 +621,15 @@ func (s *Service) guardTick() {
 	}
 	s.mu.Unlock()
 	if should && (wasGuardPaused || monthChanged) {
+		resumeReason := "guard_restored"
 		switch {
 		case wasGuardPaused:
 			s.logf("transfer: machine idle/on AC again; resuming seeding")
 		case monthChanged:
+			resumeReason = "month_rollover"
 			s.logf("transfer: new upload quota month; resuming seeding")
 		}
+		s.recordActivity(activity.Event{Kind: "seed", Outcome: "resumed", Reason: resumeReason})
 		s.startMissingSeeds()
 	}
 }
@@ -595,6 +709,9 @@ func (s *Service) applySettingsWithEnvelope(settings store.DonationSettings, env
 	}
 	should := s.shouldSeedLockedWithGuardLocked(guard, now)
 	s.mu.Unlock()
+	if !settings.StorageCache {
+		s.stopCacheSeeds()
+	}
 	// Always push the current rate, even while a guard condition holds seeds
 	// stopped: the rate persists in the sidecar and is restored when seeding
 	// resumes (or if the sidecar restarts).
@@ -641,6 +758,115 @@ func (s *Service) startMissingSeeds() {
 		s.seeds[lm.ID] = st
 		s.mu.Unlock()
 		go s.startSeed(e, lm, st)
+	}
+	s.startMissingCacheSeeds()
+}
+
+func (s *Service) startMissingCacheSeeds() {
+	if s == nil || s.cache == nil {
+		return
+	}
+	s.mu.Lock()
+	allowed := s.settings.SharedMode && s.settings.Seeding && s.settings.StorageCache && !s.settings.Paused
+	s.mu.Unlock()
+	if !allowed {
+		return
+	}
+	digests := map[string]catalog.Entry{}
+	for _, e := range s.entries {
+		if !canSeed(e) {
+			continue
+		}
+		if digest, err := manifest.Digest(&e.Manifest); err == nil {
+			digests[digest] = e
+		}
+	}
+	for _, ce := range s.cache.List() {
+		if ce.Manifest == "" {
+			continue
+		}
+		e, ok := digests[ce.Manifest]
+		if !ok {
+			continue
+		}
+		entry, resolved, ok := s.cache.Resolve(ce.ID)
+		if !ok {
+			continue
+		}
+		key := "cache:" + entry.ID
+		filesToSeed, ok := cacheSeedFiles(entry, resolved, &e.Manifest)
+		if !ok {
+			continue
+		}
+		s.mu.Lock()
+		should := s.shouldSeedLocked()
+		if !should {
+			s.mu.Unlock()
+			return
+		}
+		if _, exists := s.seeds[key]; exists {
+			s.mu.Unlock()
+			continue
+		}
+		st := &seedState{pending: true}
+		s.seeds[key] = st
+		s.mu.Unlock()
+		go s.startCacheSeed(e, key, filesToSeed, st)
+	}
+}
+
+func cacheSeedFiles(entry cache.Entry, resolved []cache.ResolvedFile, m *manifest.Manifest) ([]seedFile, bool) {
+	if len(resolved) != len(m.Files) || len(entry.Files) != len(resolved) {
+		return nil, false
+	}
+	byName := map[string]cache.ResolvedFile{}
+	for _, f := range resolved {
+		if _, dup := byName[f.Name]; dup {
+			return nil, false
+		}
+		byName[f.Name] = f
+	}
+	out := make([]seedFile, 0, len(m.Files))
+	for i, mf := range m.Files {
+		rf, ok := byName[mf.Path]
+		if !ok || rf.Size != mf.Size || rf.SHA256 != mf.SHA256 || entry.Files[i].Name != mf.Path {
+			return nil, false
+		}
+		var tiles []manifest.Tile
+		for _, t := range m.Tiles {
+			if t.File == i {
+				tiles = append(tiles, t)
+			}
+		}
+		if len(tiles) > 0 {
+			out = append(out, seedFile{path: rf.Path, tiles: tiles})
+		}
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func (s *Service) stopCacheSeeds() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	var keys []string
+	for key := range s.seeds {
+		if strings.HasPrefix(key, "cache:") {
+			keys = append(keys, key)
+		}
+	}
+	states := map[string]*seedState{}
+	for _, key := range keys {
+		states[key] = s.seeds[key]
+		delete(s.seeds, key)
+	}
+	s.mu.Unlock()
+	for key, st := range states {
+		s.stopSeedState(key, st)
 	}
 }
 
@@ -713,6 +939,49 @@ func (s *Service) seedBind() string {
 	return fmt.Sprintf("0.0.0.0:%d", s.p2pPort)
 }
 
+func endpointIDFromNodeID(nodeID string) (string, error) {
+	pub, err := identity.ParseNodeID(nodeID)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(pub), nil
+}
+
+// reciprocityPriorities projects the local ledger into sidecar scheduling
+// scores: one 1 GiB-equivalent of decayed peer balance = one priority tier
+// (the sidecar clamps the bonus at 3). Peers without credit stay at zero and
+// retain fair-use service.
+func (s *Service) reciprocityPriorities() map[string]float64 {
+	out := map[string]float64{}
+	if s == nil || s.reciprocity == nil {
+		return out
+	}
+	for _, peer := range s.reciprocity.Peers(s.now()) {
+		if peer.Balance <= 0 {
+			continue
+		}
+		id, err := endpointIDFromNodeID(peer.NodeID)
+		if err != nil {
+			continue
+		}
+		out[id] = peer.Balance / float64(1<<30)
+	}
+	return out
+}
+
+func (s *Service) pushReciprocity(ctx context.Context) {
+	if s == nil || s.sidecar == nil || s.reciprocity == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.sidecar.SetReciprocity(cctx, s.reciprocityPriorities()); err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			s.logf("transfer: reciprocity sync: %v", err)
+		}
+	}
+}
+
 func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState) {
 	if !canSeed(e) {
 		s.dropSeed(lm.ID, st)
@@ -730,6 +999,29 @@ func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState)
 		s.logf("transfer: seed %s files: %v", lm.ID, err)
 		return
 	}
+	s.runSeed(e, lm.ID, digest, filesToSeed, st)
+}
+
+func (s *Service) startCacheSeed(e catalog.Entry, key string, filesToSeed []seedFile, st *seedState) {
+	if !canSeed(e) {
+		s.dropSeed(key, st)
+		return
+	}
+	digest, err := manifest.Digest(&e.Manifest)
+	if err != nil {
+		s.dropSeed(key, st)
+		s.logf("transfer: seed %s digest: %v", key, err)
+		return
+	}
+	s.runSeed(e, key, digest, filesToSeed, st)
+}
+
+func (s *Service) runSeed(e catalog.Entry, modelID, digest string, filesToSeed []seedFile, st *seedState) {
+	if !canSeed(e) {
+		s.dropSeed(modelID, st)
+		return
+	}
+	s.pushReciprocity(context.Background())
 	var seedIDs []uint64
 	var ticket json.RawMessage
 	stopStarted := func() {
@@ -745,8 +1037,8 @@ func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState)
 		cancel()
 		if err != nil {
 			stopStarted()
-			s.dropSeed(lm.ID, st)
-			s.logf("transfer: seed %s failed: %v", lm.ID, err)
+			s.dropSeed(modelID, st)
+			s.logf("transfer: seed %s failed: %v", modelID, err)
 			return
 		}
 		if len(ticket) == 0 {
@@ -755,7 +1047,7 @@ func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState)
 		seedIDs = append(seedIDs, seed.SeedID)
 	}
 	s.mu.Lock()
-	current, ok := s.seeds[lm.ID]
+	current, ok := s.seeds[modelID]
 	should := s.shouldSeedLocked()
 	if !ok || current != st || !should {
 		s.mu.Unlock()
@@ -765,11 +1057,19 @@ func (s *Service) startSeed(e catalog.Entry, lm store.LocalModel, st *seedState)
 	st.pending = false
 	st.seedIDs = seedIDs
 	st.ticket = append(json.RawMessage(nil), ticket...)
+	st.digest = digest
 	s.reseedAttempt = 0
 	s.mu.Unlock()
 
-	s.announceSeed(lm.ID, digest, ticket)
-	s.logf("transfer: seeding %s (%d file(s), %d seeder(s))", lm.ID, len(filesToSeed), len(seedIDs))
+	s.announceSeed(modelID, st)
+	s.logf("transfer: seeding %s (%d file(s), %d seeder(s))", modelID, len(filesToSeed), len(seedIDs))
+	s.recordActivity(activity.Event{
+		Kind:     "seed",
+		Outcome:  "started",
+		Manifest: digest,
+		Bytes:    manifestBytes(&e.Manifest),
+		Tiles:    uint64(len(e.Manifest.Tiles)),
+	})
 }
 
 func (s *Service) dropSeed(modelID string, st *seedState) {
@@ -780,23 +1080,116 @@ func (s *Service) dropSeed(modelID string, st *seedState) {
 	s.mu.Unlock()
 }
 
-func (s *Service) announceSeed(modelID, digest string, ticket json.RawMessage) {
-	for _, tr := range s.trackers {
-		req, err := tracker.SignAnnounce(tracker.AnnounceRequest{
-			Man:    digest,
-			Have:   "all",
-			Ticket: ticket,
-		}, s.nodeKey, s.now())
-		if err != nil {
-			s.logf("transfer: tracker announce %s: sign: %v", modelID, err)
-			continue
+const defaultTrackerAnnounceInterval = 30 * time.Minute
+
+func trackerAnnounceInterval(seconds int) time.Duration {
+	if seconds > 0 {
+		if d := time.Duration(seconds) * time.Second; d > 0 {
+			return d
 		}
+	}
+	return defaultTrackerAnnounceInterval
+}
+
+// announceTracker signs and sends one announce, returning the interval the
+// tracker asked clients to use before the next one.
+func (s *Service) announceTracker(ctx context.Context, tr *tracker.Client, modelID, digest string, ticket json.RawMessage) (time.Duration, error) {
+	req, err := tracker.SignAnnounce(tracker.AnnounceRequest{
+		Man:    digest,
+		Have:   "all",
+		Ticket: ticket,
+	}, s.nodeKey, s.now())
+	if err != nil {
+		return defaultTrackerAnnounceInterval, fmt.Errorf("tracker announce %s: sign: %w", modelID, err)
+	}
+	resp, err := tr.Announce(ctx, req)
+	if err != nil {
+		return defaultTrackerAnnounceInterval, fmt.Errorf("tracker announce %s: %w", modelID, err)
+	}
+	return trackerAnnounceInterval(resp.Interval), nil
+}
+
+func (s *Service) announceSeed(modelID string, st *seedState) {
+	s.mu.Lock()
+	digest := st.digest
+	ticket := append(json.RawMessage(nil), st.ticket...)
+	s.mu.Unlock()
+	for i, tr := range s.trackers {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err = tr.Announce(ctx, req)
+		interval, err := s.announceTracker(ctx, tr, modelID, digest, ticket)
 		cancel()
 		if err != nil {
-			s.logf("transfer: tracker announce %s: %v", modelID, err)
+			s.logf("transfer: %v", err)
 		}
+		s.mu.Lock()
+		if cur, ok := s.seeds[modelID]; ok && cur == st && !cur.pending {
+			if cur.nextAnnounce == nil {
+				cur.nextAnnounce = map[int]time.Time{}
+			}
+			cur.nextAnnounce[i] = s.now().Add(interval)
+		}
+		s.mu.Unlock()
+	}
+}
+
+// reannounceDue refreshes tracker announces for active seeds at each
+// tracker's returned interval (default 30 min). It is called from the
+// maintenance loop and directly by tests.
+func (s *Service) reannounceDue() {
+	if s == nil || len(s.trackers) == 0 {
+		return
+	}
+	type dueAnnounce struct {
+		modelID string
+		index   int
+		client  *tracker.Client
+		state   *seedState
+		digest  string
+		ticket  json.RawMessage
+	}
+	now := s.now()
+	var due []dueAnnounce
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	for modelID, st := range s.seeds {
+		if st == nil || st.pending || len(st.ticket) == 0 || len(st.nextAnnounce) == 0 {
+			continue
+		}
+		for i, at := range st.nextAnnounce {
+			if i < 0 || i >= len(s.trackers) || at.IsZero() || now.Before(at) {
+				continue
+			}
+			// Hold off another tick while this announce is in flight.
+			st.nextAnnounce[i] = now.Add(defaultTrackerAnnounceInterval)
+			due = append(due, dueAnnounce{
+				modelID: modelID,
+				index:   i,
+				client:  s.trackers[i],
+				state:   st,
+				digest:  st.digest,
+				ticket:  append(json.RawMessage(nil), st.ticket...),
+			})
+		}
+	}
+	s.mu.Unlock()
+	for _, item := range due {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		interval, err := s.announceTracker(ctx, item.client, item.modelID, item.digest, item.ticket)
+		cancel()
+		if err != nil {
+			s.logf("transfer: %v", err)
+		}
+		s.mu.Lock()
+		if cur, ok := s.seeds[item.modelID]; ok && cur == item.state && !cur.pending {
+			if cur.nextAnnounce == nil {
+				cur.nextAnnounce = map[int]time.Time{}
+			}
+			cur.nextAnnounce[item.index] = s.now().Add(interval)
+		}
+		s.mu.Unlock()
 	}
 }
 
@@ -818,6 +1211,9 @@ func (s *Service) stopSeedState(modelID string, st *seedState) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = s.sidecar.StopSeed(ctx, id)
 		cancel()
+	}
+	if st.digest != "" {
+		s.recordActivity(activity.Event{Kind: "seed", Outcome: "stopped", Manifest: st.digest})
 	}
 }
 
@@ -893,8 +1289,32 @@ func (s *Service) ModelRemoved(modelID string) {
 	s.StopSeeding(modelID)
 }
 
-// DiscoverPeers queries configured trackers and falls back to LAN mDNS through
-// the sidecar when the tracker returns no peers.
+// peerExchangeCap is SPEC §8's maximum number of peers returned by a peer
+// exchange message.
+const peerExchangeCap = 20
+
+func mergePeerTickets(seen map[string]bool, peers *[]json.RawMessage, extra []json.RawMessage, limit int) {
+	added := 0
+	for _, ticket := range extra {
+		if len(ticket) == 0 {
+			continue
+		}
+		key := string(ticket)
+		if seen[key] {
+			continue
+		}
+		if added >= limit {
+			return
+		}
+		seen[key] = true
+		*peers = append(*peers, ticket)
+		added++
+	}
+}
+
+// DiscoverPeers queries configured trackers, exchanges up to 20 known peer
+// tickets through the sidecar, and falls back to LAN mDNS when neither finds
+// a peer.
 func (s *Service) DiscoverPeers(ctx context.Context, manDigest string) []json.RawMessage {
 	if s == nil || !s.sharedModeEnabled() {
 		return nil
@@ -920,6 +1340,22 @@ func (s *Service) DiscoverPeers(ctx context.Context, manDigest string) []json.Ra
 			}
 		}
 	}
+	if s.sidecar != nil {
+		known := peers
+		if len(known) > peerExchangeCap {
+			known = known[:peerExchangeCap]
+		}
+		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		exchanged, err := s.sidecar.Peers(lctx, manDigest, known)
+		cancel()
+		if err != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				s.logf("transfer: peer exchange: %v", err)
+			}
+		} else {
+			mergePeerTickets(seen, &peers, exchanged, peerExchangeCap)
+		}
+	}
 	if len(peers) == 0 && s.sidecar != nil {
 		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		lan, err := s.sidecar.Discover(lctx, manDigest, 700)
@@ -929,12 +1365,15 @@ func (s *Service) DiscoverPeers(ctx context.Context, manDigest string) []json.Ra
 				s.logf("transfer: LAN discovery: %v", err)
 			}
 		}
-		for _, ticket := range lan {
-			key := string(ticket)
-			if !seen[key] {
-				seen[key] = true
-				peers = append(peers, ticket)
+		mergePeerTickets(seen, &peers, lan, peerExchangeCap)
+		if len(lan) > 0 && len(peers) > 0 {
+			known := peers
+			if len(known) > peerExchangeCap {
+				known = known[:peerExchangeCap]
 			}
+			lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_, _ = s.sidecar.Peers(lctx, manDigest, known)
+			cancel()
 		}
 	}
 	return peers
@@ -951,6 +1390,22 @@ func (s *Service) FetchTiles(
 	onTile func(string) error,
 	onProgress func(uint64),
 ) error {
+	return s.FetchTilesShared(ctx, out, manDigest, tiles, peers, nil, onTile, onProgress)
+}
+
+// FetchTilesShared pulls the requested tiles from peers through the sidecar,
+// optionally restricting shared tiles to one piece parity (0 = even pieces)
+// so HTTPS workers can fetch the complementary pieces. The sidecar calls
+// onTile when its selected piece subset for a tile completes.
+func (s *Service) FetchTilesShared(
+	ctx context.Context,
+	out, manDigest string,
+	tiles []manifest.Tile,
+	peers []json.RawMessage,
+	tileParity map[string]uint8,
+	onTile func(string) error,
+	onProgress func(uint64),
+) error {
 	if s == nil || s.sidecar == nil {
 		return errors.New("transfer sidecar unavailable")
 	}
@@ -961,18 +1416,72 @@ func (s *Service) FetchTiles(
 		return errors.New("no peers")
 	}
 	s.logf("transfer: fetching %d tiles from %d peer(s)", len(tiles), len(peers))
+	started := s.now()
+	s.recordActivity(activity.Event{
+		Kind:     "fetch",
+		Outcome:  "started",
+		Manifest: manDigest,
+		Tiles:    uint64(len(tiles)),
+	})
+	s.pushReciprocity(ctx)
+	tilePlan := plan.Spec{}
+	if s.planFor != nil {
+		tilePlan = s.planFor(manDigest)
+	}
+	priorities := plan.Uint8(plan.Priorities(tiles, tilePlan))
 	// Small pieces keep every peer busy (including on models with few tiles)
 	// and shorten the tail when a peer is slow or drops.
-	missing, err := s.sidecar.Fetch(ctx, out, tiles, peers, 4, 256, s.seedBind(), onTile, onProgress)
+	missing, err := s.sidecar.FetchWithParity(ctx, out, manDigest, tiles, priorities, peers, tileParity, 4, 256, s.seedBind(), onTile, onProgress)
+	duration := s.now().Sub(started)
 	if err != nil {
 		s.logf("transfer: peer fetch ended: %v", err)
+		s.recordActivity(activity.Event{
+			Kind:       "fetch",
+			Outcome:    "failed",
+			Reason:     "peer_error",
+			Manifest:   manDigest,
+			Tiles:      uint64(len(tiles)),
+			DurationMs: duration.Milliseconds(),
+		})
 		return err
 	}
 	if len(missing) > 0 {
 		s.logf("transfer: peer fetch incomplete: %d tile(s) missing", len(missing))
+		s.recordActivity(activity.Event{
+			Kind:       "fetch",
+			Outcome:    "incomplete",
+			Reason:     "missing_tiles",
+			Manifest:   manDigest,
+			Tiles:      uint64(len(tiles)),
+			DurationMs: duration.Milliseconds(),
+		})
 		return fmt.Errorf("%d tiles still missing via peers", len(missing))
 	}
+	s.recordActivity(activity.Event{
+		Kind:       "fetch",
+		Outcome:    "completed",
+		Manifest:   manDigest,
+		Tiles:      uint64(len(tiles)),
+		DurationMs: duration.Milliseconds(),
+	})
 	return nil
+}
+
+// TileOutboard fetches a tile's Bao outboard proof from a peer through the
+// sidecar so HTTPS range pieces can be verified against the signed tile id.
+func (s *Service) TileOutboard(ctx context.Context, tileID string, peers []json.RawMessage) ([]byte, error) {
+	if s == nil || s.sidecar == nil {
+		return nil, errors.New("transfer sidecar unavailable")
+	}
+	if !s.sharedModeEnabled() {
+		return nil, errors.New("Shared mode is disabled")
+	}
+	if len(peers) == 0 {
+		return nil, errors.New("no peers")
+	}
+	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return s.sidecar.Outboard(lctx, tileID, peers)
 }
 
 func (s *Service) Close() {

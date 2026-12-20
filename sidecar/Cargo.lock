@@ -2399,6 +2399,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bao-tree",
+ "base64 0.22.1",
  "blake3",
  "if-addrs 0.16.0",
  "iroh",

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/transparency"
 )
 
 // Signed catalog layout (all files are DSSE envelopes):
@@ -65,6 +66,27 @@ type verifiedTombstone struct {
 // digests from tombstones/*.json. Any bad signature, expired list, untrusted
 // signer or malformed manifest/tombstone fails the whole load (fail closed).
 func LoadSignedDir(dir string, roots []provenance.SignerKeys, now time.Time) ([]Entry, []string, []string, error) {
+	return loadSignedDir(dir, roots, now, nil)
+}
+
+// LoadSignedDirWithProofs is the transparency-required variant of
+// LoadSignedDir: every manifests/<name>.json envelope must have a strict
+// inclusion-proof bundle at manifests/<name>.json.proof.json whose signed
+// checkpoint chains to one of the pinned logRoots and whose Merkle path proves
+// that manifest's digest. Missing/invalid/expired proofs fail the whole load.
+func LoadSignedDirWithProofs(dir string, roots []provenance.SignerKeys, logRoots []transparency.LogRoot, now time.Time) ([]Entry, []string, []string, error) {
+	if len(logRoots) == 0 {
+		return nil, nil, nil, errors.New("signed catalog proofs need at least one pinned transparency log root")
+	}
+	manifestDir := filepath.Join(dir, "manifests")
+	verifyProof := func(name, digest string) error {
+		proofPath := filepath.Join(manifestDir, name+".proof.json")
+		return transparency.VerifyManifestProofFile(proofPath, digest, logRoots, now)
+	}
+	return loadSignedDir(dir, roots, now, verifyProof)
+}
+
+func loadSignedDir(dir string, roots []provenance.SignerKeys, now time.Time, verifyProof func(manifestName, digest string) error) ([]Entry, []string, []string, error) {
 	if len(roots) == 0 {
 		return nil, nil, nil, errors.New("signed catalog needs at least one pinned index key")
 	}
@@ -98,7 +120,7 @@ func LoadSignedDir(dir string, roots []provenance.SignerKeys, now time.Time) ([]
 	tombstonedSet := map[string]bool{}
 	for _, de := range dirents {
 		name := de.Name()
-		if de.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+		if de.IsDir() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".proof.json") || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(manifestDir, name))
@@ -116,6 +138,11 @@ func LoadSignedDir(dir string, roots []provenance.SignerKeys, now time.Time) ([]
 		digest, err := manifest.Digest(m)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("signed manifest %s: %w", name, err)
+		}
+		if verifyProof != nil {
+			if err := verifyProof(name, digest); err != nil {
+				return nil, nil, nil, fmt.Errorf("signed manifest %s proof: %w", name, err)
+			}
 		}
 		if tombstoneApplies(tombstones, digest, roots, tiler.Keys) {
 			tombstonedSet[digest] = true

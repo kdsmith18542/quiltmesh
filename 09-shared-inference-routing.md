@@ -8,8 +8,101 @@ decisions 06 #30, #32–#34, #38.
 
 Key words MUST, SHOULD, MAY are used as in RFC 2119. This document specifies
 how a **Shared mode** request is planned, routed, metered and verified without
-requiring the requester to download or run the model locally. It does not
-claim any Phase 3 code is implemented.
+requiring the requester to download or run the model locally. Phase 3
+protocol, state/padding, relay-session, warm-route and audit primitives plus
+loopback-tested whole-model transport/requester/donor drivers and the governed
+llama-server token executor are implemented in `internal/sharedproto`,
+`internal/sharedflow`, `internal/relaywire`, `internal/warmroute` (with
+`qm-route`), `internal/audit`, `internal/sharednet`, `internal/sharednode`,
+`internal/sharedrequester`, `internal/infer` and `qm-daemon`; private-network
+attestation policy/image verification primitives are in `internal/attest`, and
+operator role-certificate/revocation/possession primitives plus daemon-derived
+route labels are implemented in `internal/rolecert`, `qm-sign` and
+`qm-daemon`. Real relay deployment, tracker/rendezvous route discovery,
+requester UI, ONNX stage executor runtime and role-certificate handshake
+binding remain pending.
+
+**Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
+- `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
+  (`{v:0,t:<type>,...}`) for all §5 `gen_*`/`stage_*`/`queue_*`/`have` messages,
+  bounded control 64 KiB / data 1 MiB frames, fixed-field validation, tensor
+  shape/dtype/hash checks, allowlisted numeric `detail_meta`, fixed error codes
+  and rejection of unknown/content-smuggling fields without echoing values.
+- `internal/sharedflow`: requester/donor whole-model and pipeline state
+  machines (direction/mode/lease/expiry/step/chunk sequencing, cancel/terminal
+  fail-closed errors, metadata-only snapshots) plus prompt/output/wire padding
+  buckets and fixed-cadence token batching (P5 primitives).
+- `internal/relaywire`: fresh per-conversation X25519 introduces (canonical
+  CBOR, timestamp skew bound), HKDF-SHA256 directional AES-256-GCM frames,
+  sequence anti-replay, padded wire buckets, expiry/close handling and
+  fail-closed relay-only path policy (direct inference path refused; P4
+  transport primitives).
+- `internal/audit`: deterministic-CBOR signed denylist records verified
+  against pinned auditor keys, bounded 0600 local store with reload
+  verification/OnRevoke hook, spot-check scheduling (2% of steps, first 20
+  leases full; bounded/compressed ranges), strict CBOR audit requests and
+  hidden-state cosine comparison (>=0.999).
+- `internal/update` + `qm-sign release`/`verify-update`: hybrid-signed
+  2-of-3 pinned-key releases (all pinned keys for emergency), canonical-payload
+  binding, 48 h first-seen delay, per-channel monotonic sequence rollback
+  protection and strict 0600 state (never enables Shared mode/caps).
+- `internal/warmroute`: whole-model/pipeline route selection (relay-only path,
+  fit/TTL/lease checks, distinct/adjacent-donor constraints, bounded warm cache
+  with recheck/sweep/drop-on-error, and churn re-planning via `Replan`/
+  `Cache.Replan` that excludes failed donors and previous donors of failed
+  stages); `qm-route` exposes `plan`/`replan` over strict metadata-only JSON;
+  `internal/pipeline`: ONNX stage DAG,
+  op-allowlist, compression, tensor compatibility and MoE expert-slice
+  validation; `internal/sharedsession`: composition of state machine + strict
+  CBOR messages + encrypted padded relay-only frames; `internal/sharednet`:
+  production TLS-only HTTPS opaque-frame relay transport (bounded in-memory
+  mailboxes, introduce exchange through the relay, client/relay handlers, plus
+  `qm-relay` reference TLS command) and `internal/sharednode`: separate
+  requester/donor whole-model and pipeline-stage protocol drivers over that
+  link; `internal/sharedrun`:
+  in-process two-party harness wiring `warmroute` routes to encrypted
+  whole-model and pipeline-stage sessions, padding-bucket/ciphertext checks,
+  dual-signed receipt production and ledger application (harness, not a
+  network transport); `internal/relayconfig`:
+  relay role-cert/revocation validation, retention/privacy metadata and
+  relay-vs-compute split-trust/unlinkability checks (`qm-sign
+  verify-relay-config`); `internal/attest`: client-side private-network image
+  policy (threshold update-key signed + transparency-logged image records,
+  freshness, expiry/revocation, rollback epochs and session-key/nonce binding
+  with a pluggable vendor `ReportVerifier`; `qm-sign image-record`/
+  `verify-image-policy`); `internal/privacy` wipe helpers + relaywire key
+  zeroization on Close.
+
+Daemon-side audit/receipt wiring is implemented: `POST /api/reciprocity/receipts`
+collects dual-signed metadata-only receipts into the local ledger and
+`-auditor-keys`/`-denylist-state` open a pinned-auditor denylist store with
+`GET/POST /api/denylist`, startup reconciliation and `OnRevoke` lease voiding
+so later receipts fail closed.
+
+Remaining: real relay/network deployment (iroh relay integration and
+separate-host P4 packet capture/P5 end-to-end acceptance evidence), tracker/
+rendezvous route discovery and requester UI, ONNX stage executor/pipeline
+runtime and the Phase 3 spikes/gates (including DeepSeek-class MoE pipeline).
+Production transport/executor/requester wiring now exists at the
+loopback-tested level: `internal/sharednet` TLS relay transport,
+`internal/sharednode` requester/donor drivers with over-wire signed receipt
+exchange, `infer.ChatSharedTokens` (llama-server detokenize/governed
+chat/tokenize), `qm-daemon -shared-donor-config` single-session donor wiring
+with guard/lease handling, and `POST /api/shared/chat` daemon requester API
+with warmroute selection, denylist exclusion, receipt ledger credit and
+denylist lease-void checking. In-process P4/P5 primitive tests and loopback TLS network tests are
+wired into CI: `internal/sharedrun` drives full encrypted whole-model and
+multi-stage pipeline flows over a simulated opaque relay with padded buckets,
+decline/error/expiry/direct-path fail-closed cases, ciphertext canary checks,
+receipts/ledger application and spot-check assignment; `internal/sharednet` /
+`internal/sharednode` drive real loopback TLS sockets with relay ciphertext
+canaries and tamper/plain-HTTP/oversize fail-closed behavior;
+`infer.sharednetwork_test.go` exercises the full governor + fake llama +
+TLS-relay network session, a real two-daemon loopback TLS test exercises
+`/api/shared/chat` through donor `-shared-donor-config`, receipt credit and
+denylist voiding, and `reciprocity.Ledger.VoidLease` rejects voided-lease
+receipts. Linux AMD sysfs aggregate GPU sampling is fallback-only
+(no per-process attribution -> fail closed for active donation).
 
 ## 1. Scope and invariants
 
@@ -240,6 +333,18 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
 
 ### 5.5 Receipts, spot checks, denylist
 
+**Over-wire receipt exchange (implemented in `sharednode`/`sharedproto`):**
+after the final output completes, a requester-signed deterministic-CBOR
+receipt proposal (`TypeReceipt`, bounded ≤32 KiB, accepted only after
+completion and at most twice per party) is sent over the encrypted session;
+the donor verifies the receipt fields against its actual input/output/lease,
+countersigns with its node key and returns the dual-signed receipt
+(`reciprocity.SignedReceipt`) in the reverse `TypeReceipt`. The requester
+verifies and applies inbound credit with `Ledger.ApplyAsRequester` using its
+ephemeral conversation key; the donor records outbound visibility in its local
+ledger. Rejection sends a content-free invalid receipt response and closes
+the flow; denylisted leases remain voided and rejected.
+
 - **Receipt:** deterministic CBOR map signed by both parties (identity,
   credit weighting, pairwise ledger and blind-token rules:
   [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md)):
@@ -334,7 +439,11 @@ the session with a content-free error and not count receipts.
   certificate and attestation. Operator labels never grant special ranking,
   moderation or control powers; free Shared mode must work with all operator
   nodes off (06 #31), and premium/billing entitlements stay separate from
-  role certificates and conversations.
+  role certificates and conversations. The daemon currently derives these
+  labels from configured verified route certificates/revocations via
+  `rolecert.RouteVerifier`/`RouteLabeler` and exposes them in `/api/status` and
+  Local chat SSE; binding verified operator certificates/possession proofs
+  into the Shared protocol handshake/routing remains pending.
 
 ## 9. Open design items
 

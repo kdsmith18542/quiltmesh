@@ -1,0 +1,654 @@
+// Package sharednet implements an HTTPS relay-only frame transport for the
+// Phase 3 Shared protocol. The relay forwards opaque padded frames between a
+// per-session requester and donor mailbox without inspecting or persisting
+// payloads; clients validate HTTPS relay-only paths and perform the
+// relaywire/relaywire X25519 introduce handshake over the relay before
+// exchanging encrypted sharedproto messages.
+//
+// This is a deployable HTTP/TLS relay transport primitive and is exercised over
+// real loopback TLS sockets in tests. iroh relay interoperability, production
+// relay deployment and separate-host packet-capture evidence remain
+// operational work.
+package sharednet
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedsession"
+)
+
+const (
+	RelayPath       = "/v1/relay/frame"
+	HeaderTicket    = "X-QM-Relay-Ticket"
+	HeaderSession   = "X-QM-Session"
+	HeaderRole      = "X-QM-Role"
+	HeaderWaitMs    = "X-QM-Wait-Ms"
+	defaultRelayTTL = 10 * time.Minute
+	defaultWait     = 500 * time.Millisecond
+	maxWait         = 5 * time.Second
+	maxWaitHeaderMs = 5000
+	maxSessions     = 4096
+	maxFrames       = 256
+	maxMailboxBytes = 16 << 20
+)
+
+var (
+	ErrInvalidConfig = errors.New("sharednet: invalid config")
+	ErrInvalidFrame  = errors.New("sharednet: invalid frame")
+	ErrRelayRejected = errors.New("sharednet: relay rejected request")
+	ErrPeerRejected  = errors.New("sharednet: peer handshake rejected")
+	ErrNotRelayOnly  = errors.New("sharednet: relay-only https path required")
+)
+
+var (
+	sessionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$`)
+)
+
+func safeTicket(s string) bool {
+	if len(s) == 0 || len(s) > relaywire.MaxRelayTicketLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func parseRole(raw string) (relaywire.Role, bool) {
+	switch relaywire.Role(strings.ToLower(strings.TrimSpace(raw))) {
+	case relaywire.RoleRequester:
+		return relaywire.RoleRequester, true
+	case relaywire.RoleDonor:
+		return relaywire.RoleDonor, true
+	default:
+		return "", false
+	}
+}
+
+// RelayConfig configures an in-memory opaque-frame relay. Zero values use
+// conservative bounded defaults; no payload is persisted or logged.
+type RelayConfig struct {
+	Now            func() time.Time
+	TTL            time.Duration
+	MaxSessions    int
+	MaxFrames      int
+	MaxMailboxSize int
+	MaxWait        time.Duration
+}
+
+type mailbox struct {
+	toRequester [][]byte
+	toDonor     [][]byte
+	bytes       int
+	last        time.Time
+	notify      chan struct{}
+}
+
+// Relay is a bounded in-memory HTTPS relay handler for opaque frames.
+type Relay struct {
+	cfg    RelayConfig
+	mu     sync.Mutex
+	boxes  map[string]*mailbox
+	closed bool
+}
+
+// NewRelay creates a relay with bounded mailbox state.
+func NewRelay(cfg RelayConfig) *Relay {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.TTL <= 0 {
+		cfg.TTL = defaultRelayTTL
+	}
+	if cfg.MaxSessions <= 0 {
+		cfg.MaxSessions = maxSessions
+	}
+	if cfg.MaxFrames <= 0 {
+		cfg.MaxFrames = maxFrames
+	}
+	if cfg.MaxMailboxSize <= 0 {
+		cfg.MaxMailboxSize = maxMailboxBytes
+	}
+	if cfg.MaxWait <= 0 {
+		cfg.MaxWait = defaultWait
+	}
+	if cfg.MaxWait > maxWait {
+		cfg.MaxWait = maxWait
+	}
+	return &Relay{cfg: cfg, boxes: map[string]*mailbox{}}
+}
+
+// Handler returns the relay HTTP handler.
+func (r *Relay) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+RelayPath, r.handlePost)
+	mux.HandleFunc("GET "+RelayPath, r.handleGet)
+	return mux
+}
+
+func relayHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
+func writeRelayError(w http.ResponseWriter, status int, msg string) {
+	relayHeaders(w)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"error":%q}`+"\n", msg)
+}
+
+func parseMailboxHeaders(r *http.Request) (ticket, session string, role relaywire.Role, ok bool) {
+	ticket = strings.TrimSpace(r.Header.Get(HeaderTicket))
+	session = strings.TrimSpace(r.Header.Get(HeaderSession))
+	rawRole := strings.TrimSpace(r.Header.Get(HeaderRole))
+	var good bool
+	role, good = parseRole(rawRole)
+	if !good || !safeTicket(ticket) || !sessionRE.MatchString(session) {
+		return "", "", "", false
+	}
+	return ticket, session, role, true
+}
+
+func mailboxKey(ticket, session string) string {
+	return ticket + "\x00" + session
+}
+
+func (r *Relay) pruneLocked(now time.Time) {
+	for key, box := range r.boxes {
+		if now.Sub(box.last) > r.cfg.TTL {
+			delete(r.boxes, key)
+		}
+	}
+}
+
+func (r *Relay) mailboxLocked(ticket, session string, now time.Time) *mailbox {
+	key := mailboxKey(ticket, session)
+	if box, ok := r.boxes[key]; ok {
+		box.last = now
+		return box
+	}
+	r.pruneLocked(now)
+	if len(r.boxes) >= r.cfg.MaxSessions {
+		return nil
+	}
+	box := &mailbox{last: now, notify: make(chan struct{})}
+	r.boxes[key] = box
+	return box
+}
+
+func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
+	relayHeaders(w)
+	if r == nil {
+		writeRelayError(w, http.StatusServiceUnavailable, "relay unavailable")
+		return
+	}
+	ticket, session, role, ok := parseMailboxHeaders(req)
+	if !ok {
+		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
+		return
+	}
+	media, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	if err != nil || media != "application/octet-stream" {
+		writeRelayError(w, http.StatusUnsupportedMediaType, "content type must be application/octet-stream")
+		return
+	}
+	body := http.MaxBytesReader(w, req.Body, int64(relaywire.MaxFrameBytes))
+	frame, err := io.ReadAll(body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeRelayError(w, http.StatusRequestEntityTooLarge, "frame too large")
+			return
+		}
+		writeRelayError(w, http.StatusBadRequest, "could not read frame")
+		return
+	}
+	if len(frame) == 0 || len(frame) > relaywire.MaxFrameBytes {
+		writeRelayError(w, http.StatusBadRequest, "invalid frame size")
+		return
+	}
+	now := r.cfg.Now().UTC()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		writeRelayError(w, http.StatusServiceUnavailable, "relay unavailable")
+		return
+	}
+	box := r.mailboxLocked(ticket, session, now)
+	if box == nil {
+		writeRelayError(w, http.StatusServiceUnavailable, "relay session limit reached")
+		return
+	}
+	target := &box.toDonor
+	if role == relaywire.RoleDonor {
+		target = &box.toRequester
+	}
+	if len(*target) >= r.cfg.MaxFrames || box.bytes+len(frame) > r.cfg.MaxMailboxSize {
+		writeRelayError(w, http.StatusTooManyRequests, "relay mailbox full")
+		return
+	}
+	*target = append(*target, append([]byte(nil), frame...))
+	box.bytes += len(frame)
+	box.last = now
+	close(box.notify)
+	box.notify = make(chan struct{})
+	relayHeaders(w)
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (r *Relay) popLocked(box *mailbox, role relaywire.Role) ([]byte, bool) {
+	queue := &box.toRequester
+	if role == relaywire.RoleDonor {
+		queue = &box.toDonor
+	}
+	if len(*queue) == 0 {
+		return nil, false
+	}
+	frame := (*queue)[0]
+	*queue = (*queue)[1:]
+	box.bytes -= len(frame)
+	if box.bytes < 0 {
+		box.bytes = 0
+	}
+	return frame, true
+}
+
+func parseWaitMs(raw string, limit time.Duration) time.Duration {
+	if strings.TrimSpace(raw) == "" {
+		return limit
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 0 {
+		return limit
+	}
+	if n > maxWaitHeaderMs {
+		n = maxWaitHeaderMs
+	}
+	d := time.Duration(n) * time.Millisecond
+	if d > limit {
+		d = limit
+	}
+	return d
+}
+
+func (r *Relay) handleGet(w http.ResponseWriter, req *http.Request) {
+	relayHeaders(w)
+	if r == nil {
+		writeRelayError(w, http.StatusServiceUnavailable, "relay unavailable")
+		return
+	}
+	ticket, session, role, ok := parseMailboxHeaders(req)
+	if !ok {
+		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
+		return
+	}
+	wait := parseWaitMs(req.Header.Get(HeaderWaitMs), r.cfg.MaxWait)
+	deadline := time.Now().Add(wait)
+	for {
+		now := r.cfg.Now().UTC()
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			writeRelayError(w, http.StatusServiceUnavailable, "relay unavailable")
+			return
+		}
+		box := r.mailboxLocked(ticket, session, now)
+		if box == nil {
+			r.mu.Unlock()
+			writeRelayError(w, http.StatusServiceUnavailable, "relay session limit reached")
+			return
+		}
+		if frame, ok := r.popLocked(box, role); ok {
+			r.mu.Unlock()
+			relayHeaders(w)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(len(frame)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(frame)
+			return
+		}
+		notify := box.notify
+		r.mu.Unlock()
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			relayHeaders(w)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-req.Context().Done():
+			timer.Stop()
+			return
+		case <-notify:
+			timer.Stop()
+		case <-timer.C:
+			relayHeaders(w)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+}
+
+// Close clears all relay mailboxes and wakes waiters. The relay should not be
+// reused after Close.
+func (r *Relay) Close() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	for _, box := range r.boxes {
+		close(box.notify)
+	}
+	r.boxes = map[string]*mailbox{}
+}
+
+// Sessions returns the number of live mailboxes (metadata-only diagnostic).
+func (r *Relay) Sessions() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.boxes)
+}
+
+// EndpointConfig configures one relay client endpoint for a role.
+type EndpointConfig struct {
+	RelayURL    string
+	RelayTicket string
+	SessionID   string
+	Role        relaywire.Role
+	HTTP        *http.Client
+	Wait        time.Duration
+}
+
+// Endpoint is a relay-only HTTP(S) courier for one session/role. It implements
+// sharedrun.Courier and is safe for concurrent Send or Recv calls (one sender
+// and one receiver are expected per session side).
+type Endpoint struct {
+	frameURL  string
+	ticket    string
+	sessionID string
+	role      relaywire.Role
+	http      *http.Client
+	wait      time.Duration
+}
+
+// NewEndpoint validates the HTTPS relay-only path and creates a client.
+func NewEndpoint(cfg EndpointConfig) (*Endpoint, error) {
+	if !safeTicket(cfg.RelayTicket) || !sessionRE.MatchString(cfg.SessionID) {
+		return nil, ErrInvalidConfig
+	}
+	role, ok := parseRole(string(cfg.Role))
+	if !ok {
+		return nil, ErrInvalidConfig
+	}
+	if err := relaywire.RequireRelayOnly(relaywire.Path{RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket}); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrNotRelayOnly, err)
+	}
+	base, err := url.Parse(cfg.RelayURL)
+	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil {
+		return nil, ErrNotRelayOnly
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + RelayPath
+	base.RawQuery, base.Fragment = "", ""
+	client := cfg.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	wait := cfg.Wait
+	if wait <= 0 {
+		wait = defaultWait
+	}
+	if wait > maxWait {
+		wait = maxWait
+	}
+	return &Endpoint{
+		frameURL: base.String(), ticket: cfg.RelayTicket, sessionID: cfg.SessionID,
+		role: role, http: client, wait: wait,
+	}, nil
+}
+
+func (e *Endpoint) setHeaders(req *http.Request) {
+	req.Header.Set(HeaderTicket, e.ticket)
+	req.Header.Set(HeaderSession, e.sessionID)
+	req.Header.Set(HeaderRole, string(e.role))
+}
+
+// Send posts one opaque frame to the peer mailbox via the relay.
+func (e *Endpoint) Send(ctx context.Context, frame []byte) error {
+	if e == nil || len(frame) == 0 || len(frame) > relaywire.MaxFrameBytes {
+		return ErrInvalidFrame
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.frameURL, bytes.NewReader(frame))
+	if err != nil {
+		return ErrInvalidConfig
+	}
+	e.setHeaders(req)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := e.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRelayRejected, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: HTTP %d", ErrRelayRejected, resp.StatusCode)
+	}
+	return nil
+}
+
+// Recv long-polls the relay until one opaque frame arrives or ctx ends.
+func (e *Endpoint) Recv(ctx context.Context) ([]byte, error) {
+	if e == nil {
+		return nil, ErrInvalidConfig
+	}
+	waitMS := strconv.FormatInt(e.wait.Milliseconds(), 10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.frameURL, nil)
+		if err != nil {
+			return nil, ErrInvalidConfig
+		}
+		e.setHeaders(req)
+		req.Header.Set(HeaderWaitMs, waitMS)
+		resp, err := e.http.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrRelayRejected, err)
+		}
+		if resp.StatusCode == http.StatusNoContent {
+			resp.Body.Close()
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			return nil, fmt.Errorf("%w: HTTP %d", ErrRelayRejected, resp.StatusCode)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, relaywire.MaxFrameBytes+1))
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%w: read frame", ErrRelayRejected)
+		}
+		if len(raw) == 0 || len(raw) > relaywire.MaxFrameBytes {
+			return nil, ErrInvalidFrame
+		}
+		return raw, nil
+	}
+}
+
+// PeerConfig configures a production relay-only Shared protocol peer.
+type PeerConfig struct {
+	RelayURL    string
+	RelayTicket string
+	SessionID   string
+	Role        relaywire.Role
+	Mode        sharedflow.Mode
+	HTTP        *http.Client
+	Now         func() time.Time
+	TTL         time.Duration
+	Wait        time.Duration
+}
+
+// Peer is an established sharedsession over a relay-only HTTPS endpoint.
+type Peer struct {
+	endpoint  *Endpoint
+	session   *sharedsession.Session
+	role      relaywire.Role
+	mode      sharedflow.Mode
+	sessionID string
+	ticket    string
+}
+
+// OpenPeer exchanges relaywire introduces over the relay and establishes the
+// encrypted sharedsession. Both peers must use the same relay URL, ticket,
+// session ID and complementary roles.
+func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	role, ok := parseRole(string(cfg.Role))
+	if !ok || (cfg.Mode != sharedflow.ModeWhole && cfg.Mode != sharedflow.ModePipeline) {
+		return nil, ErrInvalidConfig
+	}
+	endpoint, err := NewEndpoint(EndpointConfig{
+		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID,
+		Role: role, HTTP: cfg.HTTP, Wait: cfg.Wait,
+	})
+	if err != nil {
+		return nil, err
+	}
+	kp, err := relaywire.GenerateKey()
+	if err != nil {
+		return nil, err
+	}
+	intro, err := relaywire.NewIntroduce(cfg.SessionID, cfg.RelayTicket, kp, cfg.Now().UTC())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	rawIntro, err := relaywire.EncodeIntroduce(intro)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	if err := endpoint.Send(ctx, rawIntro); err != nil {
+		return nil, err
+	}
+	rawPeerIntro, err := endpoint.Recv(ctx)
+	if err != nil {
+		return nil, err
+	}
+	peerIntro, err := relaywire.DecodeIntroduce(rawPeerIntro)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid peer introduce", ErrPeerRejected)
+	}
+	if peerIntro.SessionID != cfg.SessionID || peerIntro.RelayTicket != cfg.RelayTicket {
+		return nil, fmt.Errorf("%w: peer session mismatch", ErrPeerRejected)
+	}
+	path := relaywire.Path{RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket}
+	transport, err := relaywire.Establish(relaywire.EstablishConfig{
+		Role: role, OwnKey: kp, OwnIntroduce: intro, PeerIntroduce: peerIntro,
+		Path: path, Now: cfg.Now, TTL: cfg.TTL,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrPeerRejected, err)
+	}
+	flowRole := sharedflow.RoleRequester
+	if role == relaywire.RoleDonor {
+		flowRole = sharedflow.RoleDonor
+	}
+	machine, err := sharedflow.New(sharedflow.Config{Role: flowRole, Mode: cfg.Mode, Now: cfg.Now})
+	if err != nil {
+		transport.Close()
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	session, err := sharedsession.New(sharedsession.Config{
+		Role: flowRole, Mode: cfg.Mode, Machine: machine, Transport: transport, Now: cfg.Now,
+	})
+	if err != nil {
+		transport.Close()
+		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	return &Peer{endpoint: endpoint, session: session, role: role, mode: cfg.Mode, sessionID: cfg.SessionID, ticket: cfg.RelayTicket}, nil
+}
+
+func (p *Peer) SessionID() string     { return p.sessionID }
+func (p *Peer) RelayTicket() string   { return p.ticket }
+func (p *Peer) Role() relaywire.Role  { return p.role }
+func (p *Peer) Mode() sharedflow.Mode { return p.mode }
+
+// State returns the metadata-only sharedflow snapshot for tests/diagnostics.
+func (p *Peer) State() sharedflow.Snapshot {
+	if p == nil || p.session == nil {
+		return sharedflow.Snapshot{}
+	}
+	return p.session.State()
+}
+
+// SendMessage seals one protocol message into an encrypted padded frame and
+// posts it through the relay.
+func (p *Peer) SendMessage(ctx context.Context, msg *sharedproto.Message) error {
+	if p == nil || p.session == nil {
+		return ErrInvalidConfig
+	}
+	frame, err := p.session.Send(msg)
+	if err != nil {
+		return err
+	}
+	return p.endpoint.Send(ctx, frame)
+}
+
+// RecvMessage polls the relay, authenticates/decrypts one frame and applies
+// the strict protocol state machine.
+func (p *Peer) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
+	if p == nil || p.session == nil {
+		return nil, ErrInvalidConfig
+	}
+	frame, err := p.endpoint.Recv(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p.session.Receive(frame)
+}
+
+// Close wipes session keys and makes the peer unusable.
+func (p *Peer) Close() error {
+	if p != nil && p.session != nil {
+		p.session.Close()
+	}
+	return nil
+}
+
+// DefaultTLSClient returns a client using the system trust store with a
+// bounded timeout for tests/dev callers that do not inject one. Loopback tests
+// should inject httptest.Server.Client() to trust the ephemeral test CA.
+func DefaultTLSClient() *http.Client {
+	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}}
+}

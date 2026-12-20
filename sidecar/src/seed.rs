@@ -7,35 +7,38 @@ use std::{
     num::NonZeroU16,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, Context, Result};
-use bao_tree::{
-    io::outboard::{PostOrderMemOutboard},
-    BaoTree, BlockSize, ChunkNum, ChunkRanges,
-};
+use anyhow::{Context, Result, bail};
+use bao_tree::{BaoTree, BlockSize, ChunkNum, ChunkRanges, io::outboard::PostOrderMemOutboard};
 use iroh::{
+    EndpointAddr, EndpointId,
     protocol::{AcceptError, ProtocolHandler, Router},
-    EndpointAddr,
 };
 use positioned_io::Slice;
 use serde_json::Value;
 use tokio_util::io::SyncIoBridge;
 
-use crate::{make_endpoint, ALPN};
+use crate::{
+    ALPN, make_endpoint,
+    peers::{self, PeerBook, TAG_PEERS, TAG_TILE},
+};
 
 const BLOCK: BlockSize = BlockSize::from_chunk_log(4);
 
 pub struct Limiter {
     st: Mutex<(Instant, u64, f64)>, // start, bytes sent since start, bytes/s
-    total: AtomicU64,              // monotonic bytes written, for quota reporting
+    total: AtomicU64,               // monotonic bytes written, for quota reporting
 }
 
 impl Limiter {
+    /// Maximum idle credit accumulated before a new stream burst.
+    const MAX_BURST: Duration = Duration::from_millis(250);
+
     pub fn new(mbit: f64) -> Self {
         Limiter {
             st: Mutex::new((Instant::now(), 0, mbit * 1e6 / 8.0)),
@@ -48,17 +51,28 @@ impl Limiter {
     pub fn total(&self) -> u64 {
         self.total.load(Ordering::Relaxed)
     }
+    /// Account for n bytes and return how long the caller must wait to stay
+    /// within the configured average rate. Used by both the upload writer and
+    /// the peer-fetch download reader. Idle credit is capped at 250 ms so a
+    /// long-idle limiter cannot burst a whole file at once.
+    pub fn reserve(&self, n: usize) -> Option<Duration> {
+        let mut g = self.st.lock().unwrap();
+        if g.2 <= 0.0 {
+            return None;
+        }
+        let now = Instant::now();
+        let scheduled = Duration::from_secs_f64(g.1 as f64 / g.2);
+        if now.duration_since(g.0) > scheduled + Self::MAX_BURST {
+            g.0 = now - Self::MAX_BURST;
+            g.1 = 0;
+        }
+        g.1 += n as u64;
+        let scheduled = Duration::from_secs_f64(g.1 as f64 / g.2);
+        scheduled.checked_sub(g.0.elapsed())
+    }
     pub fn take(&self, n: usize) {
         self.total.fetch_add(n as u64, Ordering::Relaxed);
-        let wait = {
-            let mut g = self.st.lock().unwrap();
-            if g.2 <= 0.0 {
-                return;
-            }
-            g.1 += n as u64;
-            Duration::from_secs_f64(g.1 as f64 / g.2).checked_sub(g.0.elapsed())
-        };
-        if let Some(w) = wait {
+        if let Some(w) = self.reserve(n) {
             std::thread::sleep(w);
         }
     }
@@ -109,14 +123,24 @@ impl SharedTiles {
         }
     }
     fn get(&self, id: &[u8; 32]) -> Option<Arc<SeedTile>> {
-        self.map.lock().unwrap().get(id).and_then(|list| list.first().cloned())
+        self.map
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(|list| list.first().cloned())
     }
 }
+
+use crate::schedule::{PriorityBook, UploadGate};
 
 #[derive(Clone)]
 pub struct Seeder {
     tiles: Arc<SharedTiles>,
     limiter: Option<Arc<Limiter>>,
+    peers: Arc<PeerBook>,
+    own_id: EndpointId,
+    priorities: Arc<PriorityBook>,
+    uploads: Arc<UploadGate>,
 }
 
 struct UploadWriter<W> {
@@ -177,15 +201,26 @@ struct SharedEndpoint {
 pub struct SeedService {
     limiter: Arc<Limiter>,
     shared: Arc<SharedTiles>,
+    peers: Arc<PeerBook>,
+    priorities: Arc<PriorityBook>,
+    uploads: Arc<UploadGate>,
     endpoint: tokio::sync::Mutex<Option<SharedEndpoint>>,
     mapping: tokio::sync::Mutex<MappingState>,
 }
 
 impl SeedService {
-    pub fn new(limiter: Arc<Limiter>) -> Self {
+    pub fn new(
+        limiter: Arc<Limiter>,
+        peers: Arc<PeerBook>,
+        priorities: Arc<PriorityBook>,
+        uploads: Arc<UploadGate>,
+    ) -> Self {
         SeedService {
             limiter,
             shared: Arc::new(SharedTiles::new()),
+            peers,
+            priorities,
+            uploads,
             endpoint: tokio::sync::Mutex::new(None),
             mapping: tokio::sync::Mutex::new(MappingState::default()),
         }
@@ -238,7 +273,12 @@ impl SeedService {
     async fn ensure_endpoint(&self, bind: SocketAddr) -> Result<(Value, String, u16, String)> {
         let mut guard = self.endpoint.lock().await;
         if let Some(ep) = guard.as_ref() {
-            return Ok((ep.ticket.clone(), ep.ticket_str.clone(), ep.port, ep.short.clone()));
+            return Ok((
+                ep.ticket.clone(),
+                ep.ticket_str.clone(),
+                ep.port,
+                ep.short.clone(),
+            ));
         }
         let ep = make_endpoint(bind, vec![ALPN.to_vec()]).await?;
         if !crate::configured_relays()?.is_empty() {
@@ -249,9 +289,14 @@ impl SeedService {
         let ticket: Value = serde_json::from_str(&ticket_str)?;
         let short = ep.id().to_string().chars().take(8).collect::<String>();
         let port = ep.bound_sockets().first().map(|s| s.port()).unwrap_or(0);
+        let own_id = ep.id();
         let seeder = Seeder {
             tiles: self.shared.clone(),
             limiter: Some(self.limiter.clone()),
+            peers: self.peers.clone(),
+            own_id,
+            priorities: self.priorities.clone(),
+            uploads: self.uploads.clone(),
         };
         let router = Router::builder(ep).accept(ALPN, seeder).spawn();
         *guard = Some(SharedEndpoint {
@@ -269,7 +314,9 @@ impl SeedService {
     pub async fn endpoint(&self, bind: SocketAddr) -> Result<iroh::Endpoint> {
         self.ensure_endpoint(bind).await?;
         let guard = self.endpoint.lock().await;
-        let shared = guard.as_ref().ok_or_else(|| anyhow::anyhow!("shared endpoint missing"))?;
+        let shared = guard
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("shared endpoint missing"))?;
         Ok(shared.router.endpoint().clone())
     }
 
@@ -291,7 +338,12 @@ impl SeedService {
             let mut f = File::open(&file_for_prep)?;
             let mut out = Vec::with_capacity(tiles.len());
             for (i, tile) in tiles.iter().enumerate() {
-                if tile.length == 0 || tile.offset.checked_add(tile.length).map_or(true, |end| end > file_size) {
+                if tile.length == 0
+                    || tile
+                        .offset
+                        .checked_add(tile.length)
+                        .map_or(true, |end| end > file_size)
+                {
                     bail!("tile {i} out of file bounds");
                 }
                 use std::io::{Seek, SeekFrom};
@@ -323,6 +375,9 @@ impl SeedService {
         .context("seed prep task")??;
 
         let (ticket, ticket_str, port, short) = self.ensure_endpoint(bind).await?;
+        let own_addr: EndpointAddr =
+            serde_json::from_value(ticket.clone()).context("encode seed endpoint address")?;
+        self.peers.record(&man, own_addr);
         let tiles = self.shared.insert(prepared);
         let tag = blake3::hash(man.as_bytes()).to_hex();
         let instance_suffix = format!("{short}-{}", &tag[..8]);
@@ -358,7 +413,11 @@ fn local_ips() -> Vec<IpAddr> {
 
 fn ticket_addr(ep: &iroh::Endpoint, bind: SocketAddr) -> Result<EndpointAddr> {
     let sockets = ep.bound_sockets();
-    let port = sockets.first().map(|s| s.port()).or_else(|| Some(bind.port())).unwrap_or(0);
+    let port = sockets
+        .first()
+        .map(|s| s.port())
+        .or_else(|| Some(bind.port()))
+        .unwrap_or(0);
     let mut addr = EndpointAddr::new(ep.id());
     let mut ipv4: Vec<IpAddr> = vec![];
     let mut ipv6: Vec<IpAddr> = vec![];
@@ -410,16 +469,9 @@ fn register_mdns(man: &str, ticket: &str, port: u16, short: &str) -> Result<Mdns
     }
     let instance = format!("qm-{short}");
     let host = format!("{instance}.local.");
-    let info = mdns_sd::ServiceInfo::new(
-        crate::MDNS_TYPE,
-        &instance,
-        &host,
-        "",
-        port,
-        props,
-    )
-    .context("mDNS service info")?
-    .enable_addr_auto();
+    let info = mdns_sd::ServiceInfo::new(crate::MDNS_TYPE, &instance, &host, "", port, props)
+        .context("mDNS service info")?
+        .enable_addr_auto();
     let fullname = info.get_fullname().to_string();
     daemon.register(info).context("mDNS register")?;
     Ok(MdnsRegistration { daemon, fullname })
@@ -433,6 +485,7 @@ impl std::fmt::Debug for Seeder {
 
 impl ProtocolHandler for Seeder {
     async fn accept(&self, conn: iroh::endpoint::Connection) -> Result<(), AcceptError> {
+        let remote_id = conn.remote_id();
         loop {
             let (mut send, mut recv) = match conn.accept_bi().await {
                 Ok(s) => s,
@@ -440,45 +493,125 @@ impl ProtocolHandler for Seeder {
             };
             let me = self.clone();
             tokio::spawn(async move {
-                let mut req = [0u8; 48];
-                if recv.read_exact(&mut req).await.is_err() {
+                let mut tag = [0u8; 1];
+                if recv.read_exact(&mut tag).await.is_err() {
                     return;
                 }
-                let id: [u8; 32] = req[..32].try_into().unwrap();
-                let c0 = u64::from_le_bytes(req[32..40].try_into().unwrap());
-                let c1 = u64::from_le_bytes(req[40..48].try_into().unwrap());
-                if c0 >= c1 {
-                    return;
-                }
-                let Some(tile) = me.tiles.get(&id) else {
-                    let _ = send.write_all(&[1]).await; // refuse: don't have it
-                    let _ = send.finish();
-                    return;
-                };
-                if send.write_all(&[0]).await.is_err() {
-                    return;
-                }
-                let bridge = SyncIoBridge::new(send);
-                let res = tokio::task::spawn_blocking(move || -> Result<SyncIoBridge<_>> {
-                    let f = File::open(&tile.file)?;
-                    let data = Slice::new(f, tile.offset, Some(tile.length));
-                    let mut w = UploadWriter {
-                        inner: bridge,
-                        limiter: me.limiter.clone(),
-                    };
-                    let ranges = ChunkRanges::from(ChunkNum(c0)..ChunkNum(c1));
-                    bao_tree::io::sync::encode_ranges_validated(data, &tile.outboard, &ranges, &mut w)?;
-                    w.flush()?;
-                    Ok(w.inner)
-                })
-                .await;
-                if let Ok(Ok(bridge)) = res {
-                    let mut send = bridge.into_inner();
-                    let _ = send.finish();
+                match tag[0] {
+                    TAG_TILE => {
+                        let mut req = [0u8; 48];
+                        if recv.read_exact(&mut req).await.is_err() {
+                            return;
+                        }
+                        let id: [u8; 32] = req[..32].try_into().unwrap();
+                        let c0 = u64::from_le_bytes(req[32..40].try_into().unwrap());
+                        let c1 = u64::from_le_bytes(req[40..48].try_into().unwrap());
+                        if c0 >= c1 {
+                            return;
+                        }
+                        let Some(tile) = me.tiles.get(&id) else {
+                            let _ = send.write_all(&[1]).await; // refuse: don't have it
+                            let _ = send.finish();
+                            return;
+                        };
+                        let priority = me.priorities.score(&remote_id.to_string());
+                        let _permit = me.uploads.acquire(priority).await;
+                        if send.write_all(&[0]).await.is_err() {
+                            return;
+                        }
+                        let bridge = SyncIoBridge::new(send);
+                        let res =
+                            tokio::task::spawn_blocking(move || -> Result<SyncIoBridge<_>> {
+                                let f = File::open(&tile.file)?;
+                                let data = Slice::new(f, tile.offset, Some(tile.length));
+                                let mut w = UploadWriter {
+                                    inner: bridge,
+                                    limiter: me.limiter.clone(),
+                                };
+                                let ranges = ChunkRanges::from(ChunkNum(c0)..ChunkNum(c1));
+                                bao_tree::io::sync::encode_ranges_validated(
+                                    data,
+                                    &tile.outboard,
+                                    &ranges,
+                                    &mut w,
+                                )?;
+                                w.flush()?;
+                                Ok(w.inner)
+                            })
+                            .await;
+                        if let Ok(Ok(bridge)) = res {
+                            let mut send = bridge.into_inner();
+                            let _ = send.finish();
+                        }
+                    }
+                    TAG_PEERS => {
+                        let body = match recv.read_to_end(peers::MAX_REQUEST_BYTES).await {
+                            Ok(b) => b,
+                            Err(_) => return,
+                        };
+                        if peers::handle_peers_request(
+                            &mut send, &me.peers, &body, me.own_id, remote_id,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            let _ = send.write_all(&[1]).await;
+                            let _ = send.finish();
+                        }
+                    }
+                    peers::TAG_OUTBOARD => {
+                        let mut root = [0u8; 32];
+                        if recv.read_exact(&mut root).await.is_err() {
+                            return;
+                        }
+                        match me.tiles.get(&root) {
+                            Some(tile) => match peers::encode_outboard_for(&tile.outboard) {
+                                Ok(ob) if ob.len() <= peers::MAX_OUTBOARD_BYTES => {
+                                    let mut resp = Vec::with_capacity(1 + ob.len());
+                                    resp.push(0);
+                                    resp.extend_from_slice(&ob);
+                                    let _ = send.write_all(&resp).await;
+                                    let _ = send.finish();
+                                }
+                                _ => {
+                                    let _ = send.write_all(&[1]).await;
+                                    let _ = send.finish();
+                                }
+                            },
+                            None => {
+                                let _ = send.write_all(&[1]).await;
+                                let _ = send.finish();
+                            }
+                        }
+                    }
+                    peers::TAG_HAVE => {
+                        let body = match recv.read_to_end(peers::MAX_HAVE_REQUEST_BYTES).await {
+                            Ok(b) => b,
+                            Err(_) => return,
+                        };
+                        match peers::parse_have_request_body(&body) {
+                            Ok((_man, roots)) => {
+                                let have: Vec<bool> = roots
+                                    .iter()
+                                    .map(|root| me.tiles.get(root).is_some())
+                                    .collect();
+                                let raw = peers::encode_have_response(&have);
+                                let _ = send.write_all(&raw).await;
+                                let _ = send.finish();
+                            }
+                            Err(_) => {
+                                let _ = send.write_all(&[1]).await;
+                                let _ = send.finish();
+                            }
+                        }
+                    }
+                    _ => {
+                        let _ = send.write_all(&[1]).await;
+                        let _ = send.finish();
+                    }
                 }
             });
         }
         Ok(())
     }
 }
-

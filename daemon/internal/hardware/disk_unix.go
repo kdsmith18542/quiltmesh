@@ -4,13 +4,14 @@ package hardware
 
 import "syscall"
 
-func diskFree(dir string) uint64 {
+func diskUsage(dir string) (total, free uint64) {
 	if dir == "" {
 		dir = "."
 	}
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0
+		return 0, 0
 	}
-	return st.Bavail * uint64(st.Bsize)
+	bsize := uint64(st.Bsize)
+	return uint64(st.Blocks) * bsize, uint64(st.Bavail) * bsize
 }

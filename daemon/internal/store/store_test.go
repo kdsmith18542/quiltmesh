@@ -50,7 +50,7 @@ func TestDonationCannotRaiseCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur := s.Donation()
-	if cur.SharedMode || cur.Seeding || cur.UploadCapPct != 10 || cur.DiskCapGb != 50 {
+	if cur.SharedMode || cur.Seeding || cur.UploadCapPct != 10 || cur.DownCapPct != 10 || cur.DiskCapGb != 50 {
 		t.Fatalf("unexpected defaults: %+v", cur)
 	}
 	// UI path cannot enable Shared mode/seeding from Local.
@@ -77,26 +77,37 @@ func TestDonationCannotRaiseCaps(t *testing.T) {
 		t.Fatalf("native enable projection = %+v", got)
 	}
 
-	// UI can now lower caps.
+	// UI can now lower caps independently for upload and download.
 	lower := got
 	lower.UploadCapPct = 5
+	lower.DownCapPct = 4
 	got, err = s.UpdateDonation(lower)
-	if err != nil || got.UploadCapPct != 5 || !got.Seeding {
+	if err != nil || got.UploadCapPct != 5 || got.DownCapPct != 4 || !got.Seeding {
 		t.Fatalf("lowering failed: %+v err=%v", got, err)
 	}
-	if env := s.GovernorEnvelope(); env.Resources.Network.UpPct != 5 {
-		t.Fatalf("lower cap not persisted in envelope: %+v", env)
+	if env := s.GovernorEnvelope(); env.Resources.Network.UpPct != 5 || env.Resources.Network.DownPct != 4 {
+		t.Fatalf("lower caps not persisted in envelope: %+v", env)
 	}
-	// Raising via UI fails closed.
+	// Raising either direction via UI fails closed.
 	raise := got
 	raise.UploadCapPct = 10
 	if _, err := s.UpdateDonation(raise); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
-		t.Fatalf("raise cap error = %v", err)
+		t.Fatalf("raise upload cap error = %v", err)
+	}
+	raiseDown := got
+	raiseDown.DownCapPct = 10
+	if _, err := s.UpdateDonation(raiseDown); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("raise download cap error = %v", err)
 	}
 	bad := got
 	bad.UploadCapPct = 11
 	if _, err := s.UpdateDonation(bad); !errors.Is(err, ErrCapRaise) {
 		t.Fatalf("above ceiling error = %v", err)
+	}
+	badDown := got
+	badDown.DownCapPct = 11
+	if _, err := s.UpdateDonation(badDown); !errors.Is(err, ErrCapRaise) {
+		t.Fatalf("above download ceiling error = %v", err)
 	}
 	// UI cannot enable CPU/GPU/storage-cache resources either.
 	for name, mut := range map[string]func(*DonationSettings){
@@ -319,11 +330,11 @@ func TestStoreMigratesLegacyDonationToEnvelope(t *testing.T) {
 	}
 	env := s.GovernorEnvelope()
 	if !env.SharedMode || !env.Resources.Network.Enabled || env.Resources.Network.UpPct != 4 ||
-		env.Resources.Disk.MaxBytes != 20<<30 || !env.Guards.IdleOnly {
+		env.Resources.Network.DownPct != 10 || env.Resources.Disk.MaxBytes != 20<<30 || !env.Guards.IdleOnly {
 		t.Fatalf("migrated envelope = %+v", env)
 	}
 	proj := s.Donation()
-	if !proj.SharedMode || !proj.Seeding || proj.UploadCapPct != 4 || proj.DiskCapGb != 20 {
+	if !proj.SharedMode || !proj.Seeding || proj.UploadCapPct != 4 || proj.DownCapPct != 10 || proj.DiskCapGb != 20 {
 		t.Fatalf("migrated projection = %+v", proj)
 	}
 	// Invalid persisted envelope fails closed on open.

@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,10 +25,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"lukechampine.com/blake3"
+	"lukechampine.com/blake3/bao"
 )
 
 var (
@@ -76,6 +79,11 @@ type P2P interface {
 	ModelRemoved(modelID string)
 }
 
+const (
+	defaultHTTPSWorkers = 8
+	resolveTTL          = time.Hour
+)
+
 type Config struct {
 	Entries   []catalog.Entry
 	Store     *store.Store
@@ -84,6 +92,17 @@ type Config struct {
 	AllowHost func(string) bool
 	Workers   int
 	P2P       P2P
+	// Activity is the optional metadata-only local activity log.
+	Activity *activity.Log
+	// RateLimit returns the current HTTPS fallback download cap in bytes/s
+	// (0 = unlimited). Production wires this to the governor envelope's
+	// Shared-mode network down cap.
+	RateLimit func() uint64
+	// Wait sleeps for the rate limiter; optional test hook (nil uses a
+	// context-aware timer).
+	Wait func(context.Context, time.Duration) error
+	// Now is an optional test hook; production uses time.Now.
+	Now func() time.Time
 }
 
 type Manager struct {
@@ -93,8 +112,16 @@ type Manager struct {
 	allowHost    func(string) bool
 	workers      int
 	p2p          P2P
+	now          func() time.Time
 	resolveHTTP  *http.Client
 	downloadHTTP *http.Client
+	activity     *activity.Log
+	rateLimit    func() uint64
+	wait         func(context.Context, time.Duration) error
+	rateMu       sync.Mutex
+	rateBytes    uint64
+	rateStart    time.Time
+	rateBps      uint64
 
 	mu   sync.Mutex
 	jobs map[string]*jobState
@@ -137,7 +164,24 @@ func New(cfg Config) (*Manager, error) {
 	}
 	workers := cfg.Workers
 	if workers <= 0 {
-		workers = 4
+		workers = defaultHTTPSWorkers
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	wait := cfg.Wait
+	if wait == nil {
+		wait = func(ctx context.Context, d time.Duration) error {
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+				return nil
+			}
+		}
 	}
 	entries := make(map[string]catalog.Entry, len(cfg.Entries))
 	for _, e := range cfg.Entries {
@@ -150,6 +194,10 @@ func New(cfg Config) (*Manager, error) {
 		allowHost: allow,
 		workers:   workers,
 		p2p:       cfg.P2P,
+		now:       now,
+		activity:  cfg.Activity,
+		rateLimit: cfg.RateLimit,
+		wait:      wait,
 		resolveHTTP: &http.Client{
 			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -393,6 +441,11 @@ func (m *Manager) RemoveLocal(id string) error {
 	if err := m.store.RemoveLocal(id); err != nil {
 		return err
 	}
+	if e, ok := m.entry(id); ok {
+		if digest, err := manifest.Digest(&e.Manifest); err == nil {
+			m.recordActivity(activity.Event{Kind: "download", Outcome: "removed", Manifest: digest})
+		}
+	}
 	return os.RemoveAll(filepath.Join(m.modelsDir, id))
 }
 
@@ -539,6 +592,190 @@ func openJournal(path, digest string, existing map[int]bool) (*os.File, error) {
 	return f, nil
 }
 
+// pieceSharingP2P is implemented by the transfer service to fetch a parity
+// subset of 256 KiB pieces from peers and to retrieve Bao outboard proofs so
+// HTTPS range workers can verify complementary pieces against the tile id.
+type pieceSharingP2P interface {
+	FetchTilesShared(ctx context.Context, out, manDigest string, tiles []manifest.Tile, peers []json.RawMessage, tileParity map[string]uint8, onTile func(string) error, onProgress func(uint64)) error
+	TileOutboard(ctx context.Context, tileID string, peers []json.RawMessage) ([]byte, error)
+}
+
+const sidecarPieceBytes = 256 << 10
+const baoGroup = 4 // 16 KiB chunk groups used by the sidecar
+
+type downloadPiece struct {
+	index  int
+	offset uint64
+	length uint64
+}
+
+type sharedTileState struct {
+	idx       int
+	tile      manifest.Tile
+	root      [32]byte
+	outboard  []byte
+	oddPieces []downloadPiece // fetched over HTTPS; even pieces come from peers
+	peerBytes uint64          // bytes supplied by peers (even pieces)
+	oddDone   atomic.Int32
+	peerDone  bool
+	completed bool
+}
+
+type sharedTilesCoordinator struct {
+	m     *Manager
+	rs    *runState
+	mu    sync.Mutex
+	byID  map[string]*sharedTileState
+	byIdx map[int]*sharedTileState
+}
+
+func (c *sharedTilesCoordinator) completeIfReady(st *sharedTileState) error {
+	c.mu.Lock()
+	if st.completed || !st.peerDone || int(st.oddDone.Load()) < len(st.oddPieces) {
+		c.mu.Unlock()
+		return nil
+	}
+	st.completed = true
+	c.mu.Unlock()
+	return c.rs.markSharedTileCompleted(st.idx, st.tile, st.peerBytes)
+}
+
+func (c *sharedTilesCoordinator) peerTileDone(tileID string) error {
+	c.mu.Lock()
+	st := c.byID[tileID]
+	if st != nil {
+		st.peerDone = true
+	}
+	c.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	return c.completeIfReady(st)
+}
+
+func (c *sharedTilesCoordinator) httpsPieceDone(st *sharedTileState) error {
+	st.oddDone.Add(1)
+	return c.completeIfReady(st)
+}
+
+func tilePieces(length uint64) []downloadPiece {
+	if length == 0 {
+		return nil
+	}
+	out := make([]downloadPiece, 0, (length+sidecarPieceBytes-1)/sidecarPieceBytes)
+	for off, idx := uint64(0), 0; off < length; idx++ {
+		n := uint64(sidecarPieceBytes)
+		if length-off < n {
+			n = length - off
+		}
+		out = append(out, downloadPiece{index: idx, offset: off, length: n})
+		off += n
+	}
+	return out
+}
+
+func decodeTileRoot(id string) ([32]byte, error) {
+	var root [32]byte
+	hexID := strings.TrimPrefix(id, "tile:")
+	if hexID == id || len(hexID) != 64 {
+		return root, fmt.Errorf("bad tile id %q", id)
+	}
+	raw, err := hex.DecodeString(hexID)
+	if err != nil || len(raw) != len(root) {
+		return root, fmt.Errorf("bad tile id %q", id)
+	}
+	copy(root[:], raw)
+	return root, nil
+}
+
+func (m *Manager) prepareSharedTiles(ctx context.Context, rs *runState, p pieceSharingP2P, missing []int, peers []json.RawMessage) *sharedTilesCoordinator {
+	var candidates []int
+	for _, idx := range missing {
+		if len(tilePieces(rs.tiles[idx].Length)) >= 2 {
+			candidates = append(candidates, idx)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	type result struct {
+		idx int
+		ob  []byte
+	}
+	results := make(chan result, len(candidates))
+	jobs := make(chan int)
+	workers := m.workers
+	if workers > len(candidates) {
+		workers = len(candidates)
+	}
+	if workers > 4 {
+		workers = 4
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+				ob, err := p.TileOutboard(tctx, rs.tiles[idx].ID, peers)
+				cancel()
+				if err != nil || len(ob) < 8 || binary.LittleEndian.Uint64(ob[:8]) != rs.tiles[idx].Length {
+					continue
+				}
+				select {
+				case results <- result{idx: idx, ob: ob}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for _, idx := range candidates {
+			select {
+			case jobs <- idx:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(results)
+	coord := &sharedTilesCoordinator{
+		m:     m,
+		rs:    rs,
+		byID:  map[string]*sharedTileState{},
+		byIdx: map[int]*sharedTileState{},
+	}
+	for res := range results {
+		tile := rs.tiles[res.idx]
+		root, err := decodeTileRoot(tile.ID)
+		if err != nil {
+			continue
+		}
+		pieces := tilePieces(tile.Length)
+		st := &sharedTileState{idx: res.idx, tile: tile, root: root, outboard: res.ob}
+		for _, piece := range pieces {
+			if piece.index%2 == 0 {
+				st.peerBytes += piece.length
+			} else {
+				st.oddPieces = append(st.oddPieces, piece)
+			}
+		}
+		if len(st.oddPieces) == 0 {
+			continue
+		}
+		coord.byID[tile.ID] = st
+		coord.byIdx[res.idx] = st
+	}
+	if len(coord.byIdx) == 0 {
+		return nil
+	}
+	return coord
+}
+
 type runState struct {
 	file          *os.File
 	journal       *os.File
@@ -557,41 +794,49 @@ type runState struct {
 	basePeer      int64
 	cdnMu         sync.Mutex
 	cdnURL        string
+	cdnResolvedAt time.Time
 	resolveMu     sync.Mutex
 	entry         catalog.Entry
 	modelID       string
 	modelDir      string
 }
 
-func (r *runState) currentURL() string {
+func (r *runState) validURL(now time.Time) (string, bool) {
 	r.cdnMu.Lock()
 	defer r.cdnMu.Unlock()
-	return r.cdnURL
+	if r.cdnURL == "" || r.cdnResolvedAt.IsZero() {
+		return "", false
+	}
+	if !now.Before(r.cdnResolvedAt.Add(resolveTTL)) {
+		return "", false
+	}
+	return r.cdnURL, true
 }
 
-func (r *runState) setURL(u string) {
+func (r *runState) setURL(u string, at time.Time) {
 	r.cdnMu.Lock()
 	defer r.cdnMu.Unlock()
 	r.cdnURL = u
+	r.cdnResolvedAt = at
 }
 
-// resolveURL resolves the HTTPS source once, lazily. Peers can complete a
-// download without HTTPS ever resolving; concurrent HTTPS workers share one
-// resolution attempt.
+// resolveURL resolves the HTTPS source lazily and refreshes it hourly, as
+// signed CDN URLs last about an hour (06 #21). Peers can complete a download
+// without HTTPS ever resolving; concurrent HTTPS workers share one attempt.
 func (r *runState) resolveURL(ctx context.Context, m *Manager) (string, error) {
-	if u := r.currentURL(); u != "" {
+	if u, ok := r.validURL(m.now()); ok {
 		return u, nil
 	}
 	r.resolveMu.Lock()
 	defer r.resolveMu.Unlock()
-	if u := r.currentURL(); u != "" {
+	if u, ok := r.validURL(m.now()); ok {
 		return u, nil
 	}
 	u, err := m.resolve(ctx, r.entry.Manifest.Files[r.fileIdx].Sources)
 	if err != nil {
 		return "", err
 	}
-	r.setURL(u)
+	r.setURL(u, m.now())
 	return u, nil
 }
 
@@ -619,6 +864,14 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 		m.setError(modelID, err)
 		return
 	}
+	startedAt := m.now()
+	m.recordActivity(activity.Event{
+		Kind:     "download",
+		Outcome:  "started",
+		Manifest: digest,
+		Bytes:    totalBytes,
+		Tiles:    uint64(len(e.Manifest.Tiles)),
+	})
 	var fileRuns []*runState
 	closeAll := func() {
 		for _, rs := range fileRuns {
@@ -630,6 +883,25 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 		closeAll()
 		if ctx.Err() == nil {
 			m.setError(modelID, err)
+			m.recordActivity(activity.Event{
+				Kind:       "download",
+				Outcome:    "failed",
+				Reason:     "download_error",
+				Manifest:   digest,
+				Bytes:      totalBytes,
+				Tiles:      uint64(len(e.Manifest.Tiles)),
+				DurationMs: m.now().Sub(startedAt).Milliseconds(),
+			})
+		} else {
+			m.recordActivity(activity.Event{
+				Kind:       "download",
+				Outcome:    "stopped",
+				Reason:     "cancelled_or_paused",
+				Manifest:   digest,
+				Bytes:      totalBytes,
+				Tiles:      uint64(len(e.Manifest.Tiles)),
+				DurationMs: m.now().Sub(startedAt).Milliseconds(),
+			})
 		}
 	}
 	baseBytes := uint64(0)
@@ -704,6 +976,15 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 		if !ok {
 			// Paused or cancelled: keep partial files and journals for resume.
 			closeAll()
+			m.recordActivity(activity.Event{
+				Kind:       "download",
+				Outcome:    "stopped",
+				Reason:     "cancelled_or_paused",
+				Manifest:   digest,
+				Bytes:      totalBytes,
+				Tiles:      uint64(len(e.Manifest.Tiles)),
+				DurationMs: m.now().Sub(startedAt).Milliseconds(),
+			})
 			return
 		}
 		baseBytes += e.Manifest.Files[rs.fileIdx].Size
@@ -711,6 +992,15 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 	}
 	if ctx.Err() != nil {
 		closeAll()
+		m.recordActivity(activity.Event{
+			Kind:       "download",
+			Outcome:    "stopped",
+			Reason:     "cancelled_or_paused",
+			Manifest:   digest,
+			Bytes:      totalBytes,
+			Tiles:      uint64(len(e.Manifest.Tiles)),
+			DurationMs: m.now().Sub(startedAt).Milliseconds(),
+		})
 		return
 	}
 
@@ -741,6 +1031,15 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 	}
 	if err := m.store.MarkDownloaded(lm); err != nil {
 		m.setError(modelID, err)
+		m.recordActivity(activity.Event{
+			Kind:       "download",
+			Outcome:    "failed",
+			Reason:     "persist_error",
+			Manifest:   digest,
+			Bytes:      totalBytes,
+			Tiles:      uint64(len(e.Manifest.Tiles)),
+			DurationMs: m.now().Sub(startedAt).Milliseconds(),
+		})
 		return
 	}
 	for _, target := range targets {
@@ -756,9 +1055,82 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 			j.PeerShare = int(basePeer * 100 / int64(totalBytes))
 		}
 	})
+	m.recordActivity(activity.Event{
+		Kind:       "download",
+		Outcome:    "completed",
+		Manifest:   digest,
+		Bytes:      totalBytes,
+		Tiles:      uint64(len(e.Manifest.Tiles)),
+		DurationMs: m.now().Sub(startedAt).Milliseconds(),
+	})
 	if m.p2p != nil {
 		m.p2p.ModelDownloaded(modelID)
 	}
+}
+
+// rateReader paces HTTPS fallback reads to the current envelope down cap
+// when Shared mode network donation is enabled. Local-mode downloads are
+// unlimited (RateLimit returns 0).
+type rateReader struct {
+	ctx context.Context
+	mgr *Manager
+	r   io.Reader
+}
+
+func (r *rateReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		if werr := r.mgr.paceHTTPS(r.ctx, n); werr != nil {
+			return n, werr
+		}
+	}
+	return n, err
+}
+
+const httpsRateBurst = 250 * time.Millisecond
+
+func (m *Manager) paceHTTPS(ctx context.Context, n int) error {
+	if m == nil || m.rateLimit == nil || n <= 0 {
+		return nil
+	}
+	bps := m.rateLimit()
+	if bps == 0 {
+		m.rateMu.Lock()
+		m.rateBytes, m.rateStart, m.rateBps = 0, time.Time{}, 0
+		m.rateMu.Unlock()
+		return nil
+	}
+	now := m.now()
+	m.rateMu.Lock()
+	if m.rateStart.IsZero() || m.rateBps != bps {
+		m.rateStart, m.rateBytes, m.rateBps = now, 0, bps
+	}
+	elapsed := now.Sub(m.rateStart)
+	if elapsed < 0 {
+		m.rateStart, m.rateBytes, elapsed = now, 0, 0
+	}
+	scheduled := time.Duration(float64(m.rateBytes) / float64(bps) * float64(time.Second))
+	if elapsed > scheduled+httpsRateBurst {
+		m.rateStart, m.rateBytes = now.Add(-httpsRateBurst), 0
+	}
+	m.rateBytes += uint64(n)
+	scheduled = time.Duration(float64(m.rateBytes) / float64(bps) * float64(time.Second))
+	wait := scheduled - now.Sub(m.rateStart)
+	m.rateMu.Unlock()
+	if wait <= 0 {
+		return nil
+	}
+	return m.wait(ctx, wait)
+}
+
+func (m *Manager) recordActivity(e activity.Event) {
+	if m == nil || m.activity == nil {
+		return
+	}
+	if e.Time.IsZero() {
+		e.Time = m.now().UTC()
+	}
+	_ = m.activity.Add(e)
 }
 
 // runFile downloads and verifies the tiles of one file in the manifest.
@@ -843,6 +1215,19 @@ func (m *Manager) runFile(ctx context.Context, e catalog.Entry, rs *runState, pe
 		}
 	}
 	httpsIndices := missing
+	var sharedCoord *sharedTilesCoordinator
+	var shareP2P pieceSharingP2P
+	if ps, ok := m.p2p.(pieceSharingP2P); ok && len(missing) > 0 && len(peers) > 0 && ctx.Err() == nil {
+		// Share piece work only when the HTTPS fallback source is resolvable;
+		// peers alone keep the full-piece path so HTTPS-less peer transfers
+		// still complete.
+		probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+		if _, err := rs.resolveURL(probeCtx, m); err == nil {
+			shareP2P = ps
+			sharedCoord = m.prepareSharedTiles(ctx, rs, ps, missing, peers)
+		}
+		probeCancel()
+	}
 	var p2pDone chan error
 	var p2pCancel context.CancelFunc
 	if m.p2p != nil && len(missing) > 0 && len(peers) > 0 && ctx.Err() == nil {
@@ -856,25 +1241,35 @@ func (m *Manager) runFile(ctx context.Context, e catalog.Entry, rs *runState, pe
 			indexByID[tile.ID] = idx
 			allTiles = append(allTiles, tile)
 		}
+		parity := map[string]uint8{}
+		if sharedCoord != nil {
+			for id := range sharedCoord.byID {
+				parity[id] = 0 // peers fetch even pieces; HTTPS fetches odd pieces
+			}
+		}
 		target := rs.target
+		onPeerTile := func(tileID string) error {
+			if sharedCoord != nil {
+				if _, ok := sharedCoord.byID[tileID]; ok {
+					return sharedCoord.peerTileDone(tileID)
+				}
+			}
+			idx, ok := indexByID[tileID]
+			if !ok {
+				return nil
+			}
+			return rs.markExternalTileCompleted(idx, rs.tiles[idx])
+		}
+		onPeerProgress := func(bytes uint64) {
+			rs.p2pVerified.Store(int64(bytes))
+		}
 		go func() {
-			err := m.p2p.FetchTiles(
-				p2pCtx,
-				target,
-				digest,
-				allTiles,
-				peers,
-				func(tileID string) error {
-					idx, ok := indexByID[tileID]
-					if !ok {
-						return nil
-					}
-					return rs.markExternalTileCompleted(idx, rs.tiles[idx])
-				},
-				func(bytes uint64) {
-					rs.p2pVerified.Store(int64(bytes))
-				},
-			)
+			var err error
+			if sharedCoord != nil && shareP2P != nil {
+				err = shareP2P.FetchTilesShared(p2pCtx, target, digest, allTiles, peers, parity, onPeerTile, onPeerProgress)
+			} else {
+				err = m.p2p.FetchTiles(p2pCtx, target, digest, allTiles, peers, onPeerTile, onPeerProgress)
+			}
 			p2pDone <- err
 		}()
 	}
@@ -919,9 +1314,54 @@ func (m *Manager) runFile(ctx context.Context, e catalog.Entry, rs *runState, pe
 			return ctx.Err()
 		}
 	}
-	httpsErr := m.downloadHTTPS(ctx, rs, httpsIndices)
+	var httpsErr error
+	if sharedCoord != nil {
+		httpsErr = m.downloadHTTPSWithShared(ctx, rs, httpsIndices, sharedCoord)
+	} else {
+		httpsErr = m.downloadHTTPS(ctx, rs, httpsIndices)
+	}
 	var p2pErr error
-	if httpsErr == nil {
+	if sharedCoord != nil {
+		// Wait for the sidecar's even-piece subsets, then complete shared
+		// tiles when both sides arrive. Any remaining tiles fall back to
+		// whole-tile HTTPS verification so sharing never reduces completion
+		// guarantees.
+		if p2pDone != nil {
+			p2pErr = waitP2P(false)
+		}
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		if !rs.allCompleted(n) {
+			var fallback []int
+			for i := range rs.tiles {
+				if !rs.isCompleted(i) {
+					fallback = append(fallback, i)
+				}
+			}
+			if fbErr := m.downloadHTTPS(ctx, rs, fallback); fbErr != nil {
+				if httpsErr != nil {
+					return false, fmt.Errorf("HTTPS piece path: %v; fallback: %v", httpsErr, fbErr)
+				}
+				if p2pErr != nil && !errors.Is(p2pErr, context.Canceled) && !errors.Is(p2pErr, context.DeadlineExceeded) {
+					return false, fmt.Errorf("HTTPS fallback: %v; peers: %v", fbErr, p2pErr)
+				}
+				return false, fbErr
+			}
+		}
+		if ctx.Err() != nil {
+			return false, nil
+		}
+		if !rs.allCompleted(n) {
+			if httpsErr != nil {
+				return false, httpsErr
+			}
+			if p2pErr != nil {
+				return false, p2pErr
+			}
+			return false, errors.New("download finished with missing tiles")
+		}
+	} else if httpsErr == nil {
 		_ = waitP2P(true)
 	} else {
 		if p2pDone != nil {
@@ -1026,6 +1466,222 @@ func (m *Manager) downloadHTTPS(ctx context.Context, rs *runState, indices []int
 		return ctx.Err()
 	}
 	return firstErr
+}
+
+// downloadHTTPSWithShared downloads whole tiles for non-shared indices and
+// odd 256 KiB pieces for shared tiles, verifying each HTTPS piece with the
+// peer-provided Bao outboard against the signed tile id before writing it.
+func (m *Manager) downloadHTTPSWithShared(ctx context.Context, rs *runState, indices []int, coord *sharedTilesCoordinator) error {
+	type httpsTask struct {
+		idx    int
+		shared *sharedTileState
+		piece  downloadPiece
+	}
+	var tasks []httpsTask
+	for _, idx := range indices {
+		if st := coord.byIdx[idx]; st != nil {
+			for _, piece := range st.oddPieces {
+				tasks = append(tasks, httpsTask{idx: idx, shared: st, piece: piece})
+			}
+		} else {
+			tasks = append(tasks, httpsTask{idx: idx})
+		}
+	}
+	if len(tasks) == 0 {
+		return nil
+	}
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	var firstErr error
+	var once sync.Once
+	fail := func(err error) {
+		once.Do(func() {
+			firstErr = err
+			runCancel()
+		})
+	}
+	taskCh := make(chan httpsTask)
+	var wg sync.WaitGroup
+	workers := m.workers
+	if workers > len(tasks) {
+		workers = len(tasks)
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for task := range taskCh {
+				if runCtx.Err() != nil {
+					return
+				}
+				if rs.isCompleted(task.idx) {
+					continue
+				}
+				if task.shared != nil {
+					err := m.fetchVerifiedHTTPSPiece(runCtx, rs, task.shared, task.piece)
+					if err != nil {
+						if runCtx.Err() != nil && ctx.Err() == nil {
+							return
+						}
+						if ctx.Err() == nil {
+							fail(fmt.Errorf("tile %d (%s) piece %d: %w", task.idx, task.shared.tile.Role, task.piece.index, err))
+						}
+						return
+					}
+					if err := coord.httpsPieceDone(task.shared); err != nil && ctx.Err() == nil {
+						fail(fmt.Errorf("complete tile %d: %w", task.idx, err))
+						return
+					}
+					continue
+				}
+				tile := rs.tiles[task.idx]
+				temp, err := m.fetchTile(runCtx, rs, tile)
+				if err != nil {
+					if runCtx.Err() != nil && ctx.Err() == nil {
+						return
+					}
+					if ctx.Err() == nil {
+						fail(fmt.Errorf("tile %d (%s): %w", task.idx, tile.Role, err))
+					}
+					return
+				}
+				err = rs.commitTile(task.idx, tile, temp)
+				_ = os.Remove(temp)
+				if err != nil {
+					if ctx.Err() == nil {
+						fail(fmt.Errorf("commit tile %d: %w", task.idx, err))
+					}
+					return
+				}
+			}
+		}()
+	}
+	for _, task := range tasks {
+		select {
+		case taskCh <- task:
+		case <-runCtx.Done():
+			break
+		}
+		if runCtx.Err() != nil {
+			break
+		}
+	}
+	close(taskCh)
+	wg.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return firstErr
+}
+
+// fetchVerifiedHTTPSPiece downloads one tile-relative piece over HTTPS and
+// verifies it with Bao `VerifyChunk` against the signed BLAKE3 tile root
+// before writing it into the model file.
+func (m *Manager) fetchVerifiedHTTPSPiece(ctx context.Context, rs *runState, st *sharedTileState, piece downloadPiece) error {
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 300 * time.Millisecond):
+			}
+		}
+		cdn, err := rs.resolveURL(ctx, m)
+		if err != nil {
+			lastErr = err
+			if errors.Is(err, ErrSourceNotAllowed) || errors.Is(err, ErrSourceNotHTTPS) {
+				return err
+			}
+			continue
+		}
+		start := st.tile.Offset + piece.offset
+		end := start + piece.length - 1
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cdn, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		resp, err := m.downloadHTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			u, rerr := m.resolve(ctx, rs.entry.Manifest.Files[rs.fileIdx].Sources)
+			if rerr == nil {
+				rs.setURL(u, m.now())
+			}
+			lastErr = fmt.Errorf("HTTP %d (re-resolve)", resp.StatusCode)
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %s", resp.Status)
+			continue
+		}
+		if resp.StatusCode != http.StatusPartialContent {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("range request returned %s, want 206", resp.Status)
+			continue
+		}
+		buf := make([]byte, piece.length+1)
+		bodyReader := io.Reader(resp.Body)
+		if m.rateLimit != nil {
+			bodyReader = &rateReader{ctx: ctx, mgr: m, r: resp.Body}
+		}
+		n, _ := io.ReadFull(bodyReader, buf)
+		resp.Body.Close()
+		if uint64(n) != piece.length {
+			lastErr = fmt.Errorf("unexpected HTTPS piece read: %d of %d bytes", n, piece.length)
+			continue
+		}
+		body := buf[:piece.length]
+		if !bao.VerifyChunk(body, st.outboard, baoGroup, piece.offset, st.root) {
+			lastErr = errors.New("tile piece bao verification failed")
+			continue
+		}
+		if _, err := rs.file.WriteAt(body, int64(start)); err != nil {
+			return err
+		}
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("HTTPS piece download failed")
+	}
+	return lastErr
+}
+
+// markSharedTileCompleted journals a shared tile once peer even pieces and
+// HTTPS odd pieces have all been verified and written.
+func (rs *runState) markSharedTileCompleted(idx int, tile manifest.Tile, peerBytes uint64) error {
+	rs.completedMu.Lock()
+	if rs.completed[idx] {
+		rs.completedMu.Unlock()
+		return nil
+	}
+	rs.completedMu.Unlock()
+	if err := rs.file.Sync(); err != nil {
+		return err
+	}
+	rs.journalMu.Lock()
+	_, err := fmt.Fprintf(rs.journal, "%d\n", idx)
+	if err == nil {
+		err = rs.journal.Sync()
+	}
+	rs.journalMu.Unlock()
+	if err != nil {
+		return err
+	}
+	rs.completedMu.Lock()
+	if !rs.completed[idx] {
+		rs.completed[idx] = true
+		rs.completedByte.Add(int64(tile.Length))
+		rs.p2pCompleted.Add(int64(peerBytes))
+	}
+	rs.completedMu.Unlock()
+	return nil
 }
 
 // markExternalTileCompleted records a tile that the sidecar already wrote and
@@ -1151,7 +1807,7 @@ func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Til
 			resp.Body.Close()
 			u, rerr := m.resolve(ctx, rs.entry.Manifest.Files[rs.fileIdx].Sources)
 			if rerr == nil {
-				rs.setURL(u)
+				rs.setURL(u, m.now())
 			}
 			lastErr = fmt.Errorf("HTTP %d (re-resolve)", resp.StatusCode)
 			continue
@@ -1171,6 +1827,10 @@ func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Til
 			resp.Body.Close()
 			return "", err
 		}
+		bodyReader := io.Reader(resp.Body)
+		if m.rateLimit != nil {
+			bodyReader = &rateReader{ctx: ctx, mgr: m, r: resp.Body}
+		}
 		tempName := temp.Name()
 		h := blake3.New(32, nil)
 		var received uint64
@@ -1178,7 +1838,7 @@ func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Til
 			defer resp.Body.Close()
 			buf := make([]byte, 64<<10)
 			for {
-				n, rerr := resp.Body.Read(buf)
+				n, rerr := bodyReader.Read(buf)
 				if n > 0 {
 					if received+uint64(n) > tile.Length {
 						return fmt.Errorf("server sent more than %d bytes", tile.Length)

@@ -51,7 +51,7 @@ function requestUrl(input: RequestInfo | URL): URL {
 }
 
 describe('ModelRequests component', () => {
-  it('lists requests, votes, reports and loads more without persisting a bucket', async () => {
+  it('P8: lists requests, votes, reports and loads more without persisting a bucket', async () => {
     const second = sampleRequest({ id: 'req-2026-0002', modelName: 'Second Model', votes: 1 });
     let voteBody: Record<string, unknown> = {};
     let reportBody: Record<string, unknown> = {};
@@ -113,7 +113,7 @@ describe('ModelRequests component', () => {
     expect(screen.queryByLabelText('Report reason for Demo Model')).toBeNull();
   });
 
-  it('submits a metadata-only model request and refreshes the list', async () => {
+  it('P8: submits a metadata-only model request and refreshes the list', async () => {
     let createBody: Record<string, unknown> | null = null;
     let created = false;
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {

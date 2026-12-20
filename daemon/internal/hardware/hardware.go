@@ -19,6 +19,7 @@ type Profile struct {
 	RAMTotalBytes     uint64  `json:"ramTotalBytes"`
 	RAMAvailableBytes uint64  `json:"ramAvailableBytes"`
 	DiskFreeBytes     uint64  `json:"diskFreeBytes"`
+	DiskTotalBytes    uint64  `json:"diskTotalBytes,omitempty"`
 	GPU               string  `json:"gpu"`
 	VRAMGb            float64 `json:"vramGb"`
 }
@@ -31,7 +32,7 @@ func Detect(stateDir string) Profile {
 		GPU:      "Not detected",
 	}
 	readMeminfo(&p)
-	p.DiskFreeBytes = diskFree(stateDir)
+	p.DiskTotalBytes, p.DiskFreeBytes = diskUsage(stateDir)
 	detectNVIDIA(&p)
 	return p
 }

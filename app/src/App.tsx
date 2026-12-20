@@ -15,6 +15,7 @@ import {
   type ApiDonationSettings,
   type ApiModel,
   type ApiStatus,
+  type ApiTrustLabels,
 } from './lib/daemon';
 import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
 import type { ChatMessage, DownloadJob, Model, View } from './types';
@@ -28,6 +29,7 @@ const defaultSettings: ApiDonationSettings = {
   cpu: false,
   gpu: false,
   uploadCapPct: 10,
+  downCapPct: 10,
   diskCapGb: 50,
   idleOnly: true,
   paused: false,
@@ -55,6 +57,7 @@ export default function App() {
   const [settings, setSettings] = useState<ApiDonationSettings>(defaultSettings);
   const [view, setView] = useState<View>({ name: 'discover' });
   const [sessions, setSessions] = useState<Record<string, ChatMessage[]>>({});
+  const [trustLabels, setTrustLabels] = useState<Record<string, ApiTrustLabels>>({});
   const [streamingModel, setStreamingModel] = useState<string | null>(null);
   const [pendingChatModel, setPendingChatModel] = useState<string | null>(null);
   const [chatEpoch, setChatEpoch] = useState(0);
@@ -306,6 +309,7 @@ export default function App() {
           }));
         },
         controller.signal,
+        (labels) => setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
       )
       .then(() => {
         setSessions((prev) => {
@@ -370,6 +374,12 @@ export default function App() {
       controller.abort();
     }
     setSessions((prev) => {
+      if (!prev[modelId]) return prev;
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
+    setTrustLabels((prev) => {
       if (!prev[modelId]) return prev;
       const next = { ...prev };
       delete next[modelId];
@@ -492,6 +502,8 @@ export default function App() {
             model={featuredModel}
             downloaded={featuredModel?.downloaded ?? false}
             messages={featuredModel ? sessions[featuredModel.id] ?? [] : []}
+            labels={featuredModel ? trustLabels[featuredModel.id] : undefined}
+            sharedMode={settings.sharedMode}
             streaming={featuredModel ? streamingModel === featuredModel.id : false}
             onSend={(text) => {
               if (featuredModel) sendMessage(featuredModel.id, text);
@@ -513,6 +525,12 @@ export default function App() {
             idle={status?.idle}
             power={status?.power}
             sandbox={status?.sandbox}
+            governor={status?.governor}
+            activity={status?.activity}
+            device={status?.device}
+            downloadBytes={status?.downloadBytes}
+            cache={status?.cache}
+            reciprocity={status?.reciprocity}
             onChange={(next) => void changeSettings(next)}
           />
         )}

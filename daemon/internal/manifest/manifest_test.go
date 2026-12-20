@@ -30,27 +30,40 @@ func TestValidateAcceptsValidManifest(t *testing.T) {
 	if err := Validate(validManifest()); err != nil {
 		t.Fatal(err)
 	}
+	current := validManifest()
+	current.Tiler = TilerVersion
+	if err := Validate(current); err != nil {
+		t.Fatalf("current tiler version rejected: %v", err)
+	}
+	withExperts := validManifest()
+	withExperts.Experts = &ExpertSpec{GroupSize: 4}
+	if err := Validate(withExperts); err != nil {
+		t.Fatalf("valid experts spec rejected: %v", err)
+	}
 }
 
 func TestValidateRejectsBadStructures(t *testing.T) {
 	cases := map[string]func(*Manifest){
-		"bad schema":        func(m *Manifest) { m.Schema = 1 },
-		"no files":          func(m *Manifest) { m.Files = nil },
-		"no tiles":          func(m *Manifest) { m.Tiles = nil },
-		"no license":        func(m *Manifest) { m.License.SPDX = "" },
-		"path traversal":    func(m *Manifest) { m.Files[0].Path = "../evil.gguf" },
-		"windows separator": func(m *Manifest) { m.Files[0].Path = `sub\evil.gguf` },
-		"reserved name":     func(m *Manifest) { m.Files[0].Path = "CON" },
-		"http source":       func(m *Manifest) { m.Files[0].Sources = []string{"http://huggingface.co/x"} },
-		"no source":         func(m *Manifest) { m.Files[0].Sources = nil },
-		"bad sha":           func(m *Manifest) { m.Files[0].SHA256 = "abc" },
-		"bad file index":    func(m *Manifest) { m.Tiles[0].File = 2 },
-		"bad tile id":       func(m *Manifest) { m.Tiles[0].ID = "tile:xyz" },
-		"duplicate id":      func(m *Manifest) { m.Tiles[1].ID = m.Tiles[0].ID },
-		"gap":               func(m *Manifest) { m.Tiles[1].Offset = 9; m.Tiles[1].Length = 7 },
-		"overlap":           func(m *Manifest) { m.Tiles[1].Offset = 4; m.Tiles[1].Length = 12 },
-		"short coverage":    func(m *Manifest) { m.Files[0].Size = 32 },
-		"past eof":          func(m *Manifest) { m.Tiles[1].Length = 16 },
+		"bad schema":            func(m *Manifest) { m.Schema = 1 },
+		"bad tiler":             func(m *Manifest) { m.Tiler = "qm-tile/9.9.9" },
+		"zero expert group":     func(m *Manifest) { m.Experts = &ExpertSpec{GroupSize: 0} },
+		"negative expert group": func(m *Manifest) { m.Experts = &ExpertSpec{GroupSize: -1} },
+		"no files":              func(m *Manifest) { m.Files = nil },
+		"no tiles":              func(m *Manifest) { m.Tiles = nil },
+		"no license":            func(m *Manifest) { m.License.SPDX = "" },
+		"path traversal":        func(m *Manifest) { m.Files[0].Path = "../evil.gguf" },
+		"windows separator":     func(m *Manifest) { m.Files[0].Path = `sub\evil.gguf` },
+		"reserved name":         func(m *Manifest) { m.Files[0].Path = "CON" },
+		"http source":           func(m *Manifest) { m.Files[0].Sources = []string{"http://huggingface.co/x"} },
+		"no source":             func(m *Manifest) { m.Files[0].Sources = nil },
+		"bad sha":               func(m *Manifest) { m.Files[0].SHA256 = "abc" },
+		"bad file index":        func(m *Manifest) { m.Tiles[0].File = 2 },
+		"bad tile id":           func(m *Manifest) { m.Tiles[0].ID = "tile:xyz" },
+		"duplicate id":          func(m *Manifest) { m.Tiles[1].ID = m.Tiles[0].ID },
+		"gap":                   func(m *Manifest) { m.Tiles[1].Offset = 9; m.Tiles[1].Length = 7 },
+		"overlap":               func(m *Manifest) { m.Tiles[1].Offset = 4; m.Tiles[1].Length = 12 },
+		"short coverage":        func(m *Manifest) { m.Files[0].Size = 32 },
+		"past eof":              func(m *Manifest) { m.Tiles[1].Length = 16 },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

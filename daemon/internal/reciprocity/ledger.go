@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	ledgerVersion = 1
+	ledgerVersion   = 1
+	maxVoidedLeases = 4096
 
 	weightSeedByte  = 1.0
 	weightCacheByte = 1.0
@@ -33,6 +34,8 @@ var (
 	ErrReceiptFuture    = errors.New("receipt timestamp is in the future")
 	ErrLedgerFull       = errors.New("local ledger peer limit reached")
 	ErrWrongLedgerNode  = errors.New("ledger belongs to a different local node")
+	ErrReceiptVoided    = errors.New("receipt lease voided by denylist/audit")
+	ErrInvalidLease     = errors.New("invalid lease id")
 )
 
 // Config controls starting-value decay/cap parameters (12 §3.3). Zero values
@@ -147,9 +150,10 @@ type peerRecord struct {
 }
 
 type ledgerState struct {
-	Version   int                    `json:"version"`
-	LocalNode string                 `json:"local_node"`
-	Peers     map[string]*peerRecord `json:"peers"`
+	Version      int                    `json:"version"`
+	LocalNode    string                 `json:"local_node"`
+	Peers        map[string]*peerRecord `json:"peers"`
+	VoidedLeases []string               `json:"voided_leases,omitempty"`
 }
 
 // PeerStats is the public metadata-only view of a peer in the local ledger.
@@ -381,6 +385,22 @@ func (l *Ledger) creditLocked(rec *peerRecord, weighted float64, day string) flo
 // earn zero. Outbound receipts (we served the peer) are recorded for
 // reciprocity visibility but do not create local priority credit.
 func (l *Ledger) Apply(sr SignedReceipt, now time.Time) (ApplyResult, error) {
+	return l.apply(sr, now, "")
+}
+
+// ApplyAsRequester applies an inbound receipt where this node acted as the
+// requester using an ephemeral conversation key. The caller must pass the
+// conversation key id that signed the receipt; the persistent local node key
+// stays out of receipts (SPEC §10.2/12 §1). Unlinkable conversation keys are
+// not persisted beyond receipt metadata.
+func (l *Ledger) ApplyAsRequester(sr SignedReceipt, requesterID string, now time.Time) (ApplyResult, error) {
+	if _, err := identity.ParseNodeID(requesterID); err != nil {
+		return ApplyResult{}, ErrNotParty
+	}
+	return l.apply(sr, now, requesterID)
+}
+
+func (l *Ledger) apply(sr SignedReceipt, now time.Time, explicitRequester string) (ApplyResult, error) {
 	r, id, err := sr.Verify()
 	if err != nil {
 		return ApplyResult{}, err
@@ -396,20 +416,31 @@ func (l *Ledger) Apply(sr SignedReceipt, now time.Time) (ApplyResult, error) {
 	}
 	var peer string
 	var inbound bool
-	switch {
-	case r.Donor == l.localNode && r.Requester == l.localNode:
-		return ApplyResult{}, ErrNotParty
-	case r.Requester == l.localNode:
+	if explicitRequester != "" {
+		if r.Requester != explicitRequester || r.Requester == l.localNode || r.Donor == l.localNode {
+			return ApplyResult{}, ErrNotParty
+		}
 		peer = r.Donor
-		inbound = true // peer served us
-	case r.Donor == l.localNode:
-		peer = r.Requester
-		inbound = false // we served peer
-	default:
-		return ApplyResult{}, ErrNotParty
+		inbound = true
+	} else {
+		switch {
+		case r.Donor == l.localNode && r.Requester == l.localNode:
+			return ApplyResult{}, ErrNotParty
+		case r.Requester == l.localNode:
+			peer = r.Donor
+			inbound = true // peer served us
+		case r.Donor == l.localNode:
+			peer = r.Requester
+			inbound = false // we served peer
+		default:
+			return ApplyResult{}, ErrNotParty
+		}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if r.Lease != "" && l.leaseVoidedLocked(r.Lease) {
+		return ApplyResult{}, ErrReceiptVoided
+	}
 	existing, ok := l.state.Peers[peer]
 	if !ok && len(l.state.Peers) >= l.cfg.MaxPeers {
 		return ApplyResult{}, ErrLedgerFull
@@ -467,6 +498,59 @@ func (l *Ledger) Apply(sr SignedReceipt, now time.Time) (ApplyResult, error) {
 		Balance:   rec.Balance,
 		Priority:  rec.Balance,
 	}, nil
+}
+
+// VoidLease records a denylisted/audit-voided lease id so future receipts
+// carrying that lease are rejected; the bounded window persists with the
+// metadata-only ledger (no prompts/content).
+func (l *Ledger) VoidLease(lease string) error {
+	if l == nil || !validSafeRef(lease) {
+		return ErrInvalidLease
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.leaseVoidedLocked(lease) {
+		return nil
+	}
+	old := append([]string(nil), l.state.VoidedLeases...)
+	l.state.VoidedLeases = append(l.state.VoidedLeases, lease)
+	if len(l.state.VoidedLeases) > maxVoidedLeases {
+		l.state.VoidedLeases = l.state.VoidedLeases[len(l.state.VoidedLeases)-maxVoidedLeases:]
+	}
+	if err := l.saveLocked(); err != nil {
+		l.state.VoidedLeases = old
+		return err
+	}
+	return nil
+}
+
+func (l *Ledger) leaseVoidedLocked(lease string) bool {
+	for _, v := range l.state.VoidedLeases {
+		if v == lease {
+			return true
+		}
+	}
+	return false
+}
+
+// LeaseVoided reports whether lease was voided locally.
+func (l *Ledger) LeaseVoided(lease string) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.leaseVoidedLocked(lease)
+}
+
+// VoidedLeaseCount returns the number of lease ids in the bounded voided set.
+func (l *Ledger) VoidedLeaseCount() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.state.VoidedLeases)
 }
 
 // Priority returns the decayed, capped priority credit earned by peerNodeID.

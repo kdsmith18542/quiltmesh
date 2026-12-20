@@ -1,0 +1,197 @@
+package sharedrequester
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
+)
+
+func testKey(seed byte) ed25519.PrivateKey {
+	var raw [ed25519.SeedSize]byte
+	for i := range raw {
+		raw[i] = seed + byte(i)
+	}
+	return ed25519.NewKeyFromSeed(raw[:])
+}
+
+func testNodeID(key ed25519.PrivateKey) string {
+	return identity.NodeID(key.Public().(ed25519.PublicKey))
+}
+
+func testService(t *testing.T) *Service {
+	t.Helper()
+	localKey := testKey(1)
+	localID := testNodeID(localKey)
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "ledger.json"), localID, reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 4,
+		Weights: map[string]float64{reciprocity.KindGenSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Service{Ledger: ledger}
+}
+
+func testRoute(donorID, manifest string, now time.Time) warmroute.RouteEntry {
+	return warmroute.RouteEntry{
+		Manifest: manifest, DonorID: donorID,
+		RelayURL: "https://relay.example:8443", RelayTicket: "relay-ticket-0123456789",
+		Stage: "model", Loaded: true, MemoryBytes: 2048, ContextMax: 4096, MaxBatch: 8,
+		RTTMs: 20, BandwidthMbps: 50,
+		LeaseExpires: now.Add(time.Minute), ExpiresAt: now.Add(2 * time.Minute),
+	}
+}
+
+func TestRequestSharedValidationAndNoEligibleRoute(t *testing.T) {
+	svc := testService(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+	donorID := testNodeID(testKey(2))
+	base := Request{
+		Manifest: manifest, TemplateHash: templateHash,
+		PromptTokens: []uint64{1, 2, 3}, MaxTokens: 32, MaxContext: 1024, DeadlineMs: 1000,
+		Routes: []warmroute.RouteEntry{testRoute(donorID, manifest, now)},
+	}
+
+	var nilSvc *Service
+	if _, err := nilSvc.RequestShared(context.Background(), base); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("nil service error = %v", err)
+	}
+	if _, err := (&Service{}).RequestShared(context.Background(), base); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("nil ledger error = %v", err)
+	}
+	badCases := map[string]func(*Request){
+		"empty manifest":        func(r *Request) { r.Manifest = "" },
+		"empty template":        func(r *Request) { r.TemplateHash = "" },
+		"malformed template":    func(r *Request) { r.TemplateHash = "sha256:not-hex" },
+		"no prompt tokens":      func(r *Request) { r.PromptTokens = nil },
+		"too many tokens":       func(r *Request) { r.PromptTokens = make([]uint64, sharedproto.MaxTokensPerFrame+1) },
+		"token id out of range": func(r *Request) { r.PromptTokens = []uint64{1 << 33} },
+		"no routes":             func(r *Request) { r.Routes = nil },
+		"malformed manifest":    func(r *Request) { r.Manifest = "bad" },
+		"malformed session id":  func(r *Request) { r.SessionID = "bad session" },
+		"malformed stage":       func(r *Request) { r.Stage = "bad stage" },
+		"bad sampling":          func(r *Request) { r.Sampling.TemperatureMilli = 10001 },
+		"too many max tokens":   func(r *Request) { r.MaxTokens = sharedproto.MaxTokensPerFrame + 1 },
+		"bad max context": func(r *Request) {
+			r.RequiredContextLen = 1024
+			r.MaxContext = (1 << 24) + 1
+		},
+		"deadline too large": func(r *Request) { r.DeadlineMs = sharedproto.MaxDeadlineMs + 1 },
+	}
+	for name, mutate := range badCases {
+		req := base
+		mutate(&req)
+		if _, err := svc.RequestShared(context.Background(), req); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("%s error = %v, want ErrInvalidRequest", name, err)
+		}
+	}
+
+	// Denied donors are excluded before selection; no network attempt is made.
+	var seen []string
+	svc.Denied = func(donorID string) bool {
+		seen = append(seen, donorID)
+		return donorID == testNodeID(testKey(2))
+	}
+	if _, err := svc.RequestShared(nil, base); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("denied route error = %v, want ErrNoRoute", err)
+	}
+	if len(seen) == 0 || seen[0] != donorID {
+		t.Fatalf("denial callback saw %v, want donor %s", seen, donorID)
+	}
+
+	for name, mutate := range map[string]func(*Request){
+		"direct route":      func(r *Request) { r.Routes[0].Direct = true },
+		"missing relay url": func(r *Request) { r.Routes[0].RelayURL = "" },
+		"expired lease":     func(r *Request) { r.Routes[0].LeaseExpires = now.Add(-time.Second) },
+		"wrong stage":       func(r *Request) { r.Stage = "layer-0" },
+		"insufficient ram":  func(r *Request) { r.RequiredMemoryBytes = 1 << 40 },
+	} {
+		req := base
+		req.Routes = append([]warmroute.RouteEntry(nil), base.Routes...)
+		mutate(&req)
+		if _, err := svc.RequestShared(context.Background(), req); !errors.Is(err, ErrNoRoute) {
+			t.Fatalf("%s error = %v, want ErrNoRoute", name, err)
+		}
+	}
+}
+
+func TestSelectRouteSkipsDeniedAndRequiresRelayOnly(t *testing.T) {
+	svc := testService(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	manifest := "man:" + strings.Repeat("c", 64)
+	deniedID := testNodeID(testKey(3))
+	allowedID := testNodeID(testKey(4))
+	deniedRoute := testRoute(deniedID, manifest, now)
+	deniedRoute.Loaded = true
+	deniedRoute.RTTMs = 1
+	allowedRoute := testRoute(allowedID, manifest, now)
+	allowedRoute.Loaded = false
+	allowedRoute.RTTMs = 50
+	req := Request{Manifest: manifest, Routes: []warmroute.RouteEntry{deniedRoute, allowedRoute}}
+	svc.Denied = func(donorID string) bool { return donorID == deniedID }
+
+	chosen, err := svc.selectRoute(req, "model", 1024, 1, now)
+	if err != nil {
+		t.Fatalf("select route: %v", err)
+	}
+	if chosen.DonorID != allowedID {
+		t.Fatalf("chosen donor = %s, want %s", chosen.DonorID, allowedID)
+	}
+
+	direct := testRoute(allowedID, manifest, now)
+	direct.Direct = true
+	if _, err := svc.selectRoute(Request{Manifest: manifest, Routes: []warmroute.RouteEntry{direct}}, "model", 1024, 1, now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("direct route error = %v, want ErrNoRoute", err)
+	}
+	if _, err := svc.selectRoute(Request{Manifest: "bad", Routes: []warmroute.RouteEntry{allowedRoute}}, "model", 1024, 1, now); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("bad manifest select error = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestRequestSharedEnforcesDeadline(t *testing.T) {
+	svc := testService(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	svc.HTTP = srv.Client()
+	manifest := "man:" + strings.Repeat("f", 64)
+	donorID := testNodeID(testKey(5))
+	route := testRoute(donorID, manifest, now)
+	route.RelayURL = srv.URL
+	req := Request{
+		Manifest: manifest, TemplateHash: "sha256:" + strings.Repeat("a", 64),
+		PromptTokens: []uint64{1, 2}, MaxTokens: 8, MaxContext: 1024, DeadlineMs: 150,
+		Routes: []warmroute.RouteEntry{route},
+	}
+	start := time.Now()
+	_, err := svc.RequestShared(context.Background(), req)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("request error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("request took %v, deadline not enforced", elapsed)
+	}
+}

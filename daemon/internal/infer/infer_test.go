@@ -52,6 +52,49 @@ func runFakeLlama() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("/tokenize", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Content string `json:"content"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len([]byte(req.Content)) > 8192 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		raw := []byte(req.Content)
+		tokens := make([]uint64, len(raw))
+		for i, b := range raw {
+			tokens[i] = uint64(b) + 1
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"tokens": tokens})
+	})
+	mux.HandleFunc("/detokenize", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Tokens []uint64 `json:"tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Tokens) == 0 || len(req.Tokens) > 8192 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		raw := make([]byte, len(req.Tokens))
+		for i, tok := range req.Tokens {
+			if tok == 0 || tok > 256 {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			raw[i] = byte(tok - 1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"content": string(raw)})
+	})
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)

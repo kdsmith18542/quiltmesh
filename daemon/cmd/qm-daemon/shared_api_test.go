@@ -1,0 +1,465 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+)
+
+type relayRecorder struct {
+	next   http.Handler
+	mu     sync.Mutex
+	bodies [][]byte
+	count  int
+}
+
+func (r *relayRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodPost {
+		raw, _ := io.ReadAll(req.Body)
+		r.mu.Lock()
+		r.bodies = append(r.bodies, append([]byte(nil), raw...))
+		r.count++
+		r.mu.Unlock()
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+	} else {
+		r.mu.Lock()
+		r.count++
+		r.mu.Unlock()
+	}
+	r.next.ServeHTTP(w, req)
+}
+
+func (r *relayRecorder) snapshot() ([][]byte, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([][]byte, len(r.bodies))
+	copy(out, r.bodies)
+	return out, r.count
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func waitDaemonConfigSafe(t *testing.T, stateDir string, logs *lockedBuffer) daemonConfigFile {
+	t.Helper()
+	path := filepath.Join(stateDir, "daemon.json")
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			var cfg daemonConfigFile
+			if json.Unmarshal(raw, &cfg) == nil && cfg.URL != "" && cfg.Token != "" {
+				return cfg
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon did not write config. output:\n%s", logs.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func encodeTestTokens(text string) []uint64 {
+	raw := []byte(text)
+	out := make([]uint64, len(raw))
+	for i, b := range raw {
+		out[i] = uint64(b) + 1
+	}
+	return out
+}
+
+func decodeTestTokens(t *testing.T, tokens []uint64) string {
+	t.Helper()
+	raw := make([]byte, len(tokens))
+	for i, tok := range tokens {
+		if tok == 0 || tok > 256 {
+			t.Fatalf("unexpected token %d", tok)
+		}
+		raw[i] = byte(tok - 1)
+	}
+	return string(raw)
+}
+
+func waitNativeEnabled(t *testing.T, client *http.Client, cfg daemonConfigFile, governorStateDir string, enableCPU bool) {
+	t.Helper()
+	for _, tc := range []struct{ path, body string }{
+		{"/api/idle", `{"idleSeconds":600}`},
+		{"/api/power", `{"onBattery":false}`},
+	} {
+		resp := daemonRequest(t, client, cfg, http.MethodPut, tc.path, tc.body, nil)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", tc.path, resp.StatusCode, body)
+		}
+	}
+	rawToken, err := os.ReadFile(filepath.Join(governorStateDir, "native-approval.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env map[string]any
+	resp := daemonRequest(t, client, cfg, http.MethodGet, "/api/governor", "", nil)
+	decodeJSONToMap(t, resp, &env)
+	env["sharedMode"] = true
+	resources, _ := env["resources"].(map[string]any)
+	if resources != nil {
+		if cpu, ok := resources["cpu"].(map[string]any); ok {
+			cpu["enabled"] = enableCPU
+		}
+		if ram, ok := resources["ram"].(map[string]any); ok {
+			ram["enabled"] = enableCPU
+		}
+		if gpu, ok := resources["gpu"].(map[string]any); ok {
+			gpu["enabled"] = false
+		}
+		if network, ok := resources["network"].(map[string]any); ok {
+			network["enabled"] = false
+		}
+	}
+	body, _ := json.Marshal(env)
+	resp = daemonRequest(t, client, cfg, http.MethodPut, "/api/governor/native", string(body), map[string]string{
+		"X-QM-Native-Approval": strings.TrimSpace(string(rawToken)),
+	})
+	respBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("native Shared enable status=%d body=%s", resp.StatusCode, respBody)
+	}
+}
+
+func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
+	dir := t.TempDir()
+	donorState := filepath.Join(dir, "donor-state")
+	reqState := filepath.Join(dir, "requester-state")
+	donorGovState := filepath.Join(dir, "donor-governor")
+	reqGovState := filepath.Join(dir, "requester-governor")
+	if err := os.MkdirAll(donorState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(reqState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Known donor node key persists in donor state before daemon startup.
+	donorSeed := make([]byte, ed25519.SeedSize)
+	for i := range donorSeed {
+		donorSeed[i] = byte(i + 1)
+	}
+	donorPriv := ed25519.NewKeyFromSeed(donorSeed)
+	donorID := identity.NodeID(donorPriv.Public().(ed25519.PublicKey))
+	if err := os.WriteFile(filepath.Join(donorState, "node.key"), []byte(base64.RawURLEncoding.EncodeToString(donorSeed)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	digest, err := manifest.Digest(&entry.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(donorState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(donorState, "models", entry.ID+".gguf")
+	if err := os.MkdirAll(filepath.Dir(modelPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	modelBytes := minimalValidGGUF()
+	if err := os.WriteFile(modelPath, modelBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{
+		ID: entry.ID, Path: modelPath, Size: uint64(len(modelBytes)), SHA256: strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Auditor key for denylist API voiding test.
+	auditorPub, auditorPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditorID := identity.NodeID(auditorPub)
+	auditorKeysPath := filepath.Join(dir, "auditors.json")
+	auditorRaw, _ := json.Marshal(map[string]any{
+		"schema": audit.KeysSchemaVersion, "auditor_keys": []string{auditorID},
+	})
+	if err := os.WriteFile(auditorKeysPath, auditorRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real loopback TLS relay server.
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	recorder := &relayRecorder{next: relay.Handler()}
+	relayServer := httptest.NewTLSServer(recorder)
+	defer relayServer.Close()
+	defer relay.Close()
+	caPath := filepath.Join(dir, "relay-ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relayServer.Certificate().Raw})
+	if err := os.WriteFile(caPath, caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		relayTicket = "relay-ticket-realdaemon-01"
+		sessionID   = "session-realdaemon-0001"
+		template    = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		promptText  = "QM-REAL-DAEMON-PROMPT-8f3c"
+		replyText   = "QM-REAL-DAEMON-REPLY-4a91"
+	)
+
+	donorCfgPath := filepath.Join(dir, "donor-session.json")
+	donorCfg, _ := json.Marshal(map[string]any{
+		"schema": 0, "relay_url": relayServer.URL, "relay_ticket": relayTicket, "session_id": sessionID,
+		"model_id": entry.ID, "manifest": digest, "template_hash": template, "resource": "cpu",
+		"max_context_tokens": 1024, "max_batch_tokens": 64, "max_output_tokens": 256,
+		"max_first_quantum_ms": 50, "first_quantum_ms": 2, "wait_deadline_ms": 0,
+		"kv_layers": 2, "kv_heads": 2, "kv_head_dim": 32, "kv_dtype": "f16", "max_batch_output_tokens": 8,
+	})
+	if err := os.WriteFile(donorCfgPath, donorCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeLlama := buildFakeLlamaBinary(t, dir)
+	governorExe := buildGovernorBinary(t, dir)
+	donorGov, _ := startTestGovernor(t, governorExe, donorGovState)
+	defer donorGov.stop(true)
+	reqGov, _ := startTestGovernor(t, governorExe, reqGovState)
+	defer reqGov.stop(true)
+
+	type runningDaemon struct {
+		cmd    *exec.Cmd
+		stdin  io.WriteCloser
+		output *lockedBuffer
+		cfg    daemonConfigFile
+	}
+	startDaemon := func(stateDir, govStateDir string, extraArgs, extraEnv []string) *runningDaemon {
+		t.Helper()
+		args := []string{
+			"-state-dir", stateDir, "-addr", "127.0.0.1:0",
+			"-sidecar", filepath.Join(dir, "no-sidecar"),
+			"-requests-url", "",
+			"-governor-config", filepath.Join(govStateDir, "governor.json"),
+			"-watch-stdin",
+			"-shared-ca-cert", caPath,
+			"-auditor-keys", auditorKeysPath,
+		}
+		args = append(args, extraArgs...)
+		cmd := exec.Command(os.Args[0], args...)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		output := &lockedBuffer{}
+		cmd.Stdout = output
+		cmd.Stderr = output
+		cmd.Env = append(os.Environ(),
+			"QM_DAEMON_TEST_SUBPROCESS=1",
+			"QUILTMESH_METERED=0",
+			"QUILTMESH_STATE_DIR="+stateDir,
+		)
+		cmd.Env = append(cmd.Env, extraEnv...)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cfg := waitDaemonConfigSafe(t, stateDir, output)
+		client := &http.Client{Timeout: 8 * time.Second}
+		waitForDaemonHealth(t, client, cfg)
+		client.CloseIdleConnections()
+		return &runningDaemon{cmd: cmd, stdin: stdin, output: output, cfg: cfg}
+	}
+	stopDaemon := func(d *runningDaemon) {
+		t.Helper()
+		if d == nil || d.cmd == nil {
+			return
+		}
+		_ = d.stdin.Close()
+		done := make(chan struct{})
+		go func() {
+			_ = d.cmd.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(8 * time.Second):
+			_ = d.cmd.Process.Kill()
+			<-done
+		}
+	}
+	donorDaemon := startDaemon(donorState, donorGovState,
+		[]string{"-llama-server", fakeLlama, "-shared-donor-config", donorCfgPath},
+		[]string{"QM_FAKE_LLAMA=1", "QM_FAKE_LLAMA_REPLY=" + replyText})
+	defer stopDaemon(donorDaemon)
+	reqDaemon := startDaemon(reqState, reqGovState, nil, nil)
+	defer stopDaemon(reqDaemon)
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	defer client.CloseIdleConnections()
+	waitNativeEnabled(t, client, donorDaemon.cfg, donorGovState, true)
+	waitNativeEnabled(t, client, reqDaemon.cfg, reqGovState, false)
+
+	route := map[string]any{
+		"manifest": digest, "donorId": donorID, "relayUrl": relayServer.URL, "relayTicket": relayTicket,
+		"stage": "model", "loaded": true, "memoryBytes": 1024, "contextMax": 2048, "maxBatch": 8,
+		"rttMs": 10, "bandwidthMbps": 50,
+		"leaseExpires": time.Now().Add(time.Minute).UTC().Format(time.RFC3339),
+		"expiresAt":    time.Now().Add(2 * time.Minute).UTC().Format(time.RFC3339),
+	}
+	requestBody, _ := json.Marshal(map[string]any{
+		"manifest": digest, "templateHash": template, "sessionId": sessionID,
+		"promptTokens": encodeTestTokens(promptText), "maxTokens": 32, "maxContext": 1024,
+		"deadlineMs": 5000, "stage": "model", "requiredContextLen": 1024, "requiredBatch": 1,
+		"sampling": map[string]any{"temperatureMilli": 300, "topPMilli": 900, "topK": 40, "seed": 7},
+		"routes":   []any{route},
+	})
+	resp := daemonRequest(t, client, reqDaemon.cfg, http.MethodPost, "/api/shared/chat", string(requestBody), nil)
+	rawResp, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("shared chat status=%d body=%s requester-output=%s donor-output=%s",
+			resp.StatusCode, rawResp, reqDaemon.output.String(), donorDaemon.output.String())
+	}
+	var result sharedrequester.Response
+	if err := json.Unmarshal(rawResp, &result); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeTestTokens(t, result.OutputTokens); got != replyText {
+		t.Fatalf("shared reply tokens = %q, want %q", got, replyText)
+	}
+	if result.DonorID != donorID || result.LeaseID == "" || result.ReceiptID == "" || result.Receipt == nil ||
+		result.Receipt.Direction != "peer_served_us" || result.Receipt.Peer != donorID || result.Receipt.Credited <= 0 {
+		t.Fatalf("shared response = %+v", result)
+	}
+
+	// Requester local ledger received inbound credit; donor ledger recorded
+	// outbound visibility for the ephemeral conversation key.
+	resp = daemonRequest(t, client, reqDaemon.cfg, http.MethodGet, "/api/reciprocity", "", nil)
+	var reqMeter struct {
+		Peers []struct {
+			NodeID  string  `json:"node_id"`
+			Balance float64 `json:"balance"`
+		} `json:"peers"`
+		PeerCount        int `json:"peerCount"`
+		VoidedLeaseCount int `json:"voidedLeaseCount"`
+	}
+	decodeJSON(t, resp, &reqMeter)
+	if reqMeter.PeerCount != 1 || len(reqMeter.Peers) != 1 || reqMeter.Peers[0].NodeID != donorID ||
+		reqMeter.Peers[0].Balance <= 0 || reqMeter.VoidedLeaseCount != 0 {
+		t.Fatalf("requester reciprocity meter = %+v", reqMeter)
+	}
+	resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/reciprocity", "", nil)
+	var donorMeter struct {
+		PeerCount int `json:"peerCount"`
+	}
+	decodeJSON(t, resp, &donorMeter)
+	if donorMeter.PeerCount != 1 {
+		t.Fatalf("donor reciprocity meter = %+v", donorMeter)
+	}
+
+	// Denylist API voids the lease in the requester ledger via OnRevoke.
+	denyRec := audit.DenyRecord{
+		V: audit.RecordVersion, Donor: donorID, Lease: result.LeaseID,
+		Reason:       audit.ReasonGarbageOutput,
+		EvidenceHash: "sha256:" + strings.Repeat("cd", 32),
+		TimeMs:       time.Now().UTC().UnixMilli(),
+	}
+	signedDeny, err := audit.SignDenyRecord(denyRec, auditorPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denyBody, _ := json.Marshal(map[string]string{"record": base64.StdEncoding.EncodeToString(signedDeny)})
+	resp = daemonRequest(t, client, reqDaemon.cfg, http.MethodPost, "/api/denylist", string(denyBody), nil)
+	rawDeny, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("denylist add status=%d body=%s", resp.StatusCode, rawDeny)
+	}
+	resp = daemonRequest(t, client, reqDaemon.cfg, http.MethodGet, "/api/reciprocity", "", nil)
+	decodeJSON(t, resp, &reqMeter)
+	if reqMeter.VoidedLeaseCount != 1 {
+		t.Fatalf("voided lease count after denylist = %+v", reqMeter)
+	}
+
+	// Relay only saw TLS ciphertext/introduces; no plaintext protocol/content
+	// and no prompt/reply canary persisted in daemon output or state files.
+	bodies, requestCount := recorder.snapshot()
+	if requestCount < 6 || len(bodies) < 3 {
+		t.Fatalf("relay saw count=%d bodies=%d", requestCount, len(bodies))
+	}
+	for _, body := range bodies {
+		for _, needle := range [][]byte{
+			[]byte("gen_offer"), []byte("gen_input"), []byte("gen_output"), []byte("receipt"),
+			[]byte(digest), []byte(promptText), []byte(replyText),
+		} {
+			if bytes.Contains(body, needle) {
+				t.Fatalf("relay body leaked plaintext %q", needle)
+			}
+		}
+	}
+	for label, out := range map[string]string{"requester": reqDaemon.output.String(), "donor": donorDaemon.output.String()} {
+		if strings.Contains(out, promptText) || strings.Contains(out, replyText) || strings.Contains(out, "ed25519:") && strings.Contains(out, "ticket") {
+			t.Fatalf("%s daemon logs leaked canary or secret: %s", label, out)
+		}
+	}
+	// Check requester state files and ledger metadata only; no prompt/reply.
+	if err := filepath.Walk(reqState, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(raw), promptText) || strings.Contains(string(raw), replyText) {
+			t.Fatalf("canary persisted in requester state %s", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The requester ledger metadata includes the donor peer and receipt id.
+	ledgerRaw, err := os.ReadFile(filepath.Join(reqState, "reciprocity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ledgerRaw), donorID) || strings.Contains(string(ledgerRaw), promptText) {
+		t.Fatalf("requester ledger content unexpected: %s", ledgerRaw)
+	}
+}

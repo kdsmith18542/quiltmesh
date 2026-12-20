@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import {
   resetDaemonConfigCache,
+  type ApiActivityEvent,
   type ApiDonationSettings,
   type ApiGovernorEnvelope,
+  type ApiGovernorSnapshot,
   type ApiIdleState,
   type ApiModel,
   type ApiPowerState,
@@ -20,6 +22,7 @@ const baseSettings: ApiDonationSettings = {
   cpu: false,
   gpu: false,
   uploadCapPct: 10,
+  downCapPct: 10,
   diskCapGb: 50,
   idleOnly: true,
   paused: false,
@@ -54,6 +57,7 @@ function settingsFromEnvelope(env: ApiGovernorEnvelope, previousPaused: boolean)
     cpu,
     gpu,
     uploadCapPct: Math.floor(env.resources.network.upPct),
+    downCapPct: Math.floor(env.resources.network.downPct),
     diskCapGb: Math.floor(env.resources.disk.maxBytes / 1024 ** 3),
     idleOnly: env.guards.idleOnly,
     paused: previousPaused && env.sharedMode && (seeding || storageCache || cpu || gpu),
@@ -103,8 +107,10 @@ function jsonResponse(data: unknown, status = 200): Response {
   } as Response;
 }
 
-function sseResponse(deltas: string[]): Response {
-  const events = deltas.map((delta) => `data: ${JSON.stringify({ delta })}\n\n`);
+function sseResponse(deltas: string[], labels?: unknown): Response {
+  const events: string[] = [];
+  if (labels) events.push(`data: ${JSON.stringify({ labels })}\n\n`);
+  for (const delta of deltas) events.push(`data: ${JSON.stringify({ delta })}\n\n`);
   events.push('data: [DONE]\n\n');
   let index = 0;
   const encoder = new TextEncoder();
@@ -144,6 +150,8 @@ let models: ApiModel[];
 let idleState: ApiIdleState;
 let powerState: ApiPowerState;
 let sandboxReport: ApiSandboxReport | undefined;
+let governorSnapshot: ApiGovernorSnapshot | undefined;
+let activityEvents: ApiActivityEvent[];
 let fetchMock: ReturnType<typeof vi.fn>;
 let tauriInvoke: ReturnType<typeof vi.fn>;
 
@@ -171,6 +179,8 @@ beforeEach(() => {
   idleState = { known: true, seconds: 600, source: 'os', idle: true };
   powerState = { known: true, onBattery: false, source: 'os' };
   sandboxReport = undefined;
+  governorSnapshot = undefined;
+  activityEvents = [];
   fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/api/status')) {
@@ -184,6 +194,7 @@ beforeEach(() => {
           ramTotalBytes: 24_000_000_000,
           ramAvailableBytes: 18_000_000_000,
           diskFreeBytes: 200_000_000_000,
+          diskTotalBytes: 500_000_000_000,
           gpu: 'NVIDIA GeForce GTX 1080',
           vramGb: 8,
         },
@@ -193,9 +204,21 @@ beforeEach(() => {
         uploadMonth: '2026-12',
         uploadBytes: 1_500_000_000,
         uploadCapBytes: 50 * 1024 ** 3,
+        downloadBytes: 3_000_000,
+        cache: {
+          cacheBytes: 100_000_000,
+          entries: 1,
+          maxBytes: 50 * 1024 ** 3,
+          maxFreePct: 10,
+          diskTotalBytes: 500_000_000_000,
+          diskFreeBytes: 200_000_000_000,
+        },
+        reciprocity: { peerCount: 2, totalBalance: 3 * 1024 ** 3 },
         idle: idleState,
         power: powerState,
         sandbox: sandboxReport,
+        governor: governorSnapshot,
+        activity: activityEvents,
       });
     }
     if (url.endsWith('/api/catalog')) return jsonResponse(models);
@@ -288,12 +311,18 @@ describe('Quiltmesh app with daemon API', () => {
     await waitFor(() => expect(settings.seeding).toBe(true));
     const range = await screen.findByLabelText('Upload limit');
     fireEvent.change(range, { target: { value: '5' } });
-
     await waitFor(() => {
       expect(settings.sharedMode).toBe(true);
       expect(settings.seeding).toBe(true);
       expect(settings.uploadCapPct).toBe(5);
     });
+    const downRange = await screen.findByLabelText('Download limit');
+    fireEvent.change(downRange, { target: { value: '4' } });
+    await waitFor(() => {
+      expect(settings.downCapPct).toBe(4);
+      expect(envelope.resources.network.downPct).toBe(4);
+    });
+    expect(envelope.resources.network.upPct).toBe(5);
     expect(fetchMock).toHaveBeenCalled();
     const approvalCalls = tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope');
     expect(approvalCalls.length).toBe(2);
@@ -343,6 +372,75 @@ describe('Quiltmesh app with daemon API', () => {
       ([input, init]) => String(input).endsWith('/api/settings') && (init as RequestInit | undefined)?.method === 'PUT',
     );
     expect(settingsPuts.length).toBe(0);
+  });
+
+  it('shows live governor duty meters and metadata-only activity on Share & donate', async () => {
+    settings = { ...baseSettings, sharedMode: true, seeding: true };
+    const sharedEnv = defaultEnvelope();
+    sharedEnv.sharedMode = true;
+    sharedEnv.resources.network.enabled = true;
+    sharedEnv.resources.cpu.enabled = true;
+    sharedEnv.resources.gpu.enabled = true;
+    const duty = (spent: number) => ({
+      dutyPct: 10,
+      window: 10_000_000_000,
+      burst: 250_000_000,
+      windowBudget: 1_000_000_000,
+      hardWindowLimit: 1_250_000_000,
+      tokens: 150_000_000,
+      available: 150_000_000,
+      debt: 0,
+      windowSpent: spent,
+      lastOvershoot: 0,
+      totalOvershoot: 0,
+      refillRate: 0.1,
+    });
+    governorSnapshot = {
+      envelope: sharedEnv,
+      cpu: duty(250_000_000),
+      gpu: duty(100_000_000),
+      activeLeases: 2,
+      resources: {
+        available: true,
+        source: 'fake-gpu',
+        vramTrackedBytes: 256_000_000,
+        vramLimitBytes: 1_000_000_000,
+        killCount: 1,
+        lastKillReason: 'vram_exceeded',
+      },
+    };
+    activityEvents = [
+      {
+        time: '2026-12-19T12:00:00Z',
+        kind: 'seed',
+        outcome: 'started',
+        manifest: `man:${'ab'.repeat(32)}`,
+        tiles: 8,
+      },
+      {
+        time: '2026-12-19T12:01:00Z',
+        kind: 'download',
+        outcome: 'completed',
+        bytes: 1_000_000,
+      },
+    ];
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    expect(await screen.findByText(/2\.5% of window · cap 10%/)).toBeTruthy();
+    expect(await screen.findByText(/1\.0% of window · cap 10%/)).toBeTruthy();
+    expect(await screen.findByText(/1 limit kill/)).toBeTruthy();
+    expect(await screen.findByText(/6\.00 GB used of 24\.00 GB/)).toBeTruthy();
+    expect(await screen.findByText(/200\.00 GB free of 500\.00 GB/)).toBeTruthy();
+    expect(await screen.findByText(/cached 100 MB/)).toBeTruthy();
+    expect(await screen.findByText(/3 MB/)).toBeTruthy();
+    expect(await screen.findByText(/2 peers · 3\.22 GB priority/)).toBeTruthy();
+    expect(await screen.findByText('Recent activity')).toBeTruthy();
+    expect(await screen.findByText(/8 tiles/)).toBeTruthy();
+    expect(await screen.findByText(/1 MB/)).toBeTruthy();
   });
 
   it('reports degraded OS sandbox status on Share & donate', async () => {
@@ -404,10 +502,17 @@ describe('Quiltmesh app with daemon API', () => {
     expect((offSeedSwitch as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('keeps local chat in memory only and clears it from memory', async () => {
+  it('P2: keeps local chat in memory only and clears it from memory', async () => {
     models[0].downloaded = true;
     const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
     const chatBodies: string[] = [];
+    const idbOpen = vi.fn(() => {
+      throw new Error('IndexedDB must not be used for chat persistence');
+    });
+    Object.defineProperty(window, 'indexedDB', { value: { open: idbOpen }, configurable: true });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) {
         chatBodies.push(String(init?.body ?? ''));
@@ -435,6 +540,16 @@ describe('Quiltmesh app with daemon API', () => {
     // Only the onboarding flag may live in Web Storage; chat content never does.
     expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
     expect(storageDump()).not.toContain('QM-APP-CANARY');
+    expect(idbOpen).not.toHaveBeenCalled();
+    const consoleLines = [
+      ...consoleSpy.mock.calls,
+      ...consoleErrorSpy.mock.calls,
+      ...consoleWarnSpy.mock.calls,
+    ]
+      .flat()
+      .map((value) => String(value))
+      .join('\n');
+    expect(consoleLines).not.toContain('QM-APP-CANARY');
 
     fireEvent.click(screen.getByRole('button', { name: /New chat/ }));
     expect(screen.queryByText(promptCanary)).toBeNull();
@@ -451,6 +566,13 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.queryByText(promptCanary)).toBeNull();
     expect(screen.queryByText(replyCanary)).toBeNull();
     expect(storageDump()).not.toContain('QM-APP-CANARY');
+    expect(idbOpen).not.toHaveBeenCalled();
+    // Crash recovery path: remount after clearing the in-memory session must
+    // not resurrect any message or persist console/storage canaries.
+    consoleSpy.mockRestore();
+    consoleErrorSpy.mockRestore();
+    consoleWarnSpy.mockRestore();
+    delete (window as unknown as { indexedDB?: unknown }).indexedDB;
   });
 
   it('aborts an in-flight stream and clears it without resurrecting messages', async () => {
@@ -500,6 +622,122 @@ describe('Quiltmesh app with daemon API', () => {
     await waitFor(() => expect(screen.queryByText(/Could not complete/)).toBeNull());
     expect(storageDump()).not.toContain('QM-STREAM-CANARY');
   });
+  it('P10 route labels: displays daemon-derived SSE labels instead of UI text', async () => {
+    models[0].downloaded = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    const labels = {
+      operatorProvenance: 'project-boost',
+      contentReadability: 'operator-readable',
+      verification: { manifest: 'signed', operatorRole: true, spotCheck: 'passed' },
+    };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) {
+        return sseResponse(['labeled reply'], labels);
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    expect(screen.getByText('Local · private on this device')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    await screen.findByText('labeled reply');
+    expect(
+      screen.getByText('Project boost · operator-readable · signed manifest · operator role verified · spot-check passed'),
+    ).toBeTruthy();
+    // New chat clears the per-conversation daemon label back to the local fallback.
+    fireEvent.click(screen.getByRole('button', { name: /New chat/ }));
+    expect(screen.getByText('Local · private on this device')).toBeTruthy();
+  });
+
+  it('flags sensitive draft content locally without blocking send or storing text', async () => {
+    models[0].downloaded = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) {
+        return sseResponse(['sensitive reply']);
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    const secretCanary = 'QM-SENSITIVE-CANARY-7a3c';
+    const textarea = screen.getByLabelText('Message Qwen3 0.6B');
+    fireEvent.change(textarea, { target: { value: `My password is ${secretCanary}` } });
+    const warning = await screen.findByText(/secret-like details/);
+    expect(warning.textContent).toContain('Local inference keeps it on this PC');
+    // The warning names fixed categories only; it never repeats matched text.
+    expect(warning.textContent).not.toContain(secretCanary);
+    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+    // The warning is non-blocking: sending still works.
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    await screen.findByText('sensitive reply');
+    expect(storageDump()).not.toContain(secretCanary);
+  });
+
+  it('exports a conversation only after an explicit user action and warning', async () => {
+    models[0].downloaded = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) {
+        return sseResponse(['exportable reply']);
+      }
+      return original(input, init);
+    });
+    const createURL = vi.fn(() => 'blob:qm-export');
+    const revokeURL = vi.fn();
+    const createDesc = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const revokeDesc = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+    Object.defineProperty(URL, 'createObjectURL', { value: createURL, configurable: true, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeURL, configurable: true, writable: true });
+    const downloaded: string[] = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloaded.push(this.download);
+    });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    try {
+      render(<App />);
+      await screen.findByText('Your models. Your computer. Your call.');
+      fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+      fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+      await screen.findByText('Qwen3 0.6B');
+      fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+      await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+      fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: 'hello export' } });
+      fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+      await screen.findByText('exportable reply');
+      fireEvent.click(screen.getByRole('button', { name: /Export this conversation/ }));
+      expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('exported file will contain your prompts'));
+      expect(createURL).toHaveBeenCalledTimes(1);
+      expect(revokeURL).toHaveBeenCalledWith('blob:qm-export');
+      expect(downloaded).toHaveLength(1);
+      expect(downloaded[0]).toMatch(/^quiltmesh-chat-\d{8}T\d{6}Z\.md$/);
+      expect(await screen.findByText(/Downloaded a local export file/)).toBeTruthy();
+      expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+      // Cancelling the plain warning writes nothing.
+      confirmSpy.mockReturnValue(false);
+      fireEvent.click(screen.getByRole('button', { name: /Export this conversation/ }));
+      expect(createURL).toHaveBeenCalledTimes(1);
+    } finally {
+      clickSpy.mockRestore();
+      confirmSpy.mockRestore();
+      if (createDesc) Object.defineProperty(URL, 'createObjectURL', createDesc);
+      else delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
+      if (revokeDesc) Object.defineProperty(URL, 'revokeObjectURL', revokeDesc);
+      else delete (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL;
+    }
+  });
+
   it('P7 telemetry absence: fresh install makes only local daemon API requests', async () => {
     const sendBeacon = vi.fn();
     Object.defineProperty(navigator, 'sendBeacon', {

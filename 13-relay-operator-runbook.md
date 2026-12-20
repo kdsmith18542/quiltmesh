@@ -130,9 +130,15 @@ Recommended starting topology (06 #12: two relays, more regional later):
    as appropriate). Publish the relay node's role certificate (12 §2.1) and
    revocation reference alongside the URL; keep the node key 0600 on the relay
    host, rotate before expiry, and never reuse a compute or admin key as the
-   relay role key. Roll out one relay, verify, add second independent relay.
-   Never put relay credentials/private keys in this repo; publish only public
-   relay URLs and operator/retention metadata.
+   relay role key. `internal/relayconfig` validates strict relay config JSON,
+   pinned-root relay-only role certificates/revocations, retention 1–7 days,
+   HTTPS privacy-note/contact metadata, distinct per-node keys and
+   relay-vs-compute split-trust/at-least-two-independent-relays for
+   unlinkability labels; operators can run preflight validation with
+   `qm-sign verify-relay-config -config relay-config.json -roots
+   operator-roots.json [-compute-operator ID]`. Roll out one relay, verify, add second independent
+   relay. Never put relay credentials/private keys in this repo; publish only
+   public relay URLs and operator/retention metadata.
 
 ## 4. Privacy, logging and legal operations
 

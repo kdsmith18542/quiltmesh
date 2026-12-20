@@ -9,11 +9,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"lukechampine.com/blake3"
 )
 
 // TilerVersion goes into every manifest; bump it whenever a cutting rule changes.
-const TilerVersion = "qm-tile/0.2.0"
+const TilerVersion = manifest.TilerVersion
 
 // Tiles longer than MaxTileBytes are cut into PartBytes pieces (role
 // suffix "/p<k>"). Found in S8: Gemma 4's per_layer_token_embd tensor is
@@ -31,8 +32,9 @@ type Tile struct {
 	ID     string // "tile:" + BLAKE3 hex, filled in by Hash
 }
 
-// roleOf maps a tensor name to its tile role (SPEC §2.1). Expert groups
-// are not split yet: MoE "_exps" tensors get their own experts/<i> role.
+// roleOf maps a tensor name to its tile role (SPEC §2.1). CutWithOptions
+// splits MoE "_exps" tensors into experts/<i>/<g> groups; without a group
+// size they get one experts/<i> role per contiguous run.
 func roleOf(name string) string {
 	if strings.HasPrefix(name, "blk.") {
 		rest := name[len("blk."):]
@@ -55,12 +57,24 @@ func roleOf(name string) string {
 	return "other"
 }
 
-// Cut splits a validated file into tiles covering [0, Size) exactly.
-// Each run of consecutive tensors with the same role is one tile; padding
-// belongs to the tile before it; the last tile runs to end of file. A role
-// that appears in more than one run gets numbered runs (layer/3/0, ...),
-// and "other" runs are always numbered.
+// CutOptions selects optional tiling rules. ExpertGroupSize > 0 splits a
+// block's consecutive "_exps" tensors into groups of that many tensors with
+// roles experts/<i>/<g> (SPEC §2.1, §4).
+type CutOptions struct {
+	ExpertGroupSize int
+}
+
+// Cut splits a validated file into tiles covering [0, Size) exactly with the
+// default rules. Each run of consecutive tensors with the same role is one
+// tile; padding belongs to the tile before it; the last tile runs to end of
+// file. A role that appears in more than one run gets numbered runs
+// (layer/3/0, ...), and "other" runs are always numbered.
 func Cut(f *File) []Tile {
+	return CutWithOptions(f, CutOptions{})
+}
+
+// CutWithOptions is Cut with optional expert-group splitting.
+func CutWithOptions(f *File, opts CutOptions) []Tile {
 	tiles := []Tile{{Role: "header", Offset: 0}}
 	if len(f.Tensors) == 0 {
 		tiles[0].Length = f.Size
@@ -72,8 +86,15 @@ func Cut(f *File) []Tile {
 		start uint64
 	}
 	var runs []run
+	expertCounts := map[string]int{}
 	for _, t := range f.Tensors {
 		role := roleOf(t.Name)
+		if opts.ExpertGroupSize > 0 && strings.HasPrefix(role, "experts/") {
+			block := strings.TrimPrefix(role, "experts/")
+			ordinal := expertCounts[block]
+			role = fmt.Sprintf("experts/%s/%d", block, ordinal/opts.ExpertGroupSize)
+			expertCounts[block] = ordinal + 1
+		}
 		if len(runs) == 0 || runs[len(runs)-1].role != role {
 			runs = append(runs, run{role, f.DataStart + t.Offset})
 		}

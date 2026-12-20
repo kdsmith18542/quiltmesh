@@ -2,16 +2,21 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
@@ -842,6 +847,183 @@ func TestStatusIncludesMetadataOnlyGovernorSnapshot(t *testing.T) {
 	// The status snapshot is metadata only: no prompt/channel fields exist.
 	if strings.Contains(w.Body.String(), "prompt") || strings.Contains(w.Body.String(), "answer") {
 		t.Fatalf("governor status carried content fields: %s", w.Body)
+	}
+}
+
+type fakeDownloadMeter uint64
+
+func (f fakeDownloadMeter) DownloadBytes() uint64 { return uint64(f) }
+
+func TestStatusIncludesLiveSystemAndPeerDownloadMeter(t *testing.T) {
+	env := setup(t)
+	env.srv.systemSample = func() hardware.SystemSample {
+		return hardware.SystemSample{
+			RAMTotalBytes:     16_000_000_000,
+			RAMAvailableBytes: 10_000_000_000,
+			DiskTotalBytes:    100_000_000_000,
+			DiskFreeBytes:     40_000_000_000,
+		}
+	}
+	env.srv.downloadMeter = fakeDownloadMeter(3_500_000)
+	w := request(env.srv.Handler(), http.MethodGet, "/api/status", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body)
+	}
+	var body struct {
+		Device struct {
+			RAMTotalBytes     uint64 `json:"ramTotalBytes"`
+			RAMAvailableBytes uint64 `json:"ramAvailableBytes"`
+			DiskTotalBytes    uint64 `json:"diskTotalBytes"`
+			DiskFreeBytes     uint64 `json:"diskFreeBytes"`
+		} `json:"device"`
+		DownloadBytes uint64 `json:"downloadBytes"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Device.RAMTotalBytes != 16_000_000_000 || body.Device.RAMAvailableBytes != 10_000_000_000 ||
+		body.Device.DiskTotalBytes != 100_000_000_000 || body.Device.DiskFreeBytes != 40_000_000_000 ||
+		body.DownloadBytes != 3_500_000 {
+		t.Fatalf("live status = %+v body=%s", body, w.Body)
+	}
+}
+
+func TestActivityEndpointAndStatusActivity(t *testing.T) {
+	env := setup(t)
+	// No activity log configured: endpoint still returns an empty events array.
+	w := request(env.srv.Handler(), http.MethodGet, "/api/activity", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"events":[]`) {
+		t.Fatalf("empty activity = %d %s", w.Code, w.Body)
+	}
+	dir := t.TempDir()
+	log, err := activity.Open(filepath.Join(dir, "activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := "man:" + strings.Repeat("ab", 32)
+	at := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	if err := log.Add(activity.Event{
+		Time: at, Kind: "seed", Outcome: "paused", Reason: "foreground", Manifest: manifest, Tiles: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Add(activity.Event{Time: at.Add(time.Minute), Kind: "inference", Outcome: "completed", DurationMs: 12}); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.activity = log
+
+	w = request(env.srv.Handler(), http.MethodGet, "/api/activity?limit=1", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("activity = %d %s", w.Code, w.Body)
+	}
+	var body struct {
+		Events []activity.Event `json:"events"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Events) != 1 || body.Events[0].Kind != "inference" || body.Events[0].Outcome != "completed" || body.Events[0].DurationMs != 12 {
+		t.Fatalf("activity events = %+v", body.Events)
+	}
+	if w := request(env.srv.Handler(), http.MethodGet, "/api/activity?limit=0", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("bad activity limit = %d", w.Code)
+	}
+
+	w = request(env.srv.Handler(), http.MethodGet, "/api/status", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body)
+	}
+	var status struct {
+		Activity []activity.Event `json:"activity"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Activity) != 2 || status.Activity[0].Kind != "inference" || status.Activity[1].Manifest != manifest {
+		t.Fatalf("status activity = %+v", status.Activity)
+	}
+	// The response is metadata-only: fixed tokens/counts and no content field.
+	if strings.Contains(w.Body.String(), "prompt") || strings.Contains(w.Body.String(), "answer") {
+		t.Fatalf("status activity carried content fields: %s", w.Body)
+	}
+}
+
+func TestCacheAPIAndStatusStats(t *testing.T) {
+	env := setup(t)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "slice.bin")
+	data := []byte("cached-slice-bytes")
+	if err := os.WriteFile(src, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	root := filepath.Join(dir, "cache")
+	mgr, err := cache.Open(cache.Config{
+		Root: root, MaxBytes: 1000, MaxFreePct: 0,
+		StatFS: func(string) (cache.DiskStats, error) {
+			return cache.DiskStats{TotalBytes: 10000, FreeBytes: 8000}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.AddEntry("slice-1", "man:"+strings.Repeat("ab", 32), []cache.SourceFile{
+		{Name: "slice.bin", Path: src, SHA256: hex.EncodeToString(sum[:])},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.srv.cache = mgr
+
+	w := request(env.srv.Handler(), http.MethodGet, "/api/cache", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET cache = %d %s", w.Code, w.Body)
+	}
+	var body struct {
+		Entries []cache.Entry `json:"entries"`
+		Stats   cache.Stats   `json:"stats"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Entries) != 1 || body.Entries[0].ID != "slice-1" || body.Stats.CacheBytes != uint64(len(data)) || body.Stats.Entries != 1 {
+		t.Fatalf("cache list = %+v", body)
+	}
+	w = request(env.srv.Handler(), http.MethodGet, "/api/status", "")
+	var status struct {
+		Cache cache.Stats `json:"cache"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Cache.CacheBytes != uint64(len(data)) || status.Cache.Entries != 1 {
+		t.Fatalf("status cache = %+v", status.Cache)
+	}
+	w = request(env.srv.Handler(), http.MethodDelete, "/api/cache/slice-1", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"removed":true`) {
+		t.Fatalf("delete cache = %d %s", w.Code, w.Body)
+	}
+	if _, ok := mgr.Lookup("slice-1"); ok {
+		t.Fatal("cache entry survived API delete")
+	}
+	if w := request(env.srv.Handler(), http.MethodDelete, "/api/cache/bad%20id", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cache delete = %d %s", w.Code, w.Body)
+	}
+	// Envelope updates push disk limits to the cache manager and evict excess.
+	if _, _, err := mgr.AddEntry("slice-2", "", []cache.SourceFile{
+		{Name: "slice.bin", Path: src, SHA256: hex.EncodeToString(sum[:])},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	envCfg := governor.DefaultEnvelope()
+	envCfg.Resources.Disk.MaxBytes = 4
+	envCfg.Resources.Disk.MaxFreePct = 20
+	env.srv.applyEnvelopeHook(envCfg)
+	stats := mgr.Stats()
+	if stats.MaxBytes != 4 || stats.MaxFreePct != 20 {
+		t.Fatalf("cache limits not synced from envelope: %+v", stats)
+	}
+	if stats.CacheBytes != 0 || stats.Entries != 0 || len(mgr.List()) != 0 {
+		t.Fatalf("cache not evicted after lowered envelope quota: %+v", stats)
 	}
 }
 

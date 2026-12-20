@@ -10,9 +10,16 @@ limits + completion-port memory-limit watchdog + AppContainer isolation with
 a named-pipe daemon API and named-pipe watchdog IPC) and macOS (Seatbelt
 profile, background QoS, cgo/libproc-based process-tree CPU/memory watchdog).
 Live envelope-linked limits, Local-inference executor cap separation on all
-three platforms and honest per-layer degraded reporting are implemented;
-GPU/VRAM metering/kill and manual cross-OS native-dialog validation remain
-pending. Companion to
+three platforms, honest per-layer degraded reporting, GPU/VRAM metering/
+limit-kill through the watchdog resource monitor (NVIDIA `nvidia-smi` sampler
+plus Linux AMD amdgpu sysfs aggregate fallback with injectable test
+sampling), separate upload/download network caps in the
+sidecar, disk cache quota/eviction (`internal/cache`) wired to the envelope
+disk limits/API/UI, and the metadata-only activity logs (daemon work + watchdog
+governance/resource events merged in the API) plus live CPU/GPU/RAM/disk/
+network meters are implemented; real-device/cross-vendor GPU validation,
+population of donor cache slices from transfer/executor and manual cross-OS
+native-dialog validation remain pending. Companion to
 [03-security-and-governor.md](03-security-and-governor.md),
 [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md) and
@@ -71,9 +78,12 @@ dialog shown by the governor, 03):
 Defaults derive from 06 #4; the UI can lower caps, disable a resource, or
 leave Shared mode. `maxFreePct`/`maxBytes` uses the smaller disk bound.
 Device-measured uplink/downlink replaces assumed values when available;
-until measurement exists, the daemon's conservative default (20 Mbit/s) is
-used. Network caps have separate upload/download speed toggles applied by the
-sidecar's rate limiter in addition to the monthly upload counter.
+until measurement exists, the daemon uses conservative 20 Mbit/s defaults
+(`-uplink-mbit`/`-downlink-mbit`). Network caps have separate upload/download
+speed toggles (`upPct`/`downPct`, or lower `upKbpsOverride`/
+`downKbpsOverride` absolute caps) applied by the sidecar's token-bucket rate
+limiters in addition to the monthly upload counter; Local mode clears both
+caps.
 
 Effective cap (duty resources): `dutyPct` of the resource over `windowMs`,
 enforced with a bounded burst no larger than `burstMs` worth of work.
@@ -145,8 +155,8 @@ slices (09 §2.2) or operator boost nodes, not cap overrides.
 | Resource | Enforcement (primary) | Backstops / honesty |
 |---|---|---|
 | CPU | Linux cgroup v2 `cpu.max` quota; Windows Job Object CPU hard rate; token-bucket quanta | macOS has no unprivileged hard CPU cap: watchdog pauses/resumes the process tree at sample interval; report measured overshoot |
-| GPU duty | Preemptible quanta + duty token bucket + max batch/kernel size; stop process/context between quanta | Consumer GPUs lack hard % caps; measure GPU-busy time (driver/OS counters where available) and report overshoot/uncertainty |
-| VRAM | Admission estimate + `llama-server`/ORT flags; monitor process allocation | No universal per-process hard VRAM cap on consumer GPUs: kill/suspend on limit; watchdog-bound overshoot; document |
+| GPU duty | Preemptible quanta + duty token bucket + max batch/kernel size; stop process/context between quanta | Consumer GPUs lack hard % caps; watchdog resource monitor debits measured GPU-busy time for tracked donors (NVIDIA `nvidia-smi` utilization; cumulative counters where available) and reports interval uncertainty/overshoot |
+| VRAM | Admission estimate + `llama-server`/ORT flags; monitor tracked process allocation | No universal per-process hard VRAM cap on consumer GPUs: resource monitor kills tracked donor PIDs largest-first at the envelope cap (revoking leases) and fails closed if metering/attribution is unavailable; untracked/Local processes are never killed; watchdog-bound overshoot; document |
 | RAM | cgroup v2 `memory.max` / Windows Job memory limit + memory-limit completion-port kill; macOS watchdog RSS limit | OOM kill/restart notice; no cap bypass; stage sizes admitted under cap |
 | Disk | Cache quota/eviction on opted-in stage/model files only; 10% free/max 50 GiB | Never evict user's downloaded/local files without their action; eviction only donor-managed cache slices |
 | Network | Sidecar upload/download token buckets with user speed toggles + monthly upload counter | Persist monthly bytes; stop at 50 GiB; reset on UTC month; metered guard pauses |
@@ -185,6 +195,12 @@ degrades honestly.
 - An activity log records metadata only: job/lease IDs (rotated, not stable
   identities), model manifest digest/stage ID, token/tensor counts,
   duration, cap state, error codes. No prompts, answers, tensors or content.
+  The daemon persists a bounded 0600 log with fixed validated fields only (no
+  free-text field), and the watchdog persists its own bounded 0600 log of
+  envelope updates, guard transitions and monitor kills; the API merges both
+  at `GET /api/activity` and in `/api/status`, and the app displays the recent
+  entries plus live CPU/GPU duty/VRAM/RAM/disk/network meters on Share &
+  donate.
 - Denial/overshoot/foreground events are visible (e.g., "hit memory limit
   and was stopped") rather than silent.
 
@@ -331,10 +347,29 @@ KV/memory overflow, policy bounds/clamping, guard fail-closed matrix, lease
 expiry/renew/revoke/TTL, admission queue/decline decisions, memory cap
 enforcement, resource toggles and preemption checks. The separate watchdog
 process/envelope-owned store/lease/admission/duty IPC is implemented in
-§10.1. **Not yet implemented:** real GPU-busy/VRAM metering and kill,
-network/disk enforcement, disk cache eviction, metadata UI activity log, and
-the Phase 2 red-team/load/gate evidence (including cross-OS network-capture
-P1 in 08). No Phase 2 gate is claimed.
+§10.1. **Not yet implemented:** Intel/Metal GPU samplers and real-device
+GPU overshoot measurements, donor-slice population of the cache in
+transfer/executor, and the Phase 2 red-team/load/gate evidence (including
+cross-OS network-capture P1 in 08). No Phase 2 gate is claimed. Linux AMD
+amdgpu sysfs aggregate busy/VRAM sampling is implemented as a fallback with
+`ProcessesKnown=false` (active GPU donation fails closed without per-process
+attribution).
+
+### 10.2 Disk cache and HTTPS fallback pacing (19 Dec 2026)
+
+- `internal/cache` implements the §4 disk row as a bounded donor cache
+  (envelope-linked quota + free-space reserve, LRU eviction, verified copies,
+  strict 0600 index, API/UI stats and `DELETE /api/cache/{id}`). Only the
+  private `<state-dir>/cache` tree is mutated; local model files remain under
+  user control. `qm-cache prune -max-age` (`cache.Manager.PruneOlderThan`)
+  removes entries unused beyond the chosen age for donor retention hygiene;
+  `-activity-retention` similarly prunes old metadata-only activity events at
+  startup. Donor slice population wiring remains pending.
+- `internal/download` paces HTTPS fallback tile reads and shared-piece HTTPS
+  range reads to the Shared-mode envelope download cap (independent
+  `downPct`/`downKbpsOverride` × `-downlink-mbit`) with a 250 ms idle-burst
+  allowance; Local mode and disabled network donation stay unlimited. Peer
+  fetches remain throttled by the sidecar's shared download token bucket.
 
 ### 10.1 Daemon/transfer/executor wiring (18 Dec 2026)
 
@@ -368,7 +403,8 @@ P1 in 08). No Phase 2 gate is claimed.
   invalid or unknown-field files), owns the 0600 native approval token, and
   serves an authenticated loopback IPC API (`/v1/envelope`,
   `/v1/envelope/native`, `/v1/guards`, `/v1/admit`, `/v1/quantum`,
-  `/v1/preempt`, `/v1/debit`, `/v1/leases`, `/v1/status`). Admission,
+  `/v1/preempt`, `/v1/debit`, `/v1/leases`, `/v1/processes`, `/v1/activity`,
+  `/v1/status`). Admission,
   duty-bucket debit/budget and per-quantum checks are evaluated by the
   watchdog itself; any IPC failure fails closed (`DenyGovernorUnavailable` /
   `ErrGovernorUnavailable`) and per-quantum guard reports revoke leases when
@@ -480,17 +516,33 @@ P1 in 08). No Phase 2 gate is claimed.
   watchdog; leaving Shared mode stops the sidecar and clears mode state. On
   startup the daemon passes the watchdog envelope to
   `ApplyGovernorEnvelope(env, settings)` and API updates flow through the same
-  hook rather than re-deriving the envelope from legacy settings. Network
-  upload rate still comes from the sidecar limiter (`set_rate`) using the
-  envelope's upload percentage; existing monthly byte accounting remains
-  authoritative.
-- **Executor (`internal/infer`):** `ChatShared` is the Shared-mode donor
-  execution path: it requires configured governor + guard state, runs
-  `Governor.Admit` (memory/KV/policy/lease/guards/duty), then checks
-  `CanStartQuantum` and records measured time via `Debit` at each token delta
-  boundary. Foreground, battery/metered, Shared→Local/lease revocation or duty
+  hook rather than re-deriving the envelope from legacy settings. Separate
+  upload and download caps come from the envelope (`upPct`/`downPct` or
+  lower `upKbpsOverride`/`downKbpsOverride`, using `-uplink-mbit`/`-downlink-mbit`
+  with conservative 20 Mbit/s defaults) and are pushed to the sidecar's
+  `set_rate` on updates and restored on sidecar restart. The sidecar applies
+  the upload token bucket to seed streams and a separate shared download
+  token bucket to peer-fetch stream reads before verification/writes; Local
+  mode stops the sidecar and clears both caps. Existing monthly upload byte
+  accounting remains authoritative. Legacy `DonationSettings` exposes
+  `uploadCapPct` and `downCapPct` (both lower-only, 0–10%); UI/tests cover
+  independent lowering, envelope override precedence, fake-sidecar command
+  payloads and Rust limiter/reader coverage.
+- **Executor (`internal/infer`):** `ChatShared` and its token-oriented entry
+  point `ChatSharedTokens` are the Shared-mode donor execution paths: they
+  require configured governor + guard state, run `Governor.Admit`
+  (memory/KV/policy/lease/guards/duty), then check `CanStartQuantum` and
+  record measured time via `Debit` at each token delta boundary.
+  `ChatSharedTokens` detokenizes input tokens via llama-server `/detokenize`,
+  runs the governed streaming chat path, and tokenizes the reply via
+  `/tokenize` for `sharednode`/`-shared-donor-config` network sessions;
+  prompts/replies are never logged/persisted and errors are content-free.
+  Foreground, battery/metered, Shared→Local/lease revocation or duty
   exhaustion stops the stream before the next delta with a content-free reason;
-  missing governor/guards fails closed. Local inference `Chat` intentionally
+  missing governor/guards fails closed. It also registers the running
+  `llama-server` PID with the watchdog resource monitor under the lease before
+  streaming (failing closed and stopping the executor if registration fails)
+  and unregisters on exit. Local inference `Chat` intentionally
   bypasses donation caps/leases (11 §1) and a test verifies it still works when
   Shared guards would deny.
 - **Tests:** transfer integration tests cover envelope mapping, persisted
@@ -606,7 +658,86 @@ P1 in 08). No Phase 2 gate is claimed.
   cover the Tauri pipe native-approval client and loopback-to-pipe bridge.
   Manual real-device GPU/Metal, AppContainer sidecar/llama-server paths, and
   cross-OS packet-capture evidence remain pending.
-- **Still not built:** capped cgroup wiring for the Phase 3 shared donor
-  executor, GPU/VRAM metering/kill, network/disk enforcement and cache
-  eviction, manual cross-OS dialog validation, metadata UI meters/activity
-  log and relay-only inference.
+- **GPU/VRAM resource monitor (19 Dec 2026):** `internal/hardware`
+  `NVIDIASampler` reads `nvidia-smi` utilization/memory and compute-app
+  PID/VRAM (parser unit-tested with an injected command runner). The
+  `internal/governor.ResourceMonitor` accepts injectable `GPUSampler`, clock
+  and kill function. The watchdog (`qm-governor -monitor-interval`, default
+  500 ms) runs it and exposes `POST /v1/processes` and
+  `DELETE /v1/processes/{pid}` for the executor to register active Shared
+  donor PIDs and leases. While tracked donors run, measured GPU-busy time
+  (cumulative counter delta or integrated utilization with reported
+  `approximate`/`uncertainty`) is debited to the GPU duty bucket so
+  `CanStartQuantum` stops over-budget work; machine GPU activity with no
+  tracked donors (Local inference/user apps) is never charged. Per-tick VRAM
+  is attributed only to tracked PIDs; above the envelope `gpu.vramBytes` the
+  largest tracked donors are killed until under cap, their leases revoked and
+  metadata-only kill info reported. Untracked/Local PIDs are never killed.
+  Sampler, invalid-utilization or attribution failure while GPU donation is
+  active fails closed by killing tracked donors and revoking leases.
+  Counter resets are reported without charging a false delta. `infer.Manager`
+  `ChatShared` registers the live executor PID before streaming (stopping it
+  and failing closed if registration fails) and unregisters on exit.
+  Watchdog `/v1/status` and daemon `GET /api/status` include metadata-only
+  `governor.resources` fields (availability/reason, utilization, busy and
+  duty overshoot, tracked/limit/used/overshoot VRAM, kill count/reason/time,
+  uncertainty/counter resets) with no paths, PIDs or content. Tests cover
+  sampler parsing/unavailable errors, counter and utilization metering, Local
+  exclusion, VRAM kill ordering/lease revocation/untracked safety, kill
+  failure/retry, fail-closed unavailable/unattributed/invalid samples,
+  tracking validation, the Run loop, watchdog IPC/client status and executor
+  process-registration failure cleanup.
+- **Metadata-only activity log + live UI meters (19 Dec 2026):**
+  `internal/activity` persists a bounded (200 events) strict-JSON log at
+  `<state-dir>/activity.json` (0600, private regular file required on reload,
+  group/world-readable or unknown-field/malformed files fail closed) with
+  event time, fixed-token kind/outcome/reason, manifest digest, rotated lease
+  ID, byte/tile/token/step counts and duration. Validation rejects spaces,
+  arbitrary text and invalid digests without echoing values, so prompts,
+  answers and tensors cannot be recorded; a nil log is a no-op. `qm-daemon`
+  opens it at startup and passes it to transfer (seed start/stop/pause/resume/
+  quota, peer fetch start/complete/incomplete/fail), download (start/complete/
+  fail/stop/remove), infer (`ChatShared` completed/stopped/denied with
+  content-free reason codes) and the API. `GET /api/activity?limit=N` (1..200,
+  newest first) returns `{events}` and `GET /api/status` includes the latest
+  20 events plus the existing metadata-only governor snapshot. The app's
+  Share & donate page shows live CPU/GPU duty meters computed against the
+  governor window cap, GPU VRAM tracked/limit and limit-kill/unavailable state
+  from `governor.resources`, live RAM usage and disk free/total refreshed by
+  `/api/status`, session peer-download bytes from sidecar `download` events,
+  while keeping Local inference excluded, and lists recent activity entries
+  (kind/outcome/reason/manifest prefix/counts/duration) with no content. The
+  watchdog owns its own bounded 0600 `activity.json` in the governor state
+  dir: envelope updates log `governor/updated/ui|native`, guard transitions
+  log `guard/paused|resumed` once per state change (with fixed reason), and
+  monitor kills log metadata-only `resource/killed` with reason + bytes (no
+  PIDs). The client exposes `GET /v1/activity?limit=N`; `qm-daemon` merges
+  daemon and watchdog events newest-first (falling back to local events if
+  the watchdog is unreachable). Tests cover persistence/0600/reopen/bounds, invalid content
+  and malformed-file fail-closed handling, concurrent adds, API/status output,
+  transfer quota/fetch events, download events, `ChatShared` completion/denial
+  events with prompt/reply canary sweeps, and app live-meter/activity display.
+- **Disk cache quota/eviction (19 Dec 2026):** `internal/cache` owns a private
+  donor cache under `<state-dir>/cache` (0700) with a strict 0600 index that
+  fails closed on malformed/unknown/duplicate/insecure metadata. Entries hold
+  SHA256-verified regular files copied from verified sources (symlink/path
+  traversal/reserved names rejected); `AddEntry` stages/rehashes files,
+  rejects entries over `maxBytes` or when the free-space reserve cannot be met,
+  then evicts LRU entries to satisfy the envelope `disk.maxBytes` and
+  `disk.maxFreePct` free floor; `Touch` protects hot entries, `Remove` deletes
+  explicit entries, and eviction only touches the cache root, never user local
+  model files. `/api/cache` lists entries/stats, `DELETE /api/cache/{id}`
+  removes by validated ID, envelope updates push limits and enforce eviction,
+  and seeds verified cached entries matching redistributable signed catalogue
+  manifests from `<state-dir>/cache` only when Shared mode, seeding and
+  storage-cache donation are all enabled; disabling storage-cache stops those
+  cache seeders immediately, and `qm-cache` provides explicit verified
+  add/list/stats/remove/enforce/prune CLI operations. Donor-slice population
+  from the future shared executor remains pending.
+- **Not built yet:** real-device/Intel/Metal GPU sampling validation (Linux
+  AMD sysfs aggregate busy/VRAM sampling exists without per-process
+  attribution so active GPU donation fails closed), automatic donor-slice
+  cache population, manual cross-OS dialog validation and separate-host
+  relay-only inference/P4-P5 evidence. Shared donor execution stays in the
+  daemon's capped cgroup/Job/watchdog scope and never uses the uncapped Local
+  executor helper/cgroup.

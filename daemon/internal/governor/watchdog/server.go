@@ -1,17 +1,22 @@
 package watchdog
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 )
 
 // ServerConfig configures the loopback governor watchdog IPC server.
@@ -23,6 +28,11 @@ type ServerConfig struct {
 	// defaults to 5 seconds; stale/unknown guards fail closed.
 	GuardTTL time.Duration
 	Now      func() time.Time
+	// GPUSampler and KillProcess are optional injection points for the
+	// GPU/VRAM resource monitor (tests use deterministic fakes; production
+	// defaults to nvidia-smi sampling and OS process kill).
+	GPUSampler  hardware.GPUSampler
+	KillProcess func(pid int) error
 }
 
 // Server is the authoritative watchdog governor. It owns envelope persistence,
@@ -31,17 +41,22 @@ type Server struct {
 	mu         sync.Mutex
 	store      *EnvelopeStore
 	gov        *governor.Governor
+	monitor    *governor.ResourceMonitor
+	activity   *activity.Log
 	apiToken   string
 	nativeTok  string
 	guardTTL   time.Duration
 	now        func() time.Time
 	instanceID string
 
-	guards     governor.GuardState
-	guardsAt   time.Time
-	guardsSet  bool
-	sandbox    any
-	onEnvelope func(governor.Envelope)
+	guards       governor.GuardState
+	guardsAt     time.Time
+	guardsSet    bool
+	guardAllowed bool
+	guardReason  governor.DenyReason
+	guardLogged  bool
+	sandbox      any
+	onEnvelope   func(governor.Envelope)
 }
 
 // NewServer opens the persisted envelope and creates the watchdog server.
@@ -68,19 +83,52 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	act, err := activity.Open(filepath.Join(filepath.Dir(cfg.Store.Path()), "activity.json"))
+	if err != nil {
+		return nil, err
+	}
 	id, err := randomHex16()
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+	s := &Server{
 		store:      cfg.Store,
 		gov:        gov,
+		activity:   act,
 		apiToken:   cfg.APIToken,
 		nativeTok:  cfg.NativeToken,
 		guardTTL:   ttl,
 		now:        now,
 		instanceID: id,
-	}, nil
+	}
+	monitor, err := governor.NewResourceMonitor(governor.ResourceMonitorConfig{
+		Governor: gov,
+		Sampler:  cfg.GPUSampler,
+		Now:      now,
+		Kill:     cfg.KillProcess,
+		OnKill:   s.recordMonitorKill,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.monitor = monitor
+	return s, nil
+}
+
+func (s *Server) recordActivity(e activity.Event) {
+	if e.Time.IsZero() {
+		e.Time = s.now().UTC()
+	}
+	_ = s.activity.Add(e)
+}
+
+func (s *Server) recordMonitorKill(reason governor.DenyReason, bytes uint64) {
+	s.recordActivity(activity.Event{
+		Kind:    "resource",
+		Outcome: "killed",
+		Reason:  string(reason),
+		Bytes:   bytes,
+	})
 }
 
 // InstanceID returns this watchdog process's random instance identifier.
@@ -113,6 +161,14 @@ func (s *Server) Snapshot() governor.GovernorSnapshot {
 	return s.gov.Snapshot(s.now())
 }
 
+// Monitor returns the watchdog's GPU/VRAM resource monitor.
+func (s *Server) Monitor() *governor.ResourceMonitor { return s.monitor }
+
+// RunMonitor runs the GPU/VRAM sampling loop until ctx is cancelled.
+func (s *Server) RunMonitor(ctx context.Context, interval time.Duration) {
+	s.monitor.Run(ctx, interval)
+}
+
 // Handler returns the authenticated loopback HTTP API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -130,6 +186,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/leases/revoke-all", s.handleLeaseRevokeAll)
 	mux.HandleFunc("POST /v1/leases/{id}/renew", s.handleLeaseRenew)
 	mux.HandleFunc("DELETE /v1/leases/{id}", s.handleLeaseRevoke)
+	mux.HandleFunc("POST /v1/processes", s.handleProcessTrack)
+	mux.HandleFunc("DELETE /v1/processes/{pid}", s.handleProcessUntrack)
+	mux.HandleFunc("GET /v1/activity", s.handleActivity)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// No browser page should talk to the governor IPC; rejecting Origin
@@ -216,6 +275,11 @@ func (s *Server) applyEnvelope(next governor.Envelope, native bool) (governor.En
 	if obs != nil {
 		obs(out.Clone())
 	}
+	mode := "ui"
+	if native {
+		mode = "native"
+	}
+	s.recordActivity(activity.Event{Kind: "governor", Outcome: "updated", Reason: mode})
 	return out, nil
 }
 
@@ -267,7 +331,9 @@ func (s *Server) guardsAllowedLocked(now time.Time) (bool, governor.DenyReason) 
 }
 
 // recordGuardsLocked stores fresh guard inputs and revokes all leases
-// immediately if the envelope/guards deny donor work.
+// immediately if the envelope/guards deny donor work. Guard state transitions
+// are appended to the watchdog activity log (unchanged repeated denials do not
+// flood it).
 func (s *Server) recordGuardsLocked(g governor.GuardState, now time.Time) (bool, governor.DenyReason) {
 	s.guards = g
 	s.guardsAt = now
@@ -276,6 +342,16 @@ func (s *Server) recordGuardsLocked(g governor.GuardState, now time.Time) (bool,
 	if !allowed {
 		s.gov.RevokeAllLeases()
 	}
+	if !s.guardLogged || allowed != s.guardAllowed || reason != s.guardReason {
+		if !allowed {
+			s.recordActivity(activity.Event{Kind: "guard", Outcome: "paused", Reason: string(reason)})
+		} else if s.guardLogged && !s.guardAllowed {
+			s.recordActivity(activity.Event{Kind: "guard", Outcome: "resumed"})
+		}
+	}
+	s.guardAllowed = allowed
+	s.guardReason = reason
+	s.guardLogged = true
 	return allowed, reason
 }
 
@@ -452,6 +528,61 @@ func (s *Server) handleLeaseRevoke(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLeaseRevokeAll(w http.ResponseWriter, r *http.Request) {
 	s.gov.RevokeAllLeases()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type processTrackRPC struct {
+	LeaseID string `json:"leaseId"`
+	PID     int    `json:"pid"`
+}
+
+// handleProcessTrack registers a Shared donor PID with the resource monitor
+// under an active lease; untracked/Local processes are never monitored or
+// killed.
+func (s *Server) handleProcessTrack(w http.ResponseWriter, r *http.Request) {
+	var req processTrackRPC
+	if !decodeBody(w, r, 1<<10, &req) {
+		return
+	}
+	if err := s.monitor.TrackProcess(req.LeaseID, req.PID); err != nil {
+		switch {
+		case errors.Is(err, governor.ErrSharedModeOff),
+			errors.Is(err, governor.ErrLeaseRequired),
+			errors.Is(err, governor.ErrLeaseNotFound),
+			errors.Is(err, governor.ErrLeaseExpired):
+			writeErr(w, http.StatusForbidden, err.Error())
+		default:
+			writeErr(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleProcessUntrack(w http.ResponseWriter, r *http.Request) {
+	pid, err := strconv.Atoi(r.PathValue("pid"))
+	if err != nil || pid <= 0 {
+		writeErr(w, http.StatusBadRequest, "invalid pid")
+		return
+	}
+	s.monitor.UntrackProcess(pid)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > activity.DefaultMaxEvents {
+			writeErr(w, http.StatusBadRequest, "limit must be between 1 and 200")
+			return
+		}
+		limit = n
+	}
+	events := s.activity.List(limit)
+	if events == nil {
+		events = []activity.Event{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
 }
 
 // DecodeEnvelopeStrict is shared by tests/client parsing.

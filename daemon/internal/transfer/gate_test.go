@@ -46,7 +46,6 @@ func TestFiveSeedersGate(t *testing.T) {
 		uplinkMbit = 20.0
 		capPct     = 10
 		fileSize   = 16 << 20
-		pieceKib   = 1024
 		tileSize   = 1 << 20
 	)
 	if fileSize%tileSize != 0 {

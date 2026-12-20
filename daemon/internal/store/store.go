@@ -44,6 +44,7 @@ type DonationSettings struct {
 	CPU          bool `json:"cpu"`
 	GPU          bool `json:"gpu"`
 	UploadCapPct int  `json:"uploadCapPct"`
+	DownCapPct   int  `json:"downCapPct"`
 	DiskCapGb    int  `json:"diskCapGb"`
 	IdleOnly     bool `json:"idleOnly"`
 	Paused       bool `json:"paused"`
@@ -57,6 +58,7 @@ func DefaultDonation() DonationSettings {
 		CPU:          false,
 		GPU:          false,
 		UploadCapPct: 10,
+		DownCapPct:   10,
 		DiskCapGb:    50,
 		IdleOnly:     true,
 		Paused:       false,
@@ -174,6 +176,14 @@ func EnvelopeFromDonation(settings DonationSettings, uploadCapBytes uint64) gove
 		pct = 10
 	}
 	env.Resources.Network.UpPct = float64(pct)
+	downPct := settings.DownCapPct
+	if downPct < 0 {
+		downPct = 0
+	}
+	if downPct > 10 {
+		downPct = 10
+	}
+	env.Resources.Network.DownPct = float64(downPct)
 	env.Resources.Network.Enabled = settings.SharedMode && settings.Seeding
 	env.Guards.IdleOnly = settings.IdleOnly
 	env.Guards.IdleThresholdSec = 300
@@ -206,6 +216,13 @@ func DonationFromEnvelope(env governor.Envelope, paused bool) DonationSettings {
 	if pct > 10 {
 		pct = 10
 	}
+	downPct := int(math.Floor(env.Resources.Network.DownPct))
+	if downPct < 0 {
+		downPct = 0
+	}
+	if downPct > 10 {
+		downPct = 10
+	}
 	diskGb := int(env.Resources.Disk.MaxBytes >> 30)
 	if diskGb > 50 {
 		diskGb = 50
@@ -222,6 +239,7 @@ func DonationFromEnvelope(env governor.Envelope, paused bool) DonationSettings {
 		CPU:          cpu,
 		GPU:          gpu,
 		UploadCapPct: pct,
+		DownCapPct:   downPct,
 		DiskCapGb:    diskGb,
 		IdleOnly:     env.Guards.IdleOnly,
 		Paused:       pausedOut,
@@ -370,7 +388,7 @@ var ErrCapRaise = errors.New("caps can only be lowered through this API")
 // embedded store path and the external watchdog-backed API path share the
 // exact same limits/validation.
 func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) (governor.Envelope, error) {
-	if next.UploadCapPct < 0 || next.UploadCapPct > 10 || next.DiskCapGb < 0 || next.DiskCapGb > 50 {
+	if next.UploadCapPct < 0 || next.UploadCapPct > 10 || next.DownCapPct < 0 || next.DownCapPct > 10 || next.DiskCapGb < 0 || next.DiskCapGb > 50 {
 		return governor.Envelope{}, ErrCapRaise
 	}
 	req := curEnv.Clone()
@@ -378,6 +396,7 @@ func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) 
 	req.SharedMode = next.SharedMode
 	req.Resources.Network.Enabled = next.SharedMode && next.Seeding
 	req.Resources.Network.UpPct = float64(next.UploadCapPct)
+	req.Resources.Network.DownPct = float64(next.DownCapPct)
 	req.Resources.Disk.Enabled = next.SharedMode && next.StorageCache
 	if next.DiskCapGb > 0 {
 		req.Resources.Disk.MaxBytes = uint64(next.DiskCapGb) << 30

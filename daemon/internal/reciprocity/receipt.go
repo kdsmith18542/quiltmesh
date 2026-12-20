@@ -313,6 +313,166 @@ func (sr SignedReceipt) Verify() (Receipt, string, error) {
 	return r, receiptIDFromCanonical(canonical), nil
 }
 
+// decodeReceiptFields strict-decodes the canonical receipt fields from a CBOR
+// map. Signatures are optional only for unsigned canonical receipt decoding.
+func decodeReceiptFields(m map[string]any, allowSigs bool) (Receipt, []byte, []byte, error) {
+	var r Receipt
+	var donorSig, requesterSig []byte
+	readUint := func(v any) (uint64, bool) {
+		n, ok := v.(uint64)
+		return n, ok
+	}
+	for key, value := range m {
+		switch key {
+		case "v":
+			n, ok := readUint(value)
+			if !ok || n > math.MaxInt32 {
+				return Receipt{}, nil, nil, errors.New("receipt v is not a uint")
+			}
+			r.Version = int(n)
+		case "kind":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt kind is not text")
+			}
+			r.Kind = s
+		case "man":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt man is not text")
+			}
+			r.Manifest = s
+		case "stage":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt stage is not text")
+			}
+			r.Stage = s
+		case "donor":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt donor is not text")
+			}
+			r.Donor = s
+		case "requester":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt requester is not text")
+			}
+			r.Requester = s
+		case "units":
+			n, ok := readUint(value)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt units is not a uint")
+			}
+			r.Units = n
+		case "lease":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt lease is not text")
+			}
+			r.Lease = s
+		case "start":
+			n, ok := readUint(value)
+			if !ok || n > math.MaxInt64 {
+				return Receipt{}, nil, nil, errors.New("receipt start is not a uint")
+			}
+			r.Start = int64(n)
+		case "end":
+			n, ok := readUint(value)
+			if !ok || n > math.MaxInt64 {
+				return Receipt{}, nil, nil, errors.New("receipt end is not a uint")
+			}
+			r.End = int64(n)
+		case "in_hash":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt in_hash is not text")
+			}
+			r.InHash = s
+		case "out_hash":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt out_hash is not text")
+			}
+			r.OutHash = s
+		case "steps":
+			arr, ok := value.([]any)
+			if !ok || len(arr) != 2 {
+				return Receipt{}, nil, nil, errors.New("receipt steps must be a two-element array")
+			}
+			from, ok1 := readUint(arr[0])
+			to, ok2 := readUint(arr[1])
+			if !ok1 || !ok2 {
+				return Receipt{}, nil, nil, errors.New("receipt steps must be uints")
+			}
+			r.Steps = &[2]uint64{from, to}
+		case "spot_check":
+			s, ok := value.(string)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt spot_check is not text")
+			}
+			r.SpotCheck = s
+		case "donor_sig":
+			if !allowSigs {
+				return Receipt{}, nil, nil, fmt.Errorf("unknown receipt field %q", key)
+			}
+			b, ok := value.([]byte)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt donor_sig is not bytes")
+			}
+			donorSig = b
+		case "requester_sig":
+			if !allowSigs {
+				return Receipt{}, nil, nil, fmt.Errorf("unknown receipt field %q", key)
+			}
+			b, ok := value.([]byte)
+			if !ok {
+				return Receipt{}, nil, nil, errors.New("receipt requester_sig is not bytes")
+			}
+			requesterSig = b
+		default:
+			// Unknown fields are rejected so no prompt/answer/usage data can be
+			// smuggled into a receipt map.
+			return Receipt{}, nil, nil, fmt.Errorf("unknown receipt field %q", key)
+		}
+	}
+	return r, donorSig, requesterSig, nil
+}
+
+// UnmarshalReceipt strictly decodes an unsigned canonical receipt payload.
+func UnmarshalReceipt(raw []byte) (Receipt, error) {
+	if len(raw) == 0 || len(raw) > MaxSignedReceiptBytes {
+		return Receipt{}, errors.New("receipt size out of bounds")
+	}
+	val, rest, err := parseCBORValue(raw, 0, MaxSignedReceiptBytes)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("receipt CBOR: %w", err)
+	}
+	if len(rest) != 0 {
+		return Receipt{}, errors.New("trailing bytes after receipt CBOR")
+	}
+	m, ok := val.(map[string]any)
+	if !ok {
+		return Receipt{}, errors.New("receipt must be a CBOR map")
+	}
+	r, _, _, err := decodeReceiptFields(m, false)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if err := r.Validate(); err != nil {
+		return Receipt{}, err
+	}
+	expected, err := r.CanonicalCBOR()
+	if err != nil {
+		return Receipt{}, err
+	}
+	if !bytesEqual(expected, raw) {
+		return Receipt{}, errors.New("receipt CBOR is not canonical")
+	}
+	return r, nil
+}
+
 // UnmarshalSignedReceipt strictly decodes deterministic CBOR, rejects unknown
 // or non-canonical fields, and verifies both signatures.
 func UnmarshalSignedReceipt(raw []byte) (SignedReceipt, error) {
@@ -330,120 +490,9 @@ func UnmarshalSignedReceipt(raw []byte) (SignedReceipt, error) {
 	if !ok {
 		return SignedReceipt{}, errors.New("receipt must be a CBOR map")
 	}
-	var r Receipt
-	var donorSig, requesterSig []byte
-	readUint := func(v any) (uint64, bool) {
-		n, ok := v.(uint64)
-		return n, ok
-	}
-	for key, value := range m {
-		switch key {
-		case "v":
-			n, ok := readUint(value)
-			if !ok || n > math.MaxInt32 {
-				return SignedReceipt{}, errors.New("receipt v is not a uint")
-			}
-			r.Version = int(n)
-		case "kind":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt kind is not text")
-			}
-			r.Kind = s
-		case "man":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt man is not text")
-			}
-			r.Manifest = s
-		case "stage":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt stage is not text")
-			}
-			r.Stage = s
-		case "donor":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt donor is not text")
-			}
-			r.Donor = s
-		case "requester":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt requester is not text")
-			}
-			r.Requester = s
-		case "units":
-			n, ok := readUint(value)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt units is not a uint")
-			}
-			r.Units = n
-		case "lease":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt lease is not text")
-			}
-			r.Lease = s
-		case "start":
-			n, ok := readUint(value)
-			if !ok || n > math.MaxInt64 {
-				return SignedReceipt{}, errors.New("receipt start is not a uint")
-			}
-			r.Start = int64(n)
-		case "end":
-			n, ok := readUint(value)
-			if !ok || n > math.MaxInt64 {
-				return SignedReceipt{}, errors.New("receipt end is not a uint")
-			}
-			r.End = int64(n)
-		case "in_hash":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt in_hash is not text")
-			}
-			r.InHash = s
-		case "out_hash":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt out_hash is not text")
-			}
-			r.OutHash = s
-		case "steps":
-			arr, ok := value.([]any)
-			if !ok || len(arr) != 2 {
-				return SignedReceipt{}, errors.New("receipt steps must be a two-element array")
-			}
-			from, ok1 := readUint(arr[0])
-			to, ok2 := readUint(arr[1])
-			if !ok1 || !ok2 {
-				return SignedReceipt{}, errors.New("receipt steps must be uints")
-			}
-			r.Steps = &[2]uint64{from, to}
-		case "spot_check":
-			s, ok := value.(string)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt spot_check is not text")
-			}
-			r.SpotCheck = s
-		case "donor_sig":
-			b, ok := value.([]byte)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt donor_sig is not bytes")
-			}
-			donorSig = b
-		case "requester_sig":
-			b, ok := value.([]byte)
-			if !ok {
-				return SignedReceipt{}, errors.New("receipt requester_sig is not bytes")
-			}
-			requesterSig = b
-		default:
-			// Unknown fields are rejected so no prompt/answer/usage data can be
-			// smuggled into a receipt map.
-			return SignedReceipt{}, fmt.Errorf("unknown receipt field %q", key)
-		}
+	r, donorSig, requesterSig, err := decodeReceiptFields(m, true)
+	if err != nil {
+		return SignedReceipt{}, err
 	}
 	sr := SignedReceipt{Receipt: r, DonorSignature: donorSig, RequesterSignature: requesterSig}
 	expected, err := encodeSignedReceipt(sr)

@@ -29,21 +29,24 @@ type sidecarEvent struct {
 	Missing   []string          `json:"missing"`
 	Msg       string            `json:"msg"`
 	Peers     []json.RawMessage `json:"peers"`
+	Outboard  []byte            `json:"outboard"`
 }
 
 type sidecar struct {
 	path      string
 	relayURLs []string
 
-	startMu  sync.Mutex
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	done     chan struct{}
-	closed   bool
-	onExit   func()
-	onUpload func(uint64)
-	rateMbit float64
-	rateSet  bool
+	startMu      sync.Mutex
+	cmd          *exec.Cmd
+	stdin        io.WriteCloser
+	done         chan struct{}
+	closed       bool
+	onExit       func()
+	onUpload     func(uint64)
+	onDownload   func(uint64)
+	rateMbit     float64
+	downRateMbit float64
+	rateSet      bool
 
 	writeMu sync.Mutex
 
@@ -81,6 +84,13 @@ func (s *sidecar) setOnUpload(fn func(uint64)) {
 	s.startMu.Unlock()
 }
 
+// setOnDownload registers a callback for session peer-fetch byte metering.
+func (s *sidecar) setOnDownload(fn func(uint64)) {
+	s.startMu.Lock()
+	s.onDownload = fn
+	s.startMu.Unlock()
+}
+
 func (s *sidecar) ensureStarted() (chan struct{}, error) {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
@@ -115,8 +125,13 @@ func (s *sidecar) ensureStarted() (chan struct{}, error) {
 	s.cmd, s.stdin, s.done = cmd, in, done
 	if s.rateSet {
 		// A fresh sidecar process starts with a zero (unlimited) limiter;
-		// restore the last rate before any command that could seed.
-		raw, _ := json.Marshal(map[string]any{"cmd": "set_rate", "id": 0, "up_mbit": s.rateMbit})
+		// restore the last rates before any command that could seed/fetch.
+		raw, _ := json.Marshal(map[string]any{
+			"cmd":       "set_rate",
+			"id":        0,
+			"up_mbit":   s.rateMbit,
+			"down_mbit": s.downRateMbit,
+		})
 		raw = append(raw, '\n')
 		_, _ = in.Write(raw)
 	}
@@ -132,10 +147,13 @@ func (s *sidecar) readLoop(out io.Reader, cmd *exec.Cmd, done chan struct{}) {
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
 			continue
 		}
-		if ev.Ev == "upload" {
+		if ev.Ev == "upload" || ev.Ev == "download" {
 			if ev.Bytes > 0 {
 				s.startMu.Lock()
 				fn := s.onUpload
+				if ev.Ev == "download" {
+					fn = s.onDownload
+				}
 				s.startMu.Unlock()
 				if fn != nil {
 					go fn(ev.Bytes)
@@ -263,14 +281,27 @@ func (s *sidecar) StopSeed(ctx context.Context, seedID uint64) error {
 	return err
 }
 
-func (s *sidecar) SetRate(ctx context.Context, upMbit float64) error {
+func (s *sidecar) SetRate(ctx context.Context, upMbit, downMbit float64) error {
 	s.startMu.Lock()
 	s.rateMbit = upMbit
+	s.downRateMbit = downMbit
 	s.rateSet = true
 	s.startMu.Unlock()
 	_, err := s.call(ctx, map[string]any{
-		"cmd":     "set_rate",
-		"up_mbit": upMbit,
+		"cmd":       "set_rate",
+		"up_mbit":   upMbit,
+		"down_mbit": downMbit,
+	}, 5*time.Second, func(ev sidecarEvent) bool { return ev.Ev == "ack" })
+	return err
+}
+
+func (s *sidecar) SetReciprocity(ctx context.Context, priorities map[string]float64) error {
+	if priorities == nil {
+		priorities = map[string]float64{}
+	}
+	_, err := s.call(ctx, map[string]any{
+		"cmd":        "reciprocity",
+		"priorities": priorities,
 	}, 5*time.Second, func(ev sidecarEvent) bool { return ev.Ev == "ack" })
 	return err
 }
@@ -287,10 +318,43 @@ func (s *sidecar) Discover(ctx context.Context, man string, timeoutMs uint64) ([
 	return ev.Peers, nil
 }
 
+// Peers records the supplied endpoint tickets for man in the sidecar's
+// bounded peer book and returns up to 20 peers learned by peer exchange.
+func (s *sidecar) Peers(ctx context.Context, man string, peers []json.RawMessage) ([]json.RawMessage, error) {
+	if peers == nil {
+		peers = []json.RawMessage{}
+	}
+	ev, err := s.call(ctx, map[string]any{
+		"cmd":   "peers",
+		"man":   man,
+		"peers": peers,
+	}, 5*time.Second, func(ev sidecarEvent) bool { return ev.Ev == "peers" })
+	if err != nil {
+		return nil, err
+	}
+	return ev.Peers, nil
+}
+
+func (s *sidecar) Outboard(ctx context.Context, tileID string, peers []json.RawMessage) ([]byte, error) {
+	if peers == nil {
+		peers = []json.RawMessage{}
+	}
+	ev, err := s.call(ctx, map[string]any{
+		"cmd":     "outboard",
+		"tile_id": tileID,
+		"peers":   peers,
+	}, 12*time.Second, func(ev sidecarEvent) bool { return ev.Ev == "outboard" })
+	if err != nil {
+		return nil, err
+	}
+	return ev.Outboard, nil
+}
+
 func (s *sidecar) Fetch(
 	ctx context.Context,
-	out string,
+	out, man string,
 	tiles any,
+	tilePriorities []uint8,
 	peers []json.RawMessage,
 	perPeer int,
 	pieceKib int,
@@ -298,13 +362,39 @@ func (s *sidecar) Fetch(
 	onTile func(string) error,
 	onProgress func(uint64),
 ) ([]string, error) {
+	return s.FetchWithParity(ctx, out, man, tiles, tilePriorities, peers, nil, perPeer, pieceKib, bind, onTile, onProgress)
+}
+
+func (s *sidecar) FetchWithParity(
+	ctx context.Context,
+	out, man string,
+	tiles any,
+	tilePriorities []uint8,
+	peers []json.RawMessage,
+	tileParity map[string]uint8,
+	perPeer int,
+	pieceKib int,
+	bind string,
+	onTile func(string) error,
+	onProgress func(uint64),
+) ([]string, error) {
+	priorities := make([]int, len(tilePriorities))
+	for i, p := range tilePriorities {
+		priorities[i] = int(p)
+	}
+	if tileParity == nil {
+		tileParity = map[string]uint8{}
+	}
 	command := map[string]any{
-		"cmd":       "fetch",
-		"out":       out,
-		"tiles":     tiles,
-		"peers":     peers,
-		"per_peer":  perPeer,
-		"piece_kib": pieceKib,
+		"cmd":             "fetch",
+		"man":             man,
+		"out":             out,
+		"tiles":           tiles,
+		"tile_priorities": priorities,
+		"tile_parity":     tileParity,
+		"peers":           peers,
+		"per_peer":        perPeer,
+		"piece_kib":       pieceKib,
 	}
 	if bind != "" {
 		// share the stable seeding endpoint so seeders behind NAT can
@@ -366,7 +456,7 @@ func (s *sidecar) Stop() {
 	s.startMu.Lock()
 	cmd, stdin, done := s.cmd, s.stdin, s.done
 	s.cmd, s.stdin, s.done = nil, nil, nil
-	s.rateSet, s.rateMbit = false, 0
+	s.rateSet, s.rateMbit, s.downRateMbit = false, 0, 0
 	s.startMu.Unlock()
 	if cmd == nil {
 		return

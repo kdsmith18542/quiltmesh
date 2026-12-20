@@ -35,23 +35,23 @@ func readMeminfo(p *Profile) {
 	}
 }
 
-func diskFree(dir string) uint64 {
+func diskUsage(dir string) (total, free uint64) {
 	if dir == "" {
 		dir = "."
 	}
 	path, err := syscall.UTF16PtrFromString(dir)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	var freeAvailable, total, totalFree uint64
+	var freeAvailable, totalBytes, totalFree uint64
 	r1, _, _ := procGetDiskFreeSpaceExW.Call(
 		uintptr(unsafe.Pointer(path)),
 		uintptr(unsafe.Pointer(&freeAvailable)),
-		uintptr(unsafe.Pointer(&total)),
+		uintptr(unsafe.Pointer(&totalBytes)),
 		uintptr(unsafe.Pointer(&totalFree)),
 	)
 	if r1 == 0 {
-		return 0
+		return 0, 0
 	}
-	return freeAvailable
+	return totalBytes, freeAvailable
 }

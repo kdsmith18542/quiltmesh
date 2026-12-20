@@ -1,8 +1,9 @@
 # Model Catalogue and Requests Workflow
 
 Status: design specification, 18 Dec 2026; metadata-only request/vote API,
-`qm-requests` CLI and app Model requests page implemented (§11); hosted
-deployment and maintainer console UI pending. Companion to
+`qm-requests` CLI, embedded maintainer console (`qm-requests /admin` when an
+admin token is configured) and app Model requests page implemented (§11);
+hosted deployment pending. Companion to
 [00-vision.md](00-vision.md) pillar 1,
 [03-security-and-governor.md](03-security-and-governor.md) §2,
 [05-roadmap-kill-gates.md](05-roadmap-kill-gates.md),
@@ -330,9 +331,30 @@ Implemented in `daemon/internal/requests` (served by `daemon/cmd/qm-requests`):
   acceptance. Component/App tests cover list/load-more, voting, reporting,
   metadata submission and unavailable-board retry.
 
+- **Maintainer CLI + tombstone automation (19 Dec 2026):** `qm-requests-admin`
+  (`reports`, `patch`, `tombstone`) uses a separate 0600 admin token file,
+  refuses plain http for non-loopback URLs and never prints the token;
+  `POST /v0/admin/tombstone` atomically marks every accepted request linking a
+  manifest as `tombstoned` with a sanitized status note (votes preserved; no
+  local files touched). When an admin token is configured, `qm-requests` also
+  serves a self-contained same-origin maintainer console at `/admin`
+  (`/admin/console.js`, `/admin/console.css`) with strict CSP, no remote
+  assets, plain-text rendering, admin token held only in page memory (never
+  stored/cookie), and the same authenticated admin APIs for reports/review/
+  tombstone workflows; with no admin token those routes return 404. Hosted
+  HTTPS deployment remains an operational step.
+- **Catalogue publication/trust policy primitives:** `catalog.PublishSignedDir`
+  re-verifies a staged signed catalogue with pinned index/log roots and
+  required proof bundles, then atomically replaces/publishes the destination;
+  `catalog.IndexPolicy` stores default project vs explicitly acknowledged
+  third-party index roots with separate Shared-mode enablement, per-manifest
+  donor share opt-in, root removal, warning labels and proof-aware follow
+  loading.
+
 Not yet implemented, so **not** claimed shipped: hosted HTTPS project-index
-deployment and maintainer review console UI (§4), signed catalogue
-publication automation from accepted requests, third-party curated index
-workflow (C6), tombstone-to-request automation (C7), and the C8 usability
-test. Edge deployments should add short-lived anonymous rate limiting without
-retaining IPs with requests/votes.
+deployment (§4), automated signed catalogue
+publication from accepted requests (the verified publication helper and index
+policy exist; linking review/tiler/signing workflow remains manual),
+third-party hosted index onboarding (C6 policy/warning primitives exist),
+and the C8 usability test. Edge deployments should add short-lived anonymous
+rate limiting without retaining IPs with requests/votes.

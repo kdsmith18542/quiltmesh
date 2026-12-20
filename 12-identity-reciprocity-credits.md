@@ -1,7 +1,8 @@
 # Identity, Reciprocity and Blind Credits Design
 
-Status: design specification, 18 Dec 2026; v1 pairwise receipts and local
-reciprocity ledger primitives implemented (§10). Companion to
+Status: design specification, 18 Dec 2026; v1 pairwise receipts, local
+reciprocity ledger and operator role-certificate/revocation verification
+primitives implemented (§10). Companion to
 [01-architecture.md](01-architecture.md), [03-security-and-governor.md](03-security-and-governor.md),
 [04-monetization.md](04-monetization.md), [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md),
@@ -61,7 +62,16 @@ Rules:
   (10 §5, 08 §8).
 - Local inference has no identity at all (no account, no node key needed).
 
-### 2.1 Operator node role certificates and trust labels (proposed)
+### 2.1 Operator node role certificates and trust labels
+
+Implemented cryptographic primitives and daemon route labels:
+`internal/rolecert`, `qm-sign` `role-cert`/`role-revoke`/
+`verify-role-cert`, and the daemon `RouteVerifier`/`RouteLabeler`
+(`qm-daemon -operator-roots -operator-cert -operator-revocation`,
+`/api/status` labels, Local chat SSE route labels, fail-closed
+ordinary-donor fallback). Binding verified operator certificates and
+possession proofs into the Shared inference protocol handshake/routing remains
+pending.
 
 Project/maintainer and third-party operator infrastructure separates three
 identity layers; none is a user identity or a per-request stable ID:
@@ -363,8 +373,13 @@ Rollout:
 
 ## 10. Implementation status (18 Dec 2026)
 
-Implemented in `daemon/internal/reciprocity` (Go library primitives; not yet
-wired into transfer/inference protocol handling, daemon API or UI):
+Implemented in `daemon/internal/reciprocity` (Go library primitives; wired
+into the transfer fetch/upload scheduler via the daemon, exposed through
+metadata-only daemon API/UI stats and receipt collection, and used by the
+Shared whole-model/stage protocol receipt exchange via
+`SignReceiptProposal`/`Countersign` + `Ledger.ApplyAsRequester`; infer/daemon
+receipt generation now covers `-shared-donor-config` and `POST
+/api/shared/chat` loopback flows):
 
 - **Receipts (v1, deterministic CBOR):** canonical RFC 8949 deterministic
   encoding of the metadata-only receipt map with `v=0`, `kind` (`seed_bytes`,
@@ -397,9 +412,68 @@ wired into transfer/inference protocol handling, daemon API or UI):
 Tests cover I2/I3 primitives partially: decay/caps/daily rollover, replay
 dedupe in the bounded window, outbound/inbound directions, time/party/peer
 limits, permissions, reset isolation, deterministic vector, tamper/unknown/
-non-canonical rejection and privacy canaries. **Not yet implemented:** wiring
-these primitives into seeding/Shared inference protocol flows, permanent
-global replay prevention, portable receipt collection/issuers, blind priority
-tokens (I4/I5), leaderboards (I6), Phase 4 farming gate (I7), operator
-role-certificate issuance/verification, and any UI reciprocity meter.
+non-canonical rejection and privacy canaries.
+
+- **Operator role certificates and revocations (`internal/rolecert`,
+  `qm-sign`):** hybrid Ed25519+ML-DSA-65 signed canonical certificates for
+  `boost`, `premium` and `relay` nodes with `ed25519:<base64url>` runtime node
+  keys, privacy class (`shared-donor-readable`, `operator-readable`,
+  `relay-only`, `attested-private`; relay-only identities cannot be compute
+  roles and vice versa), bounded coarse capabilities (max 32 tokens, no
+  free-text/content fields), issued/expires times (max 7-day TTL), serial and
+  revocation reference. Pinned operator roots load from strict
+  `operator_roots` JSON with project/third-party metadata and duplicate
+  rejection. Verification checks hybrid signatures, canonical payload
+  (rejecting unknown fields/whitespace/content smuggling), pinned root,
+  not-yet-valid skew and strict expiry (including exact-boundary expiry).
+  Signed revocation snapshots (max 30-day TTL, bounded unique serials) are
+  verified against trusted roots and unioned fail-closed into a revocation
+  set; `VerifyCertificateWithRevocations` rejects revoked serials. Node-key
+  possession proofs use a domain-separated Ed25519 challenge helper. Route
+  labels are derived on each daemon request from pinned-root verified
+  certificates/revocations (`RouteVerifier`/`RouteLabeler`) and fail closed to
+  ordinary-donor labels on unknown/expired/revoked/tampered certificates;
+  `/api/status` and chat SSE expose daemon-derived labels. Tests
+  cover all roles/roots, tampering/non-canonical payloads, content canaries,
+  time boundaries, malformed capabilities/keys/serials, revocation expiry/
+  untrusted/mixed-list failure, roots parsing, possession proofs and route
+  label fail-closed/Local cases; `qm-sign` tests cover keygen operator roots,
+  signing and CLI verification.
+  **Not yet implemented:** wiring route certificates/possession into the
+  seeding/Shared inference protocol handshake and routing flows, permanent
+  global replay prevention, portable receipt collection/issuers, blind
+  priority tokens (I4/I5), leaderboards (I6), Phase 4 farming gate (I7).
+  Whole-model/pipeline-stage receipt proposals/countersignatures and
+  `Ledger.ApplyAsRequester` inbound credit are implemented over encrypted
+  Shared sessions.
+  (The metadata-only reciprocity meter is implemented in the daemon API/UI.)
+- **Audit/spot-check primitives (`internal/audit`):** deterministic CBOR
+  signed denylist records verified against pinned auditor node keys, bounded
+  0600 local store with reload signature verification and `OnRevoke` lease
+  callback, spot-check assignment (2% of steps, first 20 leases in full,
+  unique compressed step ranges), strict metadata-only audit requests and
+  hidden-state cosine comparison (>=0.999). `reciprocity.Ledger.VoidLease`
+  records a bounded persisted voided-lease set so future receipts carrying a
+  denylisted lease are rejected (`ErrReceiptVoided`). The daemon opens the
+  optional pinned-auditor store (`-auditor-keys FILE` / `qm-sign`-signed
+  records, default `<state-dir>/denylist.json`, optional `-denylist-state`),
+  reconciles persisted lease voids at startup, exposes `GET/POST /api/denylist`
+  and wires `OnRevoke` into `Ledger.VoidLease`; `POST
+  /api/reciprocity/receipts` collects dual-signed receipts with replay/party/
+  lease-void checks. Whole-model and pipeline-stage sessions exchange
+  requester-signed receipt proposals over the encrypted link, donor
+  countersigns them into dual-signed receipts, and requester daemon applies
+  inbound credit through `Ledger.ApplyAsRequester` with the ephemeral
+  conversation key (denylist voiding verified via `voidedLeaseCount`);
+  `POST /api/shared/chat` exposes this over a warm route. Portable receipt
+  collection/issuers and blind tokens remain pending.
+- **Reciprocity meter API/UI (19 Dec 2026):** `qm-daemon` passes the local
+  ledger to the API; `GET /api/reciprocity?limit=1..100` returns sorted
+  metadata-only peer stats (node id, decayed balance, verified/served units,
+  timestamps; no prompt/content) and `/api/status` exposes peer count/balance;
+  Share & donate renders a local reciprocity meter (peers + priority) while
+  Local inference remains outside donation caps. Reciprocity ledger wiring
+  into Shared inference receipt generation/inbound credit is implemented via
+  `sharednode` proposals and `Ledger.ApplyAsRequester`; blind priority tokens,
+  portable receipt issuers and the Phase 4 farming gate remain pending.
 Credits still have no monetary value or transfer API.

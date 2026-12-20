@@ -4,7 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,10 +20,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
@@ -214,6 +221,7 @@ while IFS= read -r line; do
     set_rate)
       printf '{"ev":"ack","id":%s}\n' "$id"
       printf '{"ev":"upload","bytes":12345}\n'
+      printf '{"ev":"download","bytes":4321}\n'
       ;;
     *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
   esac
@@ -238,11 +246,11 @@ done
 	deadline := time.Now().Add(4 * time.Second)
 	for {
 		_, used := st.UploadUsage(time.Now())
-		if used >= 12345 {
+		if used >= 12345 && svc.DownloadBytes() >= 4321 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("upload usage = %d, want >= 12345", used)
+			t.Fatalf("upload usage = %d download = %d, want >= 12345/4321", used, svc.DownloadBytes())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -538,6 +546,474 @@ done
 	}
 }
 
+func TestSeedingReannouncesAtTrackerIntervalAndStops(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := entries[0]
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath := filepath.Join(dir, entry.Manifest.Files[0].Path)
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(dir, "fake-reannounce-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"ticket-a","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	announces := make(chan tracker.AnnounceRequest, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v0/announce" && r.Method == http.MethodPost {
+			var req tracker.AnnounceRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+				announces <- req
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"peers":[],"interval":42}`))
+	}))
+	defer srv.Close()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nowNano atomic.Int64
+	start := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	nowNano.Store(start.UnixNano())
+	now := func() time.Time { return time.Unix(0, nowNano.Load()).UTC() }
+	svc := New(Config{
+		OnMetered:   func() bool { return false },
+		OnIdle:      func() bool { return true },
+		Entries:     entries,
+		Store:       st,
+		SidecarPath: scriptPath,
+		TrackerURLs: []string{srv.URL},
+		NodeKey:     key,
+		Now:         now,
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.SharedMode = true
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+
+	waitAnnounce := func() tracker.AnnounceRequest {
+		t.Helper()
+		select {
+		case req := <-announces:
+			if err := tracker.VerifyAnnounce(req, now()); err != nil {
+				t.Fatalf("announce verify: %v (req=%+v)", err, req)
+			}
+			if string(req.Ticket) != `{"id":"ticket-a","addrs":[]}` {
+				t.Fatalf("announce ticket = %s", req.Ticket)
+			}
+			return req
+		case <-time.After(4 * time.Second):
+			t.Fatal("no tracker announce received")
+			return tracker.AnnounceRequest{}
+		}
+	}
+	waitAnnounce()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		svc.mu.Lock()
+		seed := svc.seeds[entry.ID]
+		scheduled := seed != nil && !seed.pending && len(seed.nextAnnounce) == 1 &&
+			seed.nextAnnounce[0].Equal(start.Add(42*time.Second))
+		svc.mu.Unlock()
+		if scheduled {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("tracker re-announce was not scheduled from the tracker interval")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	nowNano.Store(start.Add(41 * time.Second).UnixNano())
+	svc.reannounceDue()
+	select {
+	case req := <-announces:
+		t.Fatalf("announced before the tracker interval: %+v", req)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	nowNano.Store(start.Add(42 * time.Second).UnixNano())
+	svc.reannounceDue()
+	waitAnnounce()
+
+	svc.StopSeeding(entry.ID)
+	nowNano.Store(start.Add(120 * time.Second).UnixNano())
+	svc.reannounceDue()
+	select {
+	case req := <-announces:
+		t.Fatalf("announced after seeding stopped: %+v", req)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestTrackerAnnounceInterval(t *testing.T) {
+	if got := trackerAnnounceInterval(42); got != 42*time.Second {
+		t.Fatalf("interval = %s, want 42s", got)
+	}
+	if got := trackerAnnounceInterval(0); got != 30*time.Minute {
+		t.Fatalf("zero interval = %s, want 30m default", got)
+	}
+	if got := trackerAnnounceInterval(-1); got != 30*time.Minute {
+		t.Fatalf("negative interval = %s, want 30m default", got)
+	}
+}
+
+func TestFetchTilesSharedAndOutboardCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-shared-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '%s\n' "$line" >> "` + logPath + `"
+  case "$cmd" in
+    outboard) printf '{"ev":"outboard","id":%s,"outboard":"AQID"}\n' "$id" ;;
+    fetch) printf '{"ev":"done","id":%s,"ok":true,"missing":[]}\n' "$id" ;;
+    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Store:       st,
+		SidecarPath: scriptPath,
+		OnMetered:   func() bool { return false },
+		OnIdle:      func() bool { return true },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.SharedMode = true
+	svc.ApplySettings(settings)
+
+	man := "man:" + strings.Repeat("ab", 32)
+	tileID := "tile:" + strings.Repeat("cd", 32)
+	peers := []json.RawMessage{json.RawMessage(`{"id":"peer-a","addrs":[]}`)}
+	ob, err := svc.TileOutboard(context.Background(), tileID, peers)
+	if err != nil || len(ob) != 3 || ob[0] != 1 || ob[1] != 2 || ob[2] != 3 {
+		t.Fatalf("outboard = %v err=%v", ob, err)
+	}
+	tiles := []manifest.Tile{{Role: "header", File: 0, Offset: 0, Length: 1, ID: tileID}}
+	if err := svc.FetchTilesShared(context.Background(), filepath.Join(dir, "out.gguf"), man, tiles, peers, map[string]uint8{tileID: 0}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawOutboard, sawParity bool
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var cmd map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &cmd); err != nil {
+			t.Fatalf("command %q: %v", line, err)
+		}
+		var name, gotTile string
+		_ = json.Unmarshal(cmd["cmd"], &name)
+		_ = json.Unmarshal(cmd["tile_id"], &gotTile)
+		switch name {
+		case "outboard":
+			if gotTile != tileID {
+				t.Fatalf("outboard tile_id = %q", gotTile)
+			}
+			sawOutboard = true
+		case "fetch":
+			var parity map[string]int
+			if err := json.Unmarshal(cmd["tile_parity"], &parity); err != nil {
+				t.Fatal(err)
+			}
+			if parity[tileID] != 0 {
+				t.Fatalf("tile_parity = %v", parity)
+			}
+			sawParity = true
+		}
+	}
+	if !sawOutboard || !sawParity {
+		t.Fatalf("missing commands: outboard=%v parity=%v log=%s", sawOutboard, sawParity, raw)
+	}
+}
+
+func TestDiscoverPeersMergesPeerExchange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "peers.log")
+	scriptPath := filepath.Join(dir, "fake-peers-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$cmd" in
+    peers)
+      printf '%s\n' "$line" >> "` + logPath + `"
+      printf '{"ev":"peers","id":%s,"peers":[{"id":"peer-a","addrs":[]},{"id":"peer-b","addrs":[]}]}\n' "$id"
+      ;;
+    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	trackerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"peers":[{"ticket":{"id":"peer-a","addrs":[]}},{"ticket":{"id":"peer-c","addrs":[]}}],"interval":1800}`))
+	}))
+	defer trackerSrv.Close()
+	svc := New(Config{
+		Store:       st,
+		SidecarPath: scriptPath,
+		TrackerURLs: []string{trackerSrv.URL},
+		OnMetered:   func() bool { return false },
+		OnIdle:      func() bool { return true },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.SharedMode = true
+	svc.ApplySettings(settings)
+
+	man := "man:" + strings.Repeat("ab", 32)
+	peers := svc.DiscoverPeers(context.Background(), man)
+	seen := map[string]bool{}
+	for _, raw := range peers {
+		seen[string(raw)] = true
+	}
+	for _, want := range []string{`{"id":"peer-a","addrs":[]}`, `{"id":"peer-b","addrs":[]}`, `{"id":"peer-c","addrs":[]}`} {
+		if !seen[want] {
+			t.Fatalf("discovered peers = %v, missing %s", seen, want)
+		}
+	}
+	if len(peers) != 3 {
+		t.Fatalf("discovered %d peers, want 3 unique: %v", len(peers), peers)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"cmd":"peers"`) || !strings.Contains(string(raw), `"peer-c"`) {
+		t.Fatalf("sidecar peers command missing tracker peer: %s", raw)
+	}
+}
+
+func newServedByPeerLedger(t *testing.T, now time.Time, units uint64) (*reciprocity.Ledger, ed25519.PrivateKey, string) {
+	t.Helper()
+	localPub, localPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerPub, peerPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := reciprocity.OpenLedger(
+		filepath.Join(t.TempDir(), "reciprocity.json"),
+		identity.NodeID(localPub),
+		reciprocity.DefaultConfig(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := reciprocity.Receipt{
+		Version:   reciprocity.ReceiptVersion,
+		Kind:      reciprocity.KindSeedBytes,
+		Manifest:  "man:" + strings.Repeat("ab", 32),
+		Donor:     identity.NodeID(peerPub),
+		Requester: identity.NodeID(localPub),
+		Units:     units,
+		Start:     now.Add(-time.Second).UnixMilli(),
+		End:       now.UnixMilli(),
+		InHash:    reciprocity.HashSHA256([]byte("in")),
+		OutHash:   reciprocity.HashSHA256([]byte("out")),
+	}
+	sr, err := reciprocity.MakeSignedReceipt(receipt, peerPriv, localPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Apply(sr, now); err != nil {
+		t.Fatal(err)
+	}
+	return ledger, localPriv, hex.EncodeToString(peerPub)
+}
+
+func TestReciprocityPrioritiesExposeLedgerPeers(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	ledger, localKey, peerHex := newServedByPeerLedger(t, now, 2<<30)
+	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Store:       st,
+		NodeKey:     localKey,
+		Reciprocity: ledger,
+		Now:         func() time.Time { return now },
+		Logf:        func(string, ...any) {},
+	})
+	defer svc.Close()
+	got := svc.reciprocityPriorities()
+	if math.Abs(got[peerHex]-2.0) > 1e-9 || len(got) != 1 {
+		t.Fatalf("reciprocity priorities = %v, want %s=2.0", got, peerHex)
+	}
+}
+
+func TestFetchTilesSyncsReciprocityAndManifestToSidecar(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	ledger, localKey, peerHex := newServedByPeerLedger(t, now, 2<<30)
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "cmds.log")
+	scriptPath := filepath.Join(dir, "fake-schedule-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '%s\n' "$line" >> "` + logPath + `"
+  case "$cmd" in
+    fetch) printf '{"ev":"done","id":%s,"ok":true,"missing":[]}\n' "$id" ;;
+    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	man := "man:" + strings.Repeat("ab", 32)
+	svc := New(Config{
+		Store:       st,
+		SidecarPath: scriptPath,
+		NodeKey:     localKey,
+		Reciprocity: ledger,
+		PlanFor: func(digest string) plan.Spec {
+			if digest != man {
+				t.Fatalf("unexpected plan digest %q", digest)
+			}
+			return plan.Spec{NeededRoles: []string{"layer/1"}}
+		},
+		Now:       func() time.Time { return now },
+		OnMetered: func() bool { return false },
+		OnIdle:    func() bool { return true },
+		Logf:      func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.SharedMode = true
+	svc.ApplySettings(settings)
+
+	tiles := []manifest.Tile{
+		{Role: "header", File: 0, Offset: 0, Length: 1, ID: "tile:" + strings.Repeat("cd", 32)},
+		{Role: "layer/0", File: 0, Offset: 1, Length: 1, ID: "tile:" + strings.Repeat("ce", 32)},
+		{Role: "layer/1", File: 0, Offset: 2, Length: 1, ID: "tile:" + strings.Repeat("cf", 32)},
+	}
+	peers := []json.RawMessage{json.RawMessage(`{"id":"peer-a","addrs":[]}`)}
+	if err := svc.FetchTiles(context.Background(), filepath.Join(dir, "out.gguf"), man, tiles, peers, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawReciprocity, sawFetch bool
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var cmd map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &cmd); err != nil {
+			t.Fatalf("sidecar command %q: %v", line, err)
+		}
+		var name string
+		_ = json.Unmarshal(cmd["cmd"], &name)
+		switch name {
+		case "reciprocity":
+			var priorities map[string]float64
+			if err := json.Unmarshal(cmd["priorities"], &priorities); err != nil {
+				t.Fatal(err)
+			}
+			if math.Abs(priorities[peerHex]-2.0) > 1e-9 {
+				t.Fatalf("sidecar priorities = %v, want %s=2.0", priorities, peerHex)
+			}
+			sawReciprocity = true
+		case "fetch":
+			var gotMan string
+			_ = json.Unmarshal(cmd["man"], &gotMan)
+			if gotMan != man {
+				t.Fatalf("fetch man = %q, want %q", gotMan, man)
+			}
+			var priorities []int
+			if err := json.Unmarshal(cmd["tile_priorities"], &priorities); err != nil {
+				t.Fatalf("tile priorities: %v", err)
+			}
+			if fmt.Sprint(priorities) != "[0 3 2]" {
+				t.Fatalf("tile priorities = %v, want [0 3 2]", priorities)
+			}
+			sawFetch = true
+		}
+	}
+	if !sawReciprocity || !sawFetch {
+		t.Fatalf("commands missing: reciprocity=%v fetch=%v log=%s", sawReciprocity, sawFetch, raw)
+	}
+}
+
+func TestMergePeerTicketsCapsExchangeAtTwenty(t *testing.T) {
+	seen := map[string]bool{`{"id":"existing"}`: true}
+	peers := []json.RawMessage{json.RawMessage(`{"id":"existing"}`)}
+	extra := make([]json.RawMessage, 0, 25)
+	for i := 0; i < 25; i++ {
+		extra = append(extra, json.RawMessage(fmt.Sprintf(`{"id":"peer-%d"}`, i)))
+	}
+	mergePeerTickets(seen, &peers, extra, peerExchangeCap)
+	if len(peers) != 1+peerExchangeCap {
+		t.Fatalf("merged peers = %d, want %d", len(peers), 1+peerExchangeCap)
+	}
+}
+
 func TestIdleOnlyPausesAndResumesSeeding(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script fake sidecar test is Unix-only")
@@ -631,6 +1107,117 @@ done
 	idle.Store(true)
 	svc.guardTick()
 	waitFor("reseed when idle", func() bool { return count("seed") >= 2 })
+}
+
+func TestCacheBackedSeedingRequiresStorageConsentAndStopsWhenDisabled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake sidecar test is Unix-only")
+	}
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("verified-donor-cache-model")
+	rawSHA := sha256HexForSeedTest(data)
+	manifestFile := manifest.File{
+		Path: "cache-model.gguf", Size: uint64(len(data)), SHA256: rawSHA,
+		Sources: []string{"https://huggingface.co/org/model/resolve/main/cache-model.gguf"},
+	}
+	entry := catalog.Entry{
+		ID: "cache-seed-model",
+		Manifest: manifest.Manifest{
+			Schema: 0, Tiler: "qm-tile/0.3.0",
+			Model:   manifest.ModelInfo{ID: "org/cache-model"},
+			Files:   []manifest.File{manifestFile},
+			Tiles:   []manifest.Tile{{Role: "model", File: 0, Offset: 0, Length: uint64(len(data)), ID: "tile:" + strings.Repeat("ab", 32)}},
+			License: manifest.LicenseInfo{SPDX: "MIT", Redistribute: true},
+		},
+	}
+	digest, err := manifest.Digest(&entry.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcDir := filepath.Join(dir, "src")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srcPath := filepath.Join(srcDir, manifestFile.Path)
+	if err := os.WriteFile(srcPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cacheMgr, err := cache.Open(cache.Config{Root: filepath.Join(dir, "state", "cache"), MaxBytes: 1024 * 1024, MaxFreePct: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cacheMgr.AddEntry("cached-model-1", digest, []cache.SourceFile{{Name: manifestFile.Path, Path: srcPath, SHA256: rawSHA}}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "seed-cmds.log")
+	scriptPath := filepath.Join(dir, "fake-cache-seed-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  if [ "$cmd" = "seed" ]; then
+    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
+  else
+    printf '{"ev":"ack","id":%s}\n' "$id"
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		OnMetered: func() bool { return false }, OnIdle: func() bool { return true }, OnBattery: func() bool { return false },
+		Entries: []catalog.Entry{entry}, Store: st, SidecarPath: scriptPath, Cache: cacheMgr,
+		Logf: func(string, ...any) {},
+	})
+	defer svc.Close()
+	settings := st.Donation()
+	settings.SharedMode = true
+	settings.Seeding = true
+	settings.StorageCache = true
+	svc.ApplySettings(settings)
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		raw, _ := os.ReadFile(logPath)
+		if strings.Contains(string(raw), `"cmd":"seed"`) {
+			if !strings.Contains(string(raw), filepath.Join("cache", "cached-model-1", manifestFile.Path)) ||
+				!strings.Contains(string(raw), digest) {
+				t.Fatalf("cache seed command wrong path/digest: %s", raw)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cache-backed seed command not observed: %s", raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Removing storage/cache consent stops cache-backed seeds.
+	settings.StorageCache = false
+	svc.ApplySettings(settings)
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		svc.mu.Lock()
+		_, still := svc.seeds["cache:cached-model-1"]
+		svc.mu.Unlock()
+		raw, _ := os.ReadFile(logPath)
+		if !still && strings.Contains(string(raw), `"cmd":"stop_seed"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cache seed did not stop when StorageCache disabled; seeds=%v log=%s", still, raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func sha256HexForSeedTest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func TestSeedFilesForMultiFileModel(t *testing.T) {
@@ -1066,12 +1653,14 @@ func TestEnvelopeFromDonationMapsGovernorPolicy(t *testing.T) {
 		CPU:          true,
 		GPU:          true,
 		UploadCapPct: 7,
+		DownCapPct:   6,
 		DiskCapGb:    12,
 		IdleOnly:     true,
 		Paused:       false,
 	}
 	env := envelopeFromDonation(settings, 1000)
 	if !env.SharedMode || !env.Resources.Network.Enabled || env.Resources.Network.UpPct != 7 ||
+		env.Resources.Network.DownPct != 6 ||
 		!env.Resources.CPU.Enabled || !env.Resources.GPU.Enabled || !env.Resources.RAM.Enabled ||
 		!env.Resources.Disk.Enabled || env.Resources.Disk.MaxBytes != 12<<30 ||
 		env.Resources.UploadBytesMonth != 1000 || !env.Guards.IdleOnly || env.Guards.IdleThresholdSec != 300 ||

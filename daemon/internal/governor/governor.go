@@ -37,11 +37,12 @@ type Controller interface {
 // guards. It is a pure primitive object: no goroutines or OS backstops are
 // started here (the separate watchdog/OS adapters are Phase 2 work packages).
 type Governor struct {
-	mu     sync.Mutex
-	env    Envelope
-	cpu    *DutyBucket
-	gpu    *DutyBucket
-	leases *LeaseManager
+	mu      sync.Mutex
+	env     Envelope
+	cpu     *DutyBucket
+	gpu     *DutyBucket
+	leases  *LeaseManager
+	monitor *ResourceMonitor
 }
 
 // New creates a governor from a validated envelope. When Shared mode is off,
@@ -356,26 +357,74 @@ func (g *Governor) CanStartQuantum(leaseID string, resource ResourceKind, guards
 	return true, DenyNone
 }
 
-// GovernorSnapshot is metadata-only state for daemon status/UI (no prompts,
-// answers, paths or content).
-type GovernorSnapshot struct {
-	Envelope     Envelope     `json:"envelope"`
-	CPU          DutySnapshot `json:"cpu"`
-	GPU          DutySnapshot `json:"gpu"`
-	ActiveLeases int          `json:"activeLeases"`
-}
-
-// Snapshot returns a consistent metadata-only view of the envelope, duty
-// buckets and active lease count.
-func (g *Governor) Snapshot(now time.Time) GovernorSnapshot {
+// ValidateLease checks a lease for the resource monitor's process
+// registration. It fails closed when Shared mode is off.
+func (g *Governor) ValidateLease(id string, now time.Time) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return GovernorSnapshot{
+	if !g.env.SharedMode {
+		return ErrSharedModeOff
+	}
+	return g.leases.Validate(id, now)
+}
+
+// SetResourceMonitor attaches the GPU/VRAM resource monitor whose snapshot is
+// included in GovernorSnapshot.
+func (g *Governor) SetResourceMonitor(m *ResourceMonitor) {
+	g.mu.Lock()
+	g.monitor = m
+	g.mu.Unlock()
+}
+
+// TrackProcess registers a Shared donor PID with the attached resource
+// monitor. With no monitor attached (embedded test governor) it is a no-op.
+func (g *Governor) TrackProcess(leaseID string, pid int) error {
+	g.mu.Lock()
+	m := g.monitor
+	g.mu.Unlock()
+	if m == nil {
+		return nil
+	}
+	return m.TrackProcess(leaseID, pid)
+}
+
+// UntrackProcess removes a Shared donor PID from the attached resource
+// monitor.
+func (g *Governor) UntrackProcess(pid int) {
+	g.mu.Lock()
+	m := g.monitor
+	g.mu.Unlock()
+	if m != nil {
+		m.UntrackProcess(pid)
+	}
+}
+
+// GovernorSnapshot is metadata-only state for daemon status/UI (no prompts,
+// answers, paths or content). Resources is present when a resource monitor is
+// attached.
+type GovernorSnapshot struct {
+	Envelope     Envelope          `json:"envelope"`
+	CPU          DutySnapshot      `json:"cpu"`
+	GPU          DutySnapshot      `json:"gpu"`
+	ActiveLeases int               `json:"activeLeases"`
+	Resources    *ResourceSnapshot `json:"resources,omitempty"`
+}
+
+func (g *Governor) Snapshot(now time.Time) GovernorSnapshot {
+	g.mu.Lock()
+	snap := GovernorSnapshot{
 		Envelope:     g.env,
 		CPU:          g.cpu.Snapshot(now),
 		GPU:          g.gpu.Snapshot(now),
 		ActiveLeases: len(g.leases.Active(now)),
 	}
+	mon := g.monitor
+	g.mu.Unlock()
+	if mon != nil {
+		rs := mon.Snapshot(now)
+		snap.Resources = &rs
+	}
+	return snap
 }
 
 // NextQuantumAllowed is the per-quantum preemption/fail-closed check: if

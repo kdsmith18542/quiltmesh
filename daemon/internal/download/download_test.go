@@ -17,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"lukechampine.com/blake3"
+	"lukechampine.com/blake3/bao"
 )
 
 func makeEntry(t *testing.T, id string, data []byte, tileSizes []int, source string) catalog.Entry {
@@ -75,10 +77,11 @@ func makeEntry(t *testing.T, id string, data []byte, tileSizes []int, source str
 }
 
 type rangeServer struct {
-	data   []byte
-	mu     sync.Mutex
-	ranges []string
-	bad    bool
+	data      []byte
+	mu        sync.Mutex
+	ranges    []string
+	bad       bool
+	corruptAt int
 }
 
 func (s *rangeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +114,9 @@ func (s *rangeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body := append([]byte(nil), s.data[start:end+1]...)
 		if s.bad && start == 0 {
 			body[0] ^= 0xff
+		}
+		if s.corruptAt > 0 && start <= s.corruptAt && s.corruptAt <= end {
+			body[s.corruptAt-start] ^= 0xff
 		}
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(s.data)))
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -255,6 +261,204 @@ func TestDownloadRejectsCorruptTile(t *testing.T) {
 	}
 }
 
+func TestDownloadRecordsMetadataActivity(t *testing.T) {
+	data := []byte(strings.Repeat("verified-content-", 20))
+	srv := httptest.NewTLSServer(&rangeServer{data: data})
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "activity-test", data, []int{len(data)}, srv.URL+"/resolve")
+	logPath := filepath.Join(dir, "activity.json")
+	actLog, err := activity.Open(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   1,
+		Activity:  actLog,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusDone || job.Progress != 100 {
+		t.Fatalf("job = %+v", job)
+	}
+	events := actLog.List(10)
+	if len(events) != 2 || events[1].Kind != "download" || events[1].Outcome != "started" ||
+		events[0].Kind != "download" || events[0].Outcome != "completed" ||
+		events[0].Bytes != uint64(len(data)) || events[0].Tiles != 1 || events[0].Manifest == "" {
+		t.Fatalf("download activity = %+v", events)
+	}
+	if st, err := os.Stat(logPath); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("activity file mode = %v err=%v", st.Mode().Perm(), err)
+	}
+	// Removing the local model records metadata-only removal.
+	digest, err := manifest.Digest(&entry.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RemoveLocal(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	if events := actLog.List(1); len(events) != 1 || events[0].Outcome != "removed" || events[0].Manifest != digest {
+		t.Fatalf("remove activity = %+v", events)
+	}
+}
+
+func TestDownloadHTTPSRateLimitPacing(t *testing.T) {
+	data := make([]byte, 10_000)
+	for i := range data {
+		data[i] = byte(i * 29)
+	}
+	srv := httptest.NewTLSServer(&rangeServer{data: data})
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "rate-test", data, []int{len(data)}, srv.URL+"/resolve")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	var waits []time.Duration
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   1,
+		RateLimit: func() uint64 { return 10_000 }, // 10 KB/s
+		Now:       func() time.Time { return now },
+		Wait: func(_ context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			now = now.Add(d)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	if job := waitJob(t, mgr, entry.ID); job.Status != StatusDone {
+		t.Fatalf("rate-limited job = %+v", job)
+	}
+	var total time.Duration
+	for _, w := range waits {
+		total += w
+	}
+	if total < 900*time.Millisecond || total > 1100*time.Millisecond {
+		t.Fatalf("rate-limit waits = %v (total %v), want ~1s for 10KB at 10KB/s", waits, total)
+	}
+}
+
+func TestDownloadHTTPSRateLimitDisabledUnlimited(t *testing.T) {
+	data := []byte(strings.Repeat("unlimited-", 50))
+	srv := httptest.NewTLSServer(&rangeServer{data: data})
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "unlimited-test", data, []int{len(data)}, srv.URL+"/resolve")
+	calls := 0
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   1,
+		RateLimit: func() uint64 { return 0 },
+		Wait: func(context.Context, time.Duration) error {
+			calls++
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	if job := waitJob(t, mgr, entry.ID); job.Status != StatusDone {
+		t.Fatalf("unlimited job = %+v", job)
+	}
+	if calls != 0 {
+		t.Fatalf("unlimited download waited %d times", calls)
+	}
+}
+
+func TestDownloadHTTPSRateLimitPausingStopsWait(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	var gotWait time.Duration
+	mgr, err := New(Config{
+		Entries:   nil,
+		Store:     mustStore(t),
+		ModelsDir: filepath.Join(t.TempDir(), "models"),
+		RateLimit: func() uint64 { return 1000 },
+		Now:       func() time.Time { return now },
+		Wait: func(_ context.Context, d time.Duration) error {
+			gotWait = d
+			now = now.Add(d)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.paceHTTPS(context.Background(), 500); err != nil {
+		t.Fatal(err)
+	}
+	if gotWait != 500*time.Millisecond {
+		t.Fatalf("wait = %v, want 500ms for 500 bytes at 1000 B/s", gotWait)
+	}
+	// After advancing the fake clock by the wait, a subsequent read at the
+	// same rate schedules another full quantum; zero bytes never waits.
+	gotWait = 0
+	if err := mgr.paceHTTPS(context.Background(), 0); err != nil || gotWait != 0 {
+		t.Fatalf("zero-byte pace = %v wait=%v", err, gotWait)
+	}
+	// Cancelled context propagates through the default wait hook.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	mgr2, err := New(Config{
+		Entries:   nil,
+		Store:     mustStore(t),
+		ModelsDir: filepath.Join(t.TempDir(), "models"),
+		RateLimit: func() uint64 { return 1 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr2.paceHTTPS(ctx, 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled pace error = %v", err)
+	}
+}
+
+func mustStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
 func TestDownloadRejectsDisallowedHost(t *testing.T) {
 	data := []byte("some data")
 	dir := t.TempDir()
@@ -279,6 +483,96 @@ func TestDownloadRejectsDisallowedHost(t *testing.T) {
 	job := waitJob(t, mgr, entry.ID)
 	if job.Status != StatusError || !strings.Contains(job.Error, "allowlisted") {
 		t.Fatalf("job = %+v, want allowlist rejection", job)
+	}
+}
+
+func TestDefaultHTTPSWorkers(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := New(Config{
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mgr.workers != 8 {
+		t.Fatalf("default HTTPS workers = %d, want 8", mgr.workers)
+	}
+}
+
+func TestResolveURLRefreshesAfterHour(t *testing.T) {
+	var mu sync.Mutex
+	resolves := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/resolve":
+			if r.Method != http.MethodHead {
+				http.Error(w, "want HEAD", http.StatusMethodNotAllowed)
+				return
+			}
+			mu.Lock()
+			resolves++
+			n := resolves
+			mu.Unlock()
+			http.Redirect(w, r, fmt.Sprintf("/file?v=%d", n), http.StatusFound)
+		case "/file":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "resolve-ttl", []byte("data"), []int{4}, srv.URL+"/resolve")
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := &runState{entry: entry, fileIdx: 0}
+	first, err := rs.resolveURL(context.Background(), mgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != srv.URL+"/file?v=1" {
+		t.Fatalf("first resolve = %q", first)
+	}
+	now = now.Add(59 * time.Minute)
+	cached, err := rs.resolveURL(context.Background(), mgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached != first {
+		t.Fatalf("cached resolve = %q, want %q", cached, first)
+	}
+	now = now.Add(time.Minute)
+	refreshed, err := rs.resolveURL(context.Background(), mgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed != srv.URL+"/file?v=2" {
+		t.Fatalf("hourly resolve = %q, want second source URL", refreshed)
+	}
+	mu.Lock()
+	got := resolves
+	mu.Unlock()
+	if got != 2 {
+		t.Fatalf("HEAD resolves = %d, want 2", got)
 	}
 }
 
@@ -724,6 +1018,215 @@ func TestDownloadMultiFileResumesSkippingVerifiedFile(t *testing.T) {
 	}
 	if reqs := handler.reqs["part-1.gguf"]; len(reqs) != 1 || reqs[0] != "bytes=1000-2299" {
 		t.Fatalf("file 1 ranges = %v, want only remaining tile", reqs)
+	}
+}
+
+type fakeSharedP2P struct {
+	*fakeP2P
+	data      []byte
+	outboard  []byte
+	failPeer  bool
+	mu        sync.Mutex
+	parityMap map[string]uint8
+}
+
+func (f *fakeSharedP2P) TileOutboard(ctx context.Context, tileID string, peers []json.RawMessage) ([]byte, error) {
+	if len(f.outboard) == 0 {
+		return nil, errors.New("no outboard")
+	}
+	return append([]byte(nil), f.outboard...), nil
+}
+
+func (f *fakeSharedP2P) FetchTilesShared(ctx context.Context, out, digest string, tiles []manifest.Tile, peers []json.RawMessage, tileParity map[string]uint8, onTile func(string) error, onProgress func(uint64)) error {
+	f.mu.Lock()
+	f.parityMap = map[string]uint8{}
+	for k, v := range tileParity {
+		f.parityMap[k] = v
+	}
+	f.mu.Unlock()
+	if f.failPeer {
+		return errors.New("peer failed")
+	}
+	fh, err := os.OpenFile(out, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer fh.Close()
+	for _, tile := range tiles {
+		parity, shared := tileParity[tile.ID]
+		var written uint64
+		for _, piece := range tilePieces(tile.Length) {
+			if shared && (piece.index%2) != int(parity) {
+				continue
+			}
+			start := tile.Offset + piece.offset
+			if _, err := fh.WriteAt(f.data[start:start+piece.length], int64(start)); err != nil {
+				return err
+			}
+			written += piece.length
+		}
+		if onProgress != nil {
+			onProgress(written)
+		}
+		if onTile != nil {
+			if err := onTile(tile.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func TestDownloadSharesHTTPSAndPeerPieces(t *testing.T) {
+	// 500 KiB gives a 256 KiB peer even piece and a shorter trailing odd
+	// HTTPS piece, exercising partial chunk-group verification.
+	data := make([]byte, 500<<10)
+	for i := range data {
+		data[i] = byte((i*29 + i/251*7) & 0xff)
+	}
+	outboard, root := bao.EncodeBuf(data, baoGroup, true)
+	srvHandler := &rangeServer{data: data}
+	srv := httptest.NewTLSServer(srvHandler)
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "shared-pieces", data, []int{len(data)}, srv.URL+"/resolve")
+	wantID := "tile:" + hex.EncodeToString(root[:])
+	if entry.Manifest.Tiles[0].ID != wantID {
+		t.Fatalf("bao root mismatch: manifest=%s bao=%s", entry.Manifest.Tiles[0].ID, wantID)
+	}
+	p2p := &fakeSharedP2P{
+		fakeP2P:  &fakeP2P{peers: []json.RawMessage{json.RawMessage(`{"id":"peer"}`)}},
+		data:     data,
+		outboard: outboard,
+	}
+	modelsDir := filepath.Join(dir, "models")
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: modelsDir,
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   2,
+		P2P:       p2p,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusDone || job.Progress != 100 {
+		t.Fatalf("job = %+v", job)
+	}
+	got, err := os.ReadFile(filepath.Join(modelsDir, entry.ID, entry.Manifest.Files[0].Path))
+	if err != nil || string(got) != string(data) {
+		t.Fatalf("shared download mismatch: err=%v len=%d", err, len(got))
+	}
+	p2p.mu.Lock()
+	parity := p2p.parityMap[entry.Manifest.Tiles[0].ID]
+	p2p.mu.Unlock()
+	if parity != 0 {
+		t.Fatalf("tile parity = %d, want 0", parity)
+	}
+	srvHandler.mu.Lock()
+	ranges := append([]string(nil), srvHandler.ranges...)
+	srvHandler.mu.Unlock()
+	if len(ranges) != 1 || ranges[0] != "bytes=262144-511999" {
+		t.Fatalf("HTTPS ranges = %v, want only odd piece range bytes=262144-511999", ranges)
+	}
+}
+
+func TestDownloadSharedPieceRejectsTamperedHTTPS(t *testing.T) {
+	data := make([]byte, 600<<10)
+	for i := range data {
+		data[i] = byte((i*17 + 5) & 0xff)
+	}
+	outboard, _ := bao.EncodeBuf(data, baoGroup, true)
+	srv := httptest.NewTLSServer(&rangeServer{data: data, corruptAt: 300000})
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "shared-tamper", data, []int{len(data)}, srv.URL+"/resolve")
+	p2p := &fakeSharedP2P{
+		fakeP2P:  &fakeP2P{peers: []json.RawMessage{json.RawMessage(`{"id":"peer"}`)}},
+		data:     data,
+		outboard: outboard,
+	}
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: filepath.Join(dir, "models"),
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   1,
+		P2P:       p2p,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusError || !strings.Contains(job.Error, "verification") && !strings.Contains(job.Error, "hash mismatch") {
+		t.Fatalf("tampered shared piece job = %+v", job)
+	}
+	if _, ok := st.LocalModel(entry.ID); ok {
+		t.Fatal("tampered shared piece marked model downloaded")
+	}
+}
+
+func TestDownloadSharedFallsBackToWholeHTTPSWhenPeerFails(t *testing.T) {
+	data := make([]byte, 600<<10)
+	for i := range data {
+		data[i] = byte((i*23 + 9) & 0xff)
+	}
+	outboard, _ := bao.EncodeBuf(data, baoGroup, true)
+	srv := httptest.NewTLSServer(&rangeServer{data: data})
+	defer srv.Close()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := makeEntry(t, "shared-fallback", data, []int{len(data)}, srv.URL+"/resolve")
+	p2p := &fakeSharedP2P{
+		fakeP2P:  &fakeP2P{peers: []json.RawMessage{json.RawMessage(`{"id":"peer"}`)}},
+		data:     data,
+		outboard: outboard,
+		failPeer: true,
+	}
+	modelsDir := filepath.Join(dir, "models")
+	mgr, err := New(Config{
+		Entries:   []catalog.Entry{entry},
+		Store:     st,
+		ModelsDir: modelsDir,
+		Transport: srv.Client().Transport,
+		AllowHost: func(string) bool { return true },
+		Workers:   2,
+		P2P:       p2p,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Start(entry.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, mgr, entry.ID)
+	if job.Status != StatusDone || job.Progress != 100 {
+		t.Fatalf("fallback job = %+v", job)
+	}
+	got, err := os.ReadFile(filepath.Join(modelsDir, entry.ID, entry.Manifest.Files[0].Path))
+	if err != nil || string(got) != string(data) {
+		t.Fatalf("fallback download mismatch: err=%v len=%d", err, len(got))
 	}
 }
 

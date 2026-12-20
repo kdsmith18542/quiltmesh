@@ -27,16 +27,33 @@ jobs:
       - run: go test -p 8 -count=1 ./...
       - name: Privacy acceptance P3/P6/P7
         run: go test -p 8 -count=1 -v ./internal/privacy ./internal/api ./internal/governor/watchdog ./internal/infer ./cmd/qm-daemon -run 'P3|P6|P7|ChatPromptAndReply'
+      - name: Privacy acceptance P2/P8/P10
+        run: |
+          go test -p 8 -count=1 -v ./cmd/qm-daemon -run 'TestP2|TestP10'
+          go test -p 8 -count=1 -v ./internal/requests -run 'TestP8'
+          go test -p 8 -count=1 -v ./internal/api -run 'TestP10'
+          go test -p 8 -count=1 -v ./internal/infer -run 'TestP10'
+          go test -p 8 -count=1 -v ./internal/provenance -run 'TestP10'
+          go test -p 8 -count=1 -v ./internal/governor/supervisor -run 'TestBuildConfigDerivesSandboxPolicy|TestLinuxSandboxIntegration'
+      - name: Phase 3 protocol/audit/update and P4/P5 primitive tests
+        run: |
+          go test -p 8 -count=1 -v ./internal/cbor ./internal/sharedproto ./internal/sharedflow ./internal/relaywire ./internal/sharedsession ./internal/sharednet ./internal/sharednode ./internal/sharedrequester ./internal/sharedrun ./internal/reciprocity ./internal/warmroute ./internal/pipeline ./internal/relayconfig ./internal/attest ./internal/audit ./internal/update ./internal/transparency ./cmd/qm-relay
+      - name: Shared requester real-daemon acceptance
+        run: go test -p 8 -count=1 -v ./cmd/qm-daemon -run TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist
       - run: go build -p 8 -o /tmp/qm-daemon ./cmd/qm-daemon
       - run: go build -p 8 -o /tmp/qm-governor ./cmd/qm-governor
       - run: go build -p 8 -o /tmp/qm-tracker ./cmd/qm-tracker
       - run: go build -p 8 -o /tmp/qm-sign ./cmd/qm-sign
       - run: go build -p 8 -o /tmp/qm-tile ./cmd/qm-tile
       - run: go build -p 8 -o /tmp/qm-requests ./cmd/qm-requests
+      - run: go build -p 8 -o /tmp/qm-requests-admin ./cmd/qm-requests-admin
+      - run: go build -p 8 -o /tmp/qm-cache ./cmd/qm-cache
+      - run: go build -p 8 -o /tmp/qm-route ./cmd/qm-route
+      - run: go build -p 8 -o /tmp/qm-relay ./cmd/qm-relay
       - name: Cross-build Windows and macOS targets
         run: |
-          GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests
-          GOOS=darwin GOARCH=arm64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests
+          GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests ./cmd/qm-requests-admin ./cmd/qm-cache ./cmd/qm-route ./cmd/qm-relay ./cmd/qm-plan
+          GOOS=darwin GOARCH=arm64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests ./cmd/qm-requests-admin ./cmd/qm-cache ./cmd/qm-route ./cmd/qm-relay ./cmd/qm-plan
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 

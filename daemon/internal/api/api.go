@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,17 +17,28 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/update"
 )
 
 const Version = "0.1.0"
@@ -59,6 +71,18 @@ type GovernorReporter interface {
 	GovernorSnapshot(now time.Time) governor.GovernorSnapshot
 }
 
+// DownloadReporter exposes session bytes fetched from peers for the live
+// network meter (metadata only).
+type DownloadReporter interface {
+	DownloadBytes() uint64
+}
+
+// ActivityReader exposes the metadata-only local activity log. Events carry
+// fixed identifiers, counts, durations and cap/error codes only.
+type ActivityReader interface {
+	List(limit int) []activity.Event
+}
+
 // GovernorBackend is the authoritative envelope store used by the API. In
 // production this is the separate governor watchdog client; when nil, the
 // embedded daemon store path remains for tests/legacy servers.
@@ -66,6 +90,47 @@ type GovernorBackend interface {
 	Envelope() (governor.Envelope, error)
 	UpdateUI(next governor.Envelope) (governor.Envelope, error)
 	UpdateNative(next governor.Envelope, approvalHeader string) (governor.Envelope, error)
+}
+
+// RouteLabelSource derives daemon trust labels for an actual route rather
+// than accepting UI or remote-index label text.
+type RouteLabelSource interface {
+	Labels(local, manifestSigned, attestationVerified bool, spotCheck string) (rolecert.Labels, error)
+}
+
+// ReciprocityReporter exposes metadata-only peer reciprocity ledger stats.
+type ReciprocityReporter interface {
+	Peers(now time.Time) []reciprocity.PeerStats
+}
+
+// ReceiptCollector accepts dual-signed metadata-only receipts into the local
+// reciprocity ledger. Receipts for voided leases or other local nodes fail
+// closed in the ledger.
+type ReceiptCollector interface {
+	Apply(sr reciprocity.SignedReceipt, now time.Time) (reciprocity.ApplyResult, error)
+}
+
+// DenylistController exposes verified auditor denylist entries and accepts
+// newly signed records; the underlying store verifies pinned auditor
+// signatures, persists strict 0600 state and invokes lease-voiding hooks.
+type DenylistController interface {
+	Entries() []audit.Entry
+	Add(raw []byte) (audit.Entry, error)
+}
+
+// SharedRequester executes a relay-only Shared-mode request through explicit
+// route hints and applies the verified receipt to the local ledger.
+type SharedRequester interface {
+	RequestShared(ctx context.Context, req sharedrequester.Request) (*sharedrequester.Response, error)
+}
+
+// UpdateController exposes threshold-signed update observation/installation
+// state without executing installers or touching the governor envelope.
+type UpdateController interface {
+	Observe(env *provenance.Envelope) (update.Decision, error)
+	MarkInstalled(env *provenance.Envelope) (update.Decision, error)
+	Statuses() []update.ChannelStateInfo
+	Status(channel string) update.ChannelStatus
 }
 
 type Config struct {
@@ -95,6 +160,31 @@ type Config struct {
 	// under /api/requests; admin routes are never proxied and the local API
 	// bearer token is never forwarded upstream.
 	RequestsURL string
+	// Activity exposes the metadata-only local activity log at /api/activity
+	// and as the latest entries in /api/status.
+	Activity ActivityReader
+	// SystemSample optionally refreshes live RAM/disk figures for /api/status
+	// instead of the startup device snapshot.
+	SystemSample func() hardware.SystemSample
+	// DownloadMeter optionally reports session peer-fetch bytes for the live
+	// network meter in /api/status.
+	DownloadMeter DownloadReporter
+	// Cache is the optional donor-managed cache manager (quota/eviction
+	// primitives) exposed at /api/cache and as metadata-only cache stats.
+	Cache *cache.Manager
+	// RouteLabels derives operator/readability/verification labels from the
+	// verified route configuration; nil yields honest preview/ordinary labels.
+	RouteLabels RouteLabelSource
+	// Reciprocity is the local metadata-only pairwise ledger reporter.
+	Reciprocity ReciprocityReporter
+	// Receipts optionally accepts dual-signed receipts into the local ledger.
+	Receipts ReceiptCollector
+	// Denylist is the optional pinned-auditor denylist store.
+	Denylist DenylistController
+	// SharedRequester enables POST /api/shared/chat over sharednet.
+	SharedRequester SharedRequester
+	// Updates is the optional update verification state controller.
+	Updates UpdateController
 }
 
 type Server struct {
@@ -117,6 +207,16 @@ type Server struct {
 	requestsBase    *url.URL
 	requestsHTTP    *http.Client
 	nativeToken     string
+	activity        ActivityReader
+	systemSample    func() hardware.SystemSample
+	downloadMeter   DownloadReporter
+	cache           *cache.Manager
+	routeLabels     RouteLabelSource
+	reciprocity     ReciprocityReporter
+	receipts        ReceiptCollector
+	denylist        DenylistController
+	sharedRequester SharedRequester
+	updates         UpdateController
 }
 
 func New(cfg Config) (*Server, error) {
@@ -145,6 +245,16 @@ func New(cfg Config) (*Server, error) {
 		sandbox:         append(json.RawMessage(nil), cfg.Sandbox...),
 		requestsHTTP:    &http.Client{Timeout: 10 * time.Second},
 		nativeToken:     cfg.NativeApprovalToken,
+		activity:        cfg.Activity,
+		systemSample:    cfg.SystemSample,
+		downloadMeter:   cfg.DownloadMeter,
+		cache:           cfg.Cache,
+		routeLabels:     cfg.RouteLabels,
+		reciprocity:     cfg.Reciprocity,
+		receipts:        cfg.Receipts,
+		denylist:        cfg.Denylist,
+		sharedRequester: cfg.SharedRequester,
+		updates:         cfg.Updates,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
 		u, err := url.Parse(strings.TrimSpace(cfg.RequestsURL))
@@ -180,6 +290,17 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": Version})
 	})
 	mux.HandleFunc("GET /api/status", s.handleStatus)
+	mux.HandleFunc("GET /api/activity", s.handleActivity)
+	mux.HandleFunc("GET /api/cache", s.handleCacheList)
+	mux.HandleFunc("DELETE /api/cache/{id}", s.handleCacheDelete)
+	mux.HandleFunc("GET /api/reciprocity", s.handleReciprocity)
+	mux.HandleFunc("POST /api/reciprocity/receipts", s.handleReciprocityReceipt)
+	mux.HandleFunc("POST /api/shared/chat", s.handleSharedChat)
+	mux.HandleFunc("GET /api/denylist", s.handleDenylistList)
+	mux.HandleFunc("POST /api/denylist", s.handleDenylistAdd)
+	mux.HandleFunc("GET /api/update", s.handleUpdateStatus)
+	mux.HandleFunc("POST /api/update/observe", s.handleUpdateObserve)
+	mux.HandleFunc("POST /api/update/install", s.handleUpdateInstall)
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
 	mux.HandleFunc("GET /api/models/{id}", s.handleModel)
 	mux.HandleFunc("POST /api/models/{id}/download", s.handleDownloadStart)
@@ -343,10 +464,22 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if settings.SharedMode {
 		mode = "shared"
 	}
+	device := s.device
+	if s.systemSample != nil {
+		sample := s.systemSample()
+		if sample.RAMTotalBytes > 0 {
+			device.RAMTotalBytes = sample.RAMTotalBytes
+			device.RAMAvailableBytes = sample.RAMAvailableBytes
+		}
+		if sample.DiskTotalBytes > 0 {
+			device.DiskTotalBytes = sample.DiskTotalBytes
+			device.DiskFreeBytes = sample.DiskFreeBytes
+		}
+	}
 	resp := map[string]any{
 		"version":         Version,
 		"mode":            mode,
-		"device":          s.device,
+		"device":          device,
 		"sharing":         settings,
 		"activeDownloads": active,
 		"downloaded":      len(s.store.LocalModels()),
@@ -355,14 +488,434 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"uploadCapBytes":  store.MonthlyUploadLimitBytes,
 		"idle":            s.idleState(),
 		"power":           s.powerState(),
+		"labels":          s.routeLabelsFor(!settings.SharedMode, false, false, rolecert.SpotCheckNone),
+	}
+	if s.downloadMeter != nil {
+		resp["downloadBytes"] = s.downloadMeter.DownloadBytes()
 	}
 	if s.governor != nil {
 		resp["governor"] = s.governor.GovernorSnapshot(time.Now())
+	}
+	if s.activity != nil {
+		resp["activity"] = s.activity.List(20)
+	}
+	if s.cache != nil {
+		resp["cache"] = s.cache.Stats()
+	}
+	if s.reciprocity != nil {
+		peers := s.reciprocity.Peers(time.Now())
+		var total float64
+		for _, p := range peers {
+			total += p.Balance
+		}
+		resp["reciprocity"] = map[string]any{"peerCount": len(peers), "totalBalance": total}
 	}
 	if len(s.sandbox) > 0 && json.Valid(s.sandbox) {
 		resp["sandbox"] = s.sandbox
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleCacheList returns donor cache entries and quota/disk stats.
+func (s *Server) handleCacheList(w http.ResponseWriter, r *http.Request) {
+	if s.cache == nil {
+		writeError(w, http.StatusNotFound, "cache not enabled")
+		return
+	}
+	entries := s.cache.List()
+	if entries == nil {
+		entries = []cache.Entry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries": entries,
+		"stats":   s.cache.Stats(),
+	})
+}
+
+// handleCacheDelete explicitly removes one donor-managed cache entry; local
+// model files outside the cache root are never reachable here.
+func (s *Server) handleCacheDelete(w http.ResponseWriter, r *http.Request) {
+	if s.cache == nil {
+		writeError(w, http.StatusNotFound, "cache not enabled")
+		return
+	}
+	removed, err := s.cache.Remove(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"removed": removed})
+}
+
+// handleReciprocity returns metadata-only local reciprocity ledger peers
+// (node id, decayed byte-equivalent balance, verified units/timestamps).
+// No prompt/answer/usage content exists in this ledger.
+func (s *Server) handleReciprocity(w http.ResponseWriter, r *http.Request) {
+	if s.reciprocity == nil {
+		writeError(w, http.StatusNotFound, "reciprocity ledger not enabled")
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 {
+			writeError(w, http.StatusBadRequest, "limit must be between 1 and 100")
+			return
+		}
+		limit = n
+	}
+	all := s.reciprocity.Peers(time.Now())
+	peerCount := len(all)
+	total := 0.0
+	for _, p := range all {
+		total += p.Balance
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Balance != all[j].Balance {
+			return all[i].Balance > all[j].Balance
+		}
+		return all[i].NodeID < all[j].NodeID
+	})
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	if all == nil {
+		all = []reciprocity.PeerStats{}
+	}
+	resp := map[string]any{
+		"peers": all, "peerCount": peerCount, "totalBalance": total,
+	}
+	if counter, ok := s.reciprocity.(interface{ VoidedLeaseCount() int }); ok {
+		resp["voidedLeaseCount"] = counter.VoidedLeaseCount()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func isRawCBORRequest(r *http.Request) bool {
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = strings.TrimSpace(ct[:i])
+	}
+	return ct == "application/cbor" || ct == "application/octet-stream"
+}
+
+// readBoundedRequestBody reads a request body with a strict size cap. It never
+// echoes body content in errors.
+func readBoundedRequestBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		} else {
+			writeError(w, http.StatusBadRequest, "could not read request body")
+		}
+		return nil, false
+	}
+	if len(raw) == 0 {
+		writeError(w, http.StatusBadRequest, "empty request body")
+		return nil, false
+	}
+	return raw, true
+}
+
+// decodeBase64FieldRequest decodes either raw CBOR (Content-Type
+// application/cbor/octet-stream) or a strict JSON {"<field>":"<base64>"} body.
+func decodeBase64FieldRequest(w http.ResponseWriter, r *http.Request, field string, maxRaw int, maxJSON int64) ([]byte, bool) {
+	limit := maxJSON
+	if isRawCBORRequest(r) {
+		limit = int64(maxRaw)
+	}
+	body, ok := readBoundedRequestBody(w, r, limit)
+	if !ok {
+		return nil, false
+	}
+	if isRawCBORRequest(r) {
+		if len(body) == 0 || len(body) > maxRaw {
+			writeError(w, http.StatusBadRequest, "invalid signed payload size")
+			return nil, false
+		}
+		return body, true
+	}
+	var req map[string]json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return nil, false
+	}
+	if len(req) != 1 {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return nil, false
+	}
+	rawField, exists := req[field]
+	if !exists {
+		writeError(w, http.StatusBadRequest, "missing payload field")
+		return nil, false
+	}
+	var encoded string
+	if err := json.Unmarshal(rawField, &encoded); err != nil || encoded == "" {
+		writeError(w, http.StatusBadRequest, "invalid payload field")
+		return nil, false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(decoded) == 0 || len(decoded) > maxRaw {
+		writeError(w, http.StatusBadRequest, "invalid signed payload")
+		return nil, false
+	}
+	return decoded, true
+}
+
+func (s *Server) handleReciprocityReceipt(w http.ResponseWriter, r *http.Request) {
+	if s.receipts == nil {
+		writeError(w, http.StatusNotFound, "reciprocity receipt collection not enabled")
+		return
+	}
+	raw, ok := decodeBase64FieldRequest(w, r, "receipt", reciprocity.MaxSignedReceiptBytes, 64<<10)
+	if !ok {
+		return
+	}
+	sr, err := reciprocity.UnmarshalSignedReceipt(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid signed receipt")
+		return
+	}
+	res, err := s.receipts.Apply(sr, time.Now())
+	if err != nil {
+		switch {
+		case errors.Is(err, reciprocity.ErrDuplicateReceipt),
+			errors.Is(err, reciprocity.ErrReceiptVoided),
+			errors.Is(err, reciprocity.ErrLedgerFull):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleSharedChat(w http.ResponseWriter, r *http.Request) {
+	if s.sharedRequester == nil {
+		writeError(w, http.StatusNotFound, "shared requester not enabled")
+		return
+	}
+	if !s.store.Donation().SharedMode {
+		writeError(w, http.StatusConflict, "Shared mode is not enabled")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, 512<<10)
+	var req sharedrequester.Request
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad shared request JSON")
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad shared request JSON")
+		return
+	}
+	resp, err := s.sharedRequester.RequestShared(r.Context(), req)
+	if err != nil {
+		switch {
+		case errors.Is(err, sharedrequester.ErrInvalidRequest), errors.Is(err, sharedrequester.ErrNoRoute),
+			errors.Is(err, sharednode.ErrInvalidConfig):
+			writeError(w, http.StatusBadRequest, "no eligible shared route")
+		case errors.Is(err, sharedrequester.ErrReceiptRejected),
+			errors.Is(err, reciprocity.ErrReceiptVoided),
+			errors.Is(err, reciprocity.ErrDuplicateReceipt):
+			writeError(w, http.StatusConflict, "shared receipt rejected")
+		case errors.Is(err, sharednode.ErrDeclined):
+			writeError(w, http.StatusConflict, "shared request declined")
+		case errors.Is(err, context.DeadlineExceeded):
+			writeError(w, http.StatusGatewayTimeout, "shared request timed out")
+		default:
+			writeError(w, http.StatusBadGateway, "shared relay request failed")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleDenylistList(w http.ResponseWriter, r *http.Request) {
+	if s.denylist == nil {
+		writeError(w, http.StatusNotFound, "denylist not enabled")
+		return
+	}
+	entries := s.denylist.Entries()
+	if entries == nil {
+		entries = []audit.Entry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "count": len(entries)})
+}
+
+func (s *Server) handleDenylistAdd(w http.ResponseWriter, r *http.Request) {
+	if s.denylist == nil {
+		writeError(w, http.StatusNotFound, "denylist not enabled")
+		return
+	}
+	raw, ok := decodeBase64FieldRequest(w, r, "record", audit.MaxSignedRecordBytes, 32<<10)
+	if !ok {
+		return
+	}
+	entry, err := s.denylist.Add(raw)
+	if err != nil {
+		switch {
+		case errors.Is(err, audit.ErrDuplicate), errors.Is(err, audit.ErrFull):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			// Fixed sentinel errors never echo record fields or signatures.
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"entry": entry})
+}
+
+func decodeUpdateEnvelope(w http.ResponseWriter, r *http.Request) (*provenance.Envelope, bool) {
+	body := http.MaxBytesReader(w, r.Body, 512<<10)
+	var env provenance.Envelope
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&env); err != nil {
+		writeError(w, http.StatusBadRequest, "bad update envelope JSON")
+		return nil, false
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad update envelope JSON")
+		return nil, false
+	}
+	if env.PayloadType == "" || env.Payload == "" || len(env.Signatures) == 0 {
+		writeError(w, http.StatusBadRequest, "incomplete update envelope")
+		return nil, false
+	}
+	return &env, true
+}
+
+func updateDecisionResponse(d update.Decision) map[string]any {
+	return map[string]any{
+		"state": d.State, "sequence": d.Release.Release.Sequence,
+		"version": d.Release.Release.Version, "channel": d.Release.Release.Channel,
+		"emergency": d.Release.Release.Emergency, "signed_by_count": len(d.Release.SignedBy),
+		"payload_digest": d.Release.PayloadDigest, "install_after": d.InstallAfter,
+	}
+}
+
+func writeUpdateError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, update.ErrDelayNotElapsed), errors.Is(err, update.ErrRollback),
+		errors.Is(err, update.ErrNotPending), errors.Is(err, update.ErrClockRollback):
+		writeError(w, http.StatusConflict, err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, err.Error())
+	}
+}
+
+func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if s.updates == nil {
+		writeError(w, http.StatusNotFound, "update verification not configured")
+		return
+	}
+	if ch := strings.TrimSpace(r.URL.Query().Get("channel")); ch != "" {
+		if len(ch) > 32 {
+			writeError(w, http.StatusBadRequest, "invalid channel")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"channel": ch, "status": s.updates.Status(ch)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channels": s.updates.Statuses()})
+}
+
+func (s *Server) handleUpdateObserve(w http.ResponseWriter, r *http.Request) {
+	if s.updates == nil {
+		writeError(w, http.StatusNotFound, "update verification not configured")
+		return
+	}
+	env, ok := decodeUpdateEnvelope(w, r)
+	if !ok {
+		return
+	}
+	dec, err := s.updates.Observe(env)
+	if err != nil {
+		writeUpdateError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updateDecisionResponse(dec))
+}
+
+func (s *Server) handleUpdateInstall(w http.ResponseWriter, r *http.Request) {
+	if s.updates == nil {
+		writeError(w, http.StatusNotFound, "update verification not configured")
+		return
+	}
+	env, ok := decodeUpdateEnvelope(w, r)
+	if !ok {
+		return
+	}
+	dec, err := s.updates.MarkInstalled(env)
+	if err != nil {
+		writeUpdateError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updateDecisionResponse(dec))
+}
+
+func (s *Server) applyCachePolicy(env governor.Envelope) {
+	if s.cache == nil {
+		return
+	}
+	_ = s.cache.SetLimits(env.Resources.Disk.MaxBytes, env.Resources.Disk.MaxFreePct)
+	_, _ = s.cache.Enforce()
+}
+
+// routeLabelsFor computes daemon-derived labels for the actual route. Invalid
+// label inputs or source errors fail closed to ordinary-donor/preview labels
+// (Local remains local-private) rather than inheriting operator trust.
+func (s *Server) routeLabelsFor(local, manifestSigned, attestationVerified bool, spotCheck string) rolecert.Labels {
+	if s.routeLabels != nil {
+		if labels, err := s.routeLabels.Labels(local, manifestSigned, attestationVerified, spotCheck); err == nil {
+			return labels
+		}
+	}
+	labels, err := rolecert.DeriveLabels(rolecert.LabelInput{
+		Local:               local,
+		ManifestSigned:      manifestSigned,
+		AttestationVerified: attestationVerified,
+		SpotCheck:           spotCheck,
+	})
+	if err != nil {
+		// Only fixed daemon constants are passed here; fail closed if a bug
+		// ever supplies an invalid spot-check value.
+		labels, _ = rolecert.DeriveLabels(rolecert.LabelInput{Local: local, ManifestSigned: manifestSigned})
+	}
+	return labels
+}
+
+// handleActivity returns metadata-only local activity entries newest first.
+func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > activity.DefaultMaxEvents {
+			writeError(w, http.StatusBadRequest, "limit must be between 1 and 200")
+			return
+		}
+		limit = n
+	}
+	events := []activity.Event{}
+	if s.activity != nil {
+		events = s.activity.List(limit)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
 }
 
 func (s *Server) powerState() *hardware.PowerState {
@@ -646,6 +1199,7 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) applyEnvelopeHook(env governor.Envelope) {
+	s.applyCachePolicy(env)
 	settings := s.store.Donation()
 	if s.governorBackend != nil {
 		settings = store.DonationFromEnvelope(env, s.store.Donation().Paused)
@@ -830,7 +1384,8 @@ type chatRequest struct {
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := s.entries[id]; !ok {
+	entry, ok := s.entries[id]
+	if !ok {
 		writeError(w, http.StatusNotFound, "model not found")
 		return
 	}
@@ -905,6 +1460,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		flusher.Flush()
 		return nil
+	}
+	// The daemon decides the route trust label; the UI never supplies it.
+	labels := s.routeLabelsFor(true, strings.HasPrefix(entry.Trust, "Signed manifest"), false, rolecert.SpotCheckNone)
+	if err := send(map[string]any{"labels": labels}); err != nil {
+		return
 	}
 	err := s.executor.Chat(r.Context(), id, local.Path, req.Messages, func(delta string) error {
 		return send(map[string]string{"delta": delta})

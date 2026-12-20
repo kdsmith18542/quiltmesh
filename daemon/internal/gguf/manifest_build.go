@@ -3,6 +3,7 @@ package gguf
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
@@ -68,6 +69,21 @@ func BuildManifest(f *File, fileSHA string, tiles []Tile, opts ManifestOptions) 
 	}
 	if fileSHA == "" {
 		return nil, errors.New("manifest: missing file SHA-256")
+	}
+	groupedExperts := false
+	for _, t := range tiles {
+		parts := strings.Split(t.Role, "/")
+		if len(parts) >= 3 && parts[0] == "experts" {
+			if _, err := strconv.Atoi(parts[2]); err == nil {
+				groupedExperts = true
+			}
+		}
+	}
+	if opts.Experts != nil && !groupedExperts {
+		return nil, errors.New("manifest: experts.group_size requires grouped expert tiles")
+	}
+	if opts.Experts == nil && groupedExperts {
+		return nil, errors.New("manifest: grouped expert tiles require experts.group_size")
 	}
 	labels := append([]string(nil), opts.ContentLabels...)
 	if len(labels) == 0 {

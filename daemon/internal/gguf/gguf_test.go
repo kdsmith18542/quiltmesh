@@ -269,6 +269,50 @@ func TestMoERoles(t *testing.T) {
 	}
 }
 
+func TestMoEExpertGrouping(t *testing.T) {
+	s := spec{kvs: []kv{kvStr("general.architecture", "qwen3moe")}}
+	exps := []string{"ffn_gate_exps", "ffn_up_exps", "ffn_down_exps", "ffn_more_exps", "ffn_last_exps"}
+	s.tensors = append(s.tensors, tdef{name: "blk.0.attn_q.weight", dims: []uint64{256, 8}, typ: 8})
+	for _, n := range exps {
+		s.tensors = append(s.tensors, tdef{name: "blk.0." + n + ".weight", dims: []uint64{256, 8, 4}, typ: 8})
+	}
+	s.tensors = append(s.tensors, tdef{name: "blk.1.attn_q.weight", dims: []uint64{256, 8}, typ: 8})
+	for _, n := range exps[:3] {
+		s.tensors = append(s.tensors, tdef{name: "blk.1." + n + ".weight", dims: []uint64{256, 8, 4}, typ: 8})
+	}
+	b := build(s)
+	f, err := parseBytes(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := func(tiles []Tile) string {
+		out := make([]string, len(tiles))
+		for i, tl := range tiles {
+			out[i] = tl.Role
+		}
+		return strings.Join(out, ",")
+	}
+	if got, want := roles(Cut(f)), "header,layer/0,experts/0,layer/1,experts/1"; got != want {
+		t.Fatalf("default roles = %s, want %s", got, want)
+	}
+	grouped := CutWithOptions(f, CutOptions{ExpertGroupSize: 2})
+	want := "header,layer/0,experts/0/0,experts/0/1,experts/0/2,layer/1,experts/1/0,experts/1/1"
+	if got := roles(grouped); got != want {
+		t.Fatalf("grouped roles = %s, want %s", got, want)
+	}
+	checkCover(t, grouped, uint64(len(b)))
+	perTensor := CutWithOptions(f, CutOptions{ExpertGroupSize: 1})
+	if got, want := roles(perTensor), "header,layer/0,experts/0/0,experts/0/1,experts/0/2,experts/0/3,experts/0/4,layer/1,experts/1/0,experts/1/1,experts/1/2"; got != want {
+		t.Fatalf("per-tensor roles = %s, want %s", got, want)
+	}
+	checkCover(t, perTensor, uint64(len(b)))
+	wide := CutWithOptions(f, CutOptions{ExpertGroupSize: 10})
+	if got, want := roles(wide), "header,layer/0,experts/0/0,layer/1,experts/1/0"; got != want {
+		t.Fatalf("wide-group roles = %s, want %s", got, want)
+	}
+	checkCover(t, wide, uint64(len(b)))
+}
+
 func checkCover(t *testing.T, tiles []Tile, size uint64) {
 	t.Helper()
 	pos := uint64(0)
@@ -442,6 +486,55 @@ func TestBuildManifestFromTiles(t *testing.T) {
 	}
 	if err := manifest.Validate(m); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBuildManifestExpertGrouping(t *testing.T) {
+	s := spec{kvs: []kv{kvStr("general.architecture", "qwen3moe")}}
+	s.tensors = []tdef{
+		{name: "blk.0.attn_q.weight", dims: []uint64{256, 8}, typ: 8},
+		{name: "blk.0.ffn_gate_exps.weight", dims: []uint64{256, 8, 4}, typ: 8},
+		{name: "blk.0.ffn_down_exps.weight", dims: []uint64{256, 8, 4}, typ: 8},
+	}
+	b := build(s)
+	f, err := parseBytes(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := ManifestOptions{
+		ModelID: "test/moe", Family: "Qwen3MoE", VariantName: "Q8_0", QualitySuite: "qm-eval-0",
+		FileName: "moe.gguf", Sources: []string{"https://huggingface.co/test/moe/resolve/abc/moe.gguf"},
+		LicenseSPDX: "Apache-2.0", Experts: &manifest.ExpertSpec{GroupSize: 2},
+	}
+	grouped := CutWithOptions(f, CutOptions{ExpertGroupSize: 2})
+	sum, err := Hash(bytes.NewReader(b), grouped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := BuildManifest(f, sum, grouped, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Experts == nil || m.Experts.GroupSize != 2 || m.Tiler != TilerVersion || len(m.Tiles) != 3 || m.Tiles[2].Role != "experts/0/0" {
+		t.Fatalf("grouped manifest = %+v", m)
+	}
+	if err := manifest.Validate(m); err != nil {
+		t.Fatal(err)
+	}
+	// Mismatched group metadata and tile roles must be rejected.
+	if _, err := BuildManifest(f, sum, grouped, func() ManifestOptions {
+		o := opts
+		o.Experts = nil
+		return o
+	}()); err == nil {
+		t.Fatal("accepted grouped expert tiles without experts.group_size")
+	}
+	plain := Cut(f)
+	if _, err := Hash(bytes.NewReader(b), plain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildManifest(f, sum, plain, opts); err == nil {
+		t.Fatal("accepted experts.group_size with ungrouped expert tiles")
 	}
 }
 

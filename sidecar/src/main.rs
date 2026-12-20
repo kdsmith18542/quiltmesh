@@ -3,11 +3,14 @@
 //! IPC is JSON lines over stdin/stdout; logs go to stderr. Commands:
 //!   seed     {id, file, tiles, man, bind?}  -> seeding {id, ticket}
 //!   stop_seed{id, seed_id}                  -> ack {id}
-//!   set_rate {id, up_mbit}                  -> ack {id}
-//!   fetch    {id, out, tiles, peers, per_peer?, piece_kib?, bind?}
+//!   set_rate {id, up_mbit, down_mbit?}       -> ack {id}
+//!   fetch    {id, man?, out, tiles, tile_priorities?, tile_parity?, peers, per_peer?, piece_kib?, bind?}
 //!                                           -> progress/tile/done events
 //!   cancel   {id, fetch_id}                 -> ack {id}
 //!   discover {id, man, timeout_ms?}         -> peers {id, peers}
+//!   peers    {id, man, peers?}              -> peers {id, peers} (capped 20)
+//!   reciprocity {id, priorities}            -> ack {id} (peer scheduling scores)
+//!   outboard {id, tile_id, peers}           -> outboard {id, outboard} (Bao proof)
 //!   shutdown {id}                           -> ack {id}
 //!
 //! Bulk bytes never cross IPC: the sidecar writes verified pieces straight
@@ -15,6 +18,8 @@
 //! direct IP paths are accepted.
 
 mod fetch;
+mod peers;
+mod schedule;
 mod seed;
 
 use std::{
@@ -22,19 +27,20 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
+use base64::Engine as _;
 use iroh::{
-    endpoint::{presets, Connection},
     EndpointAddr, RelayMode, RelayUrl,
+    endpoint::{Connection, presets},
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::mpsc,
@@ -50,6 +56,8 @@ pub struct TileDef {
     pub id: String,
     pub offset: u64,
     pub length: u64,
+    #[serde(default)]
+    pub role: String,
 }
 
 impl TileDef {
@@ -80,11 +88,19 @@ enum Req {
     SetRate {
         id: u64,
         up_mbit: f64,
+        #[serde(default)]
+        down_mbit: Option<f64>,
     },
     Fetch {
         id: u64,
+        #[serde(default)]
+        man: String,
         out: PathBuf,
         tiles: Vec<TileDef>,
+        #[serde(default)]
+        tile_priorities: Vec<u8>,
+        #[serde(default)]
+        tile_parity: HashMap<String, u8>,
         peers: Vec<EndpointAddr>,
         #[serde(default = "default_per_peer")]
         per_peer: usize,
@@ -104,6 +120,23 @@ enum Req {
         man: String,
         #[serde(default = "default_discover_ms")]
         timeout_ms: u64,
+    },
+    Peers {
+        id: u64,
+        man: String,
+        #[serde(default)]
+        peers: Vec<EndpointAddr>,
+    },
+    Reciprocity {
+        id: u64,
+        #[serde(default)]
+        priorities: HashMap<String, f64>,
+    },
+    Outboard {
+        id: u64,
+        tile_id: String,
+        #[serde(default)]
+        peers: Vec<EndpointAddr>,
     },
     Shutdown {
         id: u64,
@@ -134,7 +167,10 @@ pub fn parse_relays(raw: &str) -> Result<Vec<RelayUrl>> {
     raw.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.parse::<RelayUrl>().map_err(|e| anyhow!("bad relay URL {s:?}: {e}")))
+        .map(|s| {
+            s.parse::<RelayUrl>()
+                .map_err(|e| anyhow!("bad relay URL {s:?}: {e}"))
+        })
         .collect()
 }
 
@@ -157,9 +193,7 @@ pub fn parse_relay_mode(raw: &str) -> Result<RelayMode> {
 /// setup and hole punching; fetch refuses a connection with no direct path.
 pub async fn make_endpoint(bind: SocketAddr, alpns: Vec<Vec<u8>>) -> Result<iroh::Endpoint> {
     let mut tc = iroh::endpoint::QuicTransportConfig::builder();
-    tc = tc.congestion_controller_factory(Arc::new(
-        noq_proto::congestion::Bbr3Config::default(),
-    ));
+    tc = tc.congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()));
     let relay_mode = parse_relay_mode(&std::env::var(RELAYS_ENV).unwrap_or_default())?;
     let ep = iroh::Endpoint::builder(presets::Minimal)
         .transport_config(tc.build())
@@ -184,6 +218,45 @@ fn chunk_ticket(ticket: &str) -> Vec<(String, String)> {
         n += 1;
     }
     out
+}
+
+async fn fetch_outboard(tile_id: String, peers: Vec<EndpointAddr>) -> Result<Vec<u8>> {
+    let root = peers::parse_tile_root(&tile_id)?;
+    if peers.is_empty() {
+        bail!("no peers");
+    }
+    let ep = make_endpoint("0.0.0.0:0".parse()?, vec![ALPN.to_vec()]).await?;
+    let mut last_err = anyhow!("no peer returned outboard");
+    for addr in peers.into_iter().take(6) {
+        let conn = match tokio::time::timeout(Duration::from_secs(2), ep.connect(addr, ALPN)).await
+        {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(e)) => {
+                last_err = anyhow!("connect: {e}");
+                continue;
+            }
+            Err(_) => {
+                last_err = anyhow!("connect timed out");
+                continue;
+            }
+        };
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            peers::request_outboard(&conn, &root),
+        )
+        .await
+        {
+            Ok(Ok(ob)) => {
+                ep.close().await;
+                return Ok(ob);
+            }
+            Ok(Err(e)) => last_err = e,
+            Err(_) => last_err = anyhow!("outboard request timed out"),
+        }
+        conn.close(1u32.into(), b"outboard retry");
+    }
+    ep.close().await;
+    Err(last_err)
 }
 
 async fn discover_peers(man: String, timeout_ms: u64) -> Result<Vec<Value>> {
@@ -253,25 +326,42 @@ pub async fn run_sidecar() -> Result<()> {
     }));
 
     let limiter = Arc::new(seed::Limiter::new(0.0));
+    let down_limiter = Arc::new(seed::Limiter::new(0.0));
     {
-        let upload_tx = tx.clone();
+        let meter_tx = tx.clone();
         let upload_limiter = limiter.clone();
+        let download_limiter = down_limiter.clone();
         tokio::spawn(async move {
-            let mut last = 0u64;
+            let mut last_upload = 0u64;
+            let mut last_download = 0u64;
             let mut tick = tokio::time::interval(Duration::from_millis(500));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tick.tick().await;
-                let now = upload_limiter.total();
-                if now > last {
-                    let delta = now - last;
-                    last = now;
-                    let _ = upload_tx.send(json!({"ev": "upload", "bytes": delta}));
+                let now_upload = upload_limiter.total();
+                if now_upload > last_upload {
+                    let delta = now_upload - last_upload;
+                    last_upload = now_upload;
+                    let _ = meter_tx.send(json!({"ev": "upload", "bytes": delta}));
+                }
+                let now_download = download_limiter.total();
+                if now_download > last_download {
+                    let delta = now_download - last_download;
+                    last_download = now_download;
+                    let _ = meter_tx.send(json!({"ev": "download", "bytes": delta}));
                 }
             }
         });
     }
-    let seed_service = Arc::new(seed::SeedService::new(limiter.clone()));
+    let peer_book = Arc::new(peers::PeerBook::new());
+    let priority_book = Arc::new(schedule::PriorityBook::new());
+    let uploads = Arc::new(schedule::UploadGate::new(8));
+    let seed_service = Arc::new(seed::SeedService::new(
+        limiter.clone(),
+        peer_book.clone(),
+        priority_book.clone(),
+        uploads,
+    ));
     let seeds: Arc<tokio::sync::Mutex<HashMap<u64, seed::SeedHandle>>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let cancels: Arc<std::sync::Mutex<HashMap<u64, Arc<AtomicBool>>>> =
@@ -320,10 +410,13 @@ pub async fn run_sidecar() -> Result<()> {
                         Ok(handle) => {
                             let ticket = handle.ticket.clone();
                             seeds2.lock().await.insert(id, handle);
-                            let _ = tx2.send(json!({"ev": "seeding", "id": id, "seed_id": id, "ticket": ticket}));
+                            let _ = tx2.send(
+                                json!({"ev": "seeding", "id": id, "seed_id": id, "ticket": ticket}),
+                            );
                         }
                         Err(e) => {
-                            let _ = tx2.send(json!({"ev": "error", "id": id, "msg": format!("{e:#}")}));
+                            let _ =
+                                tx2.send(json!({"ev": "error", "id": id, "msg": format!("{e:#}")}));
                         }
                     }
                 });
@@ -338,14 +431,24 @@ pub async fn run_sidecar() -> Result<()> {
                 }
                 let _ = tx.send(json!({"ev": "ack", "id": id}));
             }
-            Req::SetRate { id, up_mbit } => {
+            Req::SetRate {
+                id,
+                up_mbit,
+                down_mbit,
+            } => {
                 limiter.set(up_mbit);
+                if let Some(down_mbit) = down_mbit {
+                    down_limiter.set(down_mbit);
+                }
                 let _ = tx.send(json!({"ev": "ack", "id": id}));
             }
             Req::Fetch {
                 id,
+                man,
                 out,
                 tiles,
+                tile_priorities,
+                tile_parity,
                 peers,
                 per_peer,
                 piece_kib,
@@ -356,12 +459,16 @@ pub async fn run_sidecar() -> Result<()> {
                     Some(Ok(b)) => match seed_service.endpoint(b).await {
                         Ok(ep) => Some(ep),
                         Err(e) => {
-                            eprintln!("qm-transfer: shared endpoint unavailable ({e:#}); fetching on a random port");
+                            eprintln!(
+                                "qm-transfer: shared endpoint unavailable ({e:#}); fetching on a random port"
+                            );
                             None
                         }
                     },
                     Some(Err(e)) => {
-                        let _ = tx.send(json!({"ev": "error", "id": id, "msg": format!("bad bind: {e}")}));
+                        let _ = tx.send(
+                            json!({"ev": "error", "id": id, "msg": format!("bad bind: {e}")}),
+                        );
                         continue;
                     }
                 };
@@ -369,10 +476,14 @@ pub async fn run_sidecar() -> Result<()> {
                 cancels.lock().unwrap().insert(id, cancelled.clone());
                 let tx2 = tx.clone();
                 let cancels2 = cancels.clone();
+                let peer_book = peer_book.clone();
+                let priorities = priority_book.clone();
+                let down_limiter = down_limiter.clone();
                 tokio::spawn(async move {
                     let verified = Arc::new(AtomicU64::new(0));
                     let progress = {
-                        let (verified, tx, cancelled) = (verified.clone(), tx2.clone(), cancelled.clone());
+                        let (verified, tx, cancelled) =
+                            (verified.clone(), tx2.clone(), cancelled.clone());
                         tokio::spawn(async move {
                             let mut last = 0u64;
                             loop {
@@ -383,7 +494,8 @@ pub async fn run_sidecar() -> Result<()> {
                                 let now = verified.load(Ordering::Relaxed);
                                 if now != last {
                                     last = now;
-                                    let _ = tx.send(json!({"ev": "progress", "id": id, "bytes": now}));
+                                    let _ =
+                                        tx.send(json!({"ev": "progress", "id": id, "bytes": now}));
                                 }
                             }
                         })
@@ -392,10 +504,16 @@ pub async fn run_sidecar() -> Result<()> {
                     let result = fetch::fetch_tiles(
                         shared_ep,
                         out,
+                        man,
                         tiles,
+                        tile_priorities,
+                        tile_parity,
                         peers,
+                        peer_book,
+                        priorities,
                         per_peer,
                         piece_kib,
+                        down_limiter,
                         cancelled.clone(),
                         verified,
                         move |tile_id| {
@@ -446,7 +564,43 @@ pub async fn run_sidecar() -> Result<()> {
                             let _ = tx2.send(json!({"ev": "peers", "id": id, "peers": peers}));
                         }
                         Err(e) => {
-                            let _ = tx2.send(json!({"ev": "error", "id": id, "msg": format!("{e:#}")}));
+                            let _ =
+                                tx2.send(json!({"ev": "error", "id": id, "msg": format!("{e:#}")}));
+                        }
+                    }
+                });
+            }
+            Req::Peers { id, man, peers } => {
+                if man.is_empty() {
+                    let _ =
+                        tx.send(json!({"ev": "error", "id": id, "msg": "missing manifest digest"}));
+                    continue;
+                }
+                for p in peers {
+                    peer_book.record(&man, p);
+                }
+                let known = peer_book.list(&man, &[]);
+                let _ = tx.send(json!({"ev": "peers", "id": id, "peers": known}));
+            }
+            Req::Reciprocity { id, priorities } => {
+                priority_book.replace(priorities);
+                let _ = tx.send(json!({"ev": "ack", "id": id}));
+            }
+            Req::Outboard { id, tile_id, peers } => {
+                let tx2 = tx.clone();
+                tokio::spawn(async move {
+                    match fetch_outboard(tile_id, peers).await {
+                        Ok(ob) => {
+                            let enc = base64::engine::general_purpose::STANDARD.encode(ob);
+                            let _ = tx2.send(json!({
+                                "ev": "outboard",
+                                "id": id,
+                                "outboard": enc
+                            }));
+                        }
+                        Err(e) => {
+                            let _ =
+                                tx2.send(json!({"ev": "error", "id": id, "msg": format!("{e:#}")}));
                         }
                     }
                 });
@@ -511,6 +665,54 @@ mod tests {
     }
 
     #[test]
+    fn limiter_reserves_expected_wait_for_rate() {
+        // 4 Mbit/s = 500_000 bytes/s; 1_000_000 bytes reserves ~2 s.
+        let limiter = seed::Limiter::new(4.0);
+        let wait = limiter.reserve(1_000_000).expect("wait");
+        assert!(
+            wait > Duration::from_millis(1900),
+            "wait too short: {wait:?}"
+        );
+        assert!(
+            wait <= Duration::from_millis(2000),
+            "wait too long: {wait:?}"
+        );
+        // Long idle credit is bounded to a 250 ms burst, not the whole idle time.
+        let idle = seed::Limiter::new(4.0);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(idle.reserve(100_000).is_none());
+        assert!(idle.reserve(100_000).is_some());
+        let unlimited = seed::Limiter::new(0.0);
+        assert!(unlimited.reserve(1_000_000).is_none());
+    }
+
+    #[test]
+    fn set_rate_parses_optional_download_limit() {
+        let legacy: Req = serde_json::from_str(r#"{"cmd":"set_rate","id":1,"up_mbit":2}"#).unwrap();
+        match legacy {
+            Req::SetRate {
+                up_mbit, down_mbit, ..
+            } => {
+                assert_eq!(up_mbit, 2.0);
+                assert!(down_mbit.is_none());
+            }
+            _ => panic!("wrong command"),
+        }
+        let both: Req =
+            serde_json::from_str(r#"{"cmd":"set_rate","id":2,"up_mbit":2,"down_mbit":1.5}"#)
+                .unwrap();
+        match both {
+            Req::SetRate {
+                up_mbit, down_mbit, ..
+            } => {
+                assert_eq!(up_mbit, 2.0);
+                assert_eq!(down_mbit, Some(1.5));
+            }
+            _ => panic!("wrong command"),
+        }
+    }
+
+    #[test]
     fn chunk_ticket_roundtrip() {
         let ticket = "x".repeat(400);
         let chunks = chunk_ticket(&ticket);
@@ -526,18 +728,21 @@ mod tests {
             id: format!("tile:{}", "ab".repeat(32)),
             offset: 0,
             length: 1,
+            role: String::new(),
         };
         assert!(good.hash().is_ok());
         let bad = TileDef {
             id: "tile:short".into(),
             offset: 0,
             length: 1,
+            role: String::new(),
         };
         assert!(bad.hash().is_err());
         let noprefix = TileDef {
             id: "00".repeat(32),
             offset: 0,
             length: 1,
+            role: String::new(),
         };
         assert!(noprefix.hash().is_err());
     }

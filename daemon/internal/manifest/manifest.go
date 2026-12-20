@@ -69,6 +69,18 @@ type ExpertSpec struct {
 	GroupSize int `json:"group_size"`
 }
 
+// TilerVersion is the current cutting-rule version. Clients also accept
+// older supported versions until their published end-of-life.
+const TilerVersion = "qm-tile/0.3.0"
+
+func supportedTilerVersion(v string) bool {
+	switch v {
+	case TilerVersion, "qm-tile/0.2.0":
+		return true
+	}
+	return false
+}
+
 type LicenseInfo struct {
 	SPDX         string `json:"spdx"`
 	Redistribute bool   `json:"redistribute"`
@@ -88,8 +100,11 @@ func Validate(m *Manifest) error {
 	if m.Schema != 0 {
 		return fmt.Errorf("unsupported manifest schema %d", m.Schema)
 	}
-	if strings.TrimSpace(m.Tiler) == "" {
-		return errors.New("missing tiler version")
+	if !supportedTilerVersion(m.Tiler) {
+		return fmt.Errorf("unsupported tiler version %q", m.Tiler)
+	}
+	if m.Experts != nil && m.Experts.GroupSize <= 0 {
+		return errors.New("experts.group_size must be positive")
 	}
 	if len(m.Files) == 0 {
 		return errors.New("manifest has no files")

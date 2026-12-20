@@ -47,7 +47,7 @@ func setEnv(env []string, key, value string) []string {
 	return append(out, prefix+value)
 }
 
-func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchStdin bool, superviseDaemon string, daemonArgs []string, sandboxOptions supervisor.LaunchOptions) error {
+func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, monitorInterval time.Duration, watchStdin bool, superviseDaemon string, daemonArgs []string, sandboxOptions supervisor.LaunchOptions) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -125,6 +125,9 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, watchSt
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// GPU/VRAM resource monitor loop: samples only while GPU donation is
+	// enabled or donor processes are tracked; idle Local mode does no work.
+	go srv.RunMonitor(ctx, monitorInterval)
 	if watchStdin {
 		go func() {
 			buf := make([]byte, 256)
@@ -258,6 +261,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "loopback listen address for daemon IPC")
 	nativeTokenFile := flag.String("native-approval-token-file", os.Getenv("QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE"), "0600 file holding the native approval token (created in governor state dir if empty)")
 	guardTTL := flag.Duration("guard-ttl", 5*time.Second, "how long a supervisor guard report is trusted before lease grants fail closed")
+	monitorInterval := flag.Duration("monitor-interval", governor.DefaultMonitorInterval, "GPU/VRAM resource monitor sampling interval")
 	watchStdin := flag.Bool("watch-stdin", false, "exit when stdin closes (for the Tauri supervisor)")
 	superviseDaemon := flag.String("supervise-daemon", "", "path to daemon executable to launch under the OS supervisor/sandbox; daemon args follow --")
 	sandboxCPUPct := flag.Float64("sandbox-cpu-pct", 10, "fallback cgroup CPU quota percent across all CPUs when envelope lacks a duty value")
@@ -292,7 +296,7 @@ func main() {
 		ExtraConnectPorts: sandboxConnect,
 		ExtraReadOnly:     sandboxRO,
 	}
-	if err := run(*stateDir, *addr, *nativeTokenFile, *guardTTL, *watchStdin, *superviseDaemon, flag.Args(), opts); err != nil {
+	if err := run(*stateDir, *addr, *nativeTokenFile, *guardTTL, *monitorInterval, *watchStdin, *superviseDaemon, flag.Args(), opts); err != nil {
 		log.Fatal(err)
 	}
 }

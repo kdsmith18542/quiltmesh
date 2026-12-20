@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
@@ -317,6 +319,73 @@ func (c *Client) RevokeLease(id string) {
 func (c *Client) RevokeAllLeases() {
 	_, _, _ = c.request(http.MethodPost, "/v1/leases/revoke-all", struct{}{}, nil)
 	c.mirror.RevokeAllLeases()
+}
+
+// TrackProcess registers a Shared donor PID and its lease with the watchdog's
+// GPU/VRAM resource monitor. IPC failure fails closed with
+// ErrGovernorUnavailable so Shared execution never runs unmetered.
+func (c *Client) TrackProcess(leaseID string, pid int) error {
+	body := struct {
+		LeaseID string `json:"leaseId"`
+		PID     int    `json:"pid"`
+	}{LeaseID: leaseID, PID: pid}
+	status, raw, err := c.request(http.MethodPost, "/v1/processes", body, nil)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusOK:
+		return nil
+	case http.StatusForbidden:
+		return fmt.Errorf("governor process tracking rejected: %s", errorMessage(raw))
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: %s", governor.ErrGovernorUnavailable, errorMessage(raw))
+	default:
+		if status >= 500 {
+			return fmt.Errorf("%w: %s", governor.ErrGovernorUnavailable, errorMessage(raw))
+		}
+		return fmt.Errorf("governor process tracking rejected: %s", errorMessage(raw))
+	}
+}
+
+// UntrackProcess removes a PID from watchdog resource monitoring (best
+// effort; the monitor ignores untracked PIDs either way).
+func (c *Client) UntrackProcess(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_, _, _ = c.request(http.MethodDelete, "/v1/processes/"+strconv.Itoa(pid), nil, nil)
+}
+
+// Activity returns up to limit watchdog-side metadata-only activity events
+// newest first (envelope updates, guard transitions, monitor kills).
+func (c *Client) Activity(limit int) ([]activity.Event, error) {
+	if limit <= 0 || limit > activity.DefaultMaxEvents {
+		limit = 50
+	}
+	status, raw, err := c.request(http.MethodGet, "/v1/activity?limit="+strconv.Itoa(limit), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		if status == http.StatusUnauthorized || status >= 500 {
+			return nil, fmt.Errorf("%w: %s", governor.ErrGovernorUnavailable, errorMessage(raw))
+		}
+		return nil, fmt.Errorf("governor activity rejected: %s", errorMessage(raw))
+	}
+	var resp struct {
+		Events []activity.Event `json:"events"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("%w: invalid activity response", governor.ErrGovernorUnavailable)
+	}
+	if resp.Events == nil {
+		resp.Events = []activity.Event{}
+	}
+	if len(resp.Events) > limit {
+		resp.Events = resp.Events[:limit]
+	}
+	return resp.Events, nil
 }
 
 // Close releases idle HTTP connections.

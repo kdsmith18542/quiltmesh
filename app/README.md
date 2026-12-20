@@ -78,7 +78,15 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   Chat sessions live in memory only: **New chat** aborts any in-flight stream,
   clears messages/draft state, and a jsdom canary test checks that prompts and
   replies never enter `localStorage`, `sessionStorage` or cookies across
-  clear/restart.
+  clear/restart. A local best-effort sensitive-content check flags
+  health/financial/secret-like drafts using fixed category labels only (never
+  storing, transmitting or repeating matched text and never blocking send).
+  **Export** is an explicit per-conversation action after a plain
+  confirmation warning that downloads a Markdown file; it leaves no app-side
+  copy and keeps Web Storage untouched. A local placeholder-swap helper
+  (`src/lib/placeholder.ts`) replaces e-mail/phone/card/IBAN/introduced-name
+  items with in-memory placeholders and restores them locally, ready for the
+  future Shared requester UI (not yet wired into chat).
 - **Model requests page:** searchable/filterable/sortable request list, advisory
   voting, private abuse/license reports and a metadata-only request form. It
   talks only to the daemon proxy under `/api/requests` (which forwards to a
@@ -98,9 +106,10 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   traffic). **Shared mode** is an explicit opt-in on Share & donate with a
   plain-language warning; leaving it stops sharing and clears contribution
   toggles. The Model requests page is wired to the metadata-only
-  `qm-requests` backend through the daemon proxy, but hosted project-index
-  deployment, maintainer console UI and Shared mode warm-route UI are not
-  implemented in the Phase 0 MVP yet.
+  `qm-requests` backend through the daemon proxy. The embedded maintainer
+  console is served by `qm-requests` at `/admin` when an admin token is
+  configured; hosted project-index deployment and Shared mode warm-route UI
+  are not implemented in the Phase 0 MVP yet.
 
 ## Still pending
 
@@ -114,9 +123,8 @@ part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
   for the webview and uses the pipe for native approval) and macOS (Seatbelt
   + QoS + watchdog with a watchdog-excluded local-executor helper over an
   inherited socketpair fd); Share & donate shows a warning whenever
-  `/api/status` reports a degraded or unavailable sandbox layer. Capped cgroup
-  wiring for the future shared donor executor,
-  manual cross-OS dialog validation, reporting idle/power via `PUT /api/idle`
+  `/api/status` reports a degraded or unavailable sandbox layer. Manual
+  cross-OS dialog validation, reporting idle/power via `PUT /api/idle`
   / `PUT /api/power` from a sandboxed supervisor and packaged sidecar bundling
   remain future work. The sidecar already accepts
   `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching, never

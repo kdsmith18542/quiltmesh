@@ -58,6 +58,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	redistribute := fs.Bool("redistribute", false, "license permits redistribution/seeding (review before enabling)")
 	base := fs.String("base", "", "base model manifest digest (fine-tunes, optional)")
 	draft := fs.String("draft", "", "draft model manifest digest (optional)")
+	expertsGroupSize := fs.Int("experts-group-size", 0, "MoE expert tensors per experts/<i>/<g> tile group (0 = one tile per contiguous expert run)")
 	var sources, labels, trackers stringList
 	fs.Var(&sources, "source", "HTTPS source URL for the file (repeatable, required)")
 	fs.Var(&labels, "content-label", "content label (repeatable; default general)")
@@ -78,6 +79,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		strings.TrimSpace(*licenseSPDX) == "" || len(sources) == 0 {
 		return errors.New("-model-id, -family, -variant-name, -license-spdx and at least one -source are required")
 	}
+	if *expertsGroupSize < 0 {
+		return errors.New("-experts-group-size must be zero or positive")
+	}
 	if len(labels) == 0 {
 		labels = []string{"general"}
 	}
@@ -97,7 +101,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("parse/validate %s: %w", path, err)
 	}
-	tiles := gguf.Cut(f)
+	tiles := gguf.CutWithOptions(f, gguf.CutOptions{ExpertGroupSize: *expertsGroupSize})
 	if _, err := fh.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -127,6 +131,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	if *draft != "" {
 		opts.Draft = draft
+	}
+	if *expertsGroupSize > 0 {
+		opts.Experts = &manifest.ExpertSpec{GroupSize: *expertsGroupSize}
 	}
 	m, err := gguf.BuildManifest(f, fileSHA, tiles, opts)
 	if err != nil {

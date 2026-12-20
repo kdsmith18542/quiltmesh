@@ -40,7 +40,45 @@ Single- and multi-file manifests download, resume, verify and seed per file.
 The separate `qm-governor` watchdog owns the persisted Shared-mode envelope in
 a governor-owned directory, authorizes short-lived donor leases over
 authenticated loopback IPC with fresh guard reports, enforces lower-only UI
-updates vs native-token approvals, and supervises the daemon on Linux
+updates vs native-token approvals, runs the GPU/VRAM resource monitor (NVIDIA
+`nvidia-smi` sampler with injectable tests; measured GPU-busy duty debit for
+registered donors and tracked-donor VRAM limit kill/lease revocation),
+persists a metadata-only local activity log (fixed validated fields, no free
+text) merged with the watchdog's envelope-update/guard/monitor-kill log,
+enforces separate upload/download sidecar token buckets from envelope
+speed toggles/overrides and paces HTTPS fallback reads to the Shared-mode
+download cap; enforces donor cache quotas/eviction in `internal/cache`; provides
+operator role-certificate/revocation/pinned-root primitives in
+`internal/rolecert` and `qm-sign` with fail-closed daemon route labels
+(`/api/status` and chat SSE), transparency inclusion-proof verification in
+`internal/transparency` (optional signed-catalogue proof enforcement, local
+`LocalLog` checkpoints/proof bundles via `qm-sign log-append`/`log-proof`),
+Phase 3 protocol/session/padding/audit primitives (`internal/cbor`,
+`internal/sharedproto`, `internal/sharedflow`, `internal/relaywire`,
+`internal/audit`), warm-route/pipeline/shared-session/relay-config/attestation
+primitives (`internal/warmroute` with churn re-planning + `qm-route`,
+`internal/pipeline`, `internal/sharedsession`,
+`internal/sharednet` TLS relay transport + `qm-relay` + `internal/sharednode`
+requester/donor drivers + `infer.ChatSharedTokens` and daemon
+`-shared-donor-config` single-session donor wiring, `POST /api/shared/chat`
+requester API with warmroute selection + over-wire signed receipt exchange +
+ephemeral-conversation-key ledger credit/denylist voiding,
+`internal/sharedrun` in-process encrypted whole/pipeline protocol harness,
+`internal/relayconfig` + `qm-sign verify-relay-config`, `internal/attest` +
+`qm-sign image-record`/`verify-image-policy`), verified catalogue
+publication/index-policy primitives, maintainer
+`qm-requests-admin`/tombstone automation + embedded `qm-requests /admin`
+maintainer console (same-origin CSP assets, token only in page memory),
+metadata-only reciprocity meter API/UI + daemon receipt-collection API +
+pinned-auditor denylist lease voiding (`/api/reciprocity/receipts`,
+`/api/denylist`), `qm-cache` (add/list/stats/remove/enforce/prune) and
+cache-backed seeding, activity/cache retention pruning, Linux AMD sysfs
+fallback GPU metering, daemon update verification API, app consumption of
+daemon SSE trust labels, local sensitive-content warning + placeholder-swap
+helper + explicit per-chat export, and threshold update/delay/rollback
+verification (`internal/update`); and
+serves live CPU/GPU duty/VRAM/RAM/disk/peer-download meters plus recent
+activity in the app, and supervises the daemon on Linux
 (cgroup v2 CPU/memory/tasks limits linked to live envelope updates + Landlock/
 seccomp, with Local inference in a separate uncapped executor cgroup), Windows
 (Job Object CPU/memory + completion-port memory-limit watchdog + AppContainer
@@ -49,23 +87,33 @@ helper Job) and macOS (Seatbelt + background QoS + libproc/cgo process-tree
 watchdog with a watchdog-excluded local-executor helper over an inherited
 socketpair fd), with honest degraded-layer reporting; `qm-daemon`
 fails closed to Local-only when the watchdog is unavailable and the Tauri shell
-starts it alongside the daemon. Production signing-key custody,
-transparency-log proofs (S7), capped cgroup wiring for the
-future shared donor executor (Linux S5 adapter + local split are implemented),
-signed
-installers, Shared mode warm-route inference, private network mode, the
-curated model request/vote hosted deployment/maintainer console (the
-metadata-only request/vote API/CLI and app page are implemented), v1 receipt/ledger
-protocol and UI wiring (deterministic-signed receipt and local ledger
-primitives are tested), manual cross-OS native-dialog validation (persisted
-governor-owned envelope, lower-only UI updates, Tauri OS-native approval
-dialog and token-gated native raise/enable path are wired into seeding, donor
-`ChatShared` execution and status metadata) and the remaining privacy
-acceptance tests (08; Linux daemon process/socket-capture P1 regression now
-covered, cross-OS packet capture/real-network evidence still pending) are
-still pending. Local inference is the default; Shared mode is an explicit
-opt-in that gates seeding and P2P/sidecar traffic. Decisions are recorded in
-[06-decisions.md](06-decisions.md).
+starts it alongside the daemon. Production signing-key custody and public
+Rekor S7 acceptance/log deployment, signed
+installers, Shared mode warm-route/executor runtime wiring (Phase 3 wire/
+session/padding/audit/update/attestation primitives exist in `internal/` with
+tests; loopback TLS production transport/requester/donor drivers, governed
+llama-server token executor (Shared execution remains in the daemon's capped
+scope and never uses the uncapped Local executor helper/cgroup), daemon
+requester API and over-wire signed receipt ledger/denylist wiring are
+implemented and loopback-tested, while
+iroh relay deployment, separate-host packet-capture P4/P5 evidence,
+tracker/rendezvous route discovery, requester UI and ONNX stage executor
+remain pending), runtime private network mode/vendor
+attestation quote parsers, the
+curated model request/vote hosted deployment (the metadata-only request/vote
+API/CLI, app page and embedded `qm-requests /admin` maintainer console are
+implemented), portable receipt issuers/collection and blind priority credits
+(whole-model/stage signed receipt exchange, daemon receipt collection/denylist
+lease voiding and local ledger primitives are implemented and tested), manual cross-OS native-dialog
+validation (persisted governor-owned envelope, lower-only UI updates, Tauri
+OS-native approval dialog and token-gated native raise/enable path are wired
+into seeding, donor `ChatShared` execution and status metadata),
+real-device/cross-vendor GPU metering validation, relay/P4/P5/P9 privacy
+acceptance tests (Linux daemon process/socket-capture P1 and P2/P8/P10
+acceptance tests are wired into CI; cross-OS packet capture/real-network
+evidence still pending) are still pending. Local inference is the default;
+Shared mode is an explicit opt-in that gates seeding and P2P/sidecar traffic.
+Decisions are recorded in [06-decisions.md](06-decisions.md).
 
 ## Docs
 

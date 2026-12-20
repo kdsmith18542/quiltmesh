@@ -1,0 +1,329 @@
+package sharednode
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+)
+
+const (
+	nodeManifest = "man:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	nodeHash     = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	nodeTicket   = "relay-ticket-node-0123456789"
+)
+
+func openNetPeers(t *testing.T, relayURL string, client *http.Client, mode sharedflow.Mode, sessionID, ticket string) (*sharednet.Peer, *sharednet.Peer) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	type result struct {
+		peer *sharednet.Peer
+		err  error
+	}
+	ch := make(chan result, 2)
+	for _, role := range []relaywire.Role{relaywire.RoleRequester, relaywire.RoleDonor} {
+		go func(role relaywire.Role) {
+			p, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+				RelayURL: relayURL, RelayTicket: ticket, SessionID: sessionID,
+				Role: role, Mode: mode, HTTP: client, Wait: 50 * time.Millisecond,
+			})
+			ch <- result{peer: p, err: err}
+		}(role)
+	}
+	var peers []*sharednet.Peer
+	for i := 0; i < 2; i++ {
+		res := <-ch
+		if res.err != nil {
+			t.Fatalf("OpenPeer: %v", res.err)
+		}
+		peers = append(peers, res.peer)
+	}
+	var req, donor *sharednet.Peer
+	for _, p := range peers {
+		if p.Role() == relaywire.RoleRequester {
+			req = p
+		} else {
+			donor = p
+		}
+	}
+	if req == nil || donor == nil {
+		t.Fatalf("missing peers: %+v", peers)
+	}
+	return req, donor
+}
+
+func TestP4P5LoopbackTLSProductionWholeSessionWithInferStyleExecutor(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-0001", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+
+	inputTokens := []uint64{101, 202, 303}
+	outputTokens := []uint64{11, 22, 33, 44, 55}
+	reqPub, reqKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, donorKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	donorID := identity.NodeID(donorKey.Public().(ed25519.PublicKey))
+	reqID := identity.NodeID(reqPub)
+	var donorReceipt *reciprocity.SignedReceipt
+	var executedLease string
+	executor := TokenExecutorFunc(func(ctx context.Context, lease string, input []uint64, maxTokens uint64) ([]uint64, error) {
+		executedLease = lease
+		if !idRE.MatchString(lease) || len(input) != len(inputTokens) || maxTokens != 32 {
+			return nil, errors.New("unexpected executor input")
+		}
+		return append([]uint64(nil), outputTokens...), nil
+	})
+	donorCh := make(chan struct {
+		res *WholeDonorResult
+		err error
+	}, 1)
+	go func() {
+		res, err := ServeWholeDonor(context.Background(), donorPeer, WholeDonor{
+			Manifest: nodeManifest,
+			Admit: func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode) {
+				return &DonorGrant{LeaseID: "lease-node-0001", MaxTokens: 32, ContextLen: 1024}, ""
+			},
+			Execute:        executor,
+			MaxBatchTokens: 2,
+			DonorKey:       donorKey,
+			OnReceipt: func(sr reciprocity.SignedReceipt) {
+				donorReceipt = &sr
+			},
+		})
+		donorCh <- struct {
+			res *WholeDonorResult
+			err error
+		}{res, err}
+	}()
+	res, err := RequestWhole(context.Background(), reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-0001", RelayTicket: nodeTicket,
+		PromptTokens: inputTokens, MaxTokens: 32, MaxContext: 1024,
+		Sampling:     sharedproto.Sampling{TemperatureMilli: 300, TopPMilli: 900, TopK: 40, Seed: 7},
+		RequesterKey: reqKey, DonorID: donorID,
+	})
+	if err != nil {
+		t.Fatalf("RequestWhole: %v", err)
+	}
+	dres := <-donorCh
+	if dres.err != nil {
+		t.Fatalf("ServeWholeDonor: %v", dres.err)
+	}
+	if len(res.OutputTokens) != len(outputTokens) || res.Batches != 3 || res.LeaseID != "lease-node-0001" ||
+		dres.res.LeaseID != "lease-node-0001" || dres.res.RequestID != res.RequestID || executedLease != res.LeaseID {
+		t.Fatalf("requester=%+v donor=%+v", res, dres.res)
+	}
+	if res.Receipt == nil || dres.res.Receipt == nil || donorReceipt == nil {
+		t.Fatalf("missing receipt requester=%v donor=%v callback=%v", res.Receipt, dres.res.Receipt, donorReceipt)
+	}
+	rc, _ := res.Receipt.Receipt.CanonicalCBOR()
+	dc, _ := dres.res.Receipt.Receipt.CanonicalCBOR()
+	if !bytes.Equal(rc, dc) || res.Receipt.Receipt.Requester != reqID || res.Receipt.Receipt.Donor != donorID {
+		t.Fatalf("receipt mismatch requester=%+v donor=%+v", res.Receipt.Receipt, dres.res.Receipt.Receipt)
+	}
+	if _, id, err := res.Receipt.Verify(); err != nil || id == "" {
+		t.Fatalf("verify receipt id=%q err=%v", id, err)
+	}
+	// Requester ledger records inbound credit using the ephemeral conversation
+	// key; donor ledger records outbound visibility.
+	_, localReqKey, _ := ed25519.GenerateKey(nil)
+	reqLedger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "req.json"), identity.NodeID(localReqKey.Public().(ed25519.PublicKey)), reciprocity.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := reqLedger.ApplyAsRequester(*res.Receipt, reqID, time.Now())
+	if err != nil || applied.Direction != "peer_served_us" || applied.Peer != donorID || applied.Credited <= 0 {
+		t.Fatalf("requester ledger apply = %+v err=%v", applied, err)
+	}
+	if err := reqLedger.VoidLease(res.LeaseID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reqLedger.ApplyAsRequester(*res.Receipt, reqID, time.Now()); !errors.Is(err, reciprocity.ErrReceiptVoided) {
+		t.Fatalf("voided lease receipt error = %v", err)
+	}
+	donorLedger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "donor.json"), donorID, reciprocity.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dapplied, err := donorLedger.Apply(*res.Receipt, time.Now())
+	if err != nil || dapplied.Direction != "we_served_peer" || dapplied.Peer != reqID {
+		t.Fatalf("donor ledger apply = %+v err=%v", dapplied, err)
+	}
+	for i := range outputTokens {
+		if res.OutputTokens[i] != outputTokens[i] {
+			t.Fatalf("output tokens = %v", res.OutputTokens)
+		}
+	}
+}
+
+func TestLoopbackTLSProductionDeclineExecutorErrorAndPipelineStage(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+
+	// Decline path: donor admission refuses and requester sees content-free busy.
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-0002", nodeTicket)
+	declineCh := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(context.Background(), donorPeer, WholeDonor{
+			Admit: func(*sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode) {
+				return nil, sharedproto.ErrCodeBusy
+			},
+			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) { return []uint64{1}, nil }),
+		})
+		declineCh <- err
+	}()
+	_, err := RequestWhole(context.Background(), reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-0002", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1},
+	})
+	if !errors.Is(err, ErrDeclined) || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("decline requester error = %v", err)
+	}
+	if derr := <-declineCh; !errors.Is(derr, ErrDeclined) {
+		t.Fatalf("decline donor error = %v", derr)
+	}
+	reqPeer.Close()
+	donorPeer.Close()
+
+	// Executor failure maps to a content-free gen_error code.
+	reqPeer2, donorPeer2 := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-0003", nodeTicket)
+	execErrCh := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(context.Background(), donorPeer2, WholeDonor{
+			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
+				return nil, errors.New("memory limit reached")
+			}),
+		})
+		execErrCh <- err
+	}()
+	_, err = RequestWhole(context.Background(), reqPeer2, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-0003", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1},
+	})
+	if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "memory_exceeded") {
+		t.Fatalf("executor error requester error = %v", err)
+	}
+	if derr := <-execErrCh; !errors.Is(derr, ErrProtocol) || !strings.Contains(derr.Error(), "memory_exceeded") {
+		t.Fatalf("executor error donor error = %v", derr)
+	}
+	reqPeer2.Close()
+	donorPeer2.Close()
+
+	// Pipeline stage over real TLS relay network transport.
+	reqStage, donorStage := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModePipeline, "session-node-0004", nodeTicket)
+	defer reqStage.Close()
+	defer donorStage.Close()
+	stageReqPub, stageReqKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stageDonorKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageDonorID := identity.NodeID(stageDonorKey.Public().(ed25519.PublicKey))
+	_ = stageReqPub
+	spec := sharedproto.TensorSpec{Name: "hidden", DType: "u8", Shape: []uint64{4}}
+	stageCh := make(chan struct {
+		res *StageDonorResult
+		err error
+	}, 1)
+	go func() {
+		res, err := ServeStageDonor(context.Background(), donorStage, StageDonor{
+			Manifest: nodeManifest, Stage: "layer-0", Tensor: spec, DonorKey: stageDonorKey,
+			Transform: func(in []byte) ([]byte, error) {
+				out := make([]byte, len(in))
+				for i := range in {
+					out[i] = in[i] + 1
+				}
+				return out, nil
+			},
+		})
+		stageCh <- struct {
+			res *StageDonorResult
+			err error
+		}{res, err}
+	}()
+	sres, err := RequestStage(context.Background(), reqStage, StageRequest{
+		Manifest: nodeManifest, Stage: "layer-0", SessionID: "session-node-0004", RelayTicket: nodeTicket,
+		Input: spec, InputData: []byte{1, 2, 3, 4},
+		InputSpecDigest: nodeHash, OutputSpecDigest: nodeHash,
+		RequesterKey: stageReqKey, DonorID: stageDonorID,
+	})
+	if err != nil {
+		t.Fatalf("RequestStage: %v", err)
+	}
+	dres := <-stageCh
+	if dres.err != nil {
+		t.Fatalf("ServeStageDonor: %v", dres.err)
+	}
+	if string(sres.OutputData) != string([]byte{2, 3, 4, 5}) || !sameTensor(sres.Output, spec) ||
+		dres.res.RequestID != sres.RequestID || sres.LeaseID != dres.res.LeaseID {
+		t.Fatalf("stage requester=%+v donor=%+v", sres, dres.res)
+	}
+	if sres.Receipt == nil || dres.res.Receipt == nil {
+		t.Fatalf("stage receipt missing requester=%v donor=%v", sres.Receipt, dres.res.Receipt)
+	}
+	if _, _, err := sres.Receipt.Verify(); err != nil {
+		t.Fatalf("stage receipt verify: %v", err)
+	}
+}
+
+func TestProductionReceiptMismatchRejected(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-0005", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	_, reqKey, _ := ed25519.GenerateKey(nil)
+	_, donorKey, _ := ed25519.GenerateKey(nil)
+	_, wrongDonorKey, _ := ed25519.GenerateKey(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	donorErrCh := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(ctx, donorPeer, WholeDonor{
+			Manifest: nodeManifest,
+			Execute:  TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) { return []uint64{1}, nil }),
+			DonorKey: donorKey,
+		})
+		donorErrCh <- err
+	}()
+	_, err := RequestWhole(ctx, reqPeer, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-0005", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, RequesterKey: reqKey,
+		DonorID: identity.NodeID(wrongDonorKey.Public().(ed25519.PublicKey)),
+	})
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("mismatched receipt requester error = %v", err)
+	}
+	if derr := <-donorErrCh; !errors.Is(derr, ErrProtocol) {
+		t.Fatalf("mismatched receipt donor error = %v", derr)
+	}
+}

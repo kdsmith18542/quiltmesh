@@ -16,7 +16,11 @@ func TestParseMeminfo(t *testing.T) {
 
 func TestDetectReturnsBasics(t *testing.T) {
 	p := Detect(filepath.Dir(os.TempDir()))
-	if p.CPUCores <= 0 || p.OS == "" || p.Arch == "" || p.DiskFreeBytes == 0 {
+	if p.CPUCores <= 0 || p.OS == "" || p.Arch == "" || p.DiskFreeBytes == 0 || p.DiskTotalBytes == 0 {
 		t.Fatalf("incomplete profile: %+v", p)
+	}
+	sample := SampleSystem(filepath.Dir(os.TempDir()))
+	if sample.DiskTotalBytes == 0 || sample.DiskFreeBytes > sample.DiskTotalBytes {
+		t.Fatalf("system sample = %+v", sample)
 	}
 }

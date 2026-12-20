@@ -323,7 +323,7 @@ are the original specs; where a result changed a choice, 06 records it.
 | S5 sandboxed daemon | pass on Linux: escapes blocked, caps hold, iroh/LAN/GPU work; MPTCP bypass of Landlock found and fixed with seccomp; UDP/listen-address gaps recorded. Windows: escapes blocked, caps hold (memory-limit watchdog needed), sandboxed seeding to another machine works, API must use a named pipe, GPU untested. macOS: escapes blocked, watchdog holds CPU share and kills at the memory limit in ≤18 ms, seeding to another machine works (about half speed under the sandbox on CI); idle and battery checks fail closed (governor reports idle time and power), lease needed |
 | S6 llama-server lock-down | pass on Linux; same-user boundary closed on Linux by S5; Windows path, other browsers, lifecycle handling open |
 | S7 Rekor | not started (requires project-owner approval: entries are public and permanent) |
-| S8 tiler + validator | pass with carry-overs: 24h fuzz, wider real-file sample (MoE/split), expert grouping, hostile files in S5 sandbox |
+| S8 tiler + validator | pass with carry-overs: 24h fuzz, wider real-file sample (MoE/split), per-model expert group-size tuning (grouping implemented in tiler 0.3.0), hostile files in S5 sandbox |
 
 ## Order and calendar
 

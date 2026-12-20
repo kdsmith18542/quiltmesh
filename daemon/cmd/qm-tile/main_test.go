@@ -87,6 +87,124 @@ func TestRunWritesManifest(t *testing.T) {
 	}
 }
 
+func moeGGUF() []byte {
+	type tensor struct {
+		name string
+		dims []uint64
+	}
+	tensors := []tensor{
+		{"blk.0.attn_q.weight", []uint64{32}},
+		{"blk.0.ffn_gate_exps.weight", []uint64{32, 2}},
+		{"blk.0.ffn_up_exps.weight", []uint64{32, 2}},
+		{"blk.0.ffn_down_exps.weight", []uint64{32, 2}},
+	}
+	align := func(v uint64) uint64 { return (v + 31) &^ 31 }
+	offs := make([]uint64, len(tensors))
+	var off uint64
+	for i, t := range tensors {
+		offs[i] = off
+		n := uint64(1)
+		for _, d := range t.dims {
+			n *= d
+		}
+		off = align(off + n*4)
+	}
+	var b bytes.Buffer
+	u32 := func(v uint32) { _ = binary.Write(&b, binary.LittleEndian, v) }
+	u64 := func(v uint64) { _ = binary.Write(&b, binary.LittleEndian, v) }
+	str := func(s string) { u64(uint64(len(s))); b.WriteString(s) }
+	u32(0x46554747) // GGUF
+	u32(3)
+	u64(uint64(len(tensors)))
+	u64(1) // kv
+	str("general.architecture")
+	u32(8) // string
+	str("qwen3moe")
+	for i, t := range tensors {
+		str(t.name)
+		u32(uint32(len(t.dims)))
+		for _, d := range t.dims {
+			u64(d)
+		}
+		u32(0) // F32
+		u64(offs[i])
+	}
+	for b.Len()%32 != 0 {
+		b.WriteByte(0)
+	}
+	start := uint64(b.Len())
+	for _, t := range tensors {
+		n := uint64(1)
+		for _, d := range t.dims {
+			n *= d
+		}
+		b.Write(make([]byte, n*4))
+	}
+	for uint64(b.Len())-start < off {
+		b.WriteByte(0)
+	}
+	return b.Bytes()
+}
+
+func TestRunMoEExpertsGrouping(t *testing.T) {
+	dir := t.TempDir()
+	ggufPath := filepath.Join(dir, "moe.gguf")
+	if err := os.WriteFile(ggufPath, moeGGUF(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "manifest.json")
+	var stdout, stderr bytes.Buffer
+	err := run([]string{
+		"-out", out,
+		"-model-id", "test/moe",
+		"-family", "Qwen3MoE",
+		"-variant-name", "F32",
+		"-license-spdx", "Apache-2.0",
+		"-source", "https://huggingface.co/test/moe/resolve/abc/moe.gguf",
+		"-experts-group-size", "2",
+		ggufPath,
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("run: %v stderr=%s", err, stderr.String())
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m manifest.Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.Validate(&m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Experts == nil || m.Experts.GroupSize != 2 || m.Tiler != manifest.TilerVersion {
+		t.Fatalf("manifest experts/tiler = %+v / %q", m.Experts, m.Tiler)
+	}
+	if len(m.Tiles) != 4 || m.Tiles[0].Role != "header" || m.Tiles[1].Role != "layer/0" ||
+		m.Tiles[2].Role != "experts/0/0" || m.Tiles[3].Role != "experts/0/1" {
+		t.Fatalf("tiles = %+v", m.Tiles)
+	}
+	if err := run([]string{
+		"-model-id", "test/moe", "-family", "Qwen3MoE", "-variant-name", "F32",
+		"-license-spdx", "Apache-2.0", "-source", "https://huggingface.co/test/moe/resolve/abc/moe.gguf",
+		"-experts-group-size", "-1", ggufPath,
+	}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "group-size") {
+		t.Fatalf("negative expert group error = %v", err)
+	}
+	tinyPath := filepath.Join(dir, "tiny.gguf")
+	if err := os.WriteFile(tinyPath, tinyGGUF(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{
+		"-model-id", "test/tiny", "-family", "Tiny", "-variant-name", "F32",
+		"-license-spdx", "MIT", "-source", "https://huggingface.co/test/tiny/resolve/abc/tiny.gguf",
+		"-experts-group-size", "2", tinyPath,
+	}, &stdout, &stderr); err == nil {
+		t.Fatal("accepted expert grouping for a file with no expert tensors")
+	}
+}
+
 func TestRunRequiresMetadataAndSources(t *testing.T) {
 	dir := t.TempDir()
 	ggufPath := filepath.Join(dir, "tiny.gguf")

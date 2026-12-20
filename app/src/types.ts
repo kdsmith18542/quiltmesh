@@ -52,6 +52,7 @@ export interface DonationSettings {
   cpu: boolean;
   gpu: boolean;
   uploadCapPct: number;
+  downCapPct: number;
   diskCapGb: number;
   idleOnly: boolean;
   paused: boolean;

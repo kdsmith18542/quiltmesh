@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 )
@@ -59,6 +60,8 @@ type Config struct {
 	// inference is launched through the sandboxed helper outside the capped
 	// daemon Job/watchdog tree; Shared execution never uses it.
 	LocalExecutorEndpoint string
+	// Activity is the optional metadata-only local activity log.
+	Activity *activity.Log
 	// Now is an optional test clock; defaults to time.Now.
 	Now func() time.Time
 }
@@ -69,6 +72,14 @@ type SharedSpec struct {
 	LeaseID string
 	Request governor.AdmissionRequest
 	Limits  governor.AdmissionLimits
+}
+
+// sharedProcessTracker is implemented by the governor watchdog client (and an
+// attached in-process governor) so running Shared donor PIDs are registered
+// with the GPU/VRAM resource monitor. Registration failure fails closed.
+type sharedProcessTracker interface {
+	TrackProcess(leaseID string, pid int) error
+	UntrackProcess(pid int)
 }
 
 type tailBuffer struct {
@@ -400,6 +411,24 @@ func (m *Manager) startLocked(modelID, modelPath string, local bool) (*serverPro
 	}
 }
 
+func (p *serverProc) pid() int {
+	if p.cmd != nil && p.cmd.Process != nil {
+		return p.cmd.Process.Pid
+	}
+	return p.remotePID
+}
+
+// stopSharedProcess stops the cached Shared executor if it is proc, so a
+// process that could not be registered with the resource monitor never keeps
+// running unmetered.
+func (m *Manager) stopSharedProcess(proc *serverProc) {
+	m.mu.Lock()
+	if m.shared == proc {
+		m.stopSlotLocked(false)
+	}
+	m.mu.Unlock()
+}
+
 func (p *serverProc) stop() {
 	select {
 	case <-p.done:
@@ -441,15 +470,21 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 	return m.streamChat(ctx, proc, messages, 512, onDelta, nil)
 }
 
-// ChatShared streams one Shared-mode donor completion under a governor lease,
-// admission check and per-delta duty/preemption gate. It fails closed on
-// missing governor/guard input, denial, foreground/battery/metered pause,
-// Shared-mode off, lease expiry or duty exhaustion. Error messages carry only
-// metadata reason codes, never prompts or outputs.
-func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spec SharedSpec, messages []Message, onDelta func(string) error) error {
-	if len(messages) == 0 {
-		return errors.New("no messages")
+func (m *Manager) recordActivity(e activity.Event) {
+	if m == nil || m.cfg.Activity == nil {
+		return
 	}
+	if e.Time.IsZero() {
+		if m.cfg.Now != nil {
+			e.Time = m.cfg.Now().UTC()
+		} else {
+			e.Time = time.Now().UTC()
+		}
+	}
+	_ = m.cfg.Activity.Add(e)
+}
+
+func (m *Manager) runShared(ctx context.Context, modelID, modelPath string, spec SharedSpec, run func(proc *serverProc, beforeDelta func() error, maxTokens uint64) error) error {
 	if m.cfg.Governor == nil || m.cfg.SharedGuards == nil {
 		return errors.New("shared executor: governor or guard state unavailable")
 	}
@@ -462,6 +497,11 @@ func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spe
 	guards := m.cfg.SharedGuards()
 	decision := m.cfg.Governor.Admit(req, spec.Limits, guards, nowFn())
 	if !decision.Admitted {
+		reason := string(decision.Reason)
+		if reason == "" {
+			reason = "denied"
+		}
+		m.recordActivity(activity.Event{Kind: "inference", Outcome: "denied", Reason: reason})
 		if decision.Queued {
 			return fmt.Errorf("shared execution queued: %s", decision.Reason)
 		}
@@ -470,6 +510,20 @@ func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spe
 	proc, err := m.ensure(modelID, modelPath, false)
 	if err != nil {
 		return err
+	}
+	if tracker, ok := m.cfg.Governor.(sharedProcessTracker); ok {
+		pid := proc.pid()
+		if pid <= 0 {
+			m.stopSharedProcess(proc)
+			m.recordActivity(activity.Event{Kind: "inference", Outcome: "stopped", Reason: "pid_unavailable"})
+			return errors.New("shared execution: process pid unavailable")
+		}
+		if err := tracker.TrackProcess(spec.LeaseID, pid); err != nil {
+			m.stopSharedProcess(proc)
+			m.recordActivity(activity.Event{Kind: "inference", Outcome: "stopped", Reason: "monitor_unavailable"})
+			return fmt.Errorf("shared execution: resource monitor tracking failed: %w", err)
+		}
+		defer tracker.UntrackProcess(pid)
 	}
 	last := nowFn()
 	beforeDelta := func() error {
@@ -490,7 +544,107 @@ func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spe
 	if maxTokens == 0 {
 		maxTokens = 512
 	}
-	return m.streamChat(ctx, proc, messages, maxTokens, onDelta, beforeDelta)
+	started := nowFn()
+	streamErr := run(proc, beforeDelta, maxTokens)
+	duration := nowFn().Sub(started).Milliseconds()
+	if duration < 0 {
+		duration = 0
+	}
+	if streamErr != nil {
+		m.recordActivity(activity.Event{Kind: "inference", Outcome: "stopped", Reason: "preempted", DurationMs: duration})
+	} else {
+		m.recordActivity(activity.Event{Kind: "inference", Outcome: "completed", DurationMs: duration})
+	}
+	return streamErr
+}
+
+// ChatShared streams one Shared-mode donor completion under a governor lease,
+// admission check and per-delta duty/preemption gate. It fails closed on
+// missing governor/guard input, denial, foreground/battery/metered pause,
+// Shared-mode off, lease expiry or duty exhaustion. Error messages carry only
+// metadata reason codes, never prompts or outputs.
+func (m *Manager) ChatShared(ctx context.Context, modelID, modelPath string, spec SharedSpec, messages []Message, onDelta func(string) error) error {
+	if len(messages) == 0 {
+		return errors.New("no messages")
+	}
+	return m.runShared(ctx, modelID, modelPath, spec, func(proc *serverProc, beforeDelta func() error, maxTokens uint64) error {
+		return m.streamChat(ctx, proc, messages, maxTokens, onDelta, beforeDelta)
+	})
+}
+
+// ChatSharedTokens is the production token-oriented Shared donor executor
+// entry point wired by sharednode. It detokenizes admitted input tokens via
+// llama-server /detokenize, runs the existing governed ChatShared streaming
+// path (admission/lease/duty/preemption/PID resource tracking), then tokenizes
+// the reply with /tokenize and returns output token IDs. Prompts/replies are
+// never logged or persisted; executor errors remain content-free metadata.
+func (m *Manager) ChatSharedTokens(ctx context.Context, modelID, modelPath string, spec SharedSpec, inputTokens []uint64) ([]uint64, error) {
+	if len(inputTokens) == 0 || len(inputTokens) > 8192 {
+		return nil, errors.New("shared executor: invalid input tokens")
+	}
+	var outputTokens []uint64
+	err := m.runShared(ctx, modelID, modelPath, spec, func(proc *serverProc, beforeDelta func() error, maxTokens uint64) error {
+		var detok struct {
+			Content string `json:"content"`
+		}
+		if err := m.llamaRPC(ctx, proc, "/detokenize", map[string]any{"tokens": inputTokens}, &detok); err != nil {
+			return err
+		}
+		var collected strings.Builder
+		messages := []Message{{Role: "user", Content: detok.Content}}
+		detok.Content = ""
+		if err := m.streamChat(ctx, proc, messages, maxTokens, func(delta string) error {
+			collected.WriteString(delta)
+			return nil
+		}, beforeDelta); err != nil {
+			return err
+		}
+		text := collected.String()
+		collected.Reset()
+		var tok struct {
+			Tokens []uint64 `json:"tokens"`
+		}
+		if err := m.llamaRPC(ctx, proc, "/tokenize", map[string]any{"content": text}, &tok); err != nil {
+			return err
+		}
+		if len(tok.Tokens) == 0 || len(tok.Tokens) > 8192 {
+			return errors.New("shared executor: invalid output tokens")
+		}
+		outputTokens = append([]uint64(nil), tok.Tokens...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return outputTokens, nil
+}
+
+func (m *Manager) llamaRPC(ctx context.Context, proc *serverProc, path string, payload any, dst any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return errors.New("shared execution: encode executor request")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://llama"+path, bytes.NewReader(raw))
+	if err != nil {
+		return errors.New("shared execution: create executor request")
+	}
+	req.Header.Set("Authorization", "Bearer "+proc.key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := proc.client.Do(req)
+	if err != nil {
+		m.invalidate(proc)
+		return errors.New("shared execution: executor request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return fmt.Errorf("shared execution: executor returned %s", resp.Status)
+	}
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil {
+		return errors.New("shared execution: decode executor response")
+	}
+	return nil
 }
 
 func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, onDelta func(string) error, beforeDelta func() error) error {

@@ -1,0 +1,346 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+)
+
+const maxSharedDonorConfigBytes = 1 << 20
+
+var sha256HashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// sharedDonorFile is the strict operator configuration for one production
+// Shared-mode donor session over a sharednet HTTPS relay endpoint.
+type sharedDonorFile struct {
+	Schema               int    `json:"schema"`
+	RelayURL             string `json:"relay_url"`
+	RelayTicket          string `json:"relay_ticket"`
+	SessionID            string `json:"session_id"`
+	ModelID              string `json:"model_id"`
+	Manifest             string `json:"manifest,omitempty"`
+	TemplateHash         string `json:"template_hash"`
+	Resource             string `json:"resource,omitempty"`
+	MaxContextTokens     uint64 `json:"max_context_tokens"`
+	MaxBatchTokens       uint64 `json:"max_batch_tokens"`
+	MaxOutputTokens      uint64 `json:"max_output_tokens"`
+	MaxFirstQuantumMs    int64  `json:"max_first_quantum_ms"`
+	FirstQuantumMs       int64  `json:"first_quantum_ms"`
+	WaitDeadlineMs       int64  `json:"wait_deadline_ms,omitempty"`
+	WeightsBytes         uint64 `json:"weights_bytes,omitempty"`
+	KVLayers             uint64 `json:"kv_layers"`
+	KVHeads              uint64 `json:"kv_heads"`
+	KVHeadDim            uint64 `json:"kv_head_dim"`
+	KVDtype              string `json:"kv_dtype"`
+	ActivationPeakBytes  uint64 `json:"activation_peak_bytes,omitempty"`
+	RuntimeOverheadBytes uint64 `json:"runtime_overhead_bytes,omitempty"`
+	MaxBatchOutputTokens int    `json:"max_batch_output_tokens,omitempty"`
+}
+
+type sharedDonorPlan struct {
+	RelayURL             string
+	RelayTicket          string
+	SessionID            string
+	ModelID              string
+	ModelPath            string
+	Manifest             string
+	TemplateHash         string
+	Resource             governor.ResourceKind
+	MaxContextTokens     uint64
+	MaxBatchTokens       uint64
+	MaxOutputTokens      uint64
+	MaxFirstQuantum      time.Duration
+	FirstQuantum         time.Duration
+	WaitDeadline         time.Duration
+	WeightsBytes         uint64
+	KV                   governor.KVConfig
+	ActivationPeakBytes  uint64
+	RuntimeOverheadBytes uint64
+	MaxBatchOutputTokens int
+}
+
+func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store) (*sharedDonorPlan, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("empty shared donor config path")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxSharedDonorConfigBytes {
+		return nil, errors.New("shared donor config must be a bounded regular JSON file")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var cfg sharedDonorFile
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, errors.New("invalid shared donor config JSON")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("trailing data after shared donor config")
+	}
+	if cfg.Schema != 0 || !sha256HashRE.MatchString(cfg.TemplateHash) || strings.TrimSpace(cfg.ModelID) == "" {
+		return nil, errors.New("invalid shared donor config fields")
+	}
+	if _, err := sharednet.NewEndpoint(sharednet.EndpointConfig{
+		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID, Role: relaywire.RoleDonor,
+	}); err != nil {
+		return nil, fmt.Errorf("shared donor relay config: %w", err)
+	}
+	var entry *catalog.Entry
+	for i := range entries {
+		if entries[i].ID == cfg.ModelID {
+			entry = &entries[i]
+			break
+		}
+	}
+	if entry == nil {
+		return nil, errors.New("shared donor model is not in the catalogue")
+	}
+	local, ok := st.LocalModel(cfg.ModelID)
+	if !ok || strings.TrimSpace(local.Path) == "" {
+		return nil, errors.New("shared donor model is not downloaded locally")
+	}
+	modelInfo, err := os.Stat(local.Path)
+	if err != nil || !modelInfo.Mode().IsRegular() {
+		return nil, errors.New("shared donor local model file is unavailable")
+	}
+	digest, err := manifest.Digest(&entry.Manifest)
+	if err != nil || !strings.HasPrefix(digest, "man:") {
+		return nil, errors.New("shared donor manifest digest unavailable")
+	}
+	if cfg.Manifest != "" && cfg.Manifest != digest {
+		return nil, errors.New("shared donor manifest does not match catalogue model")
+	}
+	resource := governor.ResourceCPU
+	switch strings.ToLower(strings.TrimSpace(cfg.Resource)) {
+	case "", "cpu":
+		resource = governor.ResourceCPU
+	case "gpu":
+		resource = governor.ResourceGPU
+	default:
+		return nil, errors.New("shared donor resource must be cpu or gpu")
+	}
+	if cfg.MaxContextTokens == 0 || cfg.MaxContextTokens > (1<<24) ||
+		cfg.MaxBatchTokens == 0 || cfg.MaxBatchTokens > cfg.MaxContextTokens ||
+		cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > 8192 ||
+		cfg.MaxFirstQuantumMs <= 0 || cfg.FirstQuantumMs <= 0 ||
+		cfg.FirstQuantumMs > cfg.MaxFirstQuantumMs || cfg.WaitDeadlineMs < 0 {
+		return nil, errors.New("invalid shared donor admission bounds")
+	}
+	if cfg.KVLayers == 0 || cfg.KVHeads == 0 || cfg.KVHeadDim == 0 {
+		return nil, errors.New("invalid shared donor KV dimensions")
+	}
+	kv := governor.KVConfig{Layers: cfg.KVLayers, KVHeads: cfg.KVHeads, HeadDim: cfg.KVHeadDim, Dtype: cfg.KVDtype}
+	if _, err := governor.KVCacheBytes(kv, cfg.MaxContextTokens); err != nil {
+		return nil, errors.New("invalid shared donor KV config")
+	}
+	weights := cfg.WeightsBytes
+	if weights == 0 {
+		for _, f := range entry.Manifest.Files {
+			if f.Size > ^uint64(0)-weights {
+				return nil, errors.New("shared donor weights size overflow")
+			}
+			weights += f.Size
+		}
+	}
+	if weights == 0 {
+		return nil, errors.New("shared donor weights size unavailable")
+	}
+	activation := cfg.ActivationPeakBytes
+	if activation == 0 {
+		activation = 64 << 20
+	}
+	runtime := cfg.RuntimeOverheadBytes
+	if runtime == 0 {
+		runtime = 64 << 20
+	}
+	batchOut := cfg.MaxBatchOutputTokens
+	if batchOut == 0 {
+		batchOut = 16
+	}
+	if batchOut < 1 || batchOut > 256 {
+		return nil, errors.New("invalid shared donor output batch size")
+	}
+	return &sharedDonorPlan{
+		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID,
+		ModelID: cfg.ModelID, ModelPath: local.Path, Manifest: digest, TemplateHash: cfg.TemplateHash,
+		Resource: resource, MaxContextTokens: cfg.MaxContextTokens, MaxBatchTokens: cfg.MaxBatchTokens,
+		MaxOutputTokens: cfg.MaxOutputTokens,
+		MaxFirstQuantum: time.Duration(cfg.MaxFirstQuantumMs) * time.Millisecond,
+		FirstQuantum:    time.Duration(cfg.FirstQuantumMs) * time.Millisecond,
+		WaitDeadline:    time.Duration(cfg.WaitDeadlineMs) * time.Millisecond,
+		WeightsBytes:    weights, KV: kv, ActivationPeakBytes: activation, RuntimeOverheadBytes: runtime,
+		MaxBatchOutputTokens: batchOut,
+	}, nil
+}
+
+func (p *sharedDonorPlan) specFor(leaseID string, maxTokens uint64) infer.SharedSpec {
+	return infer.SharedSpec{
+		LeaseID: leaseID,
+		Request: governor.AdmissionRequest{
+			Resource: p.Resource, LeaseID: leaseID, WeightsBytes: p.WeightsBytes, KV: p.KV,
+			ContextTokens: p.MaxContextTokens, BatchTokens: p.MaxBatchTokens, MaxOutputTokens: maxTokens,
+			ActivationPeakBytes: p.ActivationPeakBytes, RuntimeOverheadBytes: p.RuntimeOverheadBytes,
+			FirstQuantum: p.FirstQuantum, WaitDeadline: p.WaitDeadline,
+		},
+		Limits: governor.AdmissionLimits{
+			MaxContextTokens: p.MaxContextTokens, MaxBatchTokens: p.MaxBatchTokens,
+			MaxOutputTokens: p.MaxOutputTokens, MaxFirstQuantum: p.MaxFirstQuantum,
+		},
+	}
+}
+
+func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
+	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client) error {
+	if ctx == nil || plan == nil || manager == nil || gov == nil || guards == nil || len(donorKey) != ed25519.PrivateKeySize {
+		return errors.New("shared donor session misconfigured")
+	}
+	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
+		Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: httpClient,
+	})
+	if err != nil {
+		return err
+	}
+	defer peer.Close()
+	_, err = sharednode.ServeWholeDonor(ctx, peer, sharednode.WholeDonor{
+		Manifest: plan.Manifest,
+		Admit: func(offer *sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
+			if offer.MaxTokens == 0 {
+				return nil, sharedproto.ErrCodeCap
+			}
+			if err := gov.ReportGuards(guards()); err != nil {
+				return nil, sharedproto.ErrCodeNotShared
+			}
+			lease, err := gov.GrantLease(time.Now())
+			if err != nil || lease.ID == "" {
+				return nil, sharedproto.ErrCodeBusy
+			}
+			maxOut := offer.MaxTokens
+			if maxOut > plan.MaxOutputTokens {
+				maxOut = plan.MaxOutputTokens
+			}
+			ctxLen := offer.MaxContext
+			if ctxLen == 0 || ctxLen > plan.MaxContextTokens {
+				ctxLen = plan.MaxContextTokens
+			}
+			ttlMs := uint64(time.Until(lease.ExpiresAt).Milliseconds())
+			if ttlMs == 0 {
+				ttlMs = 1
+			}
+			if ttlMs > 10*60*1000 {
+				ttlMs = 10 * 60 * 1000
+			}
+			capsClass := "cpu-small"
+			if plan.Resource == governor.ResourceGPU {
+				capsClass = "gpu-small"
+			}
+			return &sharednode.DonorGrant{
+				LeaseID: lease.ID, MaxTokens: maxOut, ContextLen: ctxLen,
+				Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
+				DonorCapsClass: capsClass, ExpiresMs: ttlMs,
+			}, ""
+		},
+		Execute: sharednode.TokenExecutorFunc(func(execCtx context.Context, lease string, tokens []uint64, maxTokens uint64) ([]uint64, error) {
+			runCtx, cancel := context.WithCancel(execCtx)
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				ticker := time.NewTicker(400 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-runCtx.Done():
+						return
+					case <-done:
+						return
+					case <-ticker.C:
+						if _, err := gov.RenewLease(lease, time.Now()); err != nil {
+							cancel()
+							return
+						}
+					}
+				}
+			}()
+			spec := plan.specFor(lease, maxTokens)
+			out, err := manager.ChatSharedTokens(runCtx, plan.ModelID, plan.ModelPath, spec, tokens)
+			close(done)
+			gov.RevokeLease(lease)
+			return out, err
+		}),
+		MaxBatchTokens: plan.MaxBatchOutputTokens,
+		DonorKey:       donorKey,
+		OnReceipt: func(sr reciprocity.SignedReceipt) {
+			if ledger != nil {
+				_, _ = ledger.Apply(sr, time.Now())
+			}
+		},
+	})
+	return err
+}
+
+func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
+	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, httpClient *http.Client) {
+	if plan == nil {
+		return
+	}
+	go func() {
+		log.Printf("shared donor session starting for model %s", plan.ModelID)
+		if err := runSharedDonorSession(ctx, plan, manager, gov, guards, donorKey, ledger, httpClient); err != nil {
+			// Errors are metadata/code-only from sharednode/infer; never prompt text.
+			log.Printf("shared donor session ended: %v", err)
+			return
+		}
+		log.Printf("shared donor session completed")
+	}()
+}
+
+func sharedHTTPClient(caPath string) (*http.Client, error) {
+	if strings.TrimSpace(caPath) == "" {
+		return sharednet.DefaultTLSClient(), nil
+	}
+	raw, err := os.ReadFile(caPath)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(raw) {
+		return nil, errors.New("invalid PEM CA certificate file")
+	}
+	return &http.Client{
+		Timeout: 20 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS13, RootCAs: pool,
+		}},
+	}, nil
+}

@@ -1,4 +1,14 @@
-import type { ApiIdleState, ApiPowerState, ApiSandboxReport } from '../lib/daemon';
+import type {
+  ApiActivityEvent,
+  ApiCacheStats,
+  ApiDutySnapshot,
+  ApiGovernorSnapshot,
+  ApiIdleState,
+  ApiPowerState,
+  ApiReciprocitySummary,
+  ApiSandboxReport,
+  DeviceProfile,
+} from '../lib/daemon';
 import type { DonationSettings } from '../types';
 import { formatBytes } from '../lib/format';
 import { Icon } from './Icons';
@@ -16,7 +26,42 @@ interface ShareDonateProps {
   idle?: ApiIdleState | null;
   power?: ApiPowerState | null;
   sandbox?: ApiSandboxReport | null;
+  governor?: ApiGovernorSnapshot | null;
+  activity?: ApiActivityEvent[] | null;
+  device?: DeviceProfile | null;
+  downloadBytes?: number;
+  cache?: ApiCacheStats | null;
+  reciprocity?: ApiReciprocitySummary | null;
   onChange: (next: DonationSettings) => void;
+}
+
+function dutyWindowPercent(duty?: ApiDutySnapshot | null): number {
+  if (!duty || !Number.isFinite(duty.window) || duty.window <= 0) return 0;
+  const spent = Number.isFinite(duty.windowSpent) ? Math.max(0, duty.windowSpent) : 0;
+  return Math.max(0, Math.min(100, (spent / duty.window) * 100));
+}
+
+function capRelativeWidth(usedPct: number, capPct: number): number {
+  if (!Number.isFinite(capPct) || capPct <= 0) return 0;
+  return Math.max(0, Math.min(100, (usedPct / capPct) * 100));
+}
+
+function activitySummary(event: ApiActivityEvent): string {
+  const parts = [event.outcome.replace(/_/g, ' ')];
+  if (event.reason) parts.push(event.reason.replace(/_/g, ' '));
+  if (event.manifest) parts.push(`${event.manifest.slice(0, 12)}…`);
+  if (event.tiles) parts.push(`${event.tiles} tile${event.tiles === 1 ? '' : 's'}`);
+  if (event.bytes) parts.push(formatBytes(event.bytes));
+  if (event.durationMs) parts.push(`${event.durationMs} ms`);
+  return parts.join(' · ');
+}
+
+function activityTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
 }
 
 function waitingReason(
@@ -38,7 +83,20 @@ function waitingReason(
   return null;
 }
 
-export function ShareDonate({ settings, upload, idle, power, sandbox, onChange }: ShareDonateProps) {
+export function ShareDonate({
+  settings,
+  upload,
+  idle,
+  power,
+  sandbox,
+  governor,
+  activity,
+  device,
+  downloadBytes = 0,
+  cache,
+  reciprocity,
+  onChange,
+}: ShareDonateProps) {
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const stateLabel = !settings.sharedMode
     ? 'Local inference'
@@ -53,6 +111,27 @@ export function ShareDonate({ settings, upload, idle, power, sandbox, onChange }
     ? Math.min(100, Math.round((upload.bytes / upload.capBytes) * 100))
     : 0;
   const holdReason = waitingReason(settings, idle, power);
+  const cpuCapPct = governor?.envelope.resources.cpu.dutyPct ?? 10;
+  const gpuCapPct = governor?.envelope.resources.gpu.dutyPct ?? 10;
+  const cpuUsedPct = dutyWindowPercent(governor?.cpu);
+  const gpuUsedPct = dutyWindowPercent(governor?.gpu);
+  const resources = governor?.resources;
+  const recentActivity = activity ?? [];
+  const gpuUnavailable = Boolean(resources && !resources.available);
+  const gpuNote = resources
+    ? resources.available
+      ? `VRAM ${formatBytes(resources.vramTrackedBytes ?? 0)} / ${formatBytes(resources.vramLimitBytes ?? governor?.envelope.resources.gpu.vramBytes ?? 0)}${resources.killCount ? ` · ${resources.killCount} limit kill${resources.killCount === 1 ? '' : 's'}` : ''}`
+      : `GPU meter unavailable${resources.reason ? ` (${resources.reason.replace(/_/g, ' ')})` : ''}`
+    : null;
+  const ramTotal = device?.ramTotalBytes ?? 0;
+  const ramAvailable = Math.min(ramTotal, device?.ramAvailableBytes ?? 0);
+  const ramUsed = Math.max(0, ramTotal - ramAvailable);
+  const ramUsedPct = ramTotal > 0 ? Math.min(100, (ramUsed / ramTotal) * 100) : 0;
+  const ramCap = governor?.envelope.resources.ram.maxBytes;
+  const diskTotal = device?.diskTotalBytes ?? 0;
+  const diskFree = Math.min(diskTotal > 0 ? diskTotal : device?.diskFreeBytes ?? 0, device?.diskFreeBytes ?? 0);
+  const diskUsedPct = diskTotal > 0 ? Math.min(100, ((diskTotal - diskFree) / diskTotal) * 100) : 0;
+  const diskCap = governor?.envelope.resources.disk.maxBytes;
 
   return (
     <div className="page">
@@ -166,6 +245,23 @@ export function ShareDonate({ settings, upload, idle, power, sandbox, onChange }
                     When enabled, completed downloads are shared from this PC by the local transfer sidecar. Only the models you
                     chose to download are served; no other model is fetched for other users.
                   </p>
+                  <label htmlFor="download-cap">Download limit</label>
+                  <div className="range-row">
+                    <input
+                      id="download-cap"
+                      type="range"
+                      min={1}
+                      max={10}
+                      step={1}
+                      value={settings.downCapPct}
+                      onChange={(event) => update({ downCapPct: Number(event.target.value) })}
+                    />
+                    <span className="range-value">{settings.downCapPct}% max</span>
+                  </div>
+                  <p className="fine-print">
+                    Caps peer-to-peer piece downloads at this percentage of your downlink connection. HTTPS fallback
+                    remains available, and Local mode is never rate-limited by donation caps.
+                  </p>
                   {holdReason && <p className="fine-print" role="status">{holdReason}</p>}
                 </div>
               )}
@@ -216,7 +312,7 @@ export function ShareDonate({ settings, upload, idle, power, sandbox, onChange }
               <li><span><Icon name="cpu" size={15} /> CPU</span><strong>≤ 10%</strong></li>
               <li><span><Icon name="zap" size={15} /> GPU</span><strong>≤ 10% idle only</strong></li>
               <li><span><Icon name="drive" size={15} /> Disk cache</span><strong>≤ 10% · max 50 GB</strong></li>
-              <li><span><Icon name="wifi" size={15} /> Upload</span><strong>≤ 10% · 50 GiB/month</strong></li>
+              <li><span><Icon name="wifi" size={15} /> Bandwidth</span><strong>≤ 10% up/down · 50 GiB/month upload</strong></li>
               <li><span><Icon name="clock" size={15} /> Hours</span><strong>Idle only</strong></li>
             </ul>
           </section>
@@ -232,17 +328,98 @@ export function ShareDonate({ settings, upload, idle, power, sandbox, onChange }
                 <div className="meter-track"><span style={{ width: `${uploadPercent}%` }} /></div>
               </div>
               <div>
-                <div className="meter-head"><span>CPU</span><span>0%</span></div>
-                <div className="meter-track"><span style={{ width: '0%' }} /></div>
+                <div className="meter-head">
+                  <span>CPU duty</span>
+                  <span>{governor ? `${cpuUsedPct.toFixed(1)}% of window · cap ${cpuCapPct}%` : `cap ${cpuCapPct}%`}</span>
+                </div>
+                <div className="meter-track">
+                  <span style={{ width: `${capRelativeWidth(cpuUsedPct, cpuCapPct)}%` }} />
+                </div>
               </div>
               <div>
-                <div className="meter-head"><span>GPU</span><span>0%</span></div>
-                <div className="meter-track"><span style={{ width: '0%' }} /></div>
+                <div className="meter-head">
+                  <span>GPU duty</span>
+                  <span>
+                    {governor && !gpuUnavailable
+                      ? `${gpuUsedPct.toFixed(1)}% of window · cap ${gpuCapPct}%`
+                      : gpuUnavailable
+                        ? `cap ${gpuCapPct}% · unavailable`
+                        : `cap ${gpuCapPct}%`}
+                  </span>
+                </div>
+                <div className="meter-track">
+                  <span style={{ width: `${gpuUnavailable ? 0 : capRelativeWidth(gpuUsedPct, gpuCapPct)}%` }} />
+                </div>
+                {gpuNote && <p className="meter-note">{gpuNote}</p>}
+              </div>
+              <div>
+                <div className="meter-head">
+                  <span>RAM</span>
+                  <span>
+                    {device && ramTotal > 0
+                      ? `${formatBytes(ramUsed)} used of ${formatBytes(ramTotal)}${ramCap ? ` · donation cap ${formatBytes(ramCap)}` : ''}`
+                      : 'Unavailable'}
+                  </span>
+                </div>
+                <div className="meter-track"><span style={{ width: `${ramUsedPct}%` }} /></div>
+              </div>
+              <div>
+                <div className="meter-head">
+                  <span>Disk</span>
+                  <span>
+                    {device
+                      ? diskTotal > 0
+                        ? `${formatBytes(diskFree)} free of ${formatBytes(diskTotal)}${diskCap ? ` · cache cap ${formatBytes(diskCap)}` : ''}${cache ? ` · cached ${formatBytes(cache.cacheBytes)}` : ''}`
+                        : `${formatBytes(diskFree)} free${diskCap ? ` · cache cap ${formatBytes(diskCap)}` : ''}${cache ? ` · cached ${formatBytes(cache.cacheBytes)}` : ''}`
+                      : 'Unavailable'}
+                  </span>
+                </div>
+                <div className="meter-track"><span style={{ width: `${diskUsedPct}%` }} /></div>
+              </div>
+              <div>
+                <div className="meter-head">
+                  <span>Peer downloads · session</span>
+                  <span>{formatBytes(downloadBytes)}</span>
+                </div>
+                <div className="meter-track"><span style={{ width: downloadBytes > 0 ? '100%' : '0%' }} /></div>
+              </div>
+              <div>
+                <div className="meter-head">
+                  <span>Reciprocity · local ledger</span>
+                  <span>
+                    {reciprocity
+                      ? `${reciprocity.peerCount} peer${reciprocity.peerCount === 1 ? '' : 's'} · ${formatBytes(reciprocity.totalBalance)} priority`
+                      : 'Unavailable'}
+                  </span>
+                </div>
+                <div className="meter-track"><span style={{ width: reciprocity && reciprocity.totalBalance > 0 ? '100%' : '0%' }} /></div>
               </div>
             </div>
             <p className="fine-print">
-              Upload shows the daemon's persisted monthly seeding total. CPU and GPU donations are off in this MVP; live governor meters arrive with the Phase 2 governor.
+              Upload shows the persisted monthly seeding total; peer downloads are session bytes fetched through the sidecar.
+              CPU/GPU duty, RAM, disk and VRAM meters come from local hardware/governor metadata, and Local inference is never
+              charged or killed. Activity entries are metadata only — no prompts, answers or tensors.
             </p>
+          </section>
+
+          <section className="card">
+            <h2 className="card-title">Recent activity</h2>
+            <p className="muted-text small-text">
+              What the daemon did locally (metadata only).
+            </p>
+            {recentActivity.length === 0 ? (
+              <p className="fine-print">No activity recorded yet.</p>
+            ) : (
+              <ul className="activity-list">
+                {recentActivity.slice(0, 8).map((event, index) => (
+                  <li key={`${event.time}-${event.kind}-${index}`} className="activity-item">
+                    <span className="activity-time">{activityTime(event.time)}</span>
+                    <span className="activity-kind">{event.kind.replace(/_/g, ' ')}</span>
+                    <span className="activity-detail">{activitySummary(event)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         </div>
       </div>

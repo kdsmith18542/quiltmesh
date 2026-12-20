@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -21,11 +22,15 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/api"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
@@ -33,10 +38,16 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/transparency"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/update"
 )
 
 const version = "0.1.0"
@@ -99,10 +110,34 @@ func main() {
 	llamaPath := flag.String("llama-server", "", "path to llama-server (default: QUILTMESH_LLAMA_SERVER or PATH)")
 	sidecarPath := flag.String("sidecar", "", "path to qm-transfer sidecar (default: QUILTMESH_SIDECAR, beside daemon, or PATH)")
 	requestsURL := flag.String("requests-url", defaultRequestsURL(), "base URL of qm-requests board (/v0) to proxy under /api/requests (empty disables)")
+	tilePlanPath := flag.String("tile-plan", strings.TrimSpace(os.Getenv("QUILTMESH_TILE_PLAN")), "optional JSON compiler tile-priority plan (manifest digest -> draft/needed tiles or roles)")
 	governorConfig := flag.String("governor-config", os.Getenv("QUILTMESH_GOVERNOR_CONFIG"), "0600 config for the separate qm-governor watchdog (default: <governor-state-dir>/governor.json; Shared mode fails closed to Local-only when absent)")
 	signedCatalog := flag.String("signed-catalog", os.Getenv("QUILTMESH_SIGNED_CATALOG"), "directory with signed tiler-list.json and manifests/*.json to add to the catalogue")
 	trustRoots := flag.String("trust-roots", os.Getenv("QUILTMESH_TRUST_ROOTS"), "JSON file pinning index keys for -signed-catalog")
+	transparencyRoots := flag.String("transparency-roots", os.Getenv("QUILTMESH_TRANSPARENCY_ROOTS"), "JSON file pinning transparency-log keys; requires a proof bundle next to each signed manifest")
+	operatorRoots := flag.String("operator-roots", os.Getenv("QUILTMESH_OPERATOR_ROOTS"), "JSON file pinning project/operator role-certificate roots")
+	operatorCert := flag.String("operator-cert", os.Getenv("QUILTMESH_OPERATOR_CERT"), "optional operator node role-certificate DSSE envelope (requires -operator-roots)")
+	updateState := flag.String("update-state", os.Getenv("QUILTMESH_UPDATE_STATE"), "optional update verification state file (requires -update-keys)")
+	updateKeys := flag.String("update-keys", os.Getenv("QUILTMESH_UPDATE_KEYS"), "optional pinned update-keys JSON file (enables /api/update)")
+	auditorKeys := flag.String("auditor-keys", os.Getenv("QUILTMESH_AUDITOR_KEYS"), "optional JSON file pinning trusted auditor node ids (enables /api/denylist and lease voiding)")
+	denylistState := flag.String("denylist-state", os.Getenv("QUILTMESH_DENYLIST_STATE"), "optional denylist state file (requires -auditor-keys; default <state-dir>/denylist.json)")
+	activityRetention := flag.Duration("activity-retention", 30*24*time.Hour, "prune metadata-only local activity events older than this duration (0 disables)")
+	sharedDonorConfig := flag.String("shared-donor-config", os.Getenv("QUILTMESH_SHARED_DONOR_CONFIG"), "optional strict JSON config to run one production Shared donor network session through the shared executor")
+	sharedCAFile := flag.String("shared-ca-cert", os.Getenv("QUILTMESH_SHARED_CA_CERT"), "optional PEM CA certificate for Shared relay TLS (tests/private relays)")
+	var operatorRevocations []string
+	for _, p := range strings.Split(os.Getenv("QUILTMESH_OPERATOR_REVOCATIONS"), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			operatorRevocations = append(operatorRevocations, p)
+		}
+	}
+	flag.Func("operator-revocation", "signed operator revocation-list DSSE envelope (repeatable)", func(v string) error {
+		if v = strings.TrimSpace(v); v != "" {
+			operatorRevocations = append(operatorRevocations, v)
+		}
+		return nil
+	})
 	uplinkMbit := flag.Float64("uplink-mbit", 20, "assumed/measured uplink capacity Mbit/s (upload cap = pct% of this)")
+	downlinkMbit := flag.Float64("downlink-mbit", 20, "assumed/measured downlink capacity Mbit/s (P2P download cap = pct% of this)")
 	p2pPort := flag.Int("p2p-port", 41641, "stable UDP port for seeding (0 = random; keep one port open/mapped while sharing)")
 	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096 in this MVP)")
 	gpu := flag.Bool("gpu", false, "allow llama-server to use GPU offload (off by default for 8 GB safety)")
@@ -141,7 +176,7 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -177,9 +212,70 @@ func (b *localOnlyGovernorBackend) UpdateNative(governor.Envelope, string) (gove
 	return governor.Envelope{}, fmt.Errorf("%w: Shared mode unavailable without the governor watchdog", governor.ErrGovernorUnavailable)
 }
 
+// httpsRateBytesPerSec resolves the envelope's Shared-mode network down cap
+// into bytes/s for the daemon HTTPS fallback; Local mode and disabled/
+// zero-percent network resource return 0 (unlimited). Kbit/s overrides win.
+func httpsRateBytesPerSec(env governor.Envelope, downlinkMbit float64) uint64 {
+	if !env.SharedMode {
+		return 0
+	}
+	net := env.Resources.Network
+	if !net.Enabled {
+		return 0
+	}
+	var mbit float64
+	if net.DownKbpsOverride != nil && *net.DownKbpsOverride > 0 {
+		mbit = float64(*net.DownKbpsOverride) / 1000.0
+	} else {
+		pct := net.DownPct
+		if pct <= 0 || downlinkMbit <= 0 {
+			return 0
+		}
+		if pct > governor.MaxDutyPct {
+			pct = governor.MaxDutyPct
+		}
+		mbit = downlinkMbit * pct / 100.0
+	}
+	bytes := mbit * 1e6 / 8
+	if bytes <= 0 {
+		return 0
+	}
+	return uint64(bytes)
+}
+
 type watchdogGovernorBackend struct {
 	client   *watchdog.Client
 	stateDir string
+}
+
+// mergedActivityReader combines daemon-side work events with watchdog-side
+// governance/resource events (envelope updates, guard transitions, monitor
+// kills), newest first. Watchdog fetch failure degrades to local events only.
+type mergedActivityReader struct {
+	local  *activity.Log
+	client *watchdog.Client
+}
+
+func (m mergedActivityReader) List(limit int) []activity.Event {
+	if limit <= 0 || limit > activity.DefaultMaxEvents {
+		limit = 50
+	}
+	events := append([]activity.Event{}, m.local.List(limit)...)
+	if m.client != nil {
+		if remote, err := m.client.Activity(limit); err == nil {
+			events = append(events, remote...)
+			sort.SliceStable(events, func(i, j int) bool {
+				return events[i].Time.After(events[j].Time)
+			})
+			if len(events) > limit {
+				events = events[:limit]
+			}
+		}
+	}
+	if events == nil {
+		events = []activity.Event{}
+	}
+	return events
 }
 
 func (b watchdogGovernorBackend) Envelope() (governor.Envelope, error) {
@@ -278,6 +374,43 @@ func removePendingGovernorEnvelope(stateDir string) error {
 	return err
 }
 
+func openDenyStore(stateDir, denylistState, auditorKeys string, ledger *reciprocity.Ledger) (*audit.DenyStore, error) {
+	auditorKeys = strings.TrimSpace(auditorKeys)
+	denylistState = strings.TrimSpace(denylistState)
+	if denylistState != "" && auditorKeys == "" {
+		return nil, errors.New("-denylist-state requires -auditor-keys")
+	}
+	if auditorKeys == "" {
+		return nil, nil
+	}
+	auditors, err := audit.LoadAuditorKeys(auditorKeys)
+	if err != nil {
+		return nil, fmt.Errorf("auditor keys: %w", err)
+	}
+	if denylistState == "" {
+		denylistState = filepath.Join(stateDir, "denylist.json")
+	}
+	store, err := audit.OpenDenyStore(audit.DenyStoreConfig{
+		Path:            denylistState,
+		TrustedAuditors: auditors,
+		OnRevoke: func(lease string) {
+			if err := ledger.VoidLease(lease); err != nil {
+				log.Printf("denylist: could not persist voided lease: %v", err)
+			}
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("denylist: %w", err)
+	}
+	// Reconcile the ledger with previously persisted denylist entries.
+	for _, entry := range store.Entries() {
+		if err := ledger.VoidLease(entry.Record.Lease); err != nil {
+			return nil, fmt.Errorf("denylist void lease: %w", err)
+		}
+	}
+	return store, nil
+}
+
 // applyPendingGovernorEnvelope reconciles a lower-only UI/kill-switch update
 // made while the watchdog was unavailable. It can only lower/disable/leave
 // Shared mode (the watchdog enforces ApplyUIUpdate); if the remote envelope
@@ -339,7 +472,7 @@ func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHe
 	return b.client.UpdateNative(next, approvalHeader)
 }
 
-func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig string) error {
+func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile string) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -351,11 +484,69 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	if err := os.Chmod(stateDir, 0o700); err != nil {
 		return err
 	}
+	activityLog, err := activity.Open(filepath.Join(stateDir, "activity.json"))
+	if err != nil {
+		return fmt.Errorf("activity log: %w", err)
+	}
+	if activityRetention < 0 {
+		return errors.New("-activity-retention must not be negative")
+	}
+	if activityRetention > 0 {
+		pruned, err := activityLog.PruneOlderThan(activityRetention)
+		if err != nil {
+			return fmt.Errorf("activity retention: %w", err)
+		}
+		if pruned > 0 {
+			log.Printf("activity: pruned %d old metadata-only event(s)", pruned)
+		}
+	}
+	cacheMgr, err := cache.Open(cache.Config{Root: filepath.Join(stateDir, "cache")})
+	if err != nil {
+		return fmt.Errorf("cache: %w", err)
+	}
 	entries, err := catalog.Load()
 	if err != nil {
 		return err
 	}
+	operatorRoots = strings.TrimSpace(operatorRoots)
+	operatorCert = strings.TrimSpace(operatorCert)
+	if operatorRoots == "" && (operatorCert != "" || len(operatorRevocations) > 0) {
+		return errors.New("-operator-roots is required with -operator-cert/-operator-revocation")
+	}
+	var routeLabels api.RouteLabelSource
+	if operatorRoots != "" {
+		verifier, err := rolecert.LoadRouteVerifier(operatorRoots, operatorCert, operatorRevocations)
+		if err != nil {
+			return fmt.Errorf("operator route labels: %w", err)
+		}
+		labeler := rolecert.NewRouteLabeler(verifier, nil)
+		if operatorCert != "" && verifier.Verified(time.Now()) == nil {
+			log.Printf("operator route: certificate is not valid (unknown root/expired/revoked); using ordinary donor labels")
+		}
+		routeLabels = labeler
+	}
+	updateState = strings.TrimSpace(updateState)
+	updateKeys = strings.TrimSpace(updateKeys)
+	if (updateState == "") != (updateKeys == "") {
+		return errors.New("-update-state and -update-keys must be provided together")
+	}
+	var updateController api.UpdateController
+	if updateState != "" {
+		pinned, err := update.LoadKeysFile(updateKeys)
+		if err != nil {
+			return fmt.Errorf("update keys: %w", err)
+		}
+		mgr, err := update.OpenManager(update.ManagerConfig{Path: updateState, PinnedKeys: pinned})
+		if err != nil {
+			return fmt.Errorf("update state: %w", err)
+		}
+		updateController = mgr
+	}
 	var signedHosts []string
+	transparencyRoots = strings.TrimSpace(transparencyRoots)
+	if transparencyRoots != "" && (signedCatalog == "" || trustRoots == "") {
+		return errors.New("-transparency-roots requires -signed-catalog and -trust-roots")
+	}
 	if signedCatalog != "" || trustRoots != "" {
 		if signedCatalog == "" || trustRoots == "" {
 			return errors.New("-signed-catalog and -trust-roots must be provided together")
@@ -364,7 +555,20 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		if err != nil {
 			return err
 		}
-		signed, hosts, tombstoned, err := catalog.LoadSignedDir(signedCatalog, roots, time.Now())
+		var logRoots []transparency.LogRoot
+		if transparencyRoots != "" {
+			logRoots, err = transparency.LoadRootsFile(transparencyRoots)
+			if err != nil {
+				return fmt.Errorf("transparency roots: %w", err)
+			}
+		}
+		var signed []catalog.Entry
+		var hosts, tombstoned []string
+		if len(logRoots) > 0 {
+			signed, hosts, tombstoned, err = catalog.LoadSignedDirWithProofs(signedCatalog, roots, logRoots, time.Now())
+		} else {
+			signed, hosts, tombstoned, err = catalog.LoadSignedDir(signedCatalog, roots, time.Now())
+		}
 		if err != nil {
 			return fmt.Errorf("signed catalog: %w", err)
 		}
@@ -435,9 +639,40 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		govController = local.gov
 	}
 	initialEnv := govController.Envelope()
+	_ = cacheMgr.SetLimits(initialEnv.Resources.Disk.MaxBytes, initialEnv.Resources.Disk.MaxFreePct)
+	_, _ = cacheMgr.Enforce()
 	nodeKey, err := identity.LoadOrCreate(stateDir)
 	if err != nil {
 		return fmt.Errorf("node identity: %w", err)
+	}
+	localNodeID := identity.NodeID(nodeKey.Public().(ed25519.PublicKey))
+	ledger, err := reciprocity.OpenLedger(
+		filepath.Join(stateDir, "reciprocity.json"),
+		localNodeID,
+		reciprocity.DefaultConfig(),
+	)
+	if err != nil {
+		return fmt.Errorf("reciprocity ledger: %w", err)
+	}
+	var denyStore *audit.DenyStore
+	denyStore, err = openDenyStore(stateDir, denylistState, auditorKeys, ledger)
+	if err != nil {
+		return err
+	}
+	sharedClient, err := sharedHTTPClient(sharedCAFile)
+	if err != nil {
+		return fmt.Errorf("shared CA certificate: %w", err)
+	}
+	deniedDonor := func(donorID string) bool {
+		return denyStore != nil && denyStore.IsDenied(donorID)
+	}
+	sharedService := &sharedrequester.Service{Ledger: ledger, Denied: deniedDonor, HTTP: sharedClient}
+	var tilePlans *plan.File
+	if strings.TrimSpace(tilePlanPath) != "" {
+		tilePlans, err = plan.LoadFile(tilePlanPath)
+		if err != nil {
+			return fmt.Errorf("tile plan: %w", err)
+		}
 	}
 	guardState := func() governor.GuardState {
 		ist := idle.State()
@@ -457,18 +692,23 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		return g
 	}
 	xfer := transfer.New(transfer.Config{
-		Entries:     entries,
-		Store:       st,
-		NodeKey:     nodeKey,
-		TrackerURLs: trackerURLs,
-		RelayURLs:   relayURLs,
-		SidecarPath: sidecarPath,
-		UplinkMbps:  uplinkMbit,
-		P2PPort:     p2pPort,
-		OnIdle:      idle.IsIdle,
-		OnBattery:   power.OnBattery,
-		GuardState:  guardState,
-		Governor:    govController,
+		Entries:      entries,
+		Store:        st,
+		NodeKey:      nodeKey,
+		TrackerURLs:  trackerURLs,
+		RelayURLs:    relayURLs,
+		SidecarPath:  sidecarPath,
+		UplinkMbps:   uplinkMbit,
+		DownlinkMbps: downlinkMbit,
+		P2PPort:      p2pPort,
+		OnIdle:       idle.IsIdle,
+		OnBattery:    power.OnBattery,
+		GuardState:   guardState,
+		Governor:     govController,
+		Reciprocity:  ledger,
+		PlanFor:      tilePlans.SpecFor,
+		Activity:     activityLog,
+		Cache:        cacheMgr,
 	})
 	defer xfer.Close()
 	if xfer.Enabled() {
@@ -493,6 +733,8 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		ModelsDir: filepath.Join(stateDir, "models"),
 		AllowHost: allowHost,
 		P2P:       xfer,
+		Activity:  activityLog,
+		RateLimit: func() uint64 { return httpsRateBytesPerSec(govController.Envelope(), downlinkMbit) },
 	})
 	if err != nil {
 		return err
@@ -504,11 +746,21 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		GPU:                   gpu,
 		LocalCgroupProcs:      os.Getenv("QUILTMESH_LOCAL_CGROUP_PROCS"),
 		LocalExecutorEndpoint: os.Getenv("QUILTMESH_LOCAL_EXECUTOR_ENDPOINT"),
+		Activity:              activityLog,
+		Governor:              govController,
+		SharedGuards:          guardState,
 	})
 	if err != nil {
 		return err
 	}
 	defer exec.Close()
+	var sharedDonor *sharedDonorPlan
+	if strings.TrimSpace(sharedDonorConfig) != "" {
+		sharedDonor, err = loadSharedDonorConfig(sharedDonorConfig, entries, st)
+		if err != nil {
+			return fmt.Errorf("shared donor config: %w", err)
+		}
+	}
 	device := hardware.Detect(stateDir)
 
 	token, err := randomToken()
@@ -546,6 +798,16 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		GovernorBackend: govBackend,
 		Sandbox:         sandboxReport,
 		RequestsURL:     requestsURL,
+		Activity:        mergedActivityReader{local: activityLog, client: governorClient},
+		SystemSample:    func() hardware.SystemSample { return hardware.SampleSystem(stateDir) },
+		DownloadMeter:   xfer,
+		Cache:           cacheMgr,
+		RouteLabels:     routeLabels,
+		Reciprocity:     ledger,
+		Receipts:        ledger,
+		Denylist:        denyStore,
+		SharedRequester: sharedService,
+		Updates:         updateController,
 	})
 	if err != nil {
 		ln.Close()
@@ -565,6 +827,9 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if sharedDonor != nil {
+		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, sharedClient)
+	}
 	if watchStdin {
 		go func() {
 			_, _ = io.Copy(io.Discard, os.Stdin)

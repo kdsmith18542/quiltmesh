@@ -66,11 +66,12 @@ Given a GGUF file, the tiler produces, in file order:
 - `layer/<i>` — the contiguous run of tensors named `blk.<i>.*`. If a
   block's tensors are not contiguous, each contiguous run is its own
   tile `layer/<i>/<k>`.
-- `experts/<i>/<g>` — for MoE files, expert tensors of block i split
-  into fixed-size groups g (group size in the manifest), so prefetch
-  is by group, never per token over WAN. Tiler 0.2.0 emits one
-  `experts/<i>` tile per contiguous expert run; group splitting is
-  pending and bumps the tiler version when added (see §4 `experts`).
+- `experts/<i>/<g>` — for MoE files with a manifest group size, each
+  block's `blk.<i>.*_exps` tensors are split into fixed-size groups g
+  of that many consecutive expert tensors, so prefetch is by group,
+  never per token over WAN. Without a group size (`experts: null`),
+  one `experts/<i>` tile is emitted per contiguous expert run (the
+  0.2.0 behavior; tiler 0.3.0 adds group splitting).
 - `embed`, `head`, `other/<k>` — remaining tensor runs (token
   embeddings, output norm/head, anything else), split at tensor
   boundaries.
@@ -83,8 +84,8 @@ Given a GGUF file, the tiler produces, in file order:
 - Padding between tensors belongs to the tile before it; the last tile
   runs to end of file.
 - Tiler version goes in the manifest; any rule change bumps it
-  (currently `qm-tile/0.2.0`, reference implementation in
-  `spikes/S8-tiler`).
+  (currently `qm-tile/0.3.0`; `qm-tile/0.2.0` remains accepted until
+  its end-of-life; reference implementation in `spikes/S8-tiler`).
 
 ## 3. Hashing and identifiers
 
@@ -110,7 +111,7 @@ Canonical JSON (RFC 8785 JCS), wrapped in a DSSE envelope.
 ```json
 {
   "schema": 0,
-  "tiler": "qm-tile/0.2.0",
+  "tiler": "qm-tile/0.3.0",
   "model": {
     "id": "example-family/7b-instruct",
     "family": "example-family",
@@ -160,9 +161,9 @@ Field notes:
 - `trackers` are hints; clients also use their own configured ones.
 - `experts` is `null`, or `{ "group_size": <int> }` for MoE manifests
   that split `blk.<i>.*_exps` tensors into `experts/<i>/<g>` groups of
-  that many expert tensors each (positive integer). `null` means one
-  tile per contiguous expert run (tiler 0.2.0 behavior; adding group
-  splitting requires a tiler version bump).
+  that many consecutive expert tensors each (positive integer). `null`
+  means one tile per contiguous expert run (0.2.0 behavior; `qm-tile`
+  0.3.0 emits `experts/<i>/<g>` when `-experts-group-size` is set).
 
 ### 4.1 Signatures
 
@@ -261,8 +262,9 @@ rejects:
 - **LAN:** local network discovery on the home network (iroh's local
   discovery or mDNS), so a second machine in the house fetches from
   the first.
-- **Peer exchange:** connected peers MAY return a few other peers for
-  the same manifest (`peers` message, §8).
+- **Peer exchange:** connected peers MAY return up to 20 other peer
+  tickets (node ids with their known endpoint addresses) for the same
+  manifest (`peers` message, §8).
 - No DHT in v1. Revisit only if tracker capture becomes a real problem;
   competing trackers are the first defence.
 
@@ -294,19 +296,29 @@ rejects:
   client re-verifies persisted pieces against the tile id before
   trusting `.have`. Batching the model-file sync with the journal flush
   (for example every 1–2 s) is acceptable.
-- **Work unit = piece:** a 1 MiB range inside a tile (last piece of a
-  tile shorter), verified on its own against the tile id. Pieces of
-  one tile can come from different peers and from HTTPS (06 #25).
-  Phase 0 MVP differs; see §12.1.
+- **Work unit = piece:** a 256 KiB range inside a tile (last piece of a
+  tile shorter), verified on its own against the tile id (06 #25).
+  Pieces of one tile can come from different peers and from HTTPS: when
+  a peer outboard is available the sidecar fetches even pieces while
+  HTTPS workers fetch odd pieces, each HTTPS piece is verified against
+  the signed BLAKE3 tile root with Bao `VerifyChunk` using the peer's
+  outboard proof, and tile completion/journalling waits for both sides.
+  Peer-only mode (no resolvable HTTPS) fetches every piece from peers;
+  sharing failures fall back to whole-tile HTTPS (or peer fetch).
 - **Stalls:** a source that delivers no verified bytes for 5 s is
   dropped and its pieces re-queued; a source that sends bad data is
   dropped at once (06 #27).
-- Order: compiler priority first (`header`, then draft model, then
+- Order: compiler/plan priority first (`header`, then draft model, then
   tiles the plan needs, then the rest), rarest-first among equals.
-  Not implemented yet (§12.1).
-- Upload slots and rates come from the governor's envelope (03);
-  peers that upload to us get upload priority back (tit-for-tat).
-  Tit-for-tat is not implemented yet (§12.1).
+  Compiler plans arrive as per-manifest priorities (`internal/plan`,
+  `qm-plan`, `-tile-plan`, sidecar `tile_priorities`); without a plan the
+  manifest tier (`header` first, all other tiles in the rest tier) is used.
+  Within a tier the sidecar applies rarest-first from peer `have`
+  availability maps with manifest order as the final tie-break.
+- Upload rates come from the governor's envelope (03); upload streams
+  are bounded by the sidecar's upload slots, and waiting uploads from
+  peers that uploaded to us get priority back (tit-for-tat) from the
+  local reciprocity ledger, with fair-use FIFO for peers without credit.
 - Transfer layer: §8's messages on raw iroh streams with BLAKE3
   verified streaming (bao-tree); not iroh-blobs (06 #23). Tile bytes
   are written straight into the upstream file; no second store.
@@ -354,7 +366,7 @@ per node id.
 | `get` | requester→peer | man digest, tile id, chunk range | one piece (§7); range in 1 KiB BLAKE3 chunks, aligned to 16 KiB groups |
 | `data` | peer→requester | tile id, range, bao-encoded bytes + proof | requester verifies each 16 KiB group before writing |
 | `refuse` | peer→requester | reason (busy / cap / not-shared) | |
-| `peers` | both | up to 20 node ids for a man digest | peer exchange |
+| `peers` | both | up to 20 peer tickets for a man digest | peer exchange |
 | `manifest_get` / `manifest` | req/resp | man digest / envelope + log proof | |
 | `gen_*`, `stage_*`, `queue_*`, `receipt`, `spot_check`, `denylist` | — | Phase 3, §10; concrete schemas/state machines in [09-shared-inference-routing.md](09-shared-inference-routing.md) |
 
@@ -557,8 +569,7 @@ Open:
   hostname/TLS pending).
 - Symmetric / double NAT direct-path rate (S1 open).
 - Rekor DSSE acceptance (§4.1 spike).
-- MoE expert grouping implementation and per-model group sizes
-  (`experts.group_size`, §4).
+- MoE per-model `experts.group_size` tuning (§4).
 - Exact ONNX contrib-op allowlist (before Phase 3).
 - Shared mode throughput targets under default 10% caps; warm-route
   scheduling under churn; DeepSeek-class MoE pipeline feasibility
@@ -592,18 +603,207 @@ close or a value to re-decide in 06 with evidence.
   not 1 MiB (06 #25). 256 KiB was set for the 16 MiB loopback
   five-seeder lab, where 1 MiB left too few pieces; re-measure on the
   7–8B test model before fixing either value.
-- **HTTPS ranges:** 4 parallel range workers by default
-  (`internal/download`), not 8 (06 #21).
-- **HTTPS re-resolve:** the signed CDN URL is resolved once per
-  download and re-resolved on `401`/`403`, not on an hourly timer.
-- **HTTPS granularity:** HTTPS workers fetch whole tiles; only peer
-  fetches use pieces, so pieces of one tile do not yet mix peers and
-  HTTPS. Workers skip tiles peers have finished, so some duplicate
-  tile fetching can occur.
-- **Peer exchange:** no peer exchange exists; the tracker returns up
-  to 1024 peers per manifest. The announce interval (30 min) matches.
-- **Order and reciprocity:** tiles are fetched in manifest order; no
-  compiler priority, rarest-first or tit-for-tat.
-- **MoE experts:** all `_exps` tensors of block `<i>` go to one
-  `experts/<i>` role, split from that layer's other tensors; per-group
-  `experts.group_size` splitting is not implemented (open item above).
+- **Compiler planning:** the baseline hardware/cost-model compiler
+  (`internal/compiler`, `qm-plan`) selects a fitting variant/draft, estimates
+  TPOT/first-token time and emits plan priorities (`internal/plan`,
+  `-tile-plan`, sidecar `tile_priorities`: header, draft, needed, rest,
+  then rarest-first from peer `have` maps). The Phase 1 TPOT-prediction gate
+  on heterogeneous machines and automatic progressive-execution wiring remain
+  pending. Reciprocity/tit-for-tat weights peer and upload scheduling from the
+  local ledger.
+- **GPU/VRAM resource monitor:** the watchdog runs a Phase 2
+  `internal/governor.ResourceMonitor` with an injectable `GPUSampler`; the
+  default `internal/hardware` NVIDIA sampler reads `nvidia-smi` utilization/
+  memory and compute-app PID/VRAM. While registered Shared donor PIDs are
+  active, measured GPU-busy time is debited to the GPU duty bucket (so
+  `CanStartQuantum` stops over-budget work); above `gpu.vramBytes` the
+  largest tracked donors are killed until under cap and their leases revoked.
+  Untracked/Local GPU processes are never charged or killed; unavailable/
+  unattributed metering while GPU donation is active fails closed by killing
+  tracked donors. `infer.ChatShared` registers the executor PID before
+  streaming and fails closed if registration fails. AMD/Intel/Metal samplers,
+  real-device overshoot measurements and the Phase 2 GPU gate remain pending.
+- **Activity log and live UI meters:** `internal/activity` stores a bounded,
+  metadata-only 0600 local event log (fixed token/ID/count/duration fields,
+  no free-text/content field); download, seed, peer-fetch and Shared
+  inference paths append events, the watchdog persists its own bounded 0600
+  log of envelope updates, guard transitions and monitor kills (no PIDs), and
+  `qm-daemon` merges both newest-first for `GET /api/activity` and
+  `/api/status` (falling back to local events if the watchdog is unreachable).
+  `-activity-retention` (default 720h, `0` disables) prunes old metadata-only
+  events at startup. The app shows live CPU/GPU duty-vs-cap, VRAM/kill/
+  unavailable, RAM used/total, disk free/total and session peer-download
+  meters plus the recent metadata-only activity list on Share & donate, a
+  non-blocking local sensitive-content warning (fixed category labels only,
+  never transmitted/stored), a local placeholder-swap helper for future
+  Shared-requester UI (in-memory placeholders restored locally) and explicit
+  per-conversation export to a
+  browser-downloaded file after a plain warning (still memory-only in the app).
+  The donor cache manager
+  (`internal/cache`) enforces the envelope `disk.maxBytes`/`maxFreePct` quota
+  inside `<state-dir>/cache` only: SHA256-verified copies, a strict 0600 index
+  that fails closed if malformed/insecure, LRU eviction and an unmeetable
+  free-space reserve rejected before commit; user local model files are never
+  eviction candidates. `GET /api/cache` lists entries/stats,
+  `DELETE /api/cache/{id}` removes one entry, envelope updates push limits and
+  evict excess, `/api/status` carries cache stats and Share & donate shows
+  cached bytes. Explicit verified cache population is available through the
+  `qm-cache` CLI (`add`/`list`/`stats`/`remove`/`enforce`/`prune`);
+  `cache.Manager.PruneOlderThan` and `/api/status`/CLI retention support
+  remove entries unused beyond a chosen age without touching local model
+  files.
+  `transfer` resolves
+  verified cached entries (`cache.Manager.Resolve`) matching redistributable
+  signed catalog manifests and seeds them only when Shared mode + seeding +
+  storage-cache opt-ins are enabled, stopping cache seeds immediately when
+  StorageCache is turned off. Automatic population from future donor slices in
+  the shared executor remains pending.
+- **Separate upload/download network caps:** the envelope's independent
+  `network.upPct`/`downPct` (or lower `upKbpsOverride`/`downKbpsOverride`
+  Kbit/s overrides) are pushed to the sidecar `set_rate` using
+  `-uplink-mbit`/`-downlink-mbit` (default 20 Mbit/s assumptions). The
+  sidecar applies a shared upload token bucket to seed streams and a separate
+  shared download token bucket to peer-fetch stream reads before bao
+  verification/writes; Local mode stops the sidecar and clears caps. Legacy
+  settings/API/UI expose lower-only `uploadCapPct` and `downCapPct`; tests
+  cover independent lowering, override precedence, sidecar command payloads,
+  Rust limiter/reader tests and app slider updates. HTTPS fallback tile and
+  shared-piece range downloads are paced by a context-aware 250 ms-burst
+  limiter derived from the same Shared-mode envelope down cap
+  (`-downlink-mbit`/`downPct`/lower Kbit/s override); Local mode and disabled
+  network donation remain unlimited (`internal/download` tests cover pacing,
+  unlimited mode and cancellation, and `qm-daemon` tests resolve the envelope
+  cap).
+- **Operator role certificates:** `internal/rolecert` and `qm-sign`
+  (`role-cert`, `role-revoke`, `verify-role-cert`, `keygen -operator-roots`)
+  implement hybrid-signed boost/premium/relay role certificates with pinned
+  roots, strict canonical JSON, privacy-class/role constraints, bounded coarse
+  capabilities, short TTLs, exact boundary expiry checks, signed revocation
+  snapshots/unions, fail-closed revoked/unknown-root handling and domain-
+  separated node-key possession proofs. Daemon route labels are derived from
+  the verified route rather than UI/index text: `rolecert.RouteVerifier` /
+  `RouteLabeler` re-verify pinned-root certificates and signed revocations on
+  each request and fail closed (ordinary-donor labels) on unknown, expired,
+  revoked or tampered certificates; `qm-daemon -operator-roots -operator-cert
+  -operator-revocation` configures the route, `GET /api/status` exposes the
+  three independent labels, and Local chat SSE streams begin with daemon-
+  derived Local labels. `VerifyRouteOperator` adds node-key possession
+  verification for the shared session handshake; binding verified operator
+  certificates/possession proofs into the Shared protocol handshake and
+  routing remains pending.
+- **Transparency-log inclusion proofs:** `internal/transparency` implements
+  RFC 6962 leaf/internal hashing, Merkle inclusion-proof verification,
+  hybrid-signed canonical checkpoints with pinned log roots, bounded TTLs and
+  strict expiry, and strict proof bundles containing the checkpoint,
+  `man:<hex>` leaf record and bounded sibling hashes. `qm-sign keygen
+  -transparency-roots` writes pinned log roots and `qm-sign verify-inclusion
+  -proof FILE -log-roots FILE [-manifest man:<hex>]` verifies bundles. Signed
+  catalogues can require proofs with `catalog.LoadSignedDirWithProofs` and
+  `qm-daemon -transparency-roots` (`manifests/<name>.json` needs a strict
+  `manifests/<name>.json.proof.json`; missing/invalid/expired proofs reject the
+  whole catalogue). The public Sigstore Rekor acceptance SPIKE (S7), production
+  log/key custody and proof publication tooling remain pending; preview
+  manifests stay honestly labelled preview. `internal/attest` verifies
+  threshold-signed image records/proofs and `qm-sign verify-image-policy`
+  checks them at a chosen time.
+- **Phase 3 protocol/session/audit/update primitives:** `internal/cbor` +
+  `internal/sharedproto` provide strict deterministic CBOR framing and bounded
+  validation for all Phase 3 `gen_*`/`stage_*`/`queue_*`/`have` messages;
+  `internal/sharedflow` implements requester/donor whole-model and pipeline
+  state machines plus prompt/output/wire padding buckets and fixed-cadence
+  token batching; `internal/relaywire` implements fresh X25519 conversation
+  handshakes, HKDF-SHA256 directional AES-256-GCM frames with sequence
+  anti-replay/padded buckets and fail-closed relay-only path enforcement;
+  `internal/audit` implements signed deterministic-CBOR denylist records with
+  pinned auditor verification, a bounded 0600 store/`OnRevoke` hook, spot-check
+  sampling (2%/first-20 leases), strict audit-request CBOR and cosine
+  comparison (>=0.999). `internal/update` + `qm-sign release`/`verify-update`/
+  `denylist`/`verify-denylist` implement hybrid 2-of-3 threshold release
+  verification (all pinned keys for emergency), canonical payload binding,
+  48 h first-seen delay and monotonic per-channel rollback protection with
+  strict 0600 state. Warm-route planning/cache (`internal/warmroute`, with
+  `Replan`/`Cache.Replan` churn exclusion and `qm-route` CLI),
+  stage/MoE/non-control-flow ONNX descriptor validation (`internal/pipeline`),
+  composed encrypted protocol sessions (`internal/sharedsession`), a production
+  HTTPS relay-only transport (`internal/sharednet`: bounded in-memory opaque
+  frame mailboxes, TLS-only client/relay handler, relaywire introduce
+  handshake over the relay; `qm-relay` reference TLS relay command) with
+  separate requester/donor protocol drivers (`internal/sharednode`), an
+  in-process two-party encrypted whole-model/pipeline harness
+  (`internal/sharedrun` over a simulated opaque relay with padded-frame/
+  ciphertext checks, fail-closed cases, receipts/ledger/spot-check wiring),
+  `infer.Manager.ChatSharedTokens` (detokenize → governed ChatShared stream →
+  tokenize via llama-server, with admission/lease/duty/PID tracking and
+  optional daemon `-shared-donor-config` single-session donor wiring that
+  reports guards, grants/renews/revokes watchdog leases and executes through
+  `sharednode`), relay
+  config/role-cert/split-trust validation (`internal/relayconfig`, plus
+  `qm-sign verify-relay-config`) and best-effort key/buffer wipe
+  (`internal/privacy.Zero*`, relaywire Close) are implemented with tests.
+  Loopback TLS network P4/P5 tests cover whole-model and pipeline sessions over
+  real loopback sockets with relay ciphertext/canary checks and
+  tamper/plain-HTTP/oversize fail-closed behavior.
+  Private-network attestation policy verification (`internal/attest`,
+  `qm-sign image-record`/`verify-image-policy`) verifies fresh client-nonce
+  reports via a pluggable vendor `ReportVerifier`, session-key binding,
+  2-of-3 threshold signed and transparency-logged image records, expiry/
+  revocation and rollback epochs, failing closed with no Shared fallback.
+  Linux AMD amdgpu sysfs busy/VRAM sampling with NVIDIA-then-AMD fallback
+  (`FallbackGPUSampler`; no per-process attribution, so active donation fails
+  closed) is implemented; daemon update verification state endpoints
+  (`/api/update` observe/install with `-update-state`/`-update-keys`, no
+  installer execution), app consumption of daemon-decided SSE route labels,
+  and bounded `reciprocity.Ledger.VoidLease` rejection of denylisted lease
+  receipts are wired. The daemon optionally opens a pinned-auditor denylist
+  (`-auditor-keys`/`-denylist-state`, `GET/POST /api/denylist`), reconciles
+  persisted leased voids at startup and calls `Ledger.VoidLease` on revoke;
+  `POST /api/reciprocity/receipts` accepts dual-signed receipts into the local
+  ledger with replay/party/lease-void checks. Production transport/executor
+  wiring exists for a configured single-session donor
+  (`internal/sharednet` TLS relay transport + `internal/sharednode` drivers +
+  `infer.ChatSharedTokens` + `qm-daemon -shared-donor-config` with
+  guard/lease renew/revoke; `qm-relay` reference TLS relay; `POST
+  /api/shared/chat` route selection + over-wire signed receipt exchange +
+  ledger/denylist integration; `TypeReceipt` exchange), verified by loopback
+  TLS network P4/P5 tests and a real two-daemon acceptance test.
+  Separate-host packet-capture P4/P5 evidence, iroh relay
+  integration/deployment, tracker/rendezvous route discovery, requester UI,
+  ONNX stage executor runtime, real vendor quote parsers/private-network
+  runtime integration, and installer/production key custody remain pending.
+- **Publication/operations tooling:** `internal/transparency.LocalLog` +
+  `qm-sign log-append`/`log-proof` produce append-only local log checkpoints
+  and inclusion-proof bundles verifiable by `verify-inclusion` (public Rekor
+  S7/log deployment still pending); `catalog.PublishSignedDir` verifies a
+  staged signed/proofed catalogue and atomically publishes it; signed local
+  index policy (`catalog.IndexPolicy`) models default project vs explicitly
+  acknowledged third-party roots, independent Shared keys, root removal,
+  per-manifest donor share opt-in and the third-party warning label;
+  `qm-requests-admin` provides maintainer `reports`/`patch`/`tombstone` CLI
+  operations plus `POST /v0/admin/tombstone` request-status automation;
+  `qm-requests` with an admin token serves an embedded same-origin `/admin`
+  maintainer console (strict CSP, static same-origin assets, plain-text
+  rendering, token only in page memory);
+  `GET /api/reciprocity` and `/api/status` expose metadata-only pairwise
+  ledger meters rendered on Share & donate; `qm-sign catalog-publish` and
+  `verify-index-policy` expose verified catalogue publication/index policy
+  checks, `qm-sign update-roots`/`update-observe`/`update-install`/
+  `update-status` expose the threshold update lifecycle state,
+  `qm-sign verify-relay-config`/`image-record`/`verify-image-policy` cover
+  relay split-trust and attested-image policy tooling, `qm-route` builds and
+  re-plans warm-route hints from metadata-only JSON, and `qm-cache`
+  manages/prunes explicit verified donor cache entries. Hosted index
+  deployment, production key custody and C8 usability testing remain pending.
+- **Privacy acceptance P2/P8/P10:** a real daemon process test sends unique
+  Local chat canaries, exits gracefully, restarts and hard-kills the process,
+  then scans state/temp/crash/work dirs and logs (no canary persists or
+  reappears); the app P2 test scans localStorage/sessionStorage/cookies/
+  IndexedDB/console across send, New chat clear and remount; P8 API and app
+  tests cover account-free metadata requests/votes with no voter/device/bucket
+  identity, cookie linkage or persistence; P10 regression tests cover API
+  token/Host/Origin/preflight/no-store/native-header defenses, llama-server
+  private-socket/per-session-key isolation, hybrid-signature/trust-list
+  tampering, and strict Tauri CSP/no-remote-script/unsafe-sink checks. The app
+  also runs a local-only sensitive-content warning test (fixed categories, no
+  matched text stored/transmitted) and explicit export test (download only
+  after confirm + plain warning, no Web Storage write). The daemon and app CI
+  workflows run these P2/P8/P10 steps alongside the existing S5 sandbox tests.

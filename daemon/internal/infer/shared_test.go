@@ -2,6 +2,7 @@ package infer
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"log"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
@@ -314,16 +316,151 @@ func TestChatSharedStreamsAndPreemptsAtQuantumBoundaries(t *testing.T) {
 	}
 }
 
-func TestChatSharedNeverUsesLocalExecutorBroker(t *testing.T) {
+type trackingController struct {
+	governor.Controller
+	mu        sync.Mutex
+	tracked   []trackedProcessCall
+	untracked []int
+	trackErr  error
+}
+
+type trackedProcessCall struct {
+	leaseID string
+	pid     int
+}
+
+func (t *trackingController) TrackProcess(leaseID string, pid int) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.trackErr != nil {
+		return t.trackErr
+	}
+	t.tracked = append(t.tracked, trackedProcessCall{leaseID: leaseID, pid: pid})
+	return nil
+}
+
+func (t *trackingController) UntrackProcess(pid int) {
+	t.mu.Lock()
+	t.untracked = append(t.untracked, pid)
+	t.mu.Unlock()
+}
+
+func TestChatSharedRegistersProcessWithResourceMonitor(t *testing.T) {
+	f := newSharedFixture(t, "0", nil)
+	tracker := &trackingController{Controller: f.gov}
+	f.manager.cfg.Governor = tracker
+	msgs := []Message{{Role: "user", Content: "shared tracking"}}
+	var got strings.Builder
+	if err := f.manager.ChatShared(context.Background(), "m", f.modelPath, f.spec, msgs, func(d string) error {
+		got.WriteString(d)
+		return nil
+	}); err != nil {
+		t.Fatalf("ChatShared with tracker failed: %v", err)
+	}
+	if got.String() != "Hello from fake llama" {
+		t.Fatalf("shared reply = %q", got.String())
+	}
+	pid := f.manager.shared.pid()
+	tracker.mu.Lock()
+	tracked := append([]trackedProcessCall(nil), tracker.tracked...)
+	untracked := append([]int(nil), tracker.untracked...)
+	tracker.mu.Unlock()
+	if len(tracked) != 1 || tracked[0].leaseID != f.lease.ID || tracked[0].pid != pid || pid <= 0 {
+		t.Fatalf("tracked processes = %+v pid=%d lease=%s", tracked, pid, f.lease.ID)
+	}
+	if len(untracked) != 1 || untracked[0] != pid {
+		t.Fatalf("untracked processes = %v, want [%d]", untracked, pid)
+	}
+
+	// Registration failure fails closed before streaming any delta.
+	f2 := newSharedFixture(t, "0", nil)
+	failing := &trackingController{Controller: f2.gov, trackErr: errors.New("monitor unavailable")}
+	f2.manager.cfg.Governor = failing
+	deltas := 0
+	err := f2.manager.ChatShared(context.Background(), "m", f2.modelPath, f2.spec, msgs, func(string) error {
+		deltas++
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "resource monitor tracking failed") {
+		t.Fatalf("tracking failure error = %v", err)
+	}
+	if deltas != 0 {
+		t.Fatalf("tracking failure streamed %d deltas, want 0", deltas)
+	}
+	failing.mu.Lock()
+	untrackedCount := len(failing.untracked)
+	failing.mu.Unlock()
+	if untrackedCount != 0 {
+		t.Fatalf("failed registration untracked %d processes", untrackedCount)
+	}
+	f2.manager.mu.Lock()
+	shared := f2.manager.shared
+	f2.manager.mu.Unlock()
+	if shared != nil {
+		t.Fatal("failed registration left Shared executor running unmetered")
+	}
+}
+
+func TestChatSharedRecordsMetadataOnlyActivity(t *testing.T) {
+	f := newSharedFixture(t, "0", nil)
+	logPath := filepath.Join(t.TempDir(), "activity.json")
+	actLog, err := activity.Open(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.manager.cfg.Activity = actLog
+	const promptCanary = "QM-ACTIVITY-INFERENCE-CANARY-8b41"
+	const replyCanary = "QM-ACTIVITY-REPLY-CANARY-2d77"
+	t.Setenv("QM_FAKE_LLAMA_REPLY", replyCanary)
+	msgs := []Message{{Role: "user", Content: promptCanary}}
+	var got strings.Builder
+	if err := f.manager.ChatShared(context.Background(), "m", f.modelPath, f.spec, msgs, func(d string) error {
+		got.WriteString(d)
+		return nil
+	}); err != nil {
+		t.Fatalf("ChatShared: %v", err)
+	}
+	events := actLog.List(10)
+	if len(events) != 1 || events[0].Kind != "inference" || events[0].Outcome != "completed" || events[0].DurationMs < 0 {
+		t.Fatalf("inference completion activity = %+v", events)
+	}
+	// An admission denial records only the content-free reason code.
+	f.guards.set(func(g *governor.GuardState) { g.Foreground = true })
+	if err := f.manager.ChatShared(context.Background(), "m", f.modelPath, f.spec, msgs, func(string) error { return nil }); err == nil {
+		t.Fatal("expected foreground denial")
+	}
+	events = actLog.List(10)
+	if len(events) != 2 || events[0].Kind != "inference" || events[0].Outcome != "denied" || events[0].Reason != "foreground" {
+		t.Fatalf("denial activity = %+v", events)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, canary := range []string{promptCanary, replyCanary} {
+		if strings.Contains(string(raw), canary) {
+			t.Fatalf("activity log persisted content canary %q", canary)
+		}
+	}
+	if info, err := os.Stat(logPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("activity log mode = %v err=%v", info.Mode().Perm(), err)
+	}
+}
+
+func TestChatSharedStaysInCappedScopeAndNeverUsesLocalExecutorBroker(t *testing.T) {
 	f := newSharedFixture(t, "0", nil)
 	f.manager.cfg.LocalExecutorEndpoint = "unix:/nonexistent-local-executor"
+	// A bogus local cgroup path must be ignored by Shared execution: the
+	// Shared executor stays in the daemon's capped scope rather than moving
+	// to the uncapped Local-inference cgroup.
+	f.manager.cfg.LocalCgroupProcs = "/sys/fs/cgroup/quiltmesh-nonexistent-local-scope/cgroup.procs"
 	msgs := []Message{{Role: "user", Content: "shared-call"}}
 	var got strings.Builder
 	if err := f.manager.ChatShared(context.Background(), "m", f.modelPath, f.spec, msgs, func(d string) error {
 		got.WriteString(d)
 		return nil
 	}); err != nil {
-		t.Fatalf("ChatShared unexpectedly used local broker: %v", err)
+		t.Fatalf("ChatShared unexpectedly used local broker or cgroup: %v", err)
 	}
 	if got.String() != "Hello from fake llama" {
 		t.Fatalf("shared reply = %q", got.String())

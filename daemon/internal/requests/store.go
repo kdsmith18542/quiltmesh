@@ -16,6 +16,7 @@ var (
 	ErrNotFound              = errors.New("request not found")
 	ErrDuplicate             = errors.New("duplicate request")
 	ErrAcceptedNeedsManifest = errors.New("accepted requests require a linked manifest")
+	ErrManifestNotLinked     = errors.New("no accepted request links that manifest")
 )
 
 type fileData struct {
@@ -348,4 +349,59 @@ func (s *Store) Patch(id string, p AdminPatch, now time.Time) (Request, error) {
 		return Request{}, err
 	}
 	return cloneRequest(next), nil
+}
+
+// TombstoneManifest applies a signed-tombstone decision to every accepted
+// request linking manifest. Local files are untouched; only public request
+// status/statusNote changes are persisted atomically.
+func (s *Store) TombstoneManifest(manifest, note string, now time.Time) ([]Request, error) {
+	manifest = strings.TrimSpace(manifest)
+	if !manifestRE.MatchString(manifest) {
+		return nil, errors.New("manifest must be a man:<64 hex> digest")
+	}
+	cleanedNote, err := cleanText(note, 1000, true)
+	if err != nil {
+		return nil, errors.New("invalid statusNote")
+	}
+	if strings.TrimSpace(cleanedNote) == "" {
+		cleanedNote = "linked manifest tombstoned"
+	}
+	now = now.UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var changedIdx []int
+	var before []Request
+	var updated []Request
+	for i := range s.data.Requests {
+		r := &s.data.Requests[i]
+		if r.Status != StatusAccepted {
+			continue
+		}
+		linked := false
+		for _, m := range r.Manifests {
+			if m.Manifest == manifest {
+				linked = true
+				break
+			}
+		}
+		if !linked {
+			continue
+		}
+		before = append(before, cloneRequest(*r))
+		changedIdx = append(changedIdx, i)
+		r.Status = StatusTombstoned
+		r.StatusNote = cleanedNote
+		r.UpdatedAt = now
+		updated = append(updated, cloneRequest(*r))
+	}
+	if len(updated) == 0 {
+		return nil, ErrManifestNotLinked
+	}
+	if err := s.saveLocked(); err != nil {
+		for j, idx := range changedIdx {
+			s.data.Requests[idx] = before[j]
+		}
+		return nil, err
+	}
+	return updated, nil
 }

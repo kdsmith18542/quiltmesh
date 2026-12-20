@@ -145,6 +145,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v0/requests/{id}/report", s.handleReport)
 	mux.HandleFunc("PATCH /v0/requests/{id}", s.handlePatch)
 	mux.HandleFunc("GET /v0/admin/reports", s.handleAdminReports)
+	mux.HandleFunc("POST /v0/admin/tombstone", s.handleAdminTombstone)
+	if s.adminToken != "" {
+		mux.HandleFunc("GET /admin", s.handleConsoleHTML)
+		mux.HandleFunc("GET /admin/console.js", s.handleConsoleJS)
+		mux.HandleFunc("GET /admin/console.css", s.handleConsoleCSS)
+	}
 	return mux
 }
 
@@ -487,6 +493,43 @@ func (s *Server) handleAdminReports(w http.ResponseWriter, r *http.Request) {
 		reports = []Report{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
+}
+
+func (s *Server) handleAdminTombstone(w http.ResponseWriter, r *http.Request) {
+	ok, enabled := s.authorizedAdmin(r)
+	if !enabled {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !requireJSON(w, r) {
+		return
+	}
+	var in struct {
+		Manifest string `json:"manifest"`
+		Note     string `json:"note,omitempty"`
+	}
+	if err := decodeJSONBody(w, r, s.maxBody, &in); err != nil {
+		if errors.Is(err, errTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, err := s.store.TombstoneManifest(in.Manifest, in.Note, s.now())
+	if err != nil {
+		if errors.Is(err, ErrManifestNotLinked) {
+			writeError(w, http.StatusNotFound, "no accepted request links that manifest")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": updated})
 }
 
 func NewToken() (string, error) {

@@ -41,6 +41,9 @@ const (
 	DenyMemoryExceeded         DenyReason = "memory_exceeded"
 	DenyDutyQueued             DenyReason = "duty_queued"
 	DenyDutyBudget             DenyReason = "duty_budget"
+	DenyVRAMExceeded           DenyReason = "vram_exceeded"
+	DenyVRAMUnverified         DenyReason = "vram_unverified"
+	DenyGPUMeterUnavailable    DenyReason = "gpu_meter_unavailable"
 	DenyGuardsStale            DenyReason = "guards_stale"
 	DenyGovernorUnavailable    DenyReason = "governor_unavailable"
 )

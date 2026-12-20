@@ -50,7 +50,7 @@ Honest non-goals:
 | Data | Default handling | Where it may exist |
 |---|---|---|
 | Prompt, answer, token IDs, hidden states, KV cache, activations | Memory only; never logged or persisted | Local inference process; Shared mode donor/requester memory; relay forwards encrypted bytes only |
-| Local chat history | Memory only; cleared on app exit or conversation delete. Optional explicit user save/export later is opt-in per conversation | User's chosen local file only after explicit save |
+| Local chat history | Memory only; cleared on app exit or conversation delete. Explicit per-conversation export is opt-in and user-initiated with a plain warning | User's chosen local file (download) only after explicit export |
 | Model files/stages | Stored locally only when user downloads/runs or explicitly opts into caching/seeding | Local model/cache directory, user-visible and deletable |
 | Device/node/session keys | Secret, 0600 in 0700 state directory; per-session API keys in env, never argv | Local state dir / process env |
 | Settings and donation usage | Local state, 0600/0700; upload counters per UTC month | Local state dir |
@@ -186,9 +186,9 @@ MUST:
   socket.
 - Local chat sessions live in memory only and are cleared on app exit or
   conversation delete. They MUST NOT be persisted in `localStorage`,
-  IndexedDB, state files, logs or crash recovery. Any future history/export
-  feature is explicit per-conversation opt-in, writes only to a user-chosen
-  location with a plain warning, and deletes cleanly.
+  IndexedDB, state files, logs or crash recovery. Explicit history/export is
+  per-conversation opt-in, writes only to a user-chosen location after a plain
+  warning, and leaves no app-side copy.
 - Shared mode donor processes:
   - never write prompts/answers/activations/KV cache to disk or logs;
   - never show prompt/answer content in the donor UI;
@@ -292,8 +292,8 @@ tests:
   inference; after conversation delete, app exit/restart (and with crash
   recovery paths), scan state dir, `localStorage`, IndexedDB, logs, temp and
   crash dirs for the canary or answer tokens; none present. Explicit
-  export/save (when implemented) writes only to the chosen location and
-  deletes cleanly.
+  export (explicit user action after plain warning) writes only to the chosen
+  download location and leaves no app-side copy.
 - **P3 Prompt-free logging.** Push unique canary prompt/answer content
   through Local inference, Shared mode requester/donor, error paths
   (cancelled/refused/timeout/validator), relay/tracker/API and telemetry
@@ -359,9 +359,12 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   auto-publication from votes. The app Model requests page is wired through a
   daemon `/api/requests` proxy (public routes only, no local token forwarding)
   with an in-memory anonymous session bucket and no Web Storage persistence;
-  tests cover list/vote/report/create and unavailable-board handling. Hosted
-  project-index deployment, maintainer console, third-party index flow and C8
-  usability test remain pending;
+  tests cover list/vote/report/create and unavailable-board handling.
+  `qm-requests` also serves a self-contained same-origin maintainer console at
+  `/admin` (strict CSP, static same-origin JS/CSS, plain-text rendering, admin
+  token only in page memory, hidden when admin is disabled). Hosted
+  project-index deployment, third-party index flow and C8 usability test remain
+  pending;
 - **Phase 2 governor primitives and Shared-path wiring
   (`daemon/internal/governor`, `internal/transfer`, `internal/infer`,
   `internal/api`):** versioned Shared-mode envelope with lower-only webview
@@ -413,9 +416,10 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   donation caps, while the local-executor layer is reported honestly. Tests
   cover enforced and degraded modes, secret-file/TCP denial, MPTCP refusal,
   cgroup values, local-executor isolation/move, live limit updates and a
-  supervised real-daemon process. Capped cgroup wiring for the future shared
-  donor executor, manual cross-OS dialog validation and cross-OS/real network
-  packet-capture evidence remain pending; **Windows and macOS OS adapters
+  supervised real-daemon process. Shared executor processes remain in the
+  daemon's capped scope (cgroup/Job/watchdog) and never use the uncapped Local
+  executor helper/cgroup; manual cross-OS dialog validation and cross-OS/real
+  network packet-capture evidence remain pending; **Windows and macOS OS adapters
   (19 Dec 2026):**
   `supervisor.Start` launches the daemon under a Windows Job Object
   (suspended start, hard CPU rate, job memory limit, completion-port
@@ -481,6 +485,79 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   leaving Shared mode clears contribution flags and stops seeds/sidecar
   (P2P fetch, tracker query/announce, mDNS, listener, port mapping). Tests
   cover store normalization, status mode and the sidecar/P2P boundary.
+- **Phase 3 protocol/session/audit/update primitive coverage (19 Dec 2026):**
+  strict deterministic CBOR wire framing/message validation (`internal/cbor`,
+  `internal/sharedproto`), requester/donor state machines and padding/batching
+  (`internal/sharedflow`), relay-only X25519/AES-GCM session framing with
+  fail-closed direct-path refusal (`internal/relaywire`), signed denylist and
+  spot-check sampling/cosine comparison (`internal/audit`), and threshold-signed
+  update verification with 48 h delay/rollback protection (`internal/update`,
+  `qm-sign release`/`verify-update`/`denylist`/`verify-denylist`). The daemon
+  optionally opens a pinned-auditor denylist store (`-auditor-keys`/
+  `-denylist-state`, `GET/POST /api/denylist`), reconciles persisted voids at
+  startup and calls `reciprocity.Ledger.VoidLease` via `OnRevoke`;
+  `POST /api/reciprocity/receipts` collects dual-signed metadata-only receipts
+  and rejects duplicate/voided/foreign-node ones. Private-network attestation
+  policy primitives (`internal/attest`, `qm-sign image-record`/
+  `verify-image-policy`) verify fresh nonce + session-key binding against
+  threshold-signed transparency-logged image records with expiry/revocation/
+  rollback (a pluggable vendor `ReportVerifier` remains pending real quote
+  parsers). `internal/sharednet` implements a TLS-only HTTPS opaque-frame
+  relay transport with bounded in-memory mailboxes and introduces exchanged
+  through the relay; `internal/sharednode` provides separate production
+  requester/donor whole-model and pipeline-stage drivers over it;
+  `infer.Manager.ChatSharedTokens` executes token sessions through
+  llama-server detokenize → governed `ChatShared` stream → tokenize,
+  `qm-daemon -shared-donor-config` wires one configured donor session with
+  guard reports, watchdog lease grant/renew/revoke and `sharednode`, and
+  `POST /api/shared/chat` exposes the daemon requester API (Shared-mode gate,
+  warmroute selection excluding denied donors, fresh conversation key,
+  over-wire requester-signed/countersigned receipt exchange and inbound ledger
+  credit via `ApplyAsRequester`). A real two-daemon loopback TLS acceptance
+  test covers requester API, donor executor, receipt credit, denylist lease
+  voiding (`voidedLeaseCount`) and prompt/reply canary sweeps. Loopback TLS
+  tests cover real network sockets, encrypted/padded frames, ciphertext
+  canaries, tamper/plain-HTTP/oversize/queue-bound fail-closed behavior and the
+  full governor+infer executor path. `internal/sharedrun` remains the
+  in-process two-party harness (padded frames, receipts/ledger/spot-check
+  wiring). These are loopback/primitive-level evidence: separate-host packet
+  capture P4/P5, iroh relay deployment, tracker/rendezvous route discovery,
+  requester UI, ONNX stage executor runtime and vendor/real-attestation
+  runtime integration remain pending. Best-effort session key
+  zeroization (`internal/privacy.Zero*`, relaywire `Close`) and relay
+  split-trust config validation (`internal/relayconfig`, `qm-sign
+  verify-relay-config`) are implemented; swap/runtime-wipe tests remain
+  pending. Cache `PruneOlderThan` (`qm-cache prune`) and `-activity-retention`
+  metadata-only event pruning provide local retention hygiene.
+- **Local sensitive warning and explicit export (19 Dec 2026):** the app's
+  local chat runs a best-effort sensitive-content check (health/financial/
+  secret categories) that displays fixed category labels only, never repeats
+  the matched text, never stores/transmits the draft because of the check and
+  never blocks sending; Shared-mode copy explicitly suggests Local inference
+  or private network mode. Export is an explicit per-conversation user action
+  that shows a plain warning/confirmation, writes a Markdown file containing
+  the conversation only through a browser download, leaves no app-side copy
+  and keeps the in-memory chat as the only app storage. Tests cover both paths
+  and Web Storage/console canaries. The local placeholder-swap helper
+  (`app/src/lib/placeholder.ts`, SPEC §10.2) replaces e-mail/phone/card/IBAN/
+  introduced-name items with in-memory placeholders and restores them locally;
+  Shared requester UI integration is still pending. Native OS save-dialog
+  validation and full OS crash/temp/swap memory-wipe tests remain pending.
+- **P2/P8/P10 privacy acceptance coverage (19 Dec 2026):** P2 is covered by a
+  real daemon process test that sends unique Local chat canaries, exits
+  gracefully, restarts and hard-kills the process, then scans state/temp/
+  crash/work dirs and logs with no canary surviving or reappearing, plus the
+  app memory-only chat test extending its scan to IndexedDB and console
+  output across clear/remount; P8 is covered by explicit requests API and app
+  tests for account-free metadata submissions, aggregate-only votes, no
+  voter/device/bucket/cookie identity or persistence, and no usage/vote
+  linkage; P10 is covered by API token/Host/Origin/preflight/no-store/
+  native-header regression tests, llama-server private-socket/per-session-key
+  isolation, signature/trust-list tamper and expiry regression, and strict
+  Tauri CSP/no-remote-script/unsafe-sink checks. The Daemon workflow has a
+  `Privacy acceptance P2/P8/P10` step (including existing Linux sandbox
+  defense tests) and the App workflow runs the P2/P8/P10 frontend tests with
+  the P3/P7 canaries.
 - **P1 Linux process/socket-capture regression (`cmd/qm-daemon`):** spawns the
   real daemon binary and the real `qm-governor` watchdog and filters
   `/proc/<pid>/fd` socket inodes against
@@ -513,23 +590,28 @@ above (must not be claimed as shipped):
   API/isolation and Windows/macOS Local-executor cap separation are
   implemented and verified on Windows/macOS CI), while cross-OS/real-network
   packet-capture evidence is not built yet;
-- Shared mode relay-only inference transport, fresh-key receipts,
-  padding/batching, blind-token credits, canary pipeline;
-- remaining prompt-free logging canary coverage for relay/Phase 3 Shared
-  inference transport and swap/runtime-wipe tests beyond the implemented
-  daemon/API/infer/watchdog/governor/sidecar canaries and Unix core-dump
-  limit;
-- explicit local chat save/export and full OS crash/temp/swap memory-wipe
-  tests (in-memory New chat clear and Web Storage canary are implemented);
+- Shared mode relay-only inference deployment (iroh relay and separate-host
+  traffic), blind-token credits, and full cross-host P4/P5 acceptance evidence
+  (loopback TLS transport/requester/donor drivers, over-wire receipt
+  exchange/ledger credit and real two-daemon prompt/reply/relay canary sweeps
+  are implemented and tested);
+- swap/runtime-wipe tests beyond the implemented daemon/API/infer/watchdog/
+  governor/sidecar canaries and Unix core-dump limit;
+- full OS crash/temp/swap memory-wipe tests beyond the implemented in-memory
+  New chat clear, explicit download-only export and Web Storage canary;
 - telemetry implementation (there is no telemetry in the MVP; the P7
   telemetry-absence source audit, fresh-install runtime test and app test are
   implemented and wired into CI);
-- Model requests hosted deployment, maintainer console and third-party index
-  workflow (the metadata-only request/vote backend, app page and P8 API/UI
-  tests are implemented);
-- Wiring v1 receipts/ledger into transfer/inference/donor flows, permanent
-  replay protection, portable receipts/issuers, blind-token credits and the
-  full I2–I7 acceptance suite;
-- private network mode attestation/image/transparency implementation;
-- remaining CI regression wiring for P2/P4/P5/P8–P10 as the corresponding
-  features land (P1, P3, P6 and P7 privacy tests are wired into CI).
+- Model requests hosted deployment and third-party index workflow (the
+  metadata-only request/vote backend, app page, `qm-requests /admin` embedded
+  maintainer console and P8 API/UI tests are implemented);
+- Wiring v1 receipts/ledger into portable receipts/issuers, blind-token
+  credits and the full I2–I7 acceptance suite (local receipt collection API,
+  over-wire signed receipt exchange in whole/stage sessions, inbound
+  `ApplyAsRequester` credit and denylist lease voiding are implemented);
+  permanent replay protection remains pending;
+- private network mode runtime/deployment: vendor attestation quote parsers,
+  attested image build/transparency publication and attested-session runtime
+  wiring (the policy/image-record verifier and CLI primitives exist);
+- remaining CI regression wiring for P4/P5/P9 as the corresponding features
+  land (P1, P2, P3, P6, P7, P8 and P10 privacy tests are wired into CI).

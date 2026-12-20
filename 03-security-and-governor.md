@@ -102,7 +102,17 @@ targets, and a user can lower or disable a resource type at any time.
   rebuilder co-signing; clients auto-install only after a release has
   been in the log 48 h, so a bad release can be spotted first.
   Emergency fixes skip the wait only with all 3 signatures. Rollback
-  protection via TUF metadata (go-tuf); SBOM published.
+  protection via TUF metadata (go-tuf); SBOM published. Verification
+  primitives are in `internal/update` and `qm-sign release`/
+  `verify-update` (hybrid threshold signatures, canonical payload, 48 h
+  first-seen delay, per-channel sequence rollback protection, strict 0600
+  local state); the installer/reproducible-build pipeline and production
+  key custody remain operational work. `qm-sign update-roots` writes pinned
+  roots, `update-observe`/`update-install`/`update-status` manage strict local
+  state, and `qm-daemon -update-state -update-keys` exposes the same
+  observe/install-state transitions at `GET /api/update`,
+  `POST /api/update/observe` and `POST /api/update/install` (it never runs an
+  installer or modifies governor caps).
 - **Clients can't be turned into a flood.** HTTPS download sources are
   limited to an allowlist (Hugging Face and its CDN hosts, project
   mirrors, mirror hosts signed by followed indexes); redirects only to
@@ -168,7 +178,12 @@ unlinkability, not the donor's machine:
   is in the transparency log and a session key bound to the attestation
   (SPEC §10.1). Boost nodes and premium servers run this way; donors
   with such hardware may join under the same rules. Hardware/vendor
-  trust and side-channel/availability limits still apply.
+  trust and side-channel/availability limits still apply. Client-side
+  policy/image-record verification primitives (`internal/attest`,
+  `qm-sign image-record`/`verify-image-policy`) enforce fresh nonce +
+  session-key binding against threshold-signed, transparency-logged image
+  records with expiry/revocation/rollback; vendor quote parsers and runtime
+  private-network session wiring remain pending.
 - **Shared mode (explicit opt-in, labelled):** runs on ordinary donors
   with the SPEC §10.2 measures: unlinkability (fresh conversation key,
   relayed traffic hides IP linkage), blind-token credits, placeholder

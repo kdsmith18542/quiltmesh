@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ApiTrustLabels } from '../lib/daemon';
+import { downloadChatExport } from '../lib/export';
+import { detectSensitiveContent, sensitiveCategoryLabel } from '../lib/sensitive';
 import type { ChatMessage, Model } from '../types';
 import { Icon } from './Icons';
 
@@ -6,6 +9,8 @@ interface ChatViewProps {
   model: Model | undefined;
   downloaded: boolean;
   messages: ChatMessage[];
+  labels?: ApiTrustLabels;
+  sharedMode?: boolean;
   streaming: boolean;
   onSend: (text: string) => void;
   onStop: () => void;
@@ -14,16 +19,51 @@ interface ChatViewProps {
   onBrowse: () => void;
 }
 
+const READABILITY_LABELS: Record<string, string> = {
+  'local-private': 'Local · private on this device',
+  'shared-donor-readable': 'shared-donor-readable',
+  'operator-readable': 'operator-readable',
+  'relay-only': 'relay-only',
+  'attested-private': 'attested-private',
+};
+
+const PROVENANCE_LABELS: Record<string, string> = {
+  none: 'Local',
+  'ordinary-donor': 'Ordinary donor',
+  'project-boost': 'Project boost',
+  'project-premium': 'Project premium',
+  'project-relay': 'Project relay',
+  'third-party-boost': 'Third-party boost',
+  'third-party-premium': 'Third-party premium',
+  'third-party-relay': 'Third-party relay',
+};
+
+function trustLabelText(labels?: ApiTrustLabels): string {
+  if (!labels) return 'Local · private on this device';
+  const readability = READABILITY_LABELS[labels.contentReadability];
+  if (!readability) return 'Trust label unavailable';
+  if (labels.contentReadability === 'local-private') return readability;
+  const parts = [PROVENANCE_LABELS[labels.operatorProvenance] ?? 'Unlabelled donor', readability];
+  if (labels.verification.manifest === 'signed') parts.push('signed manifest');
+  if (labels.verification.operatorRole) parts.push('operator role verified');
+  if (labels.verification.spotCheck && labels.verification.spotCheck !== 'none') {
+    parts.push(`spot-check ${labels.verification.spotCheck}`);
+  }
+  return parts.join(' · ');
+}
+
 const suggestions = [
   'Write a short birthday message',
   'Explain how sharing works',
   'Help me plan a simple weeknight dinner',
 ];
 
-export function ChatView({ model, downloaded, messages, streaming, onSend, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
+export function ChatView({ model, downloaded, messages, labels, sharedMode = false, streaming, onSend, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const sensitive = useMemo(() => detectSensitiveContent(draft), [draft]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
@@ -74,6 +114,33 @@ export function ChatView({ model, downloaded, messages, streaming, onSend, onSto
     }
   };
 
+  const trustLabel = trustLabelText(labels);
+
+  const exportChat = () => {
+    if (messages.length === 0) return;
+    const confirmed = typeof window.confirm !== 'function' || window.confirm(
+      'Download this conversation as a file? The exported file will contain your prompts and replies. Store it somewhere safe.',
+    );
+    if (!confirmed) return;
+    try {
+      downloadChatExport({
+        modelName: model.name,
+        modelVariant: model.variant,
+        trustLabel,
+        messages,
+      });
+      setExportNotice('Downloaded a local export file. This conversation is still memory-only in the app.');
+    } catch {
+      setExportNotice('File export is not available in this environment.');
+    }
+  };
+
+  const sensitiveNotice = sensitive.length > 0
+    ? sharedMode
+      ? `This message looks like it may contain ${sensitiveCategoryLabel(sensitive)}. Shared mode donors can read prompts — use Local inference or private network mode for sensitive details.`
+      : `This message looks like it may contain ${sensitiveCategoryLabel(sensitive)}. Local inference keeps it on this PC; use private network mode for attested Shared use.`
+    : null;
+
   return (
     <div className="chat-page">
       <header className="chat-head">
@@ -87,7 +154,17 @@ export function ChatView({ model, downloaded, messages, streaming, onSend, onSto
           </div>
         </div>
         <div className="chat-badges">
-          <span className="pill pill-verified"><Icon name="shield" size={13} /> Local · private on this device</span>
+          <span className="pill pill-verified"><Icon name="shield" size={13} /> {trustLabel}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={exportChat}
+            disabled={messages.length === 0 || streaming}
+            aria-label="Export this conversation to a local file"
+            title="Download this conversation to a file you choose (contains prompts and replies)"
+          >
+            <Icon name="download" size={14} /> Export
+          </button>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -178,8 +255,17 @@ export function ChatView({ model, downloaded, messages, streaming, onSend, onSto
             </button>
           )}
         </form>
+        {sensitiveNotice && (
+          <div className="chat-sensitive-warning" role="status">
+            <Icon name="shield" size={14} />
+            <span>{sensitiveNotice}</span>
+          </div>
+        )}
+        {exportNotice && (
+          <p className="chat-export-notice" role="status">{exportNotice}</p>
+        )}
         <p className="chat-fineprint">
-          Replies stream from the local daemon. Prompts stay on this PC, are never logged, and this chat clears from memory when you close the app or start a new chat. Press Enter to send, Shift+Enter for a new line.
+          Replies stream from the local daemon. Prompts stay on this PC, are never logged, and this chat clears from memory when you close the app or start a new chat. Export only downloads a file when you ask. Press Enter to send, Shift+Enter for a new line.
         </p>
       </div>
     </div>

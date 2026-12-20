@@ -1,15 +1,22 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 )
 
 func TestLocalOnlyGovernorBackendFailsClosed(t *testing.T) {
@@ -41,9 +48,83 @@ func TestLocalOnlyGovernorBackendFailsClosed(t *testing.T) {
 	}
 }
 
+func TestHTTPSRateBytesPerSecResolution(t *testing.T) {
+	env := governor.DefaultEnvelope()
+	if got := httpsRateBytesPerSec(env, 20); got != 0 {
+		t.Fatalf("local mode rate = %d, want 0", got)
+	}
+	env.SharedMode = true
+	if got := httpsRateBytesPerSec(env, 20); got != 0 {
+		t.Fatalf("network-disabled rate = %d, want 0", got)
+	}
+	env.Resources.Network.Enabled = true
+	env.Resources.Network.DownPct = 10
+	if got := httpsRateBytesPerSec(env, 20); got != 250_000 {
+		t.Fatalf("10%% of 20 Mbit/s = %d, want 250000 B/s", got)
+	}
+	override := int64(500)
+	env.Resources.Network.DownKbpsOverride = &override
+	if got := httpsRateBytesPerSec(env, 100); got != 62_500 {
+		t.Fatalf("500 kbit/s override = %d, want 62500 B/s", got)
+	}
+	env.Resources.Network.DownKbpsOverride = nil
+	env.Resources.Network.DownPct = 50
+	if got := httpsRateBytesPerSec(env, 100); got != 1_250_000 {
+		t.Fatalf("clamped 50%% = %d, want 1250000 B/s", got)
+	}
+	env.Resources.Network.DownPct = 0
+	if got := httpsRateBytesPerSec(env, 100); got != 0 {
+		t.Fatalf("zero pct rate = %d, want 0", got)
+	}
+}
+
+func TestMergedActivityReaderCombinesAndFallsBack(t *testing.T) {
+	dir := t.TempDir()
+	local, err := activity.Open(filepath.Join(dir, "local-activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	if err := local.Add(activity.Event{Time: base.Add(time.Minute), Kind: "seed", Outcome: "started"}); err != nil {
+		t.Fatal(err)
+	}
+	remote := []activity.Event{
+		{Time: base.Add(2 * time.Minute), Kind: "governor", Outcome: "updated", Reason: "native"},
+		{Time: base, Kind: "guard", Outcome: "paused", Reason: "foreground"},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/envelope", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(governor.DefaultEnvelope())
+	})
+	mux.HandleFunc("/v1/activity", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"events": remote})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	client, err := watchdog.NewClient(watchdog.ClientConfig{URL: ts.URL, Token: "token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := mergedActivityReader{local: local, client: client}
+	got := reader.List(2)
+	if len(got) != 2 || got[0].Kind != "governor" || got[1].Kind != "seed" {
+		t.Fatalf("merged limit 2 = %+v", got)
+	}
+	got = reader.List(10)
+	if len(got) != 3 || got[0].Time != base.Add(2*time.Minute) || got[1].Kind != "seed" || got[2].Kind != "guard" {
+		t.Fatalf("merged all = %+v", got)
+	}
+	// Watchdog unavailability degrades to local events without failing status.
+	ts.Close()
+	got = reader.List(10)
+	if len(got) != 1 || got[0].Kind != "seed" {
+		t.Fatalf("merged fallback = %+v", got)
+	}
+}
+
 func TestGovernorConfigExplicitMissingFailsStartup(t *testing.T) {
 	dir := t.TempDir()
-	err := run(dir, "127.0.0.1:0", "", "", "", "", "", 20, 4096, false, false, nil, nil, nil, 0, true, "", filepath.Join(dir, "missing-governor.json"))
+	err := run(dir, "127.0.0.1:0", "", "", "", "", "", 20, 20, 4096, false, false, nil, nil, nil, 0, true, "", filepath.Join(dir, "missing-governor.json"), "", "", "", nil, "", "", "", "", "", 0, "", "")
 	if err == nil {
 		t.Fatal("explicit missing governor config started daemon")
 	}
@@ -194,5 +275,87 @@ func TestPendingEnvelopePermissionsFailClosed(t *testing.T) {
 	}
 	if _, _, err := readPendingGovernorEnvelope(stateDir); err == nil {
 		t.Fatal("accepted group/world-readable pending envelope")
+	}
+}
+
+func TestOpenDenyStoreReconcilesPersistedLeases(t *testing.T) {
+	dir := t.TempDir()
+	_, auditorPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditorID := identity.NodeID(auditorPriv.Public().(ed25519.PublicKey))
+	_, donorPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	donorID := identity.NodeID(donorPriv.Public().(ed25519.PublicKey))
+	localPub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := reciprocity.OpenLedger(filepath.Join(dir, "reciprocity.json"), identity.NodeID(localPub), reciprocity.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keysPath := filepath.Join(dir, "auditors.json")
+	writeTestJSON := func(path string, v any) {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTestJSON(keysPath, map[string]any{"schema": audit.KeysSchemaVersion, "auditor_keys": []string{auditorID}})
+	// Pre-create a denylist store with one persisted record, as from a prior run.
+	storePath := filepath.Join(dir, "denylist.json")
+	seedStore, err := audit.OpenDenyStore(audit.DenyStoreConfig{Path: storePath, TrustedAuditors: []string{auditorID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := audit.DenyRecord{
+		V: audit.RecordVersion, Donor: donorID, Lease: "lease-persisted-01",
+		Reason: audit.ReasonWrongModel, EvidenceHash: "sha256:" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		TimeMs: time.Now().UTC().UnixMilli(),
+	}
+	signed, err := audit.SignDenyRecord(rec, auditorPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seedStore.Add(signed); err != nil {
+		t.Fatal(err)
+	}
+	// Default state path is used when keys are provided without -denylist-state.
+	if err := os.Rename(storePath, filepath.Join(dir, "denylist.json")); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openDenyStore(dir, "", keysPath, ledger)
+	if err != nil || store == nil || len(store.Entries()) != 1 {
+		t.Fatalf("openDenyStore = %+v err=%v", store, err)
+	}
+	if !ledger.LeaseVoided(rec.Lease) {
+		t.Fatal("startup denylist reconciliation did not void persisted lease")
+	}
+	// New records void leases through the OnRevoke hook.
+	rec2 := rec
+	rec2.Lease = "lease-live-void-01"
+	signed2, err := audit.SignDenyRecord(rec2, auditorPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Add(signed2); err != nil || !ledger.LeaseVoided(rec2.Lease) {
+		t.Fatalf("live denylist void failed: err=%v voided=%v", err, ledger.LeaseVoided(rec2.Lease))
+	}
+	// Invalid flag combinations and key files fail closed.
+	if _, err := openDenyStore(dir, storePath, "", ledger); err == nil {
+		t.Fatal("denylist-state without auditor-keys succeeded")
+	}
+	if _, err := openDenyStore(dir, storePath, filepath.Join(dir, "missing.json"), ledger); err == nil {
+		t.Fatal("missing auditor keys succeeded")
+	}
+	if store, err := openDenyStore(dir, "", "", ledger); err != nil || store != nil {
+		t.Fatalf("disabled denylist = %+v err=%v", store, err)
 	}
 }

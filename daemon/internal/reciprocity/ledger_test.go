@@ -224,6 +224,64 @@ func TestLedgerCreditDecayCapsDedupeAndReset(t *testing.T) {
 	}
 }
 
+func TestLedgerVoidLeaseRejectsReceiptsAndPersists(t *testing.T) {
+	localKey := testKey(50)
+	peerKey := testKey(51)
+	localID := nodeID(localKey)
+	peerID := nodeID(peerKey)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	manifest := "man:" + strings.Repeat("d", 64)
+	path := filepath.Join(t.TempDir(), "ledger.json")
+	cfg := Config{HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 4,
+		Weights: map[string]float64{KindGenSteps: 1}}
+	l, err := OpenLedger(path, localID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.VoidLease("bad lease"); !errors.Is(err, ErrInvalidLease) {
+		t.Fatalf("invalid lease error = %v", err)
+	}
+	if err := l.VoidLease("lease-voided-0001"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.VoidLease("lease-voided-0001"); err != nil {
+		t.Fatalf("duplicate void should be idempotent: %v", err)
+	}
+	if !l.LeaseVoided("lease-voided-0001") || l.LeaseVoided("lease-other-0001") || l.VoidedLeaseCount() != 1 {
+		t.Fatal("voided lease state mismatch")
+	}
+	r := testReceipt(KindGenSteps, manifest, localID, peerID, 1, now.Add(-time.Second).UnixMilli(), now.UnixMilli(), "voided")
+	r.Lease = "lease-voided-0001"
+	sr, err := MakeSignedReceipt(r, localKey, peerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Apply(sr, now); !errors.Is(err, ErrReceiptVoided) {
+		t.Fatalf("voided lease receipt error = %v", err)
+	}
+	// A different lease applies normally; voided set persists across reload.
+	r2 := testReceipt(KindGenSteps, manifest, localID, peerID, 1, now.Add(-time.Second).UnixMilli(), now.UnixMilli(), "ok")
+	r2.Lease = "lease-okay-000001"
+	sr2, err := MakeSignedReceipt(r2, localKey, peerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Apply(sr2, now); err != nil {
+		t.Fatalf("unvoided receipt rejected: %v", err)
+	}
+	reloaded, err := OpenLedger(path, localID, cfg)
+	if err != nil || !reloaded.LeaseVoided("lease-voided-0001") || reloaded.VoidedLeaseCount() != 1 {
+		t.Fatalf("reloaded voided leases = %v err=%v", reloaded != nil, err)
+	}
+	if err := reloaded.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.LeaseVoided("lease-voided-0001") || reloaded.VoidedLeaseCount() != 0 {
+		t.Fatal("reset did not clear voided leases")
+	}
+}
+
 func TestLedgerPeerBalanceCapAndBoundedReceipts(t *testing.T) {
 	localKey := testKey(30)
 	peerKey := testKey(31)
@@ -447,5 +505,116 @@ func TestLedgerConfigRejectsInvalidValues(t *testing.T) {
 		if _, err := OpenLedger(path, localID, cfg); err == nil {
 			t.Fatalf("accepted invalid config %+v", cfg)
 		}
+	}
+}
+
+func TestLedgerApplyAsRequesterUsesEphemeralKeyAndRejectsVoided(t *testing.T) {
+	persistentKey := testKey(70)
+	donorKey := testKey(71)
+	convKey := testKey(72)
+	otherKey := testKey(73)
+	persistentID := nodeID(persistentKey)
+	donorID := nodeID(donorKey)
+	convID := nodeID(convKey)
+	otherID := nodeID(otherKey)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	manifest := "man:" + strings.Repeat("e", 64)
+	path := filepath.Join(t.TempDir(), "ledger.json")
+	cfg := Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 4,
+		Weights: map[string]float64{KindGenSteps: 1},
+	}
+	l, err := OpenLedger(path, persistentID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := now.Add(-time.Second).UnixMilli(), now.UnixMilli()
+	const promptCanary = "QM-EPHEMERAL-LEDGER-CANARY-77a1"
+	r := testReceipt(KindGenSteps, manifest, donorID, convID, 7, start, end, promptCanary)
+	r.Lease = "lease-conv-000001"
+	sr, err := MakeSignedReceipt(r, donorKey, convKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The explicit requester id must be the ephemeral conversation key that
+	// signed the receipt; the persistent node key is never accepted.
+	for _, tc := range []struct {
+		name        string
+		requesterID string
+	}{
+		{"other conversation key", otherID},
+		{"persistent node id", persistentID},
+		{"malformed node id", "not-a-node-id"},
+	} {
+		if _, err := l.ApplyAsRequester(sr, tc.requesterID, now); !errors.Is(err, ErrNotParty) {
+			t.Fatalf("%s error = %v, want ErrNotParty", tc.name, err)
+		}
+	}
+	// Without the explicit ephemeral id, neither party matches the persistent
+	// local node, so the generic Apply path also refuses the receipt.
+	if _, err := l.Apply(sr, now); !errors.Is(err, ErrNotParty) {
+		t.Fatalf("generic Apply ephemeral receipt error = %v", err)
+	}
+	// A receipt signed by the persistent local node key must be refused even
+	// when the caller passes that key id explicitly.
+	rPersistent := testReceipt(KindGenSteps, manifest, donorID, persistentID, 7, start, end, "persistent")
+	rPersistent.Lease = "lease-conv-000002"
+	srPersistent, err := MakeSignedReceipt(rPersistent, donorKey, persistentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ApplyAsRequester(srPersistent, persistentID, now); !errors.Is(err, ErrNotParty) {
+		t.Fatalf("persistent requester key error = %v", err)
+	}
+	// A receipt naming the local persistent node as donor is not an inbound
+	// requester receipt for this node.
+	rLocalDonor := testReceipt(KindGenSteps, manifest, persistentID, convID, 7, start, end, "localdonor")
+	rLocalDonor.Lease = "lease-conv-000003"
+	srLocalDonor, err := MakeSignedReceipt(rLocalDonor, persistentKey, convKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ApplyAsRequester(srLocalDonor, convID, now); !errors.Is(err, ErrNotParty) {
+		t.Fatalf("local donor error = %v", err)
+	}
+
+	res, err := l.ApplyAsRequester(sr, convID, now)
+	if err != nil {
+		t.Fatalf("apply as requester: %v", err)
+	}
+	if res.Direction != "peer_served_us" || res.Peer != donorID || res.Units != 7 ||
+		!closeFloat(res.Credited, 7) || !closeFloat(res.Balance, 7) || !closeFloat(res.Priority, 7) {
+		t.Fatalf("apply as requester result = %+v", res)
+	}
+	if _, err := l.ApplyAsRequester(sr, convID, now); !errors.Is(err, ErrDuplicateReceipt) {
+		t.Fatalf("duplicate apply as requester error = %v", err)
+	}
+
+	rVoid := testReceipt(KindGenSteps, manifest, donorID, convID, 3, start, end, "void")
+	rVoid.Lease = "lease-conv-void-02"
+	srVoid, err := MakeSignedReceipt(rVoid, donorKey, convKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.VoidLease(rVoid.Lease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.ApplyAsRequester(srVoid, convID, now); !errors.Is(err, ErrReceiptVoided) {
+		t.Fatalf("voided apply as requester error = %v", err)
+	}
+	if l.VoidedLeaseCount() != 1 {
+		t.Fatalf("voided lease count = %d", l.VoidedLeaseCount())
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), promptCanary) || strings.Contains(string(raw), convID) {
+		t.Fatalf("ledger persisted prompt canary or ephemeral key id: %s", raw)
+	}
+	if !strings.Contains(string(raw), donorID) {
+		t.Fatalf("ledger missing donor peer metadata: %s", raw)
 	}
 }
