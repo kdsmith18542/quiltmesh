@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"math"
 	"net/http"
 	"strings"
@@ -17,6 +19,14 @@ const (
 	sharedRouteTTL     = 45 * time.Second
 	sharedRouteRefresh = 15 * time.Second
 )
+
+func randomDonorSessionID() (string, error) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "session-" + hex.EncodeToString(b[:]), nil
+}
 
 // sharedRouteAnnouncer publishes signed metadata-only warm-route hints for a
 // configured Shared donor while Shared mode and its resource are enabled. It

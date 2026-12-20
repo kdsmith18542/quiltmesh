@@ -426,23 +426,49 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 	if !foundActivity {
 		t.Fatalf("shared_request activity event missing: %s", rawActivity)
 	}
-	// The single-session donor completed and withdrew its warm-route hint.
-	withdrawDeadline := time.Now().Add(5 * time.Second)
+	// After a completed session the tracker-discovered donor rotates its
+	// session id, withdraws the old hint and advertises a fresh one for the
+	// next sequential request.
+	secondHintDeadline := time.Now().Add(8 * time.Second)
+	var secondHint tracker.RouteAnnounceRequest
 	for {
 		lookupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		listed, err := trackerClient.Routes(lookupCtx, digest, "model")
 		cancel()
-		if err == nil && len(listed.Routes) == 0 {
+		if err == nil && len(listed.Routes) == 1 &&
+			listed.Routes[0].Hint.DonorID == donorID &&
+			listed.Routes[0].Hint.SessionID != sessionID {
+			secondHint = listed.Routes[0]
 			break
 		}
-		if time.Now().After(withdrawDeadline) {
-			t.Fatalf("donor route hint was not withdrawn after session completion (err=%v routes=%+v)", err, listed.Routes)
+		if time.Now().After(secondHintDeadline) {
+			t.Fatalf("donor did not rotate warm-route session after completion (err=%v routes=%+v)", err, listed.Routes)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	if err := tracker.VerifyRouteAnnounce(secondHint, time.Now()); err != nil {
+		t.Fatalf("second route hint signature: %v", err)
+	}
+	resp = daemonRequest(t, client, reqDaemon.cfg, http.MethodPost, "/api/shared/chat", string(requestBody), nil)
+	rawResp2, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second shared chat status=%d body=%s requester-output=%s donor-output=%s",
+			resp.StatusCode, rawResp2, reqDaemon.output.String(), donorDaemon.output.String())
+	}
+	var result2 sharedrequester.Response
+	if err := json.Unmarshal(rawResp2, &result2); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeTestTokens(t, result2.OutputTokens); got != replyText ||
+		result2.SessionID != secondHint.Hint.SessionID || result2.LeaseID == "" || result2.LeaseID == result.LeaseID ||
+		result2.ReceiptID == "" || result2.ReceiptID == result.ReceiptID || result2.DonorID != donorID {
+		t.Fatalf("second shared response = %+v", result2)
+	}
 
-	// Requester local ledger received inbound credit; donor ledger recorded
-	// outbound visibility for the ephemeral conversation key.
+	// Requester local ledger received inbound credit from the one donor;
+	// donor ledger recorded outbound visibility for two distinct ephemeral
+	// conversation keys (one per request).
 	resp = daemonRequest(t, client, reqDaemon.cfg, http.MethodGet, "/api/reciprocity", "", nil)
 	var reqMeter struct {
 		Peers []struct {
@@ -462,8 +488,8 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 		PeerCount int `json:"peerCount"`
 	}
 	decodeJSON(t, resp, &donorMeter)
-	if donorMeter.PeerCount != 1 {
-		t.Fatalf("donor reciprocity meter = %+v", donorMeter)
+	if donorMeter.PeerCount != 2 {
+		t.Fatalf("donor reciprocity meter = %+v, want 2 ephemeral conversation peers", donorMeter)
 	}
 
 	// Denylist API voids the lease in the requester ledger via OnRevoke.

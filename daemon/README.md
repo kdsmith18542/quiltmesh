@@ -33,8 +33,10 @@ Go daemon behind the Tauri UI.
   false`): no donation, no sidecar/P2P fetch, no tracker query/announce, no
   mDNS, no listener or port mapping. Shared mode is an explicit opt-in after
   the UI warning; leaving it stops seeds/sidecar immediately and clears
-  contribution flags. The donation API can only lower caps and cannot enable
-  the future CPU/GPU/cache toggles yet.
+  contribution flags. The UI/API donation update path can only lower caps or
+  disable resources; enabling Shared mode/resources/cache or raising caps
+  requires the governor-owned native approval path (`/api/governor/native`
+  with the native token, never exposed to the webview).
 - **P2P transfer sidecar (`sidecar/`, `qm-transfer`):** verified piece
   fetching and seeding over iroh QUIC (ALPN `quiltmesh/0`, BBRv3, direct IP
   paths; optional relay URLs for hole punching/connection setup with bulk
@@ -174,7 +176,10 @@ Go daemon behind the Tauri UI.
   with `-shared-donor-config` and configured `-tracker` URLs publishes signed
   hints only while Shared mode and its CPU/RAM or GPU resource are enabled and
   withdraws them promptly when the donor session ends or Shared mode is
-  left. `POST /api/shared/chat` accepts explicit `routes` or, when omitted,
+  left. With trackers configured the donor serves sequential sessions,
+  rotating its relay session id and publishing a fresh signed hint after each
+  completed session (without tracker discovery it stays single-session).
+  `POST /api/shared/chat` accepts explicit `routes` or, when omitted,
   discovers hints from the daemon's configured trackers (denied donors are
   filtered before selection); no prompt/request content enters tracker data.
 - **Verified in local two-node test:** tracker + Node A seeding local Qwen3
@@ -855,10 +860,11 @@ proposal and donor-countersigned dual-signed receipt over the encrypted link
 (`sharedproto.TypeReceipt`), apply donor outbound coverage to the local
 ledger, and the daemon requester API applies inbound credit via
 `Ledger.ApplyAsRequester`; denylist `OnRevoke` voids leases. With configured
-`-tracker` URLs the donor publishes signed warm-route hints while enabled and
-withdraws them when the session ends; the requester API discovers those hints
-when explicit `routes` are omitted. iroh rendezvous deployment, multi-session
-operator scheduling and requester UI remain pending.
+`-tracker` URLs the donor serves sequential sessions, rotates its session id,
+and publishes/withdraws signed warm-route hints per session; the requester API
+discovers those hints when explicit `routes` are omitted. iroh rendezvous
+deployment, concurrent/operator multi-session scheduling and requester UI
+remain pending.
 
 Inputs are raw JSON payloads; outputs are DSSE envelopes ready for
 `-signed-catalog` (or operator role-certificate consumers). `keygen` writes

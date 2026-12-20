@@ -317,27 +317,83 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 		return
 	}
 	go func() {
-		sessionCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		var announcer sync.WaitGroup
-		announcer.Add(1)
-		go func() {
-			defer announcer.Done()
-			(&sharedRouteAnnouncer{
-				plan: plan, gov: gov, nodeKey: donorKey,
-				trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
-			}).run(sessionCtx)
-		}()
-		log.Printf("shared donor session starting for model %s", plan.ModelID)
-		err := runSharedDonorSession(sessionCtx, plan, manager, gov, guards, donorKey, ledger, httpClient)
-		cancel()
-		announcer.Wait()
-		if err != nil {
-			// Errors are metadata/code-only from sharednode/infer; never prompt text.
-			log.Printf("shared donor session ended: %v", err)
-			return
+		trackerEnabled := false
+		for _, raw := range trackerURLs {
+			if strings.TrimSpace(raw) != "" {
+				trackerEnabled = true
+				break
+			}
 		}
-		log.Printf("shared donor session completed")
+		first := true
+		backoff := time.Second
+		for ctx.Err() == nil {
+			current := plan
+			if !first && trackerEnabled {
+				sessionID, err := randomDonorSessionID()
+				if err != nil {
+					log.Printf("shared donor session id unavailable")
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(backoff):
+					}
+					if backoff < 30*time.Second {
+						backoff *= 2
+					}
+					continue
+				}
+				copyPlan := *plan
+				copyPlan.SessionID = sessionID
+				current = &copyPlan
+			}
+			first = false
+			sessionCtx, cancel := context.WithCancel(ctx)
+			var announcer sync.WaitGroup
+			announcer.Add(1)
+			go func() {
+				defer announcer.Done()
+				(&sharedRouteAnnouncer{
+					plan: current, gov: gov, nodeKey: donorKey,
+					trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
+				}).run(sessionCtx)
+			}()
+			log.Printf("shared donor session starting for model %s", current.ModelID)
+			err := runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, httpClient)
+			cancel()
+			announcer.Wait()
+			if err != nil {
+				// Errors are metadata/code-only from sharednode/infer; never prompt text.
+				log.Printf("shared donor session ended: %v", err)
+			} else {
+				log.Printf("shared donor session completed")
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			// Without tracker discovery there is no way to publish a rotated
+			// session id, so configured non-tracker sessions remain
+			// single-session. With trackers, serve sequential sessions with a
+			// fresh session id advertised before each one.
+			if !trackerEnabled {
+				return
+			}
+			if err != nil && !errors.Is(err, sharednode.ErrDeclined) {
+				wait := backoff
+				if wait > 30*time.Second {
+					wait = 30 * time.Second
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
+				if backoff < 30*time.Second {
+					backoff *= 2
+				}
+			} else {
+				backoff = time.Second
+			}
+		}
 	}()
 }
 
