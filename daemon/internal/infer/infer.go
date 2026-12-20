@@ -653,7 +653,7 @@ func (m *Manager) chatSharedTokens(ctx context.Context, modelID, modelPath strin
 		}
 		var err error
 		if captureLogprobs {
-			err = m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, onDelta, beforeDelta, true, func(tok streamLogprobToken) error {
+			err = m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, onDelta, beforeDelta, true, func(tok streamLogprobToken) error {
 				if len(generated) >= sharedMaxLogprobEntries {
 					return errors.New("shared executor: too many logprob entries")
 				}
@@ -675,7 +675,7 @@ func (m *Manager) chatSharedTokens(ctx context.Context, modelID, modelPath strin
 				return nil
 			})
 		} else {
-			err = m.streamChat(ctx, proc, messages, maxTokens, onDelta, beforeDelta)
+			err = m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, onDelta, beforeDelta, false, nil)
 		}
 		if err != nil {
 			return err
@@ -838,15 +838,24 @@ func (m *Manager) llamaRPC(ctx context.Context, proc *serverProc, path string, p
 }
 
 func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, onDelta func(string) error, beforeDelta func() error) error {
-	return m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, onDelta, beforeDelta, false, nil)
+	return m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, false, onDelta, beforeDelta, false, nil)
 }
 
-func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, onDelta func(string) error, beforeDelta func() error, captureLogprobs bool, onLogprob func(streamLogprobToken) error) error {
+// streamChatWithLogprobs streams one chat completion. rawText asks
+// llama-server for the raw generated text (reasoning_format "none"), so a
+// reasoning model's thoughts stay in delta.content: the Shared token path
+// must return every generated token, and its top-k logprobs cover them all.
+// Otherwise thoughts arrive as delta.reasoning_content and are not passed to
+// onDelta, but they still pass the beforeDelta duty/preemption gate.
+func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, rawText bool, onDelta func(string) error, beforeDelta func() error, captureLogprobs bool, onLogprob func(streamLogprobToken) error) error {
 	payload := map[string]any{
 		"messages":    messages,
 		"stream":      true,
 		"max_tokens":  maxTokens,
 		"temperature": 0.3,
+	}
+	if rawText {
+		payload["reasoning_format"] = "none"
 	}
 	if captureLogprobs {
 		payload["logprobs"] = true
@@ -891,7 +900,8 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
 				} `json:"delta"`
 				Logprobs *struct {
 					Content []streamLogprobToken `json:"content"`
@@ -913,6 +923,11 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 					if err := onLogprob(tok); err != nil {
 						return err
 					}
+				}
+			}
+			if choice.Delta.Content == "" && choice.Delta.ReasoningContent != "" && beforeDelta != nil {
+				if err := beforeDelta(); err != nil {
+					return err
 				}
 			}
 			if choice.Delta.Content != "" {

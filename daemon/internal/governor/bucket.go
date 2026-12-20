@@ -317,8 +317,24 @@ func (b *DutyBucket) Debit(now time.Time, actual time.Duration) DebitResult {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now = b.effectiveNowLocked(now)
-	b.refillLocked(now)
-	return b.recordLocked(now, float64(actual))
+	// The measured spend ran over [now-actual, now]. Time before that was
+	// idle and refills only up to B (11 §3.1); time inside it refills while
+	// the work drains the bucket, so the burst cap is applied after the
+	// debit. Otherwise one busy step longer than B leaves debt even at 100%
+	// duty, where refill exactly matches spend.
+	if busyStart := now.Add(-actual); busyStart.After(b.last) {
+		b.refillLocked(busyStart)
+	}
+	if now.After(b.last) {
+		b.tokens += float64(now.Sub(b.last)) * b.rate
+		b.last = now
+	}
+	b.pruneLocked(now)
+	b.recordLocked(now, float64(actual))
+	if b.tokens > float64(b.burst) {
+		b.tokens = float64(b.burst)
+	}
+	return b.resultLocked()
 }
 
 // Snapshot returns a metadata-only view of current budget/overshoot state.

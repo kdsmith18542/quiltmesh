@@ -33,6 +33,12 @@ The script prints one JSON report with no addresses or host names and exits
 non-zero if any check fails. It deletes the donor's test state, units and
 capture when it finishes (`--keep-donor` keeps them for debugging).
 
+The donor runs with the product defaults (250 ms CPU burst, 2 s governor
+lease) and a 256-token reply budget, and the prompt has no `/no_think`.
+`--workarounds` restores the first run's settings (10 s burst, 60 s lease,
+`/no_think`, 64 tokens), which were needed before the executor fixes listed
+in the results' Findings.
+
 ## What it does
 
 1. Installs the daemon and governor on the donor under `systemd-run` units

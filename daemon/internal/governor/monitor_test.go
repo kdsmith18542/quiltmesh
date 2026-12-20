@@ -134,8 +134,10 @@ func TestResourceMonitorDebitsMeasuredGPUBusyOnlyForTrackedDonors(t *testing.T) 
 	if snap.GPUBusy != 250*time.Millisecond || snap.Approximate || snap.Uncertainty != 0 {
 		t.Fatalf("measured sample = %+v", snap)
 	}
+	// 250 ms busy at 10% duty also earns 25 ms during the busy time; only
+	// the idle part of the interval is capped at the 250 ms burst.
 	gpu, err := f.gov.DutySnapshot(ResourceGPU, f.now)
-	if err != nil || gpu.WindowSpent != 250*time.Millisecond || gpu.Tokens != 0 {
+	if err != nil || gpu.WindowSpent != 250*time.Millisecond || gpu.Tokens != 25*time.Millisecond {
 		t.Fatalf("GPU duty after debit = %+v err=%v", gpu, err)
 	}
 	gsnap := f.gov.Snapshot(f.now)

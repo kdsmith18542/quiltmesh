@@ -450,13 +450,6 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 			if ctxLen == 0 || ctxLen > plan.MaxContextTokens {
 				ctxLen = plan.MaxContextTokens
 			}
-			ttlMs := uint64(time.Until(lease.ExpiresAt).Milliseconds())
-			if ttlMs == 0 {
-				ttlMs = 1
-			}
-			if ttlMs > 10*60*1000 {
-				ttlMs = 10 * 60 * 1000
-			}
 			capsClass := "cpu-small"
 			if plan.Resource == governor.ResourceGPU {
 				capsClass = "gpu-small"
@@ -464,7 +457,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 			return &sharednode.DonorGrant{
 				LeaseID: lease.ID, MaxTokens: maxOut, ContextLen: ctxLen,
 				Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
-				DonorCapsClass: capsClass, ExpiresMs: ttlMs,
+				DonorCapsClass: capsClass, ExpiresMs: sharedGrantExpiresMs(),
 			}, ""
 		},
 		Execute: sharednode.TokenLogprobExecutorFunc(func(execCtx context.Context, lease string, tokens []uint64, maxTokens uint64) (sharednode.TokenLogprobOutput, error) {
@@ -665,4 +658,18 @@ func sharedHTTPClient(caPath string) (*http.Client, error) {
 			MinVersion: tls.VersionTLS13, RootCAs: pool,
 		}},
 	}, nil
+}
+
+// sharedProtocolLeaseMs is the lease lifetime a donor grants on the wire
+// (expires_ms in gen_accept and stage_accept). The protocol has no renewal
+// message, so this bounds the whole session: prompt processing, generation
+// and sending the output. It is deliberately not the local governor lease
+// (2 s by default): that one is renewed every 400 ms while the executor runs
+// and fails the run closed if renewal stops, so liveness does not depend on
+// the wire lease. 60 s is also the most a peer's sharedflow machine accepts.
+const sharedProtocolLeaseMs = 60_000
+
+// sharedGrantExpiresMs returns the expires_ms a donor puts in its accept.
+func sharedGrantExpiresMs() uint64 {
+	return sharedProtocolLeaseMs
 }

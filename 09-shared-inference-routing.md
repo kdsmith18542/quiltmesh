@@ -434,6 +434,9 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   text in headers; prompt tokens/input follow after accept.
 - `gen_accept` (donor→requester): `lease`, `max_tokens`, `context_limit`,
   `budget`, `donor_caps_class` (coarse), `expires_ms`, `sampling_echo`.
+  `expires_ms` is the lease for the whole session (there is no renewal
+  message), not the donor's local governor lease; the daemon grants 60 s,
+  the most a flow machine accepts. The same holds for `stage_accept`.
 - `gen_decline` (donor→requester): `reason` (one of the error codes; no
   content).
 - `gen_input` (requester→donor): `lease`, `tokens` (token IDs + template

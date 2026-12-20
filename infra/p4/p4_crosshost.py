@@ -221,14 +221,16 @@ class LocalDaemon:
         self.logf.close()
 
 
-def donor_files(relay_url, ticket, session, model_path):
+def donor_files(relay_url, ticket, session, model_path, workarounds=False):
     state = {"version": 1, "models": {MODEL_ID: {
         "id": MODEL_ID, "path": model_path, "size": MODEL_SIZE, "sha256": MODEL_SHA,
         "tiler": "qm-tile/0.2.0", "downloaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}}}
     envelope = {
         "v": 0, "sharedMode": True, "operator": True,
         "resources": {
-            "cpu": {"enabled": True, "dutyPct": 100, "windowMs": 10000, "burstMs": 10000},
+            # Product defaults (250 ms burst, 2 s governor lease) unless the
+            # first run's workarounds are asked for (see P4.md Findings).
+            "cpu": {"enabled": True, "dutyPct": 100, "windowMs": 10000, "burstMs": 10000 if workarounds else 250},
             "gpu": {"enabled": False, "dutyPct": 100, "windowMs": 10000, "burstMs": 250, "vramBytes": 1 << 30},
             "ram": {"enabled": True, "maxBytes": 2 << 30},
             "disk": {"enabled": False, "maxBytes": 1 << 30, "maxFreePct": 10},
@@ -236,10 +238,10 @@ def donor_files(relay_url, ticket, session, model_path):
             "uploadBytesMonth": 0},
         "guards": {"idleOnly": False, "idleThresholdSec": 300, "pauseOnBattery": False,
                    "pauseOnMetered": False, "foregroundEvict": False},
-        "leaseMs": 60000}
+        "leaseMs": 60000 if workarounds else 2000}
     donor = {"schema": 0, "relay_url": relay_url, "relay_ticket": ticket, "session_id": session,
              "model_id": MODEL_ID, "manifest": MANIFEST, "template_hash": TEMPLATE, "resource": "cpu",
-             "max_context_tokens": 1024, "max_batch_tokens": 256, "max_output_tokens": 64,
+             "max_context_tokens": 1024, "max_batch_tokens": 256, "max_output_tokens": 64 if workarounds else 256,
              "max_first_quantum_ms": 2000, "first_quantum_ms": 200, "wait_deadline_ms": 0,
              "max_batch_output_tokens": 8, **KV}
     return state, envelope, donor
@@ -259,6 +261,8 @@ def main():
     ap.add_argument("--donor-model", default=f"/srv/qm/models/{MODEL_SHA}")
     ap.add_argument("--work", default=None)
     ap.add_argument("--keep-donor", action="store_true", help="leave donor state for inspection")
+    ap.add_argument("--workarounds", action="store_true",
+                    help="use the first run's workarounds (10 s burst, 60 s lease, /no_think, 64 output tokens)")
     a = ap.parse_args()
 
     work = a.work or tempfile.mkdtemp(prefix="qm-p4-")
@@ -275,10 +279,13 @@ def main():
     log(f"work dir {work}")
 
     canary = "QM-P4-CANARY-" + secrets.token_hex(6)
-    # "/no_think" is Qwen3's in-prompt switch: without it the reply budget is
-    # spent on reasoning, which llama-server returns separately, leaving the
-    # Shared executor's visible output empty.
-    prompt = f"/no_think Repeat this code exactly once and nothing else: {canary}"
+    # "/no_think" is Qwen3's in-prompt switch. The first run needed it because
+    # the donor kept only llama-server's visible content and dropped the
+    # reasoning; the donor now returns the raw generated text, thoughts
+    # included, so by default the prompt goes without it.
+    prompt = f"Repeat this code exactly once and nothing else: {canary}"
+    if a.workarounds:
+        prompt = "/no_think " + prompt
     tok = Tokenizer(a.llama, a.model)
     prompt_tokens = tok.tokenize(prompt)
     canary_tokens = tok.tokenize(canary)
@@ -290,7 +297,7 @@ def main():
             subprocess.run(["scp", "-q", "-o", "BatchMode=yes", os.path.join(a.bin_dir, b), f"{a.donor_ssh}:/tmp/{b}.p4"], check=True)
         ticket = "p4-" + secrets.token_hex(16)
         session = "p4-session-" + secrets.token_hex(8)
-        state, envelope, donor = donor_files(a.relay_url, ticket, session, a.donor_model)
+        state, envelope, donor = donor_files(a.relay_url, ticket, session, a.donor_model, a.workarounds)
         ssh(a.donor_ssh, f"""set -e
 sudo systemctl stop qm-p4-donor qm-p4-gov qm-p4-cap 2>/dev/null || true
 sudo rm -rf {REMOTE_ROOT}

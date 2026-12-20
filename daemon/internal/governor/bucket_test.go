@@ -208,3 +208,47 @@ func TestDutyBucketUpdateLimitLowerAndRaise(t *testing.T) {
 		t.Fatal("UpdateLimit accepted invalid limit")
 	}
 }
+
+// A debit measured over a busy interval refills concurrently during that
+// interval: the burst cap bounds idle refill (11 §3.1), not refill earned
+// while the work was running. At 100% duty a busy step longer than the
+// burst must not leave debt (P4: 450 ms prompt processing vs 250 ms burst).
+func TestDutyBucketDebitRefillsDuringBusyInterval(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	mustBucket := func(t *testing.T, pct float64, windowMs, burstMs int64, now time.Time) *DutyBucket {
+		t.Helper()
+		b, err := NewDutyBucket(DutyLimit{DutyPct: pct, WindowMs: windowMs, BurstMs: burstMs, Operator: true}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	full := mustBucket(t, 100, 10000, 250, now)
+	end := now.Add(450 * time.Millisecond)
+	if res := full.Debit(end, 450*time.Millisecond); res.Tokens != 250*time.Millisecond {
+		t.Fatalf("100%% duty busy debit tokens = %v, want 250ms", res.Tokens)
+	}
+	if !full.CanConsume(end, 100*time.Millisecond) {
+		t.Fatal("100% duty paused after a busy step longer than the burst")
+	}
+
+	// At 50% duty the same step earns 225 ms while costing 450 ms.
+	half := mustBucket(t, 50, 10000, 250, now)
+	if res := half.Debit(end, 450*time.Millisecond); res.Tokens != 25*time.Millisecond {
+		t.Fatalf("50%% duty busy debit tokens = %v, want 25ms", res.Tokens)
+	}
+
+	// Idle time before the busy interval still refills only up to the burst.
+	idle := mustBucket(t, 50, 10000, 250, now)
+	late := now.Add(10 * time.Second)
+	if res := idle.Debit(late, 450*time.Millisecond); res.Tokens != 25*time.Millisecond {
+		t.Fatalf("idle-then-busy debit tokens = %v, want 25ms", res.Tokens)
+	}
+
+	// The strict trailing-window bound is unchanged: spend beyond
+	// windowMs*r + B is still reported as overshoot.
+	hard := mustBucket(t, 100, 1000, 250, now)
+	if res := hard.Debit(now.Add(1500*time.Millisecond), 1500*time.Millisecond); res.LastOvershoot != 250*time.Millisecond {
+		t.Fatalf("window overshoot = %+v", res)
+	}
+}

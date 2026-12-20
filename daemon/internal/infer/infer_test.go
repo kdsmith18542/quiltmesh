@@ -101,10 +101,11 @@ func runFakeLlama() {
 			return
 		}
 		var req struct {
-			Messages    []Message `json:"messages"`
-			Stream      bool      `json:"stream"`
-			Logprobs    bool      `json:"logprobs"`
-			TopLogprobs int       `json:"top_logprobs"`
+			Messages        []Message `json:"messages"`
+			Stream          bool      `json:"stream"`
+			Logprobs        bool      `json:"logprobs"`
+			TopLogprobs     int       `json:"top_logprobs"`
+			ReasoningFormat string    `json:"reasoning_format"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream || len(req.Messages) == 0 {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -136,6 +137,20 @@ func runFakeLlama() {
 				}
 			}
 		}
+		// QM_FAKE_LLAMA_REASONING emulates a reasoning model whose token
+		// budget ran out while thinking. Like llama-server's default
+		// reasoning format, the thoughts go to delta.reasoning_content and
+		// the visible content stays empty, unless the request asks for
+		// reasoning_format "none" (raw generated text in delta.content).
+		reasoning := os.Getenv("QM_FAKE_LLAMA_REASONING") != ""
+		if reasoning {
+			pieces = []string{"<think>", "plan", "</think>"}
+		}
+		if raw := os.Getenv("QM_FAKE_LLAMA_PREFILL_MS"); raw != "" {
+			if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+			}
+		}
 		logpBias := 0.0
 		if raw := os.Getenv("QM_FAKE_LLAMA_LOGP_BIAS"); raw != "" {
 			if v, err := strconv.ParseFloat(raw, 64); err == nil {
@@ -145,6 +160,9 @@ func runFakeLlama() {
 		step := 0
 		for _, piece := range pieces {
 			choice := map[string]any{"delta": map[string]any{"content": piece}}
+			if reasoning && req.ReasoningFormat != "none" {
+				choice = map[string]any{"delta": map[string]any{"reasoning_content": piece}}
+			}
 			if req.Logprobs {
 				content := make([]map[string]any, 0, len(piece))
 				for _, b := range []byte(piece) {

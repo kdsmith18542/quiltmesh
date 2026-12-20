@@ -84,17 +84,10 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			if err != nil || lease.ID == "" {
 				return nil, sharedproto.ErrCodeBusy
 			}
-			ttlMs := uint64(time.Until(lease.ExpiresAt).Milliseconds())
-			if ttlMs == 0 {
-				ttlMs = 1
-			}
-			if ttlMs > 10*60*1000 {
-				ttlMs = 10 * 60 * 1000
-			}
 			return &sharednode.DonorGrant{
 				LeaseID: lease.ID, ContextLen: offer.ContextLen,
 				Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
-				DonorCapsClass: "cpu-small", ExpiresMs: ttlMs,
+				DonorCapsClass: "cpu-small", ExpiresMs: sharedGrantExpiresMs(),
 			}, ""
 		},
 		ExecuteTensors: sharednode.MultiStageExecutorFunc(func(execCtx context.Context, lease string, inputs []sharednode.StageTensor) ([]sharednode.StageTensor, error) {

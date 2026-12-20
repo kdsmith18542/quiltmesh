@@ -135,3 +135,63 @@ func TestChatSharedTokensLogprobsTopKAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// P4 finding 2: prompt processing longer than the burst must not pause an
+// operator donor running at 100% duty.
+func TestChatSharedTokensSlowPrefillAtFullDuty(t *testing.T) {
+	t.Setenv("QM_FAKE_LLAMA_PREFILL_MS", "450")
+	f := newSharedFixture(t, "0", func(env *governor.Envelope) {
+		env.Operator = true
+		env.Resources.GPU.DutyPct = 100
+		env.Resources.GPU.BurstMs = 250
+	})
+	f.spec.Request.MaxOutputTokens = 64
+	out, err := f.manager.ChatSharedTokens(context.Background(), "m", f.modelPath, f.spec, encodeFakeTokens("hi"))
+	if err != nil {
+		t.Fatalf("ChatSharedTokens after slow prefill: %v", err)
+	}
+	if reply := decodeFakeTokens(t, out); reply != "Hello from fake llama" {
+		t.Fatalf("reply = %q", reply)
+	}
+}
+
+// P4 finding 1: a reasoning model that spends its budget thinking must still
+// return its generated tokens, not an empty reply.
+func TestChatSharedTokensKeepsReasoningOutput(t *testing.T) {
+	t.Setenv("QM_FAKE_LLAMA_REASONING", "1")
+	f := newSharedFixture(t, "0", nil)
+	f.spec.Request.MaxOutputTokens = 64
+	out, err := f.manager.ChatSharedTokensLogprobs(context.Background(), "m", f.modelPath, f.spec, encodeFakeTokens("hi"))
+	if err != nil {
+		t.Fatalf("ChatSharedTokensLogprobs with reasoning: %v", err)
+	}
+	if reply := decodeFakeTokens(t, out.Tokens); reply != "<think>plan</think>" {
+		t.Fatalf("reply = %q", reply)
+	}
+	if len(out.TopK) == 0 {
+		t.Fatal("top-k logprobs dropped for reasoning output")
+	}
+}
+
+// Reasoning deltas are governed work even when only visible text is kept:
+// they pass the duty/preemption gate, so thinking is debited and can be
+// paused.
+func TestChatSharedGatesReasoningDeltas(t *testing.T) {
+	t.Setenv("QM_FAKE_LLAMA_REASONING", "1")
+	f := newSharedFixture(t, "5", nil)
+	f.spec.Request.MaxOutputTokens = 64
+	var visible strings.Builder
+	err := f.manager.ChatShared(context.Background(), "m", f.modelPath, f.spec, []Message{{Role: "user", Content: "hi"}}, func(d string) error {
+		visible.WriteString(d)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ChatShared with reasoning: %v", err)
+	}
+	if visible.Len() != 0 {
+		t.Fatalf("reasoning leaked into visible text: %q", visible.String())
+	}
+	if snap := f.gov.Snapshot(time.Now()); snap.GPU.WindowSpent <= 0 {
+		t.Fatalf("reasoning deltas were not debited: %+v", snap.GPU)
+	}
+}
