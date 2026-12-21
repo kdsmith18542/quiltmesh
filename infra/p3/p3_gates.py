@@ -43,13 +43,13 @@ SUITE = [
         "name": "spot_audits",
         "gate": "3a/3b spot audits catch injected garbage/wrong-model",
         "pkg": "./internal/sharedrequester",
-        "run": "TestRequestSharedSpot|TestRequestPipelineSharedStageHiddenSpot",
+        "run": "TestRequestSharedSpot|TestRequestPipelineSharedStageHiddenSpot|TestRequestEmbedSharedAlternateDonorSpot",
     },
     {
         "name": "spot_audits_unit",
         "gate": "3a/3b spot runtime comparison and voiding",
         "pkg": "./internal/audit",
-        "run": "TestSpot|TestCompareTopK|TestStageSpot",
+        "run": "TestSpot|TestCompareTopK|TestStageSpot|TestEmbedSpot",
     },
     {
         "name": "donor_privacy",
@@ -79,6 +79,9 @@ UNAUTOMATED = [
     "3b donor retention ≥20% at day 30 (longitudinal)",
     "3b Sybil cost > extractable value (economic analysis + live farms)",
     "3b DeepSeek-class MoE warm pipeline (stretch, real model)",
+    # Embedding spot/capture evidence lives in EP1/EP2 (cross-host); the
+    # comparison path itself is in spot_audits_unit above.
+    "post-v2 cross-host garbage-injection embed donor (patched binary run)",
 ]
 
 
