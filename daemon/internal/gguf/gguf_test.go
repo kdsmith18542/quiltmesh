@@ -269,6 +269,47 @@ func TestMoERoles(t *testing.T) {
 	}
 }
 
+func TestNonContiguousExpertRunsStayUngrouped(t *testing.T) {
+	s := spec{kvs: []kv{kvStr("general.architecture", "gemma4")}}
+	s.tensors = []tdef{
+		{name: "blk.0.ffn_gate_exps.weight", dims: []uint64{256, 8, 4}, typ: 8},
+		{name: "blk.0.attn_q.weight", dims: []uint64{256, 8}, typ: 8},
+		{name: "blk.0.ffn_down_exps.weight", dims: []uint64{256, 8, 4}, typ: 8},
+	}
+	b := build(s)
+	f, err := parseBytes(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tiles := Cut(f)
+	got := ""
+	for i, tile := range tiles {
+		if i > 0 {
+			got += ","
+		}
+		got += tile.Role
+	}
+	want := "header,experts/0/r0,layer/0,experts/0/r1"
+	if got != want {
+		t.Fatalf("roles = %s, want %s", got, want)
+	}
+	sum, err := Hash(bytes.NewReader(b), tiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := BuildManifest(f, sum, tiles, ManifestOptions{
+		ModelID: "test/gemma4moe", Family: "Gemma4", VariantName: "Q4_0", QualitySuite: "qm-eval-0",
+		FileName: "gemma4.gguf", Sources: []string{"https://huggingface.co/test/gemma4/resolve/abc/gemma4.gguf"},
+		LicenseSPDX: "Apache-2.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Experts != nil {
+		t.Fatalf("unexpected grouped experts metadata: %+v", m.Experts)
+	}
+}
+
 func TestMoEExpertGrouping(t *testing.T) {
 	s := spec{kvs: []kv{kvStr("general.architecture", "qwen3moe")}}
 	exps := []string{"ffn_gate_exps", "ffn_up_exps", "ffn_down_exps", "ffn_more_exps", "ffn_last_exps"}

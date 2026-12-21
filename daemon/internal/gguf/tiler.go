@@ -111,7 +111,14 @@ func CutWithOptions(f *File, opts CutOptions) []Tile {
 		}
 		name := r.role
 		if count[r.role] > 1 || r.role == "other" {
-			name = fmt.Sprintf("%s/%d", r.role, seen[r.role])
+			if strings.HasPrefix(r.role, "experts/") {
+				// Keep repeated expert runs distinct without colliding with
+				// the numeric experts/<i>/<g> group naming used when
+				// ExpertGroupSize is set.
+				name = fmt.Sprintf("%s/r%d", r.role, seen[r.role])
+			} else {
+				name = fmt.Sprintf("%s/%d", r.role, seen[r.role])
+			}
 		}
 		seen[r.role]++
 		tiles = append(tiles, split(Tile{Role: name, Offset: r.start, Length: end - r.start})...)
