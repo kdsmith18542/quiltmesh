@@ -186,3 +186,43 @@ func TestEmbedSpotCatchesWrongModelDim(t *testing.T) {
 		t.Fatal("wrong-dim donor not flagged")
 	}
 }
+
+// TestEmbedSpotSamplingOverheadStaysUnder5Pct locks the 05 Phase 3b
+// spot-check overhead gate: for an established donor the sampling rate is
+// LeasePct (default 2%), so spot-check work stays well under 5% of leases.
+// The new-donor window (first 20 leases) is a one-time cost per donor.
+func TestEmbedSpotSamplingOverheadStaysUnder5Pct(t *testing.T) {
+	rt, err := NewEmbedSpotRuntime(EmbedSpotRuntimeConfig{
+		LeasePct: 2, NewDonorLeases: 20, QueueSize: 1024, MaxAttempts: 1,
+		Replay: func(context.Context, EmbedSpotReplay) (EmbedSpotObservation, error) {
+			return EmbedSpotObservation{ReplayDonor: "ed25519:alt", Vector: []float32{1}}, nil
+		},
+		Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	const (
+		newWindow   = 20
+		established = 1000
+	)
+	for i := 0; i < newWindow+established; i++ {
+		_, _ = rt.Submit(EmbedSpotCandidate{
+			Donor: "ed25519:established", Lease: "lease-overhead-0001",
+			Input: []uint64{1}, Expected: []float32{1}, OutputDim: 1,
+		})
+	}
+	st := rt.Stats()
+	total := st.Scheduled + st.Skipped + st.Dropped
+	if total != newWindow+established {
+		t.Fatalf("total=%d want %d (stats=%+v)", total, newWindow+established, st)
+	}
+	// Established-donor samples only; the new-door window is one-time.
+	// With a deterministic 2% rate the worker queue may drop some, so bound
+	// by the policy rate plus the one-time window.
+	maxExpected := uint64(newWindow + established*5/100 + 2)
+	if st.Scheduled > maxExpected {
+		t.Fatalf("scheduled=%d want <= %d (overhead > 5%%): %+v", st.Scheduled, maxExpected, st)
+	}
+}

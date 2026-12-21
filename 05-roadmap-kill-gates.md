@@ -213,7 +213,13 @@ private-network stages run only on attested confidential hardware.
   single test machine must complete with correct output.
 - Gate: node killed mid-generation resumes <10s (recompute path).
 - Gate: spot-check overhead ≤5%; spot audits catch 100% of injected
-  garbage-stage donors within 20 leases.
+  garbage-stage donors within 20 leases. **Evidence (software):** embed
+  spot sampling is 2% of established-donor leases (new-donor window is a
+  one-time 20-lease cost) — `TestEmbedSpotSamplingOverheadStaysUnder5Pct`;
+  garbage/wrong-model donors fail the embed spot gate in unit tests
+  (`TestEmbedSpotCatchesGarbageDonorWithinNewDonorWindow`,
+  `TestEmbedSpotCatchesWrongModelDim`). Stage-path overhead and a
+  cross-host garbage-injection run remain open.
 - Gate: donor retention ≥20% at day 30 among users who opted in to
   donating (at default caps); tail-model peer availability ≥50%
   without HTTPS fallback (NostrFace ~21% is the failure baseline —
