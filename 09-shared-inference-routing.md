@@ -940,8 +940,9 @@ Before Phase 3 claims Shared mode inference:
    and 4-step relay decode (tokens `[9707, 9, 2303, 9707]`; DirectML slower
    than CPU on the tiny stages) ([P3l](spikes/results/P3l.md)); real Linux
    CUDA execution on an RTX 3090 passed both with exact tokens and was also
-   slower than CPU, with Linux Landlock GPU device-node access still needed
-   for sandboxed GPU donors ([P3m](spikes/results/P3m.md)).
+   slower than CPU, with Linux Landlock GPU device-node access now provided
+   through the provider-gated `-sandbox-gpu` allowlist (real sandboxed CUDA
+   revalidation pending) ([P3m](spikes/results/P3m.md)).
    Linux helper confinement ([P3d](spikes/results/P3d.md)): a tighter
    Landlock read-only allowlist + seccomp filter blocks network, writes,
    child execution, ptrace and administrative syscalls; escape probes and all

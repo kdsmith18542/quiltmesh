@@ -262,7 +262,8 @@ private-network stages run only on attested confidential hardware.
   caps (DirectML was measured on real Windows consumer GPU hardware in
   `spikes/results/P3l.md`; CUDA was measured on a real Linux RTX 3090 in
   `spikes/results/P3m.md`, including the Linux Landlock GPU device-node
-  allowlist gap; allowlisted providers fail closed when the ORT build lacks
+  allowlist gap and its provider-gated fix pending real sandboxed CUDA
+  revalidation; allowlisted providers fail closed when the ORT build lacks
   the EP, no silent CPU fallback), real DeepSeek-class MoE
   partition/placement measurements and target-audience ≥4-home-network
   volunteer diversity remain open; stage spot audits also detected injected

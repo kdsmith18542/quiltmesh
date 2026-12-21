@@ -73,6 +73,12 @@ With the normal Linux `qm-stage-exec -sandbox` path:
   the stage sandbox needs an explicit provider-gated allowlist for the GPU
   device nodes (and any required driver metadata) before governed Linux
   CUDA/TensorRT donors can run under the sandbox.
+- Follow-up implemented: `qm-stage-exec -sandbox-gpu` now adds existing
+  NVIDIA/DRI device nodes only when `stageexec` was configured for an explicit
+  accelerator provider (`cuda`/`tensorrt`/`openvino`); CPU helpers keep the
+  device-free allowlist. Escape-probe and provider-gating tests cover both
+  paths. A real sandboxed CUDA rerun is still needed to confirm the complete
+  CUDA runtime path under Landlock.
 
 ## Limits / still open
 
