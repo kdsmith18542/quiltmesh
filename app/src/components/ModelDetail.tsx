@@ -1,4 +1,4 @@
-import { getFit } from '../data/catalog';
+import { getFit, getStorageWarning, trustDisclosure, type FitDevice } from '../data/catalog';
 import type { DownloadJob, Model } from '../types';
 import { etaSeconds, formatBytes, formatEta, formatSpeed } from '../lib/format';
 import { Icon } from './Icons';
@@ -13,10 +13,12 @@ interface ModelDetailProps {
   onOpenEmbed: (modelId: string) => void;
   onOpenDownloads: () => void;
   sharedMode?: boolean;
+  device?: FitDevice | null;
 }
 
-export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false }: ModelDetailProps) {
-  const fit = getFit(model);
+export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false, device = null }: ModelDetailProps) {
+  const fit = getFit(model, device);
+  const storageWarning = getStorageWarning(model, device);
   const isEmbedding = model.class === 'embedding';
   const activeJob = job && (job.status === 'downloading' || job.status === 'paused') ? job : undefined;
   const remainingBytes = model.sizeBytes * (1 - (activeJob?.progress ?? 0) / 100);
@@ -77,6 +79,26 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
       </header>
 
       <p className="detail-description">{model.description}</p>
+
+      {storageWarning && (
+        <section className="fit-callout tone-bad" role="alert">
+          <Icon name="info" size={18} />
+          <div>
+            <strong>Not enough free disk space</strong>
+            <span>{storageWarning} Free up space before downloading this model.</span>
+          </div>
+        </section>
+      )}
+
+      {sharedMode && !isEmbedding && !model.sharedReady && !downloaded && (
+        <section className="fit-callout tone-warn">
+          <Icon name="info" size={18} />
+          <div>
+            <strong>Local download only for now</strong>
+            <span>This model has no signed tokenizer/chat-template asset yet, so Shared mode chat is unavailable. You can still download and run it locally.</span>
+          </div>
+        </section>
+      )}
 
       {job?.status === 'error' && (
         <section className="card progress-card error-card" role="alert">
@@ -184,7 +206,7 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
             <Icon name="shield" size={18} />
             <div>
               <strong>{model.trust}</strong>
-              <span>Source allowlist and tile/file hashes are checked before running. Built-in preview manifests are unsigned; configured signed catalogues use hybrid signatures. Transparency-log proofs are pending S7.</span>
+              <span>{trustDisclosure(model.trust)}</span>
             </div>
           </div>
         </section>

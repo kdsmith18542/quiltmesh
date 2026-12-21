@@ -1,4 +1,4 @@
-import { getFit } from '../data/catalog';
+import { getFit, type FitDevice } from '../data/catalog';
 import type { DownloadJob, Model } from '../types';
 import { etaSeconds, formatBytes, formatEta, formatSpeed } from '../lib/format';
 import { Icon } from './Icons';
@@ -14,6 +14,7 @@ interface DownloadsProps {
   onCancel: (modelId: string) => void;
   onRemove: (modelId: string) => void;
   onBrowse: () => void;
+  device?: FitDevice | null;
 }
 
 export function Downloads({
@@ -27,6 +28,7 @@ export function Downloads({
   onCancel,
   onRemove,
   onBrowse,
+  device = null,
 }: DownloadsProps) {
   const activeJobs = Object.values(jobs).filter((job) => job.status !== 'done');
   const localModels = downloadedIds
@@ -146,7 +148,7 @@ export function Downloads({
         ) : (
           <div className="stack">
             {localModels.map((model) => {
-              const fit = getFit(model);
+              const fit = getFit(model, device);
               return (
                 <article key={model.id} className="card local-card">
                   <div className="download-title">

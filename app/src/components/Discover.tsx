@@ -19,6 +19,7 @@ interface DiscoverProps {
 const filters: { id: CatalogueFilter; label: string }[] = [
   { id: 'all', label: 'All models' },
   { id: 'fits', label: 'Fits this PC' },
+  { id: 'starter', label: 'Starter lineup' },
   { id: 'small', label: 'Small & fast' },
   { id: 'quality', label: 'Best quality' },
   { id: 'downloaded', label: 'Downloaded' },
@@ -29,8 +30,8 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
   const [filter, setFilter] = useState<CatalogueFilter>('all');
 
   const results = useMemo(
-    () => filterCatalogue(models, query, filter, downloadedIds),
-    [models, query, filter, downloadedIds],
+    () => filterCatalogue(models, query, filter, downloadedIds, device),
+    [models, query, filter, downloadedIds, device],
   );
 
   return (
@@ -102,7 +103,7 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
       ) : (
         <div className="model-grid">
           {results.map((model) => {
-            const fit = getFit(model);
+            const fit = getFit(model, device);
             const downloaded = downloadedIds.includes(model.id);
             const job = jobs[model.id];
             return (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterCatalogue, getFit } from '../data/catalog';
+import { filterCatalogue, getFit, getStorageWarning, trustDisclosure } from '../data/catalog';
 import type { Model } from '../types';
 import { etaSeconds, formatBytes, formatEta, formatSpeed } from './format';
 
@@ -66,5 +66,30 @@ describe('catalogue helpers', () => {
   it('classifies tight and comfortable GPU fits', () => {
     expect(getFit(sampleModels[0]).tone).toBe('good');
     expect(getFit(sampleModels[1]).tone).toBe('warn');
+  });
+
+  it('uses the detected device for MoE starter-line fit guidance and disk warnings', () => {
+    const starter: Model = {
+      ...sampleModels[1],
+      id: 'glm-4.7-flash-q4km',
+      name: 'GLM-4.7-Flash',
+      sizeBytes: 18_312_339_808,
+      vramGb: 22,
+      ramGb: 28,
+      tags: ['Starter', 'MoE', 'Reasoning'],
+      trust: 'Built-in starter catalog · maintainer approved',
+    };
+    const laptop = { vramGb: 4, ramTotalBytes: 16 * 1024 ** 3, diskFreeBytes: 10_000_000_000 };
+    expect(getFit(starter, laptop).label).toBe('Too large for this PC');
+    expect(getFit(starter, { vramGb: 24, ramTotalBytes: 64 * 1024 ** 3 }).label).toBe('Tight fit');
+    expect(getFit(starter, { vramGb: 0, ramTotalBytes: 32 * 1024 ** 3 }).label).toBe('CPU only');
+    expect(getStorageWarning(starter, laptop)).toContain('only 10.00 GB is free');
+    expect(getStorageWarning(starter, { ...laptop, diskFreeBytes: 100_000_000_000 })).toBeNull();
+    expect(filterCatalogue([...sampleModels, starter], '', 'starter', []).map((m) => m.id)).toEqual([
+      'glm-4.7-flash-q4km',
+    ]);
+    expect(trustDisclosure(starter.trust)).toContain('Maintainer-approved starter manifest');
+    expect(trustDisclosure('Built-in preview catalog')).toContain('Built-in preview manifests');
+    expect(trustDisclosure('Signed manifest · project tiler')).toContain('hybrid Ed25519 + ML-DSA-65');
   });
 });

@@ -571,6 +571,7 @@ export default function App() {
               onOpenEmbed={(id) => setView({ name: 'embed', modelId: id })}
               onOpenDownloads={() => setView({ name: 'downloads' })}
               sharedMode={settings.sharedMode}
+              device={status?.device ?? null}
             />
           ) : (
             <div className="page">
@@ -596,6 +597,7 @@ export default function App() {
             onCancel={(id) => void cancelDownload(id)}
             onRemove={(id) => void removeModel(id)}
             onBrowse={() => setView({ name: 'discover' })}
+            device={status?.device ?? null}
           />
         )}
         {view.name === 'chat' && (
