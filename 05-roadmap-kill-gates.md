@@ -81,6 +81,14 @@ then run.
 - Gate: 7B 4-bit model first token ≤5 s after the download completes
   on a mid-range Windows PC with an SSD (or with the file still in the
   OS cache; S1 measured ~28 s to load 5 GB from a cold HDD).
+  **Evidence (21 Dec 2026):** `qwen3-8b-q4km` (4.68 GiB Q4_K_M) on the
+  profiled Windows PC (i5-4690K / 16 GB / GTX 1050 Ti 4 GiB / NVMe):
+  model load ~6 s from OS cache, first token **3.0 s** (first request)
+  and **1.2 s** (subsequent) — inside the 5 s gate with the file cached.
+  Counting model load in the same window gives ~9 s. Generation is only
+  ~2 t/s (the 4 GiB card cannot hold the 4.68 GiB model), so the
+  conversational target for 7–8B is not met on this hardware
+  (`spikes/results/W1.md`).
 - Gate: non-technical user installs and runs a model unaided
   (usability test, ≥4 of 5 participants). Fresh install is Local
   inference: no peer transfer, tracker traffic, donor listener or port
