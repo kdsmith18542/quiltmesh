@@ -684,9 +684,13 @@ the flow; denylisted leases remain voided and rejected.
   sampling overhead (2% established leases; first 20 leases per donor) and
   garbage-donor catch within the new-donor window are covered by
   `TestStageSpotSamplingOverheadStaysUnder5Pct` and
-  `TestStageSpotCatchesGarbageDonorWithinNewDonorWindow`; real-model
-  tolerance calibration and external denylist publication/distribution
-  channel deployment remain open.
+  `TestStageSpotCatchesGarbageDonorWithinNewDonorWindow`; a real-model
+  cross-host injection run replayed Qwen3 0.6B `embed` leases to a separate
+  garbage donor on a second host through the external TLS relay and caught
+  all four with `hidden_state_divergence`, voiding each lease
+  ([P3f](spikes/results/P3f.md)). Real-model established-donor spot overhead
+  calibration and external denylist publication/distribution channel
+  deployment remain open.
 - **Denylist:** auditors the user follows publish deterministic CBOR
   `{ v, donor, lease, reason, evidence_hash, time }` signed by the auditor
   (canonical publication bundles via `qm-sign denylist-bundle` /

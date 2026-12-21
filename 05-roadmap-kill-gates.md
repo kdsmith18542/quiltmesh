@@ -243,7 +243,8 @@ private-network stages run only on attested confidential hardware.
   accepted in stage config/helper requests; unknown names and an ORT build
   without the EP fail closed, no silent CPU fallback), real DeepSeek-class
   MoE partition/placement measurements and target-audience ≥4-home-network
-  volunteer diversity remain open.
+  volunteer diversity remain open; stage spot audits also detected injected
+  garbage on an alternate second-host relay donor (`spikes/results/P3f.md`).
 - Gate: measure pipeline throughput under default 10% caps across ≥4
   home donors in one region and set the pass line from that spike
   (starting targets are not full-GPU speed). A model too big for any
@@ -271,8 +272,13 @@ private-network stages run only on attested confidential hardware.
   `TestStageSpotCatchesGarbageDonorWithinNewDonorWindow`), and
   `TestRequestPipelineSharedStageHiddenSpotCheck` replays a real TLS-relay
   pipeline stage on an alternate donor, detects hidden-state divergence and
-  voids the lease. A real-model cross-host garbage-stage injection run
-  remains open.
+  voids the lease. **Cross-host real-model evidence (21 Dec 2026):** a
+  stateful Qwen3 0.6B four-step decode with 36 real stage leases replayed all
+  four `embed` leases to a separate garbage donor process on a second host via
+  the external TLS relay; all four failed with `hidden_state_divergence`
+  (min cosine -0.005853), all four leases were voided, the replay donor was
+  not credited, and request tokens/receipts stayed valid
+  (`spikes/results/P3f.md`).
 - Gate: donor retention ≥20% at day 30 among users who opted in to
   donating (at default caps); tail-model peer availability ≥50%
   without HTTPS fallback (NostrFace ~21% is the failure baseline —

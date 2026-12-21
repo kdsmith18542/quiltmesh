@@ -999,7 +999,10 @@ across 9 relay donors matching the S9 reference tokens (P3c). Under default
 10% volunteer envelopes, an 11-donor-process two-host lab pipeline measured
 0.107 tokens/s for 4-step stateful decode and resumed from a mid-decode
 step-2 donor `SIGKILL` in 6.206 s on an alternate donor (P3e;
-`spikes/results/P3e.md`).
+`spikes/results/P3e.md`). Stage spot audits also caught injected garbage
+`embed` outputs from a second-host alternate relay donor on all four sampled
+leases, voiding each lease and ignoring the replay receipt (P3f;
+`spikes/results/P3f.md`).
 Stage execution debits measured helper process CPU time normalized by logical
 CPUs (falling back to one busy core) rather than wall time.
 `qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX
