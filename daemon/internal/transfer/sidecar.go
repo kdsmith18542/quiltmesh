@@ -262,7 +262,13 @@ func (s *sidecar) Seed(ctx context.Context, file string, tiles any, man, bind st
 	if bind != "" {
 		command["bind"] = bind
 	}
-	ev, err := s.call(ctx, command, 5*time.Minute, func(ev sidecarEvent) bool { return ev.Ev == "seeding" })
+	timeout := 30 * time.Minute
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining > 0 {
+			timeout = remaining
+		}
+	}
+	ev, err := s.call(ctx, command, timeout, func(ev sidecarEvent) bool { return ev.Ev == "seeding" })
 	if err != nil {
 		return sidecarSeed{}, err
 	}

@@ -1089,7 +1089,7 @@ func (s *Service) runSeed(e catalog.Entry, modelID, digest string, filesToSeed [
 		}
 	}
 	for _, sf := range filesToSeed {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		seed, err := s.sidecar.Seed(ctx, sf.path, sf.tiles, digest, s.seedBind())
 		cancel()
 		if err != nil {
