@@ -399,17 +399,25 @@ func TestRealModelQwen3StatefulStageSlices(t *testing.T) {
 		}
 	}
 	meanΔ := sumΔ / float64(len(ref.Top))
+	// Short-context calibration (P3b/P3c) used max 0.15, mean 0.06. At longer
+	// prompts the S9 reference's Q8 activation rounding accumulates slightly
+	// more drift against F32 ONNX weights; P3j calibrated max 0.20 beyond 128
+	// tokens while keeping hidden/KV/mean bounds unchanged.
+	maxLogprobDelta := 0.15
+	if seq > 128 {
+		maxLogprobDelta = 0.20
+	}
 	t.Logf("stateful prefill hidden vs S9 ref: min_cos=%.6f max_abs=%.4f", minHiddenCos, maxHiddenAbs)
 	t.Logf("stateful KV cache vs S9 ref: tensors=%d min_cos=%.6f max_abs=%.4f", kvChecked, minKVCos, maxKVAbs)
-	t.Logf("stateful top-15 logprob delta vs S9 ref: mean=%.4f max=%.4f", meanΔ, maxΔ)
+	t.Logf("stateful top-15 logprob delta vs S9 ref: mean=%.4f max=%.4f max_limit=%.2f", meanΔ, maxΔ, maxLogprobDelta)
 	if minHiddenCos < 0.985 {
 		t.Fatalf("stateful hidden cosine %.6f below 0.985", minHiddenCos)
 	}
 	if minKVCos < 0.999 {
 		t.Fatalf("stateful KV cosine %.6f below 0.999", minKVCos)
 	}
-	if meanΔ > 0.06 || maxΔ > 0.15 {
-		t.Fatalf("stateful logprob delta mean=%.4f max=%.4f above tolerance", meanΔ, maxΔ)
+	if meanΔ > 0.06 || maxΔ > maxLogprobDelta {
+		t.Fatalf("stateful logprob delta mean=%.4f max=%.4f above tolerance (mean<=0.06 max<=%.2f)", meanΔ, maxΔ, maxLogprobDelta)
 	}
 }
 

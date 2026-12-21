@@ -126,8 +126,9 @@ TOKENS=$(python3 -c "print(','.join(map(str, ([9707,198,9]*42)[:125])))")
 
 ## Limits / still open
 
-- Calibrated to 128 slots, 125-token prompt and 4 decode steps; longer
-  context (1K+), larger models and real DeepSeek-class MoE remain open.
+- Calibrated to 128 slots, 125-token prompt and 4 decode steps; a subsequent
+  run filled a 256-slot cache ([P3j](P3j.md)), while longer context (1K+),
+  larger models and real DeepSeek-class MoE remain open.
 - Decode-step validation checks generated token agreement against the S9
   full-recompute oracle; per-step hidden/KV numeric references during
   autoregressive decode beyond prefill are not captured.
