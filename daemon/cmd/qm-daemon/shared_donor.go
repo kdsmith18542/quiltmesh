@@ -494,7 +494,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 	if manager == nil {
 		return errors.New("shared donor session misconfigured")
 	}
-	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+	peer, err := openSharedDonorPeer(ctx, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: httpClient,
 	})
@@ -593,7 +593,7 @@ func runSharedEmbedDonorSession(ctx context.Context, plan *sharedDonorPlan, mana
 	if manager == nil {
 		return errors.New("shared donor session misconfigured")
 	}
-	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+	peer, err := openSharedDonorPeer(ctx, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: httpClient,
 	})
@@ -767,11 +767,17 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			// or serving; the watcher canceled the relay peer. Keep the donor
 			// dormant until Shared mode is explicitly enabled again.
 			deactivated := !activeAfter
-			if err != nil && !deactivated {
+			if err != nil && !deactivated && !errors.Is(err, errSharedDonorIdleSession) {
 				// Errors are metadata/code-only from sharednode/infer; never prompt text.
 				log.Printf("shared donor session ended: %v", err)
 			} else if err == nil && !deactivated {
 				log.Printf("shared donor session completed")
+			}
+			if errors.Is(err, errSharedDonorIdleSession) {
+				// Refresh the idle session immediately with a fresh id so the
+				// relay introduce timestamp stays inside the clock-skew window.
+				backoff = time.Second
+				continue
 			}
 			// Without tracker discovery there is no way to publish a rotated
 			// session id, so configured non-tracker sessions remain
@@ -834,6 +840,30 @@ func sharedHTTPClient(caPath string) (*http.Client, error) {
 // sharedTopKWidth is the number of top-k alternatives a donor sends per
 // output step (the executor asks llama-server for this many).
 const sharedTopKWidth = 8
+
+// sharedDonorIdleSessionTTL bounds how long an idle donor waits for a peer
+// handshake before rotating to a fresh session id. relaywire rejects
+// introduces older than MaxClockSkew (5 min); a long-idle donor route must
+// refresh its introduce before that or the first request fails the handshake.
+const sharedDonorIdleSessionTTL = 4 * time.Minute
+
+var errSharedDonorIdleSession = errors.New("shared donor idle session refresh")
+
+// openSharedDonorPeer performs the relay introduce handshake, refreshing the
+// idle session before its introduce timestamp can go stale. Once the peer is
+// established the session itself is not time-limited by this handshake timer.
+func openSharedDonorPeer(ctx context.Context, cfg sharednet.PeerConfig) (*sharednet.Peer, error) {
+	hsCtx, cancel := context.WithTimeout(ctx, sharedDonorIdleSessionTTL)
+	defer cancel()
+	peer, err := sharednet.OpenPeer(hsCtx, cfg)
+	if err != nil {
+		if errors.Is(hsCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, errSharedDonorIdleSession
+		}
+		return nil, err
+	}
+	return peer, nil
+}
 
 // sharedProtocolLeaseMs is the lease lifetime a donor grants on the wire
 // (expires_ms in gen_accept and stage_accept). The protocol has no renewal
