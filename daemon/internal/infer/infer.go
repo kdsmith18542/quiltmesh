@@ -620,12 +620,49 @@ func (m *Manager) runShared(ctx context.Context, modelID, modelPath string, spec
 		}
 		defer tracker.UntrackProcess(pid)
 	}
+	// CPU duty is a share of total machine CPU time across all cores (06 #4),
+	// while the executor is a child process whose CPU time we can measure.
+	// Convert measured process CPU time to total-machine resource-time units
+	// (CPU seconds / logical CPUs) before debiting the duty bucket. GPU duty
+	// remains busy wall time.
+	cores := float64(runtime.NumCPU())
+	if cores < 1 {
+		cores = 1
+	}
+	var lastCPU time.Duration
+	cpuSampled := false
+	if req.Resource == governor.ResourceCPU {
+		lastCPU, cpuSampled = hardware.ProcessCPUTime(proc.pid())
+	}
 	last := nowFn()
+	actualForInterval := func(wall time.Duration) time.Duration {
+		if wall <= 0 {
+			return 0
+		}
+		if req.Resource != governor.ResourceCPU {
+			return wall
+		}
+		if cpuSampled {
+			if cur, ok := hardware.ProcessCPUTime(proc.pid()); ok {
+				delta := cur - lastCPU
+				if delta < 0 {
+					delta = 0
+				}
+				lastCPU = cur
+				return time.Duration(float64(delta) / cores)
+			}
+		}
+		// Fallback when process CPU accounting is unavailable: assume one busy
+		// core, normalized to the machine's total CPU capacity.
+		return time.Duration(float64(wall) / cores)
+	}
 	beforeDelta := func() error {
 		now := nowFn()
 		if elapsed := now.Sub(last); elapsed > 0 {
-			if _, err := m.cfg.Governor.Debit(req.Resource, now, elapsed); err != nil {
-				return err
+			if actual := actualForInterval(elapsed); actual > 0 {
+				if _, err := m.cfg.Governor.DebitInterval(req.Resource, now, elapsed, actual); err != nil {
+					return err
+				}
 			}
 		}
 		last = now
@@ -645,7 +682,11 @@ func (m *Manager) runShared(ctx context.Context, modelID, modelPath string, spec
 	// token, or a whole embedding forward) so every donated second counts
 	// against the duty cap.
 	if end := nowFn(); end.After(last) {
-		_, _ = m.cfg.Governor.Debit(req.Resource, end, end.Sub(last))
+		if elapsed := end.Sub(last); elapsed > 0 {
+			if actual := actualForInterval(elapsed); actual > 0 {
+				_, _ = m.cfg.Governor.DebitInterval(req.Resource, end, elapsed, actual)
+			}
+		}
 		last = end
 	}
 	duration := nowFn().Sub(started).Milliseconds()

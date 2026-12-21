@@ -244,6 +244,30 @@ func TestDutyBucketDebitRefillsDuringBusyInterval(t *testing.T) {
 	}
 }
 
+// CPU accounting passes normalized process CPU time over a wall interval:
+// actual resource-time must be debited while refill accrues across the full
+// wall interval, not only the (shorter) measured CPU interval.
+func TestDutyBucketDebitIntervalNormalizedCPU(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	b, err := NewDutyBucket(DutyLimit{DutyPct: MaxOperatorCPUDutyPct, WindowMs: 10000, BurstMs: 250, Operator: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1 s wall, 250 ms normalized CPU (three busy cores on a 12-core box at
+	// the 25% maintainer duty ceiling): budget stays at the full burst.
+	if res := b.DebitInterval(now.Add(time.Second), time.Second, 250*time.Millisecond); res.Tokens != 250*time.Millisecond {
+		t.Fatalf("steady CPU interval tokens = %v, want 250ms", res.Tokens)
+	}
+	// 1 s wall, 500 ms normalized CPU (three cores over the ceiling): tokens
+	// fall by the 250 ms overspend and the next 200 ms quantum is refused.
+	if res := b.DebitInterval(now.Add(2*time.Second), time.Second, 500*time.Millisecond); res.Tokens != 0 {
+		t.Fatalf("over-ceiling CPU interval tokens = %v, want 0", res.Tokens)
+	}
+	if b.CanConsume(now.Add(2*time.Second), 200*time.Millisecond) {
+		t.Fatal("over-ceiling CPU interval left enough budget for a quantum")
+	}
+}
+
 // Maintainer CPU duty is capped at 25% and volunteer duty at 10%.
 func TestDutyBucketCeilings(t *testing.T) {
 	now := time.Now()

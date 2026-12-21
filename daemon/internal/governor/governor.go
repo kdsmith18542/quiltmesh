@@ -30,6 +30,7 @@ type Controller interface {
 	CanStartQuantum(leaseID string, resource ResourceKind, guards GuardState, now time.Time, quantum time.Duration) (bool, DenyReason)
 	NextQuantumAllowed(leaseID string, resource ResourceKind, guards GuardState, now time.Time) (bool, DenyReason)
 	Debit(resource ResourceKind, now time.Time, actual time.Duration) (DebitResult, error)
+	DebitInterval(resource ResourceKind, now time.Time, wall, actual time.Duration) (DebitResult, error)
 	Snapshot(now time.Time) GovernorSnapshot
 }
 
@@ -440,13 +441,20 @@ func (g *Governor) NextQuantumAllowed(leaseID string, resource ResourceKind, gua
 // Debit records measured resource-time for a CPU/GPU bucket and reports
 // tokens/window spend and any overshoot honestly.
 func (g *Governor) Debit(resource ResourceKind, now time.Time, actual time.Duration) (DebitResult, error) {
+	return g.DebitInterval(resource, now, actual, actual)
+}
+
+// DebitInterval records actual resource-time spent over wall. For CPU the
+// caller passes measured process CPU time normalized to total-machine CPU
+// capacity; GPU passes wall == actual busy time.
+func (g *Governor) DebitInterval(resource ResourceKind, now time.Time, wall, actual time.Duration) (DebitResult, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch resource {
 	case ResourceCPU:
-		return g.cpu.Debit(now, actual), nil
+		return g.cpu.DebitInterval(now, wall, actual), nil
 	case ResourceGPU:
-		return g.gpu.Debit(now, actual), nil
+		return g.gpu.DebitInterval(now, wall, actual), nil
 	default:
 		return DebitResult{}, fmt.Errorf("unknown resource %q", resource)
 	}

@@ -476,10 +476,17 @@ func (c *Client) NextQuantumAllowed(leaseID string, resource governor.ResourceKi
 // Debit records measured resource-time in the watchdog's duty buckets. IPC
 // failure returns an error wrapping ErrGovernorUnavailable (fail closed).
 func (c *Client) Debit(resource governor.ResourceKind, now time.Time, actual time.Duration) (governor.DebitResult, error) {
+	return c.DebitInterval(resource, now, actual, actual)
+}
+
+// DebitInterval records measured resource-time spent over wall in the
+// watchdog's duty buckets (CPU passes normalized process CPU time).
+func (c *Client) DebitInterval(resource governor.ResourceKind, now time.Time, wall, actual time.Duration) (governor.DebitResult, error) {
 	body := struct {
 		Resource governor.ResourceKind `json:"resource"`
+		Wall     time.Duration         `json:"wall,omitempty"`
 		Actual   time.Duration         `json:"actual"`
-	}{Resource: resource, Actual: actual}
+	}{Resource: resource, Wall: wall, Actual: actual}
 	status, raw, err := c.request(http.MethodPost, "/v1/debit", body, nil)
 	if err != nil {
 		return governor.DebitResult{}, err

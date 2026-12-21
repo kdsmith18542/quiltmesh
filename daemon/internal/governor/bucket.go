@@ -307,22 +307,37 @@ func (b *DutyBucket) TryConsume(now time.Time, quantum time.Duration) bool {
 // over-window amount is reported) rather than hiding it; the next quantum is
 // refused while debt/window bounds do not clear.
 func (b *DutyBucket) Debit(now time.Time, actual time.Duration) DebitResult {
-	if actual <= 0 {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		now = b.effectiveNowLocked(now)
-		b.refillLocked(now)
-		return b.resultLocked()
+	return b.DebitInterval(now, actual, actual)
+}
+
+// DebitInterval records actual resource-time spent over a wall interval of
+// wall. CPU accounting uses this when actual is measured process CPU time
+// normalized to total-machine CPU capacity (CPU seconds / logical CPUs)
+// while refill accrues over the wall interval; GPU accounting passes
+// wall == actual busy time.
+func (b *DutyBucket) DebitInterval(now time.Time, wall, actual time.Duration) DebitResult {
+	if wall < 0 {
+		wall = 0
+	}
+	if actual < 0 {
+		actual = 0
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now = b.effectiveNowLocked(now)
-	// The measured spend ran over [now-actual, now]. Time before that was
-	// idle and refills only up to B (11 §3.1); time inside it refills while
-	// the work drains the bucket, so the burst cap is applied after the
+	if wall == 0 && actual == 0 {
+		b.refillLocked(now)
+		return b.resultLocked()
+	}
+	if wall == 0 {
+		wall = actual
+	}
+	// The measured spend ran over [now-wall, now]. Time before that was idle
+	// and refills only up to B (11 §3.1); time inside the interval refills
+	// while the work drains the bucket, so the burst cap is applied after the
 	// debit. Otherwise one busy step longer than B leaves debt even at 100%
 	// duty, where refill exactly matches spend.
-	if busyStart := now.Add(-actual); busyStart.After(b.last) {
+	if busyStart := now.Add(-wall); busyStart.After(b.last) {
 		b.refillLocked(busyStart)
 	}
 	if now.After(b.last) {
@@ -330,7 +345,9 @@ func (b *DutyBucket) Debit(now time.Time, actual time.Duration) DebitResult {
 		b.last = now
 	}
 	b.pruneLocked(now)
-	b.recordLocked(now, float64(actual))
+	if actual > 0 {
+		b.recordLocked(now, float64(actual))
+	}
 	if b.tokens > float64(b.burst) {
 		b.tokens = float64(b.burst)
 	}

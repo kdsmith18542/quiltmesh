@@ -447,6 +447,7 @@ func (s *Server) handlePreempt(w http.ResponseWriter, r *http.Request) {
 
 type debitRPC struct {
 	Resource governor.ResourceKind `json:"resource"`
+	Wall     time.Duration         `json:"wall,omitempty"`
 	Actual   time.Duration         `json:"actual"`
 }
 
@@ -455,7 +456,15 @@ func (s *Server) handleDebit(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, 8<<10, &req) {
 		return
 	}
-	result, err := s.gov.Debit(req.Resource, s.now(), req.Actual)
+	var (
+		result governor.DebitResult
+		err    error
+	)
+	if req.Wall > 0 {
+		result, err = s.gov.DebitInterval(req.Resource, s.now(), req.Wall, req.Actual)
+	} else {
+		result, err = s.gov.Debit(req.Resource, s.now(), req.Actual)
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
