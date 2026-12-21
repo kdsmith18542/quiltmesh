@@ -130,8 +130,10 @@ TOKENS=$(python3 -c "print(','.join(map(str, ([9707,198,9]*85)[:254])))")
 
 ## Limits / still open
 
-- Calibrated to a fully-filled 256-slot cache with 3 decode steps; longer
-  context (1K+), larger models and real DeepSeek-class MoE remain open.
+- Calibrated to a fully-filled 256-slot cache with 3 decode steps; a
+  subsequent run calibrated a 512-slot cache crossing the 256-token boundary
+  ([P3k](P3k.md)), while longer context (1K+), larger models and real
+  DeepSeek-class MoE remain open.
 - The longer-context logprob max delta tolerance is 0.20 for `seq > 128`;
   hidden/KV/mean bounds and top-1 agreement remain unchanged.
 - Qwen3 0.6B only, CPU ONNX Runtime single-threaded, local loopback TLS relay

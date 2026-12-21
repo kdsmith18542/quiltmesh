@@ -240,7 +240,12 @@ private-network stages run only on attested confidential hardware.
   9 relay donors with 1 MiB KV state tensors traversing chunked transport;
   hidden min cosine 0.988480, KV min cosine 0.999182, logprob mean 0.0513
   and calibrated longer-context max 0.1648 (limit 0.20 for seq >128)
-  (`spikes/results/P3j.md`). A tighter Linux `qm-stage-exec` sandbox
+  (`spikes/results/P3j.md`). A 512-slot cache with a 256-token prompt + 3
+  decode steps crossed the 256-token boundary (positions 0–257) and matched
+  S9 `[198, 9, 9707]` across 9 relay donors with 2 MiB chunked KV states;
+  hidden min cosine 0.988480, KV min cosine 0.999185, logprob mean 0.0562
+  and calibrated tail-token max 0.2654 (limit 0.30 for seq >=256)
+  (`spikes/results/P3k.md`). A tighter Linux `qm-stage-exec` sandbox
   (Landlock read-only allowlist +
   seccomp denying sockets, writes, child exec, ptrace and admin syscalls)
   passed escape probes and real Qwen3 stage execution (`spikes/results/P3d.md`).
@@ -252,7 +257,7 @@ private-network stages run only on attested confidential hardware.
   `SIGKILL` mid-step-2 primary head donor resumed on an alternate donor in
   **6.206 s** (<10 s) with later steps staying on the alternate
   (`spikes/results/P3e.md`). Long-context/large-model state decode beyond
-  the 256-slot calibration, non-Linux helper-only stage sandbox, real-GPU
+  the 512-slot calibration, non-Linux helper-only stage sandbox, real-GPU
   measurements of the allowlisted
   accelerator providers (`cuda`/`tensorrt`/`coreml`/`dml`/`openvino` are
   accepted in stage config/helper requests; unknown names and an ORT build

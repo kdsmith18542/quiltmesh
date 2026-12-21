@@ -38,7 +38,10 @@ decode steps) is recorded in
 [spikes/results/P3i.md](../../spikes/results/P3i.md); the fully-filled
 256-slot cache calibration (`--stateful --max-seq 256 --state-len 256`,
 254-token prompt + 3 decode steps) is recorded in
-[spikes/results/P3j.md](../../spikes/results/P3j.md).
+[spikes/results/P3j.md](../../spikes/results/P3j.md); the 512-slot cache
+calibration crossing the 256-token boundary (`--stateful --max-seq 512
+--state-len 512`, 256-token prompt + 3 decode steps) is recorded in
+[spikes/results/P3k.md](../../spikes/results/P3k.md).
 
 Graphs use only standard `ai.onnx` ops from `internal/pipeline.StandardOps`
 (opset 17), have no control flow/subgraphs/functions/custom ops, and keep
@@ -124,9 +127,11 @@ need a model file or ONNX Runtime. See
 [spikes/results/P3f.md](../../spikes/results/P3f.md),
 [spikes/results/P3g.md](../../spikes/results/P3g.md),
 [spikes/results/P3h.md](../../spikes/results/P3h.md),
-[spikes/results/P3i.md](../../spikes/results/P3i.md) and
-[spikes/results/P3j.md](../../spikes/results/P3j.md) for measured tolerances,
+[spikes/results/P3i.md](../../spikes/results/P3i.md),
+[spikes/results/P3j.md](../../spikes/results/P3j.md) and
+[spikes/results/P3k.md](../../spikes/results/P3k.md) for measured tolerances,
 the cross-host relay run, stateful multi-step decode results (including the
-64-slot, fully-filled 128-slot and fully-filled 256-slot calibrations), the
-multi-donor throughput/churn gate, the cross-host garbage-stage spot-check
-injection gate and the established-donor spot-check overhead measurement.
+64-slot, fully-filled 128-slot, fully-filled 256-slot and 512-slot
+cross-256-boundary calibrations), the multi-donor throughput/churn gate, the
+cross-host garbage-stage spot-check injection gate and the established-donor
+spot-check overhead measurement.

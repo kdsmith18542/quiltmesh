@@ -79,7 +79,10 @@ for 4-step stateful decode and 6.206 s churn resume
 across 9 relay donors ([P3i](spikes/results/P3i.md)). A fully-filled
 256-slot cache (254-token prompt + 3 decode steps) matched S9
 `[9, 9707, 198]` across 9 relay donors with chunked 1 MiB KV state tensors
-([P3j](spikes/results/P3j.md)). On Linux the helper
+([P3j](spikes/results/P3j.md)). A 512-slot cache with a 256-token prompt + 3
+decode steps crossed the 256-token boundary and matched S9
+`[198, 9, 9707]` across 9 relay donors with chunked 2 MiB KV states
+([P3k](spikes/results/P3k.md)). On Linux the helper
 self-confines
 with Landlock + seccomp before ONNX Runtime loads (read-only stage/runtime
 paths only, no network/writes/child exec/ptrace; [P3d](spikes/results/P3d.md)).
@@ -581,8 +584,13 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   A 256-slot cache filled across positions 0–255 (254-token prompt + 3
   decode steps) matched S9 `[9, 9707, 198]` across 9 distinct relay donors;
   the longer-context logprob max delta calibrated to 0.20 for `seq > 128`
-  while hidden/KV/mean bounds stayed unchanged (P3j). Longer-context/large-model
-  state calibration remains open. Recompute is the default on churn.
+  while hidden/KV/mean bounds stayed unchanged (P3j). A 512-slot cache with
+  a 256-token prompt + 3 decode steps crossed the 256-token boundary
+  (positions 0–257) and matched S9 `[198, 9, 9707]` across 9 relay donors
+  with chunked 2 MiB KV states; the max logprob delta calibrated to 0.30 at
+  `seq >= 256` on a low-probability tail token while hidden/KV/mean/top-1
+  bounds stayed unchanged (P3k). Longer-context/large-model state
+  calibration remains open. Recompute is the default on churn.
 - Chunked tensor continuation: stage tensors may total up to 256 MiB per side
   with ≤1 MiB wire frames. If a stream is interrupted/preempted after verified
   chunks, the requester retains only the in-memory partial output (zeroed on
@@ -912,12 +920,15 @@ Before Phase 3 claims Shared mode inference:
    cosine 0.999243 ([P3i](spikes/results/P3i.md)). Filling a 256-slot cache
    completely (254-token prompt + 3 decode steps) matched S9 `[9, 9707, 198]`
    across 9 relay donors with chunked 1 MiB KV states
-   ([P3j](spikes/results/P3j.md)).
+   ([P3j](spikes/results/P3j.md)). A 512-slot cache crossing the 256-token
+   boundary with a 256-token prompt + 3 decode steps matched S9
+   `[198, 9, 9707]` across 9 relay donors with chunked 2 MiB KV states
+   ([P3k](spikes/results/P3k.md)).
    Linux helper confinement ([P3d](spikes/results/P3d.md)): a tighter
    Landlock read-only allowlist + seccomp filter blocks network, writes,
    child execution, ptrace and administrative syscalls; escape probes and all
    real stage tests pass through the sandboxed helper. Still required:
-   longer-context/large-model state decode calibration beyond 256 slots,
+   longer-context/large-model state decode calibration beyond 512 slots,
    non-Linux helper-only sandbox wrappers, real GPU-provider execution
    (CPU-only provider policy enforced) and hostile real-model/oversize
    tensor gates.

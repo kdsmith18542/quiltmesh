@@ -1005,7 +1005,11 @@ decode steps matched S9 reference `[9, 9707, 198, 9]` (P3h;
 `spikes/results/P3i.md`). A fully-filled 256-slot cache with a 254-token
 prompt + 3 decode steps matched S9 `[9, 9707, 198]` across 9 relay donors
 with chunked 1 MiB KV states and calibrated longer-context logprob tolerance
-(P3j; `spikes/results/P3j.md`). Under default
+(P3j; `spikes/results/P3j.md`). A 512-slot cache with a 256-token prompt + 3
+decode steps crossed the 256-token boundary, matched S9 `[198, 9, 9707]`
+across 9 relay donors with chunked 2 MiB KV states, and calibrated the
+≥256-token tail-token logprob limit to 0.30 (P3k;
+`spikes/results/P3k.md`). Under default
 10% volunteer envelopes, an 11-donor-process two-host lab pipeline measured
 0.107 tokens/s for 4-step stateful decode and resumed from a mid-decode
 step-2 donor `SIGKILL` in 6.206 s on an alternate donor (P3e;

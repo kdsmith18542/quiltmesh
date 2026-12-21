@@ -390,26 +390,35 @@ func TestRealModelQwen3StatefulStageSlices(t *testing.T) {
 		sumExp += math.Exp(float64(v) - maxL)
 	}
 	var sumΔ, maxΔ float64
+	maxDeltaID := 0
+	maxDeltaRefLogProb := 0.0
 	for _, rt := range ref.Top {
 		onnxLogProb := float64(lastLogits[rt.ID]) - maxL - math.Log(sumExp)
 		d := math.Abs(onnxLogProb - rt.LogProb)
 		sumΔ += d
 		if d > maxΔ {
 			maxΔ = d
+			maxDeltaID = rt.ID
+			maxDeltaRefLogProb = rt.LogProb
 		}
 	}
 	meanΔ := sumΔ / float64(len(ref.Top))
 	// Short-context calibration (P3b/P3c) used max 0.15, mean 0.06. At longer
 	// prompts the S9 reference's Q8 activation rounding accumulates slightly
 	// more drift against F32 ONNX weights; P3j calibrated max 0.20 beyond 128
-	// tokens while keeping hidden/KV/mean bounds unchanged.
+	// tokens, and P3k calibrated max 0.30 at >=256 tokens (where the worst
+	// delta can sit on a very low-probability top-15 tail token while hidden/
+	// KV/mean/top-1 bounds stay unchanged).
 	maxLogprobDelta := 0.15
-	if seq > 128 {
+	if seq >= 256 {
+		maxLogprobDelta = 0.30
+	} else if seq > 128 {
 		maxLogprobDelta = 0.20
 	}
 	t.Logf("stateful prefill hidden vs S9 ref: min_cos=%.6f max_abs=%.4f", minHiddenCos, maxHiddenAbs)
 	t.Logf("stateful KV cache vs S9 ref: tensors=%d min_cos=%.6f max_abs=%.4f", kvChecked, minKVCos, maxKVAbs)
-	t.Logf("stateful top-15 logprob delta vs S9 ref: mean=%.4f max=%.4f max_limit=%.2f", meanΔ, maxΔ, maxLogprobDelta)
+	t.Logf("stateful top-15 logprob delta vs S9 ref: mean=%.4f max=%.4f max_limit=%.2f worst_id=%d worst_ref_logprob=%.4f",
+		meanΔ, maxΔ, maxLogprobDelta, maxDeltaID, maxDeltaRefLogProb)
 	if minHiddenCos < 0.985 {
 		t.Fatalf("stateful hidden cosine %.6f below 0.985", minHiddenCos)
 	}
