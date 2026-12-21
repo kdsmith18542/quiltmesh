@@ -111,8 +111,9 @@ All gated tests skip when their env vars are unset, so normal CI does not
 need a model file or ONNX Runtime. See
 [spikes/results/P3b.md](../../spikes/results/P3b.md),
 [spikes/results/P3c.md](../../spikes/results/P3c.md),
-[spikes/results/P3e.md](../../spikes/results/P3e.md) and
-[spikes/results/P3f.md](../../spikes/results/P3f.md) for measured tolerances,
+[spikes/results/P3e.md](../../spikes/results/P3e.md),
+[spikes/results/P3f.md](../../spikes/results/P3f.md) and
+[spikes/results/P3g.md](../../spikes/results/P3g.md) for measured tolerances,
 the cross-host relay run, stateful multi-step decode results, the
-multi-donor throughput/churn gate and the cross-host garbage-stage spot-check
-injection gate.
+multi-donor throughput/churn gate, the cross-host garbage-stage spot-check
+injection gate and the established-donor spot-check overhead measurement.

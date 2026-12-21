@@ -109,10 +109,7 @@ does not need the model, ONNX Runtime, alternate donor or external relay.
   route callback; tracker-discovered alternate routes and hostile relay
   behavior are not part of this run.
 - This run exercised the new-donor window (all first 20 leases audited);
-  established-donor 2% overhead remains measured by
-  `TestStageSpotSamplingOverheadStaysUnder5Pct`, not by a long real-model
-  established-donor run.
-- Real-model cross-host spot-check overhead of ≤5% on established donors,
-  target-audience ≥4-home-network diversity, long-context/large-model state
+  established-donor real-model overhead is measured separately in [P3g](P3g.md).
+- Target-audience ≥4-home-network diversity, long-context/large-model state
   calibration, real GPU providers and real DeepSeek-class MoE scale remain
   open.

@@ -1002,7 +1002,10 @@ step-2 donor `SIGKILL` in 6.206 s on an alternate donor (P3e;
 `spikes/results/P3e.md`). Stage spot audits also caught injected garbage
 `embed` outputs from a second-host alternate relay donor on all four sampled
 leases, voiding each lease and ignoring the replay receipt (P3f;
-`spikes/results/P3f.md`).
+`spikes/results/P3f.md`). With 60 leases per donor across 15 real stateful
+decode requests and the default 2% sampler, 9 of 360 established leases were
+audited — **2.500% established-donor overhead** against the ≤5% gate (P3g;
+`spikes/results/P3g.md`).
 Stage execution debits measured helper process CPU time normalized by logical
 CPUs (falling back to one busy core) rather than wall time.
 `qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX

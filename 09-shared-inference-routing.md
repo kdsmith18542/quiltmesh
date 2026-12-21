@@ -688,9 +688,11 @@ the flow; denylisted leases remain voided and rejected.
   cross-host injection run replayed Qwen3 0.6B `embed` leases to a separate
   garbage donor on a second host through the external TLS relay and caught
   all four with `hidden_state_divergence`, voiding each lease
-  ([P3f](spikes/results/P3f.md)). Real-model established-donor spot overhead
-  calibration and external denylist publication/distribution channel
-  deployment remain open.
+  ([P3f](spikes/results/P3f.md)). Established-donor real-model overhead with
+  the default 2% sampler was measured at 2.500% over 360 post-window leases
+  (60 leases per donor across 15 stateful decode requests; ≤5% gate) in
+  [P3g](spikes/results/P3g.md). External denylist publication/distribution
+  channel deployment remains open.
 - **Denylist:** auditors the user follows publish deterministic CBOR
   `{ v, donor, lease, reason, evidence_hash, time }` signed by the auditor
   (canonical publication bundles via `qm-sign denylist-bundle` /

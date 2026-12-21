@@ -278,7 +278,12 @@ private-network stages run only on attested confidential hardware.
   the external TLS relay; all four failed with `hidden_state_divergence`
   (min cosine -0.005853), all four leases were voided, the replay donor was
   not credited, and request tokens/receipts stayed valid
-  (`spikes/results/P3f.md`).
+  (`spikes/results/P3f.md`). **Established-donor real-model overhead
+  (21 Dec 2026):** 15 × 4-step requests drove 60 leases per donor across the
+  same 9-stage Qwen3 0.6B pipeline; with the default 2% sampler, 9 of 360
+  established leases were audited (**2.500% established overhead**, ≤5%
+  gate), while all 180 first-window leases and all 9 established samples
+  passed real-tensor comparison (`spikes/results/P3g.md`).
 - Gate: donor retention ≥20% at day 30 among users who opted in to
   donating (at default caps); tail-model peer availability ≥50%
   without HTTPS fallback (NostrFace ~21% is the failure baseline —
