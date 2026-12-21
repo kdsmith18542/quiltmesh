@@ -32,13 +32,16 @@ func TestMain(m *testing.M) {
 }
 
 func runFakeLlama() {
-	socket := ""
+	host, port := "", ""
 	for i, arg := range os.Args {
 		if arg == "--host" && i+1 < len(os.Args) {
-			socket = os.Args[i+1]
+			host = os.Args[i+1]
+		}
+		if arg == "--port" && i+1 < len(os.Args) {
+			port = os.Args[i+1]
 		}
 	}
-	if socket == "" {
+	if host == "" {
 		fmt.Fprintln(os.Stderr, "fake llama: missing --host")
 		os.Exit(2)
 	}
@@ -47,8 +50,16 @@ func runFakeLlama() {
 		fmt.Fprintln(os.Stderr, "fake llama: missing LLAMA_API_KEY")
 		os.Exit(2)
 	}
-	_ = os.Remove(socket)
-	ln, err := net.Listen("unix", socket)
+	var ln net.Listener
+	var err error
+	if port != "" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+		// Windows has no AF_UNIX in this path: qm-daemon passes loopback
+		// --host 127.0.0.1 --port N instead of a Unix socket.
+		ln, err = net.Listen("tcp", net.JoinHostPort(host, port))
+	} else {
+		_ = os.Remove(host)
+		ln, err = net.Listen("unix", host)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fake llama listen:", err)
 		os.Exit(2)
