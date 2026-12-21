@@ -61,5 +61,11 @@ func (s *Stage) helperSandboxArgs() ([]string, error) {
 	for _, f := range files {
 		args = append(args, "-sandbox-ro-file", f)
 	}
+	switch s.cfg.ExecutionProvider {
+	case ProviderCUDA, ProviderTensorRT, ProviderOpenVINO:
+		// Accelerator provider libraries open host GPU device nodes; keep
+		// the device allowlist gated on the explicitly requested provider.
+		args = append(args, "-sandbox-gpu")
+	}
 	return args, nil
 }

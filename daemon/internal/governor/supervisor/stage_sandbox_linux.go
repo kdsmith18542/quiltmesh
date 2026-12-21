@@ -6,10 +6,45 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
 	llsyscall "github.com/landlock-lsm/go-landlock/landlock/syscall"
 )
+
+// stageGPUDevicePaths returns existing accelerator device nodes that an
+// explicitly requested GPU execution provider may need. Rules are only added
+// when the helper is configured for an accelerator provider.
+func stageGPUDevicePaths() []string {
+	patterns := []string{
+		"/dev/nvidiactl",
+		"/dev/nvidia-uvm",
+		"/dev/nvidia-uvm-tools",
+		"/dev/nvidia-modeset",
+		"/dev/nvidia[0-9]*",
+		"/dev/nvidia-caps/*",
+		"/dev/dri/renderD*",
+		"/dev/kfd",
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, pattern := range patterns {
+		matches, _ := filepath.Glob(pattern)
+		for _, m := range matches {
+			info, err := os.Stat(m)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			clean := filepath.Clean(m)
+			if !seen[clean] {
+				seen[clean] = true
+				out = append(out, clean)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
 
 func validateStageSandboxPaths(dirs, files []string) ([]string, []string, error) {
 	cleanDirs := make([]string, 0, len(dirs))
@@ -79,6 +114,11 @@ func ApplyStageSandbox(opts StageSandboxOptions) (Report, error) {
 		landlock.RODirs(roDirs...).IgnoreIfMissing(),
 		landlock.ROFiles(roFiles...).IgnoreIfMissing(),
 		landlock.RWFiles("/dev/null", "/dev/zero", "/dev/full").IgnoreIfMissing(),
+	}
+	if opts.AllowGPU {
+		if devices := stageGPUDevicePaths(); len(devices) > 0 {
+			rules = append(rules, landlock.RWFiles(devices...).IgnoreIfMissing())
+		}
 	}
 	// V8 carries all FS rights plus TCP-network and IPC-scope restrictions; no
 	// network rules means TCP bind/connect and cross-domain IPC fail closed.

@@ -4,7 +4,7 @@ package main
 
 import "fmt"
 
-func applyStageHelperSandbox(enabled bool, _, _ []string) error {
+func applyStageHelperSandbox(enabled, _ bool, _, _ []string) error {
 	if !enabled {
 		return nil
 	}

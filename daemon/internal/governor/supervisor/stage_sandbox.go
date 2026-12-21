@@ -8,6 +8,10 @@ import "errors"
 type StageSandboxOptions struct {
 	ReadOnlyDirs  []string
 	ReadOnlyFiles []string
+	// AllowGPU grants write access to accelerator device nodes for an
+	// explicitly requested GPU/accelerator execution provider. CPU-only
+	// helpers keep the device-free allowlist.
+	AllowGPU bool
 }
 
 // ErrStageSandboxUnavailable reports that tighter stage-helper confinement is
