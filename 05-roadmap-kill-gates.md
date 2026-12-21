@@ -57,7 +57,9 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
 - Spike: tiler cuts real GGUF files deterministically; strict GGUF
   validator survives fuzzing. **S8: pass with carry-overs** (24h fuzz,
   wider real-file sample incl. MoE/split, expert grouping, hostile files
-  in the S5 sandbox) ([results](spikes/results/S8.md)).
+  in the S5 sandbox) ([results](spikes/results/S8.md)); 8 real starter-line
+  MoE GGUFs tiled and 4 load/generation smokes recorded, with 4 larger
+  starter smokes blocked on high-RAM host cost ([details](spikes/results/S8.md#starter-line-loadgeneration-smoke-partial-21-dec-2026)).
 - Gate: each spike passes or the named fallback is adopted.
 
 ## Phase 0 — Consumer manifest + tile fetch prototype
@@ -256,7 +258,11 @@ private-network stages run only on attested confidential hardware.
   measured **0.107 tokens/s** (37.4 s mean per 4-token request), and a
   `SIGKILL` mid-step-2 primary head donor resumed on an alternate donor in
   **6.206 s** (<10 s) with later steps staying on the alternate
-  (`spikes/results/P3e.md`). Long-context/large-model state decode beyond
+  (`spikes/results/P3e.md`). The topology was widened to nine distinct
+  stage-donor primaries plus a backup head across five administered hosts
+  (two Linux, one home-LAN Windows desktop, two cloud Windows spots) under
+  default 10% envelopes: **0.116 tokens/s** for 4-step decode and **6.859 s**
+  churn resume on the remote backup head (`spikes/results/P3n.md`). Long-context/large-model state decode beyond
   the 512-slot calibration, non-Linux helper-only stage sandbox, real-GPU
   measurements for TensorRT/CoreML/OpenVINO and governed GPU-duty/VRAM
   caps (DirectML was measured on real Windows consumer GPU hardware in
@@ -275,13 +281,16 @@ private-network stages run only on attested confidential hardware.
   default 10% CPU/RAM caps measured 0.107 tokens/s over 3×4-step stateful
   decode requests (9 distinct donors/request, receipts, reference tokens);
   pass line set at ≥0.10 tokens/s for this Qwen3 0.6B CPU slice pipeline
-  (`spikes/results/P3e.md`). ≥4 distinct home networks/volunteer machines in
+  (`spikes/results/P3e.md`); a five-host, nine-distinct-donor run measured
+  0.116 tokens/s (`spikes/results/P3n.md`). ≥4 distinct home networks/volunteer machines in
   one region remain required before this is claimed on the target audience.
 - Gate: node killed mid-generation resumes <10s (recompute path). **Lab
   evidence (21 Dec 2026):** `SIGKILL` of the primary head donor during
   decode step 2 resumed on an alternate donor in **6.206 s**, stayed on it
   for steps 3–4, and matched all four reference tokens
-  (`spikes/results/P3e.md`).
+  (`spikes/results/P3e.md`); a five-host run resumed on a remote VPS backup
+  head in **6.859 s** with exact tokens and 36 stage receipts
+  (`spikes/results/P3n.md`).
 - Gate: spot-check overhead ≤5%; spot audits catch 100% of injected
   garbage-stage donors within 20 leases. **Evidence (software):** embed
   spot sampling is 2% of established-donor leases (new-donor window is a

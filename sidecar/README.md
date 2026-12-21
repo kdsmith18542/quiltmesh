@@ -22,6 +22,11 @@ Commands (one JSON object per line on stdin):
   `seeding {id, seed_id, ticket}` once the file's tiles are verified and the
   iroh endpoint + LAN mDNS advertisement are up.
 - `stop_seed {id, seed_id}` -> `ack`; stops router and mDNS registration.
+  Stops are handled off the main command loop so slow teardown cannot stall
+  later IPC; seed tile verification hashes at most four models concurrently
+  so disk/CPU load stays bounded. Command lines up to 8 MiB are accepted
+  (large tiled manifests serialize past 64 KiB); oversized/bad commands keep
+  the requesting `id` in the correlated `error` event.
 - `set_rate {id, up_mbit, down_mbit?}` -> `ack`; global seeding upload
   cap and peer-fetch download cap in Mbit/s (0 disables that limiter; omitted
   `down_mbit` leaves it unchanged for older callers).

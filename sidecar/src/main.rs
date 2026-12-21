@@ -759,7 +759,11 @@ mod tests {
             r#"{{"cmd":"seed","id":11,"file":"/models/big.gguf","tiles":[{}],"man":"man:test"}}"#,
             tiles.join(",")
         );
-        assert!(line.len() > 64 * 1024, "test line too small: {}", line.len());
+        assert!(
+            line.len() > 64 * 1024,
+            "test line too small: {}",
+            line.len()
+        );
         match parse_command_line(&line) {
             Ok(Req::Seed { id, tiles, .. }) => {
                 assert_eq!(id, 11);

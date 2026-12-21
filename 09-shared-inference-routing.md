@@ -71,7 +71,11 @@ KV-cache/position state bindings completed 4 greedy decode steps matching the
 S9 reference ([P3c](spikes/results/P3c.md)). Under default 10% volunteer
 envelopes, an 11-donor-process two-host lab pipeline measured 0.107 tokens/s
 for 4-step stateful decode and 6.206 s churn resume
-([P3e](spikes/results/P3e.md)). Scaling the stateful cache to 64 slots with a
+([P3e](spikes/results/P3e.md)). That topology was then widened to five
+administered hosts (two Linux, one home-LAN Windows, two cloud Windows spots;
+nine distinct primaries plus a backup head) under the same default 10%
+envelopes: 0.116 tokens/s for 4-step decode and 6.859 s churn resume on the
+remote backup head ([P3n](spikes/results/P3n.md)). Scaling the stateful cache to 64 slots with a
 20-token prompt and 4 decode steps matched the S9 reference tokens
 `[9, 9707, 198, 9]` across 9 relay donors, with zero unwritten cache tail
 ([P3h](spikes/results/P3h.md)). A 128-slot cache filled completely by a
