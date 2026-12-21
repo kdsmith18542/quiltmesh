@@ -265,8 +265,14 @@ private-network stages run only on attested confidential hardware.
   one-time 20-lease cost) — `TestEmbedSpotSamplingOverheadStaysUnder5Pct`;
   garbage/wrong-model donors fail the embed spot gate in unit tests
   (`TestEmbedSpotCatchesGarbageDonorWithinNewDonorWindow`,
-  `TestEmbedSpotCatchesWrongModelDim`). Stage-path overhead and a
-  cross-host garbage-injection run remain open.
+  `TestEmbedSpotCatchesWrongModelDim`). The stage path samples 2% of
+  established-donor leases and audits all first 20 leases
+  (`TestStageSpotSamplingOverheadStaysUnder5Pct`,
+  `TestStageSpotCatchesGarbageDonorWithinNewDonorWindow`), and
+  `TestRequestPipelineSharedStageHiddenSpotCheck` replays a real TLS-relay
+  pipeline stage on an alternate donor, detects hidden-state divergence and
+  voids the lease. A real-model cross-host garbage-stage injection run
+  remains open.
 - Gate: donor retention ≥20% at day 30 among users who opted in to
   donating (at default caps); tail-model peer availability ≥50%
   without HTTPS fallback (NostrFace ~21% is the failure baseline —

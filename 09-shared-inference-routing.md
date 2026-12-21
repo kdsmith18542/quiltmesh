@@ -680,9 +680,13 @@ the flow; denylisted leases remain voided and rejected.
   finite nonzero vectors with cosine >=0.999 while non-float outputs require
   exact equality, mismatches void the audited lease (`Ledger.VoidLease`) and
   emit metadata-only activity (`stage_spot_check`) and API
-  `stageStats`/`stageResults` plus `/api/status.stageSpotChecks`. Real-model
-  tolerance calibration and external denylist publication/distribution channel
-  deployment remain open.
+  `stageStats`/`stageResults` plus `/api/status.stageSpotChecks`. Stage-path
+  sampling overhead (2% established leases; first 20 leases per donor) and
+  garbage-donor catch within the new-donor window are covered by
+  `TestStageSpotSamplingOverheadStaysUnder5Pct` and
+  `TestStageSpotCatchesGarbageDonorWithinNewDonorWindow`; real-model
+  tolerance calibration and external denylist publication/distribution
+  channel deployment remain open.
 - **Denylist:** auditors the user follows publish deterministic CBOR
   `{ v, donor, lease, reason, evidence_hash, time }` signed by the auditor
   (canonical publication bundles via `qm-sign denylist-bundle` /

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -238,6 +239,137 @@ func TestStageSpotRuntimeSamplingReplayRetryWipeAndBounds(t *testing.T) {
 	}
 	if _, err := rt.Submit(closedCand); !errors.Is(err, ErrStageSpotClosed) {
 		t.Fatalf("closed submit error = %v", err)
+	}
+}
+
+// TestStageSpotCatchesGarbageDonorWithinNewDonorWindow locks the 05 Phase 3b
+// gate for the stage path: every lease from a new donor is sampled through
+// the first 20 leases, so a garbage hidden-state donor fails immediately.
+func TestStageSpotCatchesGarbageDonorWithinNewDonorWindow(t *testing.T) {
+	_, _, donorID := testKey(t)
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	input := sharedproto.StageTensor{
+		Tensor: sharedproto.TensorSpec{Name: "x", DType: "u8", Shape: []uint64{1}},
+		Data:   []byte{1},
+	}
+	expected := f32Tensor("hidden", 1, 0, 0, 0)
+	garbage := f32Tensor("hidden", 0, 0, 1, 0)
+	results := make(chan StageSpotResult, 32)
+	rt, err := NewStageSpotRuntime(StageSpotRuntimeConfig{
+		LeasePct: 2, NewDonorLeases: 20, QueueSize: 32, MaxAttempts: 1,
+		Replay: func(_ context.Context, _ StageSpotReplay) (StageSpotObservation, error) {
+			return StageSpotObservation{ReplayDonor: donorID, Outputs: cloneStageSpotTensors([]sharedproto.StageTensor{garbage})}, nil
+		},
+		OnResult: func(res StageSpotResult) {
+			select {
+			case results <- res:
+			default:
+			}
+		},
+		Now:     func() time.Time { return now },
+		Timeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	caughtFirst := false
+	for i := 0; i < 20; i++ {
+		as, err := rt.Submit(StageSpotCandidate{
+			Manifest: "man:" + strings.Repeat("a", 64),
+			Stage:    "layers-00-03", Donor: donorID,
+			Lease:      "lease-stage-garbage-" + string(rune('a'+i%26)),
+			ContextLen: 1024, DeadlineMs: 5000,
+			Inputs: []sharedproto.StageTensor{input}, Expected: []sharedproto.StageTensor{expected},
+		})
+		if err != nil {
+			t.Fatalf("submit %d: %v", i, err)
+		}
+		if i == 0 {
+			if !as.Sampled || !as.NewDonor {
+				t.Fatalf("first lease assignment = %+v, want sampled new donor", as)
+			}
+			select {
+			case res := <-results:
+				if res.Outcome != "failed" || res.Reason != "hidden_state_divergence" ||
+					res.Donor != donorID || res.Lease != as.Lease || !res.NewDonor ||
+					res.CheckedTensors != 1 || res.MinCosine >= SpotCheckCosineMin {
+					t.Fatalf("first lease garbage result = %+v", res)
+				}
+				caughtFirst = true
+			case <-time.After(5 * time.Second):
+				t.Fatal("garbage stage donor not caught on first lease")
+			}
+		}
+	}
+	if !caughtFirst {
+		t.Fatal("garbage stage donor not caught within new-donor window")
+	}
+	// Drain the remaining sampled results and confirm none passed.
+	deadline := time.After(5 * time.Second)
+	for i := 1; i < 20; i++ {
+		select {
+		case res := <-results:
+			if res.Outcome != "failed" || res.Reason != "hidden_state_divergence" {
+				t.Fatalf("garbage stage donor result %d = %+v, want failed", i, res)
+			}
+		case <-deadline:
+			t.Fatalf("garbage stage results timed out after %d", i)
+		}
+	}
+	st := rt.Stats()
+	if st.Scheduled != 20 || st.Failed != 20 || st.Passed != 0 {
+		t.Fatalf("stage spot stats = %+v, want 20 failed", st)
+	}
+}
+
+// TestStageSpotSamplingOverheadStaysUnder5Pct locks the 05 Phase 3b
+// spot-check overhead gate for the stage path: established donors are sampled
+// at LeasePct (default 2%), well under 5%; the first 20 leases are a one-time
+// new-donor window.
+func TestStageSpotSamplingOverheadStaysUnder5Pct(t *testing.T) {
+	_, _, donorID := testKey(t)
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	input := sharedproto.StageTensor{
+		Tensor: sharedproto.TensorSpec{Name: "x", DType: "u8", Shape: []uint64{1}},
+		Data:   []byte{1},
+	}
+	expected := f32Tensor("hidden", 1, 0, 0, 0)
+	rt, err := NewStageSpotRuntime(StageSpotRuntimeConfig{
+		LeasePct: 2, NewDonorLeases: 20, QueueSize: MaxStageSpotQueueSize, MaxAttempts: 1,
+		Replay: func(context.Context, StageSpotReplay) (StageSpotObservation, error) {
+			return StageSpotObservation{ReplayDonor: donorID, Outputs: cloneStageSpotTensors([]sharedproto.StageTensor{expected})}, nil
+		},
+		Now:     func() time.Time { return now },
+		Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	const (
+		newWindow   = 20
+		established = 1000
+	)
+	for i := 0; i < newWindow+established; i++ {
+		_, _ = rt.Submit(StageSpotCandidate{
+			Manifest: "man:" + strings.Repeat("a", 64),
+			Stage:    "layers-00-03", Donor: donorID,
+			Lease:      "lease-stage-overhead-0001",
+			ContextLen: 1024, DeadlineMs: 5000,
+			Inputs: []sharedproto.StageTensor{input}, Expected: []sharedproto.StageTensor{expected},
+		})
+	}
+	// Let the worker drain queued samples before counting; queued/scheduled
+	// policy decisions are already fixed by Submit.
+	st := rt.Stats()
+	total := st.Scheduled + st.Skipped + st.Dropped
+	if total != newWindow+established {
+		t.Fatalf("total=%d want %d (stats=%+v)", total, newWindow+established, st)
+	}
+	maxExpected := uint64(newWindow + established*5/100 + 2)
+	if st.Scheduled > maxExpected {
+		t.Fatalf("scheduled=%d want <= %d (overhead > 5%%): %+v", st.Scheduled, maxExpected, st)
 	}
 }
 
