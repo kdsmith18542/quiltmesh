@@ -1018,7 +1018,11 @@ across 9 relay donors with chunked 2 MiB KV states, and calibrated the
 1050 Ti, the ONNX Runtime 1.22.0 DirectML provider ran the real stateful
 Qwen3 0.6B stages and 4-step relay decode with exact reference tokens, while
 missing CUDA failed closed; DirectML was slower than CPU on the tiny stages
-(P3l; `spikes/results/P3l.md`). Gated real-model tests now accept
+(P3l; `spikes/results/P3l.md`). On a real Linux RTX 3090 host, ONNX Runtime
+1.22.0 CUDA execution ran the same stages and relay decode with exact
+reference tokens, also slower than CPU on the tiny stages; the Linux
+Landlock stage sandbox blocked GPU device initialization until the provider
+is given device-node access (P3m; `spikes/results/P3m.md`). Gated real-model tests now accept
 `QM_STAGE_PROVIDER` (`cpu`/`dml`/`cuda`/`tensorrt`/`coreml`/`openvino`) and
 log the active provider. Under default
 10% volunteer envelopes, an 11-donor-process two-host lab pipeline measured

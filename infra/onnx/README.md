@@ -43,7 +43,9 @@ calibration crossing the 256-token boundary (`--stateful --max-seq 512
 --state-len 512`, 256-token prompt + 3 decode steps) is recorded in
 [spikes/results/P3k.md](../../spikes/results/P3k.md); real Windows DirectML
 provider calibration (GTX 1050 Ti) is in
-[spikes/results/P3l.md](../../spikes/results/P3l.md). Gated real-model tests
+[spikes/results/P3l.md](../../spikes/results/P3l.md); real Linux CUDA
+provider calibration (RTX 3090) is in
+[spikes/results/P3m.md](../../spikes/results/P3m.md). Gated real-model tests
 accept `QM_STAGE_PROVIDER` (empty/`cpu`, `dml`, `cuda`, `tensorrt`,
 `coreml`, `openvino`) to select the helper execution provider; missing
 providers fail closed with `runtime_unavailable`.
@@ -135,7 +137,8 @@ need a model file or ONNX Runtime. See
 [spikes/results/P3i.md](../../spikes/results/P3i.md),
 [spikes/results/P3j.md](../../spikes/results/P3j.md),
 [spikes/results/P3k.md](../../spikes/results/P3k.md) and
-[spikes/results/P3l.md](../../spikes/results/P3l.md) for measured tolerances,
+[spikes/results/P3l.md](../../spikes/results/P3l.md) and
+[spikes/results/P3m.md](../../spikes/results/P3m.md) for measured tolerances,
 the cross-host relay run, stateful multi-step decode results (including the
 64-slot, fully-filled 128-slot, fully-filled 256-slot and 512-slot
 cross-256-boundary calibrations), real Windows DirectML GPU-provider

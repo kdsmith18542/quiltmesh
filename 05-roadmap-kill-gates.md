@@ -258,10 +258,12 @@ private-network stages run only on attested confidential hardware.
   **6.206 s** (<10 s) with later steps staying on the alternate
   (`spikes/results/P3e.md`). Long-context/large-model state decode beyond
   the 512-slot calibration, non-Linux helper-only stage sandbox, real-GPU
-  measurements for CUDA/TensorRT/CoreML/OpenVINO and governed GPU-duty/VRAM
+  measurements for TensorRT/CoreML/OpenVINO and governed GPU-duty/VRAM
   caps (DirectML was measured on real Windows consumer GPU hardware in
-  `spikes/results/P3l.md`; allowlisted providers fail closed when the ORT
-  build lacks the EP, no silent CPU fallback), real DeepSeek-class MoE
+  `spikes/results/P3l.md`; CUDA was measured on a real Linux RTX 3090 in
+  `spikes/results/P3m.md`, including the Linux Landlock GPU device-node
+  allowlist gap; allowlisted providers fail closed when the ORT build lacks
+  the EP, no silent CPU fallback), real DeepSeek-class MoE
   partition/placement measurements and target-audience ≥4-home-network
   volunteer diversity remain open; stage spot audits also detected injected
   garbage on an alternate second-host relay donor (`spikes/results/P3f.md`).

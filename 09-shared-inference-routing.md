@@ -86,7 +86,12 @@ decode steps crossed the 256-token boundary and matched S9
 1050 Ti, the ONNX Runtime DirectML provider ran the real 9-stage stateful
 pipeline and matched `[9707, 9, 2303, 9707]`, though slower than CPU on the
 tiny model, and missing CUDA failed closed
-([P3l](spikes/results/P3l.md)). On Linux the helper
+([P3l](spikes/results/P3l.md)). On a Linux RTX 3090 host, ONNX Runtime CUDA
+execution passed the same stateful calibration and 4-step relay decode
+(tokens `[9707, 9, 2303, 9707]`), also slower than CPU on the tiny stages;
+the Landlock stage sandbox currently blocks GPU device initialization, so
+the measured CUDA run used the sandbox-free helper path
+([P3m](spikes/results/P3m.md)). On Linux the helper
 self-confines
 with Landlock + seccomp before ONNX Runtime loads (read-only stage/runtime
 paths only, no network/writes/child exec/ptrace; [P3d](spikes/results/P3d.md)).
@@ -933,15 +938,18 @@ Before Phase 3 claims Shared mode inference:
    ([P3k](spikes/results/P3k.md)). Real Windows DirectML provider execution
    on a consumer NVIDIA GPU passed the real stateful Qwen3 0.6B calibration
    and 4-step relay decode (tokens `[9707, 9, 2303, 9707]`; DirectML slower
-   than CPU on the tiny stages) ([P3l](spikes/results/P3l.md)).
+   than CPU on the tiny stages) ([P3l](spikes/results/P3l.md)); real Linux
+   CUDA execution on an RTX 3090 passed both with exact tokens and was also
+   slower than CPU, with Linux Landlock GPU device-node access still needed
+   for sandboxed GPU donors ([P3m](spikes/results/P3m.md)).
    Linux helper confinement ([P3d](spikes/results/P3d.md)): a tighter
    Landlock read-only allowlist + seccomp filter blocks network, writes,
    child execution, ptrace and administrative syscalls; escape probes and all
    real stage tests pass through the sandboxed helper. Still required:
    longer-context/large-model state decode calibration beyond 512 slots,
-   non-Linux helper-only sandbox wrappers, real CUDA/TensorRT/CoreML/OpenVINO
+   non-Linux helper-only sandbox wrappers, real TensorRT/CoreML/OpenVINO
    provider measurements and governed GPU-duty/VRAM caps (DirectML measured
-   in P3l) and hostile real-model/oversize tensor gates.
+   in P3l, CUDA in P3m) and hostile real-model/oversize tensor gates.
 2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;
    packet capture confirms donor sees relay, relay sees no plaintext; direct
    path/failure refuses or queues; padding/cadence test; privacy tests P4/P5
