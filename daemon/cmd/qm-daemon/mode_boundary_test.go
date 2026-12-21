@@ -139,7 +139,11 @@ func buildGovernorBinary(t *testing.T, dir string) string {
 		t.Fatal("cannot locate test source path")
 	}
 	daemonRoot := filepath.Join(filepath.Dir(file), "..", "..")
-	exe := filepath.Join(dir, "qm-governor")
+	name := "qm-governor"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	exe := filepath.Join(dir, name)
 	cmd := exec.Command("go", "build", "-p", "8", "-o", exe, "./cmd/qm-governor")
 	cmd.Dir = daemonRoot
 	if out, err := cmd.CombinedOutput(); err != nil {

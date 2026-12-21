@@ -249,6 +249,8 @@ sudo install -d -o root -g root -m 0700 {REMOTE_ROOT}/cap""")
         p4.put_remote(a.donor_ssh, f"{REMOTE_ROOT}/state/state.json", json.dumps(state))
         p4.put_remote(a.donor_ssh, f"{REMOTE_ROOT}/gov/envelope.json", json.dumps(envelope))
         p4.put_remote(a.donor_ssh, f"{REMOTE_ROOT}/donor.json", json.dumps(donor))
+        lab = p4.LabMaintainer(work, a.bin_dir)
+        op_args = p4.install_maintainer(a.donor_ssh, REMOTE_ROOT, lab, "p5-donor")
         hs_filter = "tcp dst port 443 and (tcp[((tcp[12]&0xf0)>>2)]=0x16)"
         p4.ssh(a.donor_ssh, f"""set -e
 sudo systemd-run --quiet --unit qm-p5-cap tcpdump -i any -nn -s 96 -w {REMOTE_ROOT}/cap/donor.pcap tcp port 443
@@ -260,7 +262,7 @@ sudo systemd-run --quiet --unit qm-p5-donor --uid quiltmesh --gid quiltmesh -p P
   -p Environment=QUILTMESH_METERED=0 \
   {REMOTE_BIN}/qm-daemon -state-dir {REMOTE_ROOT}/state -addr {p4.DONOR_API} -sidecar /nonexistent \
   -requests-url "" -governor-config {REMOTE_ROOT}/gov/governor.json -llama-server {a.donor_llama} \
-  -shared-donor-config {REMOTE_ROOT}/donor.json -tracker {a.tracker_url} -assume-idle""")
+  -shared-donor-config {REMOTE_ROOT}/donor.json -tracker {a.tracker_url} -assume-idle {op_args}""")
 
         def route_for(sess=None):
             st, body = p4.http_json("GET", f"{a.tracker_url}/v0/routes?man={p4.MANIFEST}&stage=model")
@@ -272,7 +274,7 @@ sudo systemd-run --quiet --unit qm-p5-donor --uid quiltmesh --gid quiltmesh -p P
                     return r
             return None
 
-        requester = p4.LocalDaemon(work, "requester", a.bin_dir, a.tracker_url)
+        requester = p4.LocalDaemon(work, "requester", a.bin_dir, a.tracker_url, extra_args=lab.requester_args())
         requester.enable_shared_requester()
 
         for i, (name, ptoks, maxout) in enumerate(MATRIX):

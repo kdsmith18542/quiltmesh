@@ -122,6 +122,83 @@ def node_id_from_key(key_path):
     return "ed25519:" + base64.urlsafe_b64encode(pub).decode().rstrip("=")
 
 
+class LabMaintainer:
+    """Lab-only maintainer trust (06 #45). Whole-model Shared routes are
+    maintainer-only: the donor needs a boost role certificate and the
+    requester must pin the root that signed it. This creates a throwaway
+    root, revocation snapshot and certificates with qm-sign; nothing here is
+    a production key."""
+
+    def __init__(self, work, bins):
+        self.work, self.qm_sign = work, os.path.join(bins, "qm-sign")
+        self.key = os.path.join(work, "lab-maintainer-root.key")
+        self.roots = os.path.join(work, "lab-maintainer-roots.json")
+        self.revocation = os.path.join(work, "lab-maintainer-revocation.json")
+        for f in (self.key, self.roots):
+            if os.path.exists(f):
+                os.remove(f)
+        subprocess.run([self.qm_sign, "keygen", "-out", self.key, "-operator-roots", self.roots],
+                       check=True, capture_output=True)
+        now = time.time()
+        self._sign("role-revoke", "lab-revocation-in.json", self.revocation, {
+            "v": 0, "issued_at": _rfc3339(now - 60), "expires_at": _rfc3339(now + 86400), "revoked": []})
+
+    def _sign(self, cmd, in_name, out_path, payload):
+        in_path = os.path.join(self.work, in_name)
+        with open(in_path, "w") as f:
+            json.dump(payload, f)
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        subprocess.run([self.qm_sign, cmd, "-key", self.key, "-in", in_path, "-out", out_path],
+                       check=True, capture_output=True)
+
+    def certify(self, node_key, serial):
+        """Sign a boost certificate for node_key ("ed25519:<base64url>")."""
+        now = time.time()
+        out = os.path.join(self.work, f"lab-maintainer-{serial}.json")
+        self._sign("role-cert", f"lab-cert-{serial}-in.json", out, {
+            "v": 0, "role": "boost", "node_key": node_key, "privacy_class": "operator-readable",
+            "capabilities": ["inference"], "issued_at": _rfc3339(now - 60),
+            "expires_at": _rfc3339(now + 6 * 3600), "serial": serial,
+            "revocation_ref": "https://example.invalid/lab-revocations"})
+        return out
+
+    def requester_args(self):
+        return ["-operator-roots", self.roots, "-operator-revocation", self.revocation]
+
+
+def _rfc3339(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def new_node_key():
+    """A fresh node.key seed (base64url) and its "ed25519:<base64url>" id."""
+    seed = secrets.token_bytes(32)
+    raw = base64.urlsafe_b64encode(seed).decode().rstrip("=")
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        f.write(raw + "\n")
+        path = f.name
+    try:
+        return raw + "\n", node_id_from_key(path)
+    finally:
+        os.remove(path)
+
+
+def install_maintainer(host, remote_root, lab, serial):
+    """Give a remote donor a fresh node key and a lab maintainer certificate
+    (whole-model routes are maintainer-only, 06 #45). Returns the qm-daemon
+    operator flags for the donor command line."""
+    seed, node_key = new_node_key()
+    put_remote(host, f"{remote_root}/state/node.key", seed)
+    cert = lab.certify(node_key, serial)
+    for local, name in ((lab.roots, "operator-roots.json"), (lab.revocation, "operator-revocation.json"),
+                        (cert, "operator-cert.json")):
+        with open(local) as f:
+            put_remote(host, f"{remote_root}/{name}", f.read())
+    return (f"-operator-roots {remote_root}/operator-roots.json -operator-cert {remote_root}/operator-cert.json "
+            f"-operator-revocation {remote_root}/operator-revocation.json")
+
+
 class Tokenizer:
     """Local llama-server used only to turn the canary into Qwen token ids."""
 
@@ -150,7 +227,7 @@ class Tokenizer:
 
 
 class LocalDaemon:
-    def __init__(self, work, name, bins, tracker, env_extra=None):
+    def __init__(self, work, name, bins, tracker, env_extra=None, extra_args=None):
         self.state = os.path.join(work, f"{name}-state")
         self.gov = os.path.join(work, f"{name}-gov")
         os.makedirs(self.state, mode=0o700, exist_ok=True)
@@ -170,7 +247,7 @@ class LocalDaemon:
         self.dproc = subprocess.Popen(
             [os.path.join(bins, "qm-daemon"), "-state-dir", self.state, "-addr", "127.0.0.1:0",
              "-sidecar", os.path.join(work, "no-sidecar"), "-requests-url", "",
-             "-governor-config", govcfg, "-tracker", tracker],
+             "-governor-config", govcfg, "-tracker", tracker, *(extra_args or [])],
             stdout=self.logf, stderr=self.logf, env=env)
         cfg_path = os.path.join(self.state, "daemon.json")
 
@@ -230,8 +307,8 @@ def donor_files(relay_url, ticket, session, model_path, workarounds=False):
         "resources": {
             # Product defaults (250 ms burst, 2 s governor lease) unless the
             # first run's workarounds are asked for (see P4.md Findings).
-            "cpu": {"enabled": True, "dutyPct": 100, "windowMs": 10000, "burstMs": 10000 if workarounds else 250},
-            "gpu": {"enabled": False, "dutyPct": 100, "windowMs": 10000, "burstMs": 250, "vramBytes": 1 << 30},
+            "cpu": {"enabled": True, "dutyPct": 25, "windowMs": 10000, "burstMs": 10000 if workarounds else 250},
+            "gpu": {"enabled": False, "dutyPct": 0, "windowMs": 10000, "burstMs": 250, "vramBytes": 1 << 30},
             "ram": {"enabled": True, "maxBytes": 2 << 30},
             "disk": {"enabled": False, "maxBytes": 1 << 30, "maxFreePct": 10},
             "network": {"enabled": False, "upPct": 10, "downPct": 10},
@@ -254,7 +331,7 @@ def main():
     ap.add_argument("--relay-url", required=True)
     ap.add_argument("--tracker-url", required=True)
     ap.add_argument("--relay-host-tracker", required=True, help="tracker address on the relay host for the fail-closed tunnel")
-    ap.add_argument("--bin-dir", required=True, help="local dir with linux/amd64 qm-daemon and qm-governor")
+    ap.add_argument("--bin-dir", required=True, help="local dir with linux/amd64 qm-daemon and qm-governor, plus a local qm-sign")
     ap.add_argument("--llama", required=True, help="local llama-server (tokenizer only)")
     ap.add_argument("--model", required=True, help="local copy of the Qwen3 0.6B Q8_0 GGUF (tokenizer only)")
     ap.add_argument("--donor-llama", default="/srv/qm/llama/llama-server")
@@ -310,6 +387,8 @@ sudo install -d -o root -g root -m 0700 {REMOTE_ROOT}/cap""")
         put_remote(a.donor_ssh, f"{REMOTE_ROOT}/state/state.json", json.dumps(state))
         put_remote(a.donor_ssh, f"{REMOTE_ROOT}/gov/envelope.json", json.dumps(envelope))
         put_remote(a.donor_ssh, f"{REMOTE_ROOT}/donor.json", json.dumps(donor))
+        lab = LabMaintainer(work, a.bin_dir)
+        op_args = install_maintainer(a.donor_ssh, REMOTE_ROOT, lab, "p4-donor")
         ssh(a.donor_ssh, f"""set -e
 sudo systemd-run --quiet --unit qm-p4-cap tcpdump -i any -nn -s 96 -w {REMOTE_ROOT}/cap/donor.pcap
 sudo systemd-run --quiet --unit qm-p4-gov --uid quiltmesh --gid quiltmesh -p ProtectHome=yes -p PrivateTmp=yes \
@@ -319,7 +398,7 @@ sudo systemd-run --quiet --unit qm-p4-donor --uid quiltmesh --gid quiltmesh -p P
   -p Environment=QUILTMESH_METERED=0 \
   {REMOTE_BIN}/qm-daemon -state-dir {REMOTE_ROOT}/state -addr {DONOR_API} -sidecar /nonexistent \
   -requests-url "" -governor-config {REMOTE_ROOT}/gov/governor.json -llama-server {a.donor_llama} \
-  -shared-donor-config {REMOTE_ROOT}/donor.json -tracker {a.tracker_url} -assume-idle""")
+  -shared-donor-config {REMOTE_ROOT}/donor.json -tracker {a.tracker_url} -assume-idle {op_args}""")
 
         def route_for(sess=None):
             st, body = http_json("GET", f"{a.tracker_url}/v0/routes?man={MANIFEST}&stage=model")
@@ -336,7 +415,7 @@ sudo systemd-run --quiet --unit qm-p4-donor --uid quiltmesh --gid quiltmesh -p P
         checks["donor_route_announced_via_relay"] = True
 
         # Requester: real daemon here, Shared enabled through native approval.
-        requester = LocalDaemon(work, "requester", a.bin_dir, a.tracker_url)
+        requester = LocalDaemon(work, "requester", a.bin_dir, a.tracker_url, extra_args=lab.requester_args())
         requester.enable_shared_requester()
         req_node = node_id_from_key(os.path.join(requester.state, "node.key"))
 
@@ -380,7 +459,8 @@ sudo systemd-run --quiet --unit qm-p4-donor --uid quiltmesh --gid quiltmesh -p P
         wait_for(lambda: http_json("GET", f"http://127.0.0.1:{lport}/healthz", timeout=2)[0] == 200, 20, "tracker tunnel")
         wait_for(lambda: route_for(), 90, "donor route before fail-closed", 1)
         requester = LocalDaemon(work, "requester", a.bin_dir, f"http://127.0.0.1:{lport}",
-                                {"SSL_CERT_FILE": os.path.join(bogus_dir, "ca.pem"), "SSL_CERT_DIR": bogus_dir})
+                                {"SSL_CERT_FILE": os.path.join(bogus_dir, "ca.pem"), "SSL_CERT_DIR": bogus_dir},
+                                extra_args=lab.requester_args())
         requester.enable_shared_requester()
         fail_from = time.time()
         st, body = chat()

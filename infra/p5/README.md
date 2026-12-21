@@ -13,7 +13,7 @@ log in to it.
 ## Run
 
 ```bash
-(cd daemon && for c in qm-daemon qm-governor; do
+(cd daemon && for c in qm-daemon qm-governor qm-sign; do
   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/qm-p4-bin/$c ./cmd/$c; done)
 python3 infra/p5/p5_crosshost.py \
   --donor-ssh <donor> \

@@ -20,8 +20,15 @@ Results: [spikes/results/P4.md](../../spikes/results/P4.md).
 
 ## Run
 
+Whole-model Shared routes are maintainer-only (06 #45), so the harness
+runs the donor as a maintainer: it creates a throwaway lab root with
+`qm-sign` (hence the third binary), gives the donor a fresh node key and a
+boost role certificate, runs it on the maintainer profile (25% CPU, GPU
+off), and pins the lab root on the local requester. The lab root never
+leaves the work directory and is not a production key.
+
 ```bash
-(cd daemon && for c in qm-daemon qm-governor; do
+(cd daemon && for c in qm-daemon qm-governor qm-sign; do
   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/qm-p4-bin/$c ./cmd/$c; done)
 python3 infra/p4/p4_crosshost.py \
   --donor-ssh <donor> --relay-ssh <relay-host> \

@@ -48,7 +48,7 @@ def donor_unit(tag):
     return (f"qm-embed2-{tag}-donor", f"qm-embed2-{tag}-gov")
 
 
-def install_donor(ssh, tag, relay_url, tracker_url, ticket, session, model_path, bin_dir):
+def install_donor(ssh, tag, relay_url, tracker_url, ticket, session, model_path, bin_dir, lab):
     root = f"/var/lib/qm-embed2-{tag}"
     remote_bin = f"/srv/qm/embed2-{tag}"
     donor_unit_name, gov_unit = donor_unit(tag)
@@ -58,8 +58,8 @@ def install_donor(ssh, tag, relay_url, tracker_url, ticket, session, model_path,
     envelope = {
         "v": 0, "sharedMode": True, "operator": True,
         "resources": {
-            "cpu": {"enabled": True, "dutyPct": 100, "windowMs": 10000, "burstMs": 250},
-            "gpu": {"enabled": False, "dutyPct": 100, "windowMs": 10000, "burstMs": 250, "vramBytes": 1 << 30},
+            "cpu": {"enabled": True, "dutyPct": 25, "windowMs": 10000, "burstMs": 250},
+            "gpu": {"enabled": False, "dutyPct": 0, "windowMs": 10000, "burstMs": 250, "vramBytes": 1 << 30},
             "ram": {"enabled": True, "maxBytes": 2 << 30},
             "disk": {"enabled": False, "maxBytes": 1 << 30, "maxFreePct": 10},
             "network": {"enabled": False, "upPct": 10, "downPct": 10},
@@ -90,6 +90,7 @@ sudo install -d -o quiltmesh -g quiltmesh -m 0700 {root} {root}/state {root}/gov
     p4.put_remote(ssh, f"{root}/state/state.json", json.dumps(state))
     p4.put_remote(ssh, f"{root}/gov/envelope.json", json.dumps(envelope))
     p4.put_remote(ssh, f"{root}/donor.json", json.dumps(donor))
+    op_args = p4.install_maintainer(ssh, root, lab, f"embed2-{tag}")
     p4.ssh(ssh, f"""set -e
 sudo systemd-run --quiet --unit {gov_unit} --uid quiltmesh --gid quiltmesh -p ProtectHome=yes -p PrivateTmp=yes \
   {remote_bin}/qm-governor -state-dir {root}/gov -addr 127.0.0.1:18893
@@ -98,7 +99,7 @@ sudo systemd-run --quiet --unit {donor_unit_name} --uid quiltmesh --gid quiltmes
   -p Environment=QUILTMESH_METERED=0 \
   {remote_bin}/qm-daemon -state-dir {root}/state -addr 127.0.0.1:18892 -sidecar /nonexistent \
   -requests-url "" -governor-config {root}/gov/governor.json -llama-server /srv/qm/llama/llama-server \
-  -shared-donor-config {root}/donor.json -tracker {tracker_url} -assume-idle""")
+  -shared-donor-config {root}/donor.json -tracker {tracker_url} -assume-idle {op_args}""")
     return donor_unit_name, gov_unit
 
 
@@ -140,13 +141,14 @@ def main():
         log(f"canary tokens: {len(canary_tokens)}")
 
         sessions = []
+        lab = p4.LabMaintainer(work, a.bin_dir)
         for i, ssh in enumerate(a.donor_ssh):
             tag = "a" if i == 0 else "b"
             ticket = f"embed2{tag}-" + secrets.token_hex(16)
             session = f"embed2-{tag}-session-" + secrets.token_hex(8)
             log(f"installing donor {tag}")
             units.append((ssh, tag))
-            install_donor(ssh, tag, a.relay_url, a.tracker_url, ticket, session, a.donor_model, a.bin_dir)
+            install_donor(ssh, tag, a.relay_url, a.tracker_url, ticket, session, a.donor_model, a.bin_dir, lab)
             sessions.append(session)
 
         def routes():
@@ -173,7 +175,7 @@ def main():
         log("both donor routes announced")
         checks["two_donor_routes_announced"] = True
 
-        requester = p4.LocalDaemon(work, "requester", a.bin_dir, a.tracker_url)
+        requester = p4.LocalDaemon(work, "requester", a.bin_dir, a.tracker_url, extra_args=lab.requester_args())
         requester.enable_shared_requester()
 
         t0 = time.time()

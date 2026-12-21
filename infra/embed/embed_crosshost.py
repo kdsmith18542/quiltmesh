@@ -60,8 +60,8 @@ def embed_donor_files(relay_url, ticket, session, model_path):
     envelope = {
         "v": 0, "sharedMode": True, "operator": True,
         "resources": {
-            "cpu": {"enabled": True, "dutyPct": 100, "windowMs": 10000, "burstMs": 250},
-            "gpu": {"enabled": False, "dutyPct": 100, "windowMs": 10000, "burstMs": 250, "vramBytes": 1 << 30},
+            "cpu": {"enabled": True, "dutyPct": 25, "windowMs": 10000, "burstMs": 250},
+            "gpu": {"enabled": False, "dutyPct": 0, "windowMs": 10000, "burstMs": 250, "vramBytes": 1 << 30},
             "ram": {"enabled": True, "maxBytes": 2 << 30},
             "disk": {"enabled": False, "maxBytes": 1 << 30, "maxFreePct": 10},
             "network": {"enabled": False, "upPct": 10, "downPct": 10},
@@ -87,7 +87,7 @@ def main():
     ap.add_argument("--relay-ssh", required=True, help="SSH destination of the relay host (log sweep)")
     ap.add_argument("--relay-url", required=True)
     ap.add_argument("--tracker-url", required=True)
-    ap.add_argument("--bin-dir", required=True, help="local dir with linux/amd64 qm-daemon and qm-governor")
+    ap.add_argument("--bin-dir", required=True, help="local dir with linux/amd64 qm-daemon and qm-governor, plus a local qm-sign")
     ap.add_argument("--llama", required=True, help="local llama-server (tokenizer only)")
     ap.add_argument("--model", required=True, help="local copy of the embedding GGUF (tokenizer only)")
     ap.add_argument("--donor-llama", default="/srv/qm/llama/llama-server")
@@ -134,6 +134,8 @@ sudo install -d -o root -g root -m 0700 {REMOTE_ROOT}/cap""")
         p4.put_remote(a.donor_ssh, f"{REMOTE_ROOT}/state/state.json", json.dumps(state))
         p4.put_remote(a.donor_ssh, f"{REMOTE_ROOT}/gov/envelope.json", json.dumps(envelope))
         p4.put_remote(a.donor_ssh, f"{REMOTE_ROOT}/donor.json", json.dumps(donor))
+        lab = p4.LabMaintainer(work, a.bin_dir)
+        op_args = p4.install_maintainer(a.donor_ssh, REMOTE_ROOT, lab, "embed-donor")
         p4.ssh(a.donor_ssh, f"""set -e
 sudo systemd-run --quiet --unit qm-embed-cap tcpdump -i any -nn -s 96 -w {REMOTE_ROOT}/cap/donor.pcap
 sudo systemd-run --quiet --unit qm-embed-gov --uid quiltmesh --gid quiltmesh -p ProtectHome=yes -p PrivateTmp=yes \
@@ -143,7 +145,7 @@ sudo systemd-run --quiet --unit qm-embed-donor --uid quiltmesh --gid quiltmesh -
   -p Environment=QUILTMESH_METERED=0 \
   {REMOTE_BIN}/qm-daemon -state-dir {REMOTE_ROOT}/state -addr {p4.DONOR_API} -sidecar /nonexistent \
   -requests-url "" -governor-config {REMOTE_ROOT}/gov/governor.json -llama-server {a.donor_llama} \
-  -shared-donor-config {REMOTE_ROOT}/donor.json -tracker {a.tracker_url} -assume-idle""")
+  -shared-donor-config {REMOTE_ROOT}/donor.json -tracker {a.tracker_url} -assume-idle {op_args}""")
 
         def route_for(sess=None):
             st, body = p4.http_json("GET", f"{a.tracker_url}/v0/routes?man={MANIFEST}&stage=model")
@@ -159,7 +161,7 @@ sudo systemd-run --quiet --unit qm-embed-donor --uid quiltmesh --gid quiltmesh -
         log("donor route announced")
         checks["donor_route_announced_via_relay"] = True
 
-        requester = p4.LocalDaemon(work, "requester", a.bin_dir, a.tracker_url)
+        requester = p4.LocalDaemon(work, "requester", a.bin_dir, a.tracker_url, extra_args=lab.requester_args())
         requester.enable_shared_requester()
 
         t0 = time.time()

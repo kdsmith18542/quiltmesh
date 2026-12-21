@@ -28,7 +28,7 @@ the `--donor-model` path; the donor config is `mode: "embedding"` bound to
 the signed `class=embedding` manifest.
 
 ```bash
-(cd daemon && for c in qm-daemon qm-governor; do
+(cd daemon && for c in qm-daemon qm-governor qm-sign; do
   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/qm-p4-bin/$c ./cmd/$c; done)
 python3 infra/embed/embed_crosshost.py \
   --donor-ssh <donor> --relay-ssh <relay-host> \
