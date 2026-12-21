@@ -182,6 +182,70 @@ func DialPipeContext(ctx context.Context, path string) (net.Conn, error) {
 	return winio.DialPipeContext(ctx, path)
 }
 
+const fileAllAccess = 0x001F01FF
+
+// expandFileMask maps generic access bits to the concrete file rights they
+// imply, so inherited ACEs (e.g. RX from Program Files) can be compared with
+// a requested GENERIC_READ/GENERIC_EXECUTE mask.
+func expandFileMask(mask uint32) uint32 {
+	if mask&windows.GENERIC_ALL != 0 {
+		return (mask | fileAllAccess) &^ (windows.GENERIC_READ | windows.GENERIC_WRITE | windows.GENERIC_EXECUTE)
+	}
+	out := mask &^ (windows.GENERIC_READ | windows.GENERIC_WRITE | windows.GENERIC_EXECUTE)
+	if mask&windows.GENERIC_READ != 0 {
+		out |= windows.FILE_GENERIC_READ
+	}
+	if mask&windows.GENERIC_WRITE != 0 {
+		out |= windows.FILE_GENERIC_WRITE
+	}
+	if mask&windows.GENERIC_EXECUTE != 0 {
+		out |= windows.FILE_GENERIC_EXECUTE
+	}
+	return out
+}
+
+var allApplicationPackagesSID = "S-1-15-2-1"
+
+// daclAllowsFileAccess reports whether dacl already grants mask on the object
+// itself to sid (or to the built-in ALL APPLICATION PACKAGES group that every
+// AppContainer token carries). It is used when the caller is not allowed to
+// rewrite the DACL, such as an ordinary user launching an app installed under
+// Program Files.
+func daclAllowsFileAccess(dacl *windows.ACL, sid *windows.SID, mask windows.ACCESS_MASK) bool {
+	if dacl == nil || sid == nil {
+		return false
+	}
+	allApps, _ := windows.StringToSid(allApplicationPackagesSID)
+	need := expandFileMask(uint32(mask))
+	if need == 0 {
+		return false
+	}
+	var allow, deny uint32
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil || ace == nil {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE && ace.Header.AceType != windows.ACCESS_DENIED_ACE_TYPE {
+			continue
+		}
+		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
+			continue
+		}
+		aceSID := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if !aceSID.Equals(sid) && (allApps == nil || !aceSID.Equals(allApps)) {
+			continue
+		}
+		effective := expandFileMask(uint32(ace.Mask))
+		if ace.Header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE {
+			allow |= effective
+		} else {
+			deny |= effective
+		}
+	}
+	return allow&need == need && deny&need == 0
+}
+
 // GrantPath adds an inheritable allow ACE for sid on path.
 func GrantPath(path string, sid *windows.SID, mask windows.ACCESS_MASK) error {
 	abs, err := filepath.Abs(path)
@@ -211,6 +275,9 @@ func GrantPath(path string, sid *windows.SID, mask windows.ACCESS_MASK) error {
 		return fmt.Errorf("ACLFromEntries(%s): %w", abs, err)
 	}
 	if err := windows.SetNamedSecurityInfo(abs, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, nacl, nil); err != nil {
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) && daclAllowsFileAccess(dacl, sid, mask) {
+			return nil
+		}
 		return fmt.Errorf("SetNamedSecurityInfo(%s): %w", abs, err)
 	}
 	return nil
