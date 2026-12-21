@@ -384,10 +384,11 @@ fn ensure_pipe_bridge(pipe: &str) -> Result<String, String> {
 
 #[tauri::command]
 fn daemon_config() -> Result<DaemonConfig, String> {
-    // The daemon is normally spawned in setup; retry briefly so the webview
-    // can call this as soon as it loads.
+    // The daemon is normally spawned in setup by the governor supervisor;
+    // allow up to 15s for config creation (slower VMs/AV scans can exceed 5s)
+    // so the first webview call does not fail before the daemon is ready.
     let mut last = String::new();
-    for _ in 0..50 {
+    for _ in 0..150 {
         match read_daemon_config() {
             Ok(mut cfg) => {
                 if cfg.pipe.is_empty() {
