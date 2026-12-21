@@ -220,7 +220,17 @@ func TestStageSpotRuntimeSamplingReplayRetryWipeAndBounds(t *testing.T) {
 	if res.Outcome != "passed" || res.Attempts != 2 {
 		t.Fatalf("lease 4 result = %+v", res)
 	}
+	// OnResult runs before the worker decrements Active; wait briefly for the
+	// job to finish before asserting the idle runtime stats snapshot.
+	deadline := time.Now().Add(time.Second)
 	stats := rt.Stats()
+	for stats.Queued != 0 || stats.Active != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("stage spot worker did not become idle: %+v", stats)
+		}
+		time.Sleep(time.Millisecond)
+		stats = rt.Stats()
+	}
 	if stats.Scheduled != 3 || stats.Passed != 2 || stats.Failed != 1 || stats.Skipped != 1 ||
 		stats.Errors != 0 || stats.Dropped != 0 || stats.Queued != 0 || stats.Active != 0 {
 		t.Fatalf("stage spot stats = %+v", stats)
