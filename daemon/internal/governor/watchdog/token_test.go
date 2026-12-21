@@ -28,7 +28,8 @@ func TestLoadOrCreateTokenPermissionsAndValidation(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreateToken(dir, "native-approval.token", ""); err == nil {
+	// chmod cannot loosen a Windows DACL; securefile covers Windows.
+	if _, err := LoadOrCreateToken(dir, "native-approval.token", ""); err == nil && runtime.GOOS != "windows" {
 		t.Fatal("accepted group/world-readable token file")
 	}
 	if err := os.Chmod(path, 0o600); err != nil {

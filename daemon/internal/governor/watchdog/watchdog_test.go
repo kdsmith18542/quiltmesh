@@ -106,7 +106,7 @@ func TestEnvelopeStorePersistenceAndPermissions(t *testing.T) {
 	if err := os.Chmod(store.Path(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopened.Load(); err == nil {
+	if _, err := reopened.Load(); err == nil && runtime.GOOS != "windows" {
 		t.Fatal("loaded group/world-readable envelope")
 	}
 	if err := os.Chmod(store.Path(), 0o600); err != nil {
@@ -376,7 +376,7 @@ func TestConfigFilePermissionsAndContent(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadConfigFile(path); err == nil {
+	if _, err := ReadConfigFile(path); err == nil && runtime.GOOS != "windows" {
 		t.Fatal("read group/world-readable governor config")
 	}
 }
