@@ -190,6 +190,7 @@ func TestRealModelQwen3OnnxStageSlices(t *testing.T) {
 		}
 		runner, err := stageexec.New(stageexec.Config{
 			ExecutorPath: executor, OnnxRuntimePath: lib, Timeout: 120 * time.Second,
+			ExecutionProvider: stageTestProvider(),
 		}, manifestRef, st, stageFiles)
 		if err != nil {
 			t.Fatalf("stage %s init: %v", st.ID, err)

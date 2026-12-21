@@ -18,6 +18,10 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageexec"
 )
 
+func stageTestProvider() string {
+	return strings.TrimSpace(os.Getenv("QM_STAGE_PROVIDER"))
+}
+
 // TestRealModelQwen3StatefulStageSlices runs the stateful Qwen3 export once
 // over the prompt through all 9 real stage helpers, then checks the prefill
 // hidden state, per-layer KV-cache slots and final top logits against the S9
@@ -111,6 +115,7 @@ func TestRealModelQwen3StatefulStageSlices(t *testing.T) {
 		}
 		runner, err := stageexec.New(stageexec.Config{
 			ExecutorPath: executor, OnnxRuntimePath: lib, Timeout: 120 * time.Second,
+			ExecutionProvider: stageTestProvider(),
 		}, manifestRef, st, stageFiles)
 		if err != nil {
 			t.Fatalf("stage %s init: %v", st.ID, err)
@@ -359,8 +364,12 @@ func TestRealModelQwen3StatefulStageSlices(t *testing.T) {
 		}
 		break
 	}
-	t.Logf("stateful KV cache layout: cache_len=%d used_prefix=%d zero_tail_slots=%d per_layer_stage_state_bytes=%d",
-		cacheLen, seq, cacheLen-seq, stageStateBytes)
+	provider := stageTestProvider()
+	if provider == "" {
+		provider = "cpu"
+	}
+	t.Logf("stateful KV cache layout: cache_len=%d used_prefix=%d zero_tail_slots=%d per_layer_stage_state_bytes=%d provider=%s",
+		cacheLen, seq, cacheLen-seq, stageStateBytes, provider)
 
 	const vocab = 151936
 	logitVals := f32FromBytes(logits.Data)

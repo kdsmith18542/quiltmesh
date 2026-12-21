@@ -27,6 +27,10 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
 
+func stageTestProvider() string {
+	return strings.TrimSpace(os.Getenv("QM_STAGE_PROVIDER"))
+}
+
 // TestRealModelQwen3StatefulDecodeAcrossRelay validates the stateful Qwen3
 // 0.6B export (fixed-shape KV-cache states + absolute-position RoPE) through
 // the real relay-only multi-donor pipeline across several requester decode
@@ -179,6 +183,7 @@ func TestRealModelQwen3StatefulDecodeAcrossRelay(t *testing.T) {
 		}
 		runner, err := stageexec.New(stageexec.Config{
 			ExecutorPath: executor, OnnxRuntimePath: lib, Timeout: 120 * time.Second,
+			ExecutionProvider: stageTestProvider(),
 		}, manifestDigest, st, sf)
 		if err != nil {
 			t.Fatalf("stage %s init: %v", st.ID, err)
@@ -349,6 +354,10 @@ func TestRealModelQwen3StatefulDecodeAcrossRelay(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("stateful real-model pipeline: %d stages x %d steps, context_max=%d state_len=%d prompt_tokens=%d, %d distinct donors, tokens=%v, elapsed=%s",
-		len(desc.Stages), decodeSteps, maxContext, stateLen, len(tokens), len(seenDonors), got, elapsed.Round(time.Millisecond))
+	provider := stageTestProvider()
+	if provider == "" {
+		provider = "cpu"
+	}
+	t.Logf("stateful real-model pipeline: %d stages x %d steps, context_max=%d state_len=%d prompt_tokens=%d, %d distinct donors, provider=%s, tokens=%v, elapsed=%s",
+		len(desc.Stages), decodeSteps, maxContext, stateLen, len(tokens), len(seenDonors), provider, got, elapsed.Round(time.Millisecond))
 }

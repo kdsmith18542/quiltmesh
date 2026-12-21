@@ -1009,7 +1009,13 @@ with chunked 1 MiB KV states and calibrated longer-context logprob tolerance
 decode steps crossed the 256-token boundary, matched S9 `[198, 9, 9707]`
 across 9 relay donors with chunked 2 MiB KV states, and calibrated the
 ≥256-token tail-token logprob limit to 0.30 (P3k;
-`spikes/results/P3k.md`). Under default
+`spikes/results/P3k.md`). On a real Windows 10 host with an NVIDIA GTX
+1050 Ti, the ONNX Runtime 1.22.0 DirectML provider ran the real stateful
+Qwen3 0.6B stages and 4-step relay decode with exact reference tokens, while
+missing CUDA failed closed; DirectML was slower than CPU on the tiny stages
+(P3l; `spikes/results/P3l.md`). Gated real-model tests now accept
+`QM_STAGE_PROVIDER` (`cpu`/`dml`/`cuda`/`tensorrt`/`coreml`/`openvino`) and
+log the active provider. Under default
 10% volunteer envelopes, an 11-donor-process two-host lab pipeline measured
 0.107 tokens/s for 4-step stateful decode and resumed from a mid-decode
 step-2 donor `SIGKILL` in 6.206 s on an alternate donor (P3e;

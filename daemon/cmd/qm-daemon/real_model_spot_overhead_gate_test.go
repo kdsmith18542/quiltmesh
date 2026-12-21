@@ -128,6 +128,7 @@ func TestRealModelQwen3StageSpotEstablishedOverheadGate(t *testing.T) {
 		}
 		runner, err := stageexec.New(stageexec.Config{
 			ExecutorPath: executor, OnnxRuntimePath: lib, Timeout: 120 * time.Second,
+			ExecutionProvider: stageTestProvider(),
 		}, manifestDigest, st, sf)
 		if err != nil {
 			t.Fatalf("stage %s init: %v", st.ID, err)

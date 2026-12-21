@@ -82,7 +82,11 @@ across 9 relay donors ([P3i](spikes/results/P3i.md)). A fully-filled
 ([P3j](spikes/results/P3j.md)). A 512-slot cache with a 256-token prompt + 3
 decode steps crossed the 256-token boundary and matched S9
 `[198, 9, 9707]` across 9 relay donors with chunked 2 MiB KV states
-([P3k](spikes/results/P3k.md)). On Linux the helper
+([P3k](spikes/results/P3k.md)). On a Windows 10 host with an NVIDIA GTX
+1050 Ti, the ONNX Runtime DirectML provider ran the real 9-stage stateful
+pipeline and matched `[9707, 9, 2303, 9707]`, though slower than CPU on the
+tiny model, and missing CUDA failed closed
+([P3l](spikes/results/P3l.md)). On Linux the helper
 self-confines
 with Landlock + seccomp before ONNX Runtime loads (read-only stage/runtime
 paths only, no network/writes/child exec/ptrace; [P3d](spikes/results/P3d.md)).
@@ -589,8 +593,11 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   (positions 0–257) and matched S9 `[198, 9, 9707]` across 9 relay donors
   with chunked 2 MiB KV states; the max logprob delta calibrated to 0.30 at
   `seq >= 256` on a low-probability tail token while hidden/KV/mean/top-1
-  bounds stayed unchanged (P3k). Longer-context/large-model state
-  calibration remains open. Recompute is the default on churn.
+  bounds stayed unchanged (P3k). On a Windows 10 host with an NVIDIA GTX
+  1050 Ti, the ONNX Runtime DirectML provider ran the real stateful pipeline
+  and 4-step relay decode matching `[9707, 9, 2303, 9707]`, slower than CPU
+  on the tiny model; missing CUDA failed closed (P3l). Longer-context/large-model
+  state calibration remains open. Recompute is the default on churn.
 - Chunked tensor continuation: stage tensors may total up to 256 MiB per side
   with ≤1 MiB wire frames. If a stream is interrupted/preempted after verified
   chunks, the requester retains only the in-memory partial output (zeroed on
@@ -923,15 +930,18 @@ Before Phase 3 claims Shared mode inference:
    ([P3j](spikes/results/P3j.md)). A 512-slot cache crossing the 256-token
    boundary with a 256-token prompt + 3 decode steps matched S9
    `[198, 9, 9707]` across 9 relay donors with chunked 2 MiB KV states
-   ([P3k](spikes/results/P3k.md)).
+   ([P3k](spikes/results/P3k.md)). Real Windows DirectML provider execution
+   on a consumer NVIDIA GPU passed the real stateful Qwen3 0.6B calibration
+   and 4-step relay decode (tokens `[9707, 9, 2303, 9707]`; DirectML slower
+   than CPU on the tiny stages) ([P3l](spikes/results/P3l.md)).
    Linux helper confinement ([P3d](spikes/results/P3d.md)): a tighter
    Landlock read-only allowlist + seccomp filter blocks network, writes,
    child execution, ptrace and administrative syscalls; escape probes and all
    real stage tests pass through the sandboxed helper. Still required:
    longer-context/large-model state decode calibration beyond 512 slots,
-   non-Linux helper-only sandbox wrappers, real GPU-provider execution
-   (CPU-only provider policy enforced) and hostile real-model/oversize
-   tensor gates.
+   non-Linux helper-only sandbox wrappers, real CUDA/TensorRT/CoreML/OpenVINO
+   provider measurements and governed GPU-duty/VRAM caps (DirectML measured
+   in P3l) and hostile real-model/oversize tensor gates.
 2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;
    packet capture confirms donor sees relay, relay sees no plaintext; direct
    path/failure refuses or queues; padding/cadence test; privacy tests P4/P5
