@@ -957,3 +957,14 @@ Before Phase 3 claims Shared mode inference:
    measured limits before any home-swarm claim.
 6. **Gate wiring:** Phase 3 gates in 05 link directly to these spikes and
    privacy tests in 08; no UI/trust label claims a guarantee before they pass.
+
+## 11. Backlog: context/state economics and app-layer follow-ups
+
+Non-gating follow-ups are tracked in
+[docs/design/context-state-economics.md](docs/design/context-state-economics.md):
+KV-state wire/memory profiling and compact-state experiments, explicit
+per-envelope context/state budgets, verified public-prefix caches on operator
+mirrors, optional app-layer long-document map-reduce/RAG orchestration, and
+operator-tier speculative/teacher-assisted experiments. These do not relax
+the relay-only, privacy, 10%-cap or spot-check rules, and do not replace the
+Phase 3 gates above.

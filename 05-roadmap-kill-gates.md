@@ -313,6 +313,15 @@ private-network stages run only on attested confidential hardware.
   pipeline. Start with DeepSeek distills/smaller MoE; prove full
   671B-class MoE first on co-located boost/high-bandwidth nodes, then
   extend to volunteer slices as measurements allow.
+- Non-gating context/state follow-ups (after the gates above):
+  [docs/design/context-state-economics.md](docs/design/context-state-economics.md)
+  tracks KV-state profiling and compact-state experiments, per-envelope
+  context/state budgets, verified public-prefix caches on operator mirrors,
+  optional app-layer long-document map-reduce/RAG orchestration, and
+  operator-tier speculative/aggregation experiments. Existing privacy,
+  relay-only, 10%-cap and spot-check rules are unchanged; blanket 5–10%
+  auditing, direct P2P inference, DHT discovery, untrusted donor KV
+  persistence and global slashing are explicitly not adopted.
 
 ## Phase 4 — Monetization
 Order (06 #14): static sponsor zone at launch, premium servers 1–3

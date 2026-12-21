@@ -142,3 +142,6 @@ TOKENS=$(python3 -c "print(','.join(map(str, ([9707,198,9]*86)[:256])))")
 - Decode-step validation checks generated token agreement against the S9
   full-recompute oracle; per-step hidden/KV numeric references during
   autoregressive decode beyond prefill are not captured.
+- Follow-up context/state economics and compact-state planning from the
+  observed 112 MiB/step KV state at 512 slots:
+  [docs/design/context-state-economics.md](../../docs/design/context-state-economics.md).
