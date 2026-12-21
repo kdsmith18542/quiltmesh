@@ -17,6 +17,7 @@ reply, metadata-only receipt credit and operator labels.
 | Shared chat completes through the relay | pass — 32 tokens, **7.76 s** end-to-end (4.5 s donor inference), Qwen3 0.6B Q8_0 from the mirror |
 | Receipt and reciprocity credit applied | pass — `peer_served_us`, units 32, credited 33,554,432 |
 | Labels | pass — `operatorProvenance: project-boost`, `contentReadability: operator-readable`, `verification.operatorRole: true`, `verification.manifest: preview` |
+| Repeat request after session rotation and a >5 min idle period | pass — 32 tokens in **7.83 s**; idle session refreshed before the introduce timestamp could expire |
 | Spot check | scheduled; with a single maintainer route there is no alternate donor to replay |
 
 ## Setup
@@ -55,10 +56,25 @@ The re-run completed with the 25% duty envelope and the 4.5 s inference
 duration. Focused unit tests cover normalized CPU intervals and the Linux stat
 parser.
 
+## Idle-session finding fixed during this run
+
+The second request after a 12-minute idle period failed the relay handshake
+with `relaywire: invalid introduce message`: the route hint refreshed every
+15 s, but the donor's introduce message was created when its session started
+and `relaywire.Establish` rejects introduces older than 5 minutes. A quiet
+maintainer route therefore failed the first request after five idle minutes.
+
+Fixed in `qm-daemon`: whole-model, embedding and stage donors now refresh an
+idle handshake at **4 minutes** (before the 5-minute introduce skew ceiling)
+and rotate to a fresh session id/tracker route. Verified live: the route
+rotated while idle and a request made well over five minutes after the prior
+session's introduce succeeded (7.83 s), followed by normal one-shot session
+rotation.
+
 ## Limits
 
-- One maintainer node, one donor route, one request; alternate-donor spot
-  replay still needs a second maintainer route or slice donor.
+- One maintainer node, one donor route; alternate-donor spot replay still
+  needs a second maintainer route or slice donor.
 - Preview catalogue manifest is unsigned, so the route label reports
   `manifest: preview` while the operator labels are verified.
 - Operator root is currently a single offline project key (not threshold
