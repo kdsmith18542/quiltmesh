@@ -4,8 +4,12 @@ Go daemon behind the Tauri UI.
 
 ## What works in this MVP
 
-- Loads two real, validated preview manifests (Qwen3 0.6B Q8_0 and Qwen3 8B
-  Q4_K_M) embedded from the documented pinned Hugging Face URLs.
+- Loads real, validated built-in manifests from pinned Hugging Face URLs:
+  the original preview models (Qwen3 0.6B Q8_0, Qwen3 8B Q4_K_M and
+  nomic-embed-text v1.5 Q4_K_M) and the maintainer-approved starter-line
+  MoE lineup (Gemma 4 26B A4B QAT Q4_0, GLM-4.7-Flash Q4_K_M, Nemotron 3
+  Nano Omni 30B A3B Q4_K_M, Qwen4 35B A3B Q4_K_M, gpt-oss 20B/120B MXFP4,
+  Mistral Small 4 Q4_K_M and Nemotron 3.5 Super VL 120B A12B Q4_0).
 - Downloads files **only from `huggingface.co` / `*.hf.co`**, following
   allowlisted HTTPS redirects (HEAD resolve refreshed hourly and on 401/403,
   then up to 8 parallel range workers). Single-file and multi-file manifests are supported: each file is
@@ -238,11 +242,12 @@ Go daemon behind the Tauri UI.
 
 ## Known MVP limits
 
-- Built-in preview catalogue is **not signed/transparency-logged yet**
-  (S7/S4 pending) and is labelled as preview data in the UI. Signed catalogues
-  can require transparency inclusion proofs with `-transparency-roots`, but
-  the public Sigstore Rekor S7 spike and production log/key custody remain
-  operational follow-ups.
+- Built-in preview and maintainer-approved starter-line manifests are
+  **not signed/transparency-logged yet** (S7/S4 pending) and are labelled
+  as built-in preview/starter data in the UI. Signed catalogues can require
+  transparency inclusion proofs with `-transparency-roots`, but the public
+  Sigstore Rekor S7 spike and production log/key custody remain operational
+  follow-ups.
 - Multi-piece tiles with a peer outboard proof split 256 KiB pieces between
   peers (even) and Bao-verified HTTPS range workers (odd) with joint tile
   completion; single-piece tiles and fallback paths can still fetch a tile
@@ -406,8 +411,8 @@ Go daemon behind the Tauri UI.
   seed handles and re-seeds opted-in local models after a capped backoff
   (1s doubling to 32s; reset on a successful seed). Pending peer fetches
   fail over to HTTPS.
-- Built-in preview catalogue manifests are still labelled preview data.
-  Signed catalogue loading verifies hybrid signatures and signed tiler
+- Built-in preview and starter-line manifests are still labelled as
+  unsigned built-in data. Signed catalogue loading verifies hybrid signatures and signed tiler
   lists; optional inclusion-proof bundles are enforced with
   `-transparency-roots` (`internal/transparency`), but no production signing
   keys/log exist yet (06 #13 custody decision), the public Rekor S7 acceptance
