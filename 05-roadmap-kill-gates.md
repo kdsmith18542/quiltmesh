@@ -270,9 +270,11 @@ decision 06 #44. SPEC §10.4.
   wiring built** (`mode: "embedding"` donor, `ServeEmbedDonor`/`RequestEmbed`
   with queue + sealed `output_dim` frames); the warning covers embedding
   work. Alternate-donor re-embed spot check is implemented
-  (`audit.EmbedSpotRuntime`, cosine ≥ 0.999) and a cross-host P-style
-  capture passed 6/6 (`spikes/results/EP1.md`). A second independent embed
-  donor host is still open.
+  (`audit.EmbedSpotRuntime`, cosine ≥ 0.999) and passed **cosine 1.0 across
+  two independent embed donor hosts** (`spikes/results/EP2.md`). Cross-host
+  P-style capture passed 6/6 (`spikes/results/EP1.md`). Garbage/wrong-model
+  donors fail the spot gate in unit tests (new-donor window samples the
+  first 20 leases); a cross-host garbage-injection run remains open.
 - Local + Shared embed runtime built; the **user-facing** gate stays with
   the rest of post-v2 (Phase 3 chat gates first). Depends on nothing in
   v1/v2 except keeping manifest `class` backward compatible (`chat` default).

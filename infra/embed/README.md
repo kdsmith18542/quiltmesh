@@ -6,6 +6,8 @@
 - `embed_crosshost.py` — cross-host P-style capture for Shared embeddings
   (requester IP unlinkability, no content on the donor). Results:
   [spikes/results/EP1.md](../../spikes/results/EP1.md).
+- `embed_spot_crosshost.py` — two-host alternate-donor re-embed spot check
+  (cosine ≥ 0.999). Results: [spikes/results/EP2.md](../../spikes/results/EP2.md).
 
 ## Run (eval)
 
@@ -38,3 +40,18 @@ python3 infra/embed/embed_crosshost.py \
 The script prints one JSON report with no addresses or host names and exits
 non-zero if any check fails. Packet-header dumps in the work dir do hold
 addresses: keep those local.
+
+## Run (two-host spot check)
+
+Both donor hosts need the embedding GGUF at `--donor-model` and a
+`llama-server` wrapper at `/srv/qm/llama/llama-server`. Each host
+runs one `mode: "embedding"` donor session; the requester's embed spot
+runtime re-embeds on the other donor and records the cosine.
+
+```bash
+python3 infra/embed/embed_spot_crosshost.py \
+  --donor-ssh <donor-a> --donor-ssh <donor-b> \
+  --relay-url https://relay1.quiltmesh.com --tracker-url https://tracker.quiltmesh.com \
+  --bin-dir /tmp/qm-p4-bin --llama <local llama-server> --model <local embedding GGUF> \
+  --work /tmp/qm-embed-spot-run
+```

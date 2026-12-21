@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,5 +89,100 @@ func TestEmbedSpotRuntimeRejectsBadInput(t *testing.T) {
 	}
 	if _, err := NewEmbedSpotRuntime(EmbedSpotRuntimeConfig{}); err == nil {
 		t.Fatal("accepted missing replay")
+	}
+}
+
+// TestEmbedSpotCatchesGarbageDonorWithinNewDonorWindow locks the 05 Phase 3
+// gate: a new donor whose vectors are garbage is sampled on its first lease
+// (NewDonorLeases covers the first 20) and fails the cosine gate immediately.
+func TestEmbedSpotCatchesGarbageDonorWithinNewDonorWindow(t *testing.T) {
+	garbage := []float32{0, 0, 1, 0}
+	want := []float32{1, 0, 0, 0}
+	results := make(chan EmbedSpotResult, 32)
+	rt, err := NewEmbedSpotRuntime(EmbedSpotRuntimeConfig{
+		LeasePct: 2, NewDonorLeases: 20, QueueSize: 32,
+		Replay: func(_ context.Context, _ EmbedSpotReplay) (EmbedSpotObservation, error) {
+			return EmbedSpotObservation{ReplayDonor: "ed25519:garbage", Vector: append([]float32(nil), garbage...)}, nil
+		},
+		OnResult: func(res EmbedSpotResult) {
+			select {
+			case results <- res:
+			default:
+			}
+		},
+		Timeout:   2 * time.Second,
+		CosineMin: 0.999,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	// 20 leases from one brand-new donor — the whole new-donor window.
+	caughtAt := -1
+	for i := 0; i < 20; i++ {
+		if _, err := rt.Submit(EmbedSpotCandidate{
+			Manifest: "man:" + strings.Repeat("a", 64),
+			Donor:    "ed25519:garbage-donor", Lease: "lease-garbage-" + string(rune('a'+i%20)),
+			Input: []uint64{1, 2}, Expected: append([]float32(nil), want...), OutputDim: 4,
+		}); err != nil {
+			t.Fatalf("submit %d: %v", i, err)
+		}
+	}
+	// Drain results; the first lease must already be flagged.
+	deadline := time.After(5 * time.Second)
+	failures := 0
+	for failures < 1 {
+		select {
+		case res := <-results:
+			if res.Outcome == "failed" && res.Reason == "embedding_divergence" {
+				failures++
+				caughtAt = 0
+			} else if res.Outcome == "passed" {
+				t.Fatalf("garbage donor passed a spot check: %+v", res)
+			}
+		case <-deadline:
+			t.Fatal("garbage donor not caught")
+		}
+	}
+	if caughtAt != 0 {
+		t.Fatal("garbage donor not caught on first sampled lease")
+	}
+	st := rt.Stats()
+	if st.Failed == 0 || st.Passed != 0 {
+		t.Fatalf("stats = %+v want failed>0 passed=0", st)
+	}
+}
+
+// TestEmbedSpotCatchesWrongModelDim locks fail-closed on a vector from a
+// different model (dim mismatch vs the signed output_dim).
+func TestEmbedSpotCatchesWrongModelDim(t *testing.T) {
+	results := make(chan EmbedSpotResult, 2)
+	rt, err := NewEmbedSpotRuntime(EmbedSpotRuntimeConfig{
+		LeasePct: 100,
+		Replay: func(_ context.Context, replay EmbedSpotReplay) (EmbedSpotObservation, error) {
+			// Wrong model: 3 floats against a signed output_dim of 4.
+			return EmbedSpotObservation{ReplayDonor: "ed25519:wrong", Vector: []float32{1, 0, 0}}, nil
+		},
+		OnResult: func(res EmbedSpotResult) { results <- res },
+		Timeout:  2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if _, err := rt.Submit(EmbedSpotCandidate{
+		Donor: "ed25519:orig", Lease: "lease-wrongdim001",
+		Input: []uint64{1}, Expected: []float32{1, 0, 0, 0}, OutputDim: 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-results:
+		if res.Outcome != "failed" || res.Reason != "dim_mismatch" {
+			t.Fatalf("result = %+v want dim_mismatch", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("wrong-dim donor not flagged")
 	}
 }
