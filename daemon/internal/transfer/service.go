@@ -407,12 +407,15 @@ func (s *Service) renewOrGrantLeaseLocked(now time.Time, active bool, guard gove
 		return false
 	}
 	if err := s.gov.ReportGuards(guard); err != nil {
+		s.logf("transfer: governor guard report failed: %v", err)
 		s.revokeLeaseLocked()
 		return false
 	}
 	if s.leaseID != "" {
 		if _, err := s.gov.RenewLease(s.leaseID, now); err == nil {
 			return true
+		} else {
+			s.logf("transfer: governor lease renewal failed: %v", err)
 		}
 		s.gov.RevokeLease(s.leaseID)
 		s.leaseID = ""
@@ -649,13 +652,19 @@ func (s *Service) guardTick() {
 	leaseOK := s.renewOrGrantLeaseLocked(now, active, guard)
 	should := leaseOK && s.shouldSeedLockedWithGuardLocked(guard, now)
 	if !leaseOK || !should {
+		denyReason := ""
+		if leaseOK {
+			if ok, reason := s.gov.NetworkWorkAllowed(s.leaseID, guard, now); !ok {
+				denyReason = string(reason)
+			}
+		}
 		s.revokeLeaseLocked()
 		if active {
 			s.guardPaused = true
 		}
 		s.mu.Unlock()
 		if active {
-			s.logf("transfer: governor lease/duty gate denied; stopping seeding")
+			s.logf("transfer: governor lease/duty gate denied (lease_ok=%t reason=%q); stopping seeding", leaseOK, denyReason)
 			s.stopAllSeeds()
 		}
 		return
