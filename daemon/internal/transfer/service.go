@@ -659,7 +659,7 @@ func (s *Service) guardTick() {
 		return
 	}
 	s.mu.Unlock()
-	if should && (wasGuardPaused || monthChanged) {
+	if wasGuardPaused || monthChanged {
 		resumeReason := "guard_restored"
 		switch {
 		case wasGuardPaused:
@@ -669,8 +669,12 @@ func (s *Service) guardTick() {
 			s.logf("transfer: new upload quota month; resuming seeding")
 		}
 		s.recordActivity(activity.Event{Kind: "seed", Outcome: "resumed", Reason: resumeReason})
-		s.startMissingSeeds()
 	}
+	// Reconcile local models on every permitted tick, not only on a resume
+	// edge: if a short governor lease lapsed between the tick's renew and
+	// startMissingSeeds, the missing seeds must still be dispatched once the
+	// next lease is granted.
+	s.startMissingSeeds()
 }
 
 // canSeed enforces the redistribution license rule: v1 seeds only manifests

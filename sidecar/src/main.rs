@@ -418,14 +418,22 @@ pub async fn run_sidecar() -> Result<()> {
                 });
             }
             Req::StopSeed { id, seed_id } => {
-                let handle = seeds.lock().await.remove(&seed_id);
-                if let Some(h) = handle {
-                    if let Err(e) = h.stop().await {
-                        let _ = tx.send(json!({"ev": "error", "id": id, "msg": format!("{e:#}")}));
-                        continue;
+                // Do not hold the command loop while mDNS/port-mapping teardown
+                // runs: a slow shutdown must not block later seed/set_rate IPC
+                // or leave the daemon blocked writing into a full stdin pipe.
+                let tx2 = tx.clone();
+                let seeds2 = seeds.clone();
+                tokio::spawn(async move {
+                    let handle = seeds2.lock().await.remove(&seed_id);
+                    if let Some(h) = handle {
+                        if let Err(e) = h.stop().await {
+                            let _ =
+                                tx2.send(json!({"ev": "error", "id": id, "msg": format!("{e:#}")}));
+                            return;
+                        }
                     }
-                }
-                let _ = tx.send(json!({"ev": "ack", "id": id}));
+                    let _ = tx2.send(json!({"ev": "ack", "id": id}));
+                });
             }
             Req::SetRate {
                 id,
