@@ -12,8 +12,8 @@ func TestLoadBuiltInCatalogue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 3 {
-		t.Fatalf("got %d catalogue entries, want 3", len(entries))
+	if len(entries) != 11 {
+		t.Fatalf("got %d catalogue entries, want 11", len(entries))
 	}
 	ids := map[string]bool{}
 	for _, e := range entries {
@@ -21,15 +21,28 @@ func TestLoadBuiltInCatalogue(t *testing.T) {
 		if err := manifest.Validate(&e.Manifest); err != nil {
 			t.Errorf("%s: invalid manifest: %v", e.ID, err)
 		}
-		if !strings.Contains(e.Trust, "preview") {
-			t.Errorf("%s: trust %q should honestly mark the preview catalogue", e.ID, e.Trust)
+		if !strings.Contains(e.Trust, "preview") && !strings.Contains(e.Trust, "maintainer approved") {
+			t.Errorf("%s: trust %q should honestly mark preview or maintainer-approved starter data", e.ID, e.Trust)
 		}
-		if len(e.Manifest.Files) != 1 || len(e.Manifest.Files[0].Sources) != 1 {
+		if len(e.Manifest.Files) != 1 || len(e.Manifest.Files[0].Sources) == 0 {
 			t.Errorf("%s: unexpected file/source layout", e.ID)
 		}
+		if strings.Contains(e.Trust, "starter") {
+			if len(e.Manifest.Files[0].Sources) != 2 || !strings.HasPrefix(e.Manifest.Files[0].Sources[1], "https://mirror.quiltmesh.com/m/") {
+				t.Errorf("%s: starter sources = %v, want upstream plus project mirror", e.ID, e.Manifest.Files[0].Sources)
+			}
+		}
 	}
-	if !ids["qwen3-0.6b-q8"] || !ids["qwen3-8b-q4km"] || !ids["nomic-embed-text-v1.5-q4km"] {
-		t.Fatalf("missing expected models: %v", ids)
+	wantIDs := []string{
+		"qwen3-0.6b-q8", "qwen3-8b-q4km", "nomic-embed-text-v1.5-q4km",
+		"gemma-4-26b-a4b-q4_0", "glm-4.7-flash-q4km", "nemotron-3-nano-omni-q4km",
+		"qwen4-35b-a3b-q4km", "gpt-oss-20b-mxfp4", "mistral-small-4-119b-q4km",
+		"nemotron-3.5-super-vl-120b-q4_0", "gpt-oss-120b-mxfp4",
+	}
+	for _, id := range wantIDs {
+		if !ids[id] {
+			t.Fatalf("missing expected model %s: %v", id, ids)
+		}
 	}
 	embed, ok := Get("nomic-embed-text-v1.5-q4km")
 	if !ok {
@@ -69,6 +82,12 @@ func TestBuiltInCatalogueHasSignedTokenizerAssets(t *testing.T) {
 				tok.TemplateHash != manifest.TemplateHashForChatTemplate("") {
 				t.Fatalf("%s embedding tokenizer spec = %+v", e.ID, tok)
 			}
+			continue
+		}
+		if tok == nil && strings.Contains(e.Trust, "starter") {
+			// Starter-line chat templates are not yet supported by the
+			// bounded requester tokenizer; they remain local-download-only
+			// until signed tokenizer assets are added.
 			continue
 		}
 		if tok == nil || tok.Format != manifest.TokenizerFormatHFBPE || len(tok.Files) != 2 ||

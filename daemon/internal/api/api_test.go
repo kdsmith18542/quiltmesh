@@ -239,7 +239,7 @@ func TestCatalogAndDownloads(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &views); err != nil {
 		t.Fatal(err)
 	}
-	if len(views) != 3 || views[0].SizeBytes == 0 || views[0].Downloaded {
+	if len(views) != 11 || views[0].SizeBytes == 0 || views[0].Downloaded {
 		t.Fatalf("catalog views = %+v", views)
 	}
 	w = request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/download", "")
