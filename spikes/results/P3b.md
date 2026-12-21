@@ -97,10 +97,11 @@ temporary donor state and files were removed after the run.
 
 ## Limits / still open
 
-- **No autoregressive KV-cache state decode yet.** The real-model graphs run
-  the full token sequence with causal attention and expose per-layer K/V
-  outputs; they do not yet accept fixed-shape KV-cache state inputs across
-  requester `DecodeSteps`. Real-model stateful multi-step decode remains open.
+- **Autoregressive KV-cache state decode was not part of P3b.** The P3b
+  graphs run the full token sequence with causal attention and expose
+  per-layer K/V outputs. Fixed-shape KV-cache state inputs/outputs and
+  stateful multi-step decode were subsequently validated for Qwen3 0.6B in
+  [P3c](P3c.md).
 - Single real model (Qwen3 0.6B) and one 3-token sequence for tolerance
   calibration; no long-context or batch calibration.
 - F32 dequantized weights are larger than the Q8_0 source and stage slices are

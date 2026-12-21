@@ -223,8 +223,11 @@ private-network stages run only on attested confidential hardware.
   weights and ran through the real `qm-stage-exec` helper, 9 distinct relay
   donors, and across two hosts through the project TLS relay with per-stage
   receipts. Final hidden/KV/top-1 outputs matched the S9 GGUF reference
-  within calibrated tolerances (`spikes/results/P3b.md`). Real-model
-  autoregressive KV-cache state-binding decode, OS sandbox confinement,
+  within calibrated tolerances (`spikes/results/P3b.md`). Stateful stage
+  graphs with fixed-shape KV-cache/position state bindings then completed 4
+  greedy decode steps across 9 distinct relay donors, matching the S9
+  reference tokens `[9707, 9, 2303, 9707]` (`spikes/results/P3c.md`).
+  Long-context/large-model state decode, OS sandbox confinement,
   real-GPU measurements of the allowlisted accelerator providers
   (`cuda`/`tensorrt`/`coreml`/`dml`/`openvino` are accepted in stage
   config/helper requests; unknown names and an ORT build without the EP fail

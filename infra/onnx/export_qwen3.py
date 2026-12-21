@@ -330,6 +330,30 @@ def shape_prefix_2d(b: GraphBuilder, x: str, suffix_init: str, pfx: str) -> str:
     return out
 
 
+def apply_rope_tables(b: GraphBuilder, x: str, prefix: str, cos4: str, sin4: str, half: int, head_dim: int) -> str:
+    """Apply NeoX RoPE to x [1,S,H,hd] using pre-broadcast cos/sin [1,S,1,hd]."""
+    first_s = b.const(f"{prefix}_slice_starts0", np.array([0], dtype=np.int64))
+    first_e = b.const(f"{prefix}_slice_ends0", np.array([half], dtype=np.int64))
+    second_s = b.const(f"{prefix}_slice_starts1", np.array([half], dtype=np.int64))
+    second_e = b.const(f"{prefix}_slice_ends1", np.array([head_dim], dtype=np.int64))
+    slice_axes = b.const(f"{prefix}_slice_axes", np.array([3], dtype=np.int64))
+    x1 = f"{prefix}_x1"
+    x2 = f"{prefix}_x2"
+    b.node("Slice", [x, first_s, first_e, slice_axes], [x1])
+    b.node("Slice", [x, second_s, second_e, slice_axes], [x2])
+    negx2 = f"{prefix}_negx2"
+    b.node("Neg", [x2], [negx2])
+    rot = f"{prefix}_rot"
+    b.node("Concat", [negx2, x1], [rot], axis=3)
+    a = f"{prefix}_a"
+    c = f"{prefix}_c"
+    out = f"{prefix}_out"
+    b.node("Mul", [x, cos4], [a])
+    b.node("Mul", [rot, sin4], [c])
+    b.node("Add", [a, c], [out])
+    return out
+
+
 def apply_rope(b: GraphBuilder, x: str, prefix: str, cos: str, sin: str, max_seq: int, half: int, head_dim: int) -> str:
     """NeoX RoPE on x [1,S,H,128] using cos/sin tables [max_seq,128]."""
     shp = f"{prefix}_shape"
@@ -351,26 +375,7 @@ def apply_rope(b: GraphBuilder, x: str, prefix: str, cos: str, sin: str, max_seq
     unsq_axes = b.const(f"{prefix}_unsq_axes", np.array([0, 2], dtype=np.int64))
     b.node("Unsqueeze", [cos_s, unsq_axes], [cos4])
     b.node("Unsqueeze", [sin_s, unsq_axes], [sin4])
-    first_s = b.const(f"{prefix}_slice_starts0", np.array([0], dtype=np.int64))
-    first_e = b.const(f"{prefix}_slice_ends0", np.array([half], dtype=np.int64))
-    second_s = b.const(f"{prefix}_slice_starts1", np.array([half], dtype=np.int64))
-    second_e = b.const(f"{prefix}_slice_ends1", np.array([head_dim], dtype=np.int64))
-    slice_axes = b.const(f"{prefix}_slice_axes", np.array([3], dtype=np.int64))
-    x1 = f"{prefix}_x1"
-    x2 = f"{prefix}_x2"
-    b.node("Slice", [x, first_s, first_e, slice_axes], [x1])
-    b.node("Slice", [x, second_s, second_e, slice_axes], [x2])
-    negx2 = f"{prefix}_negx2"
-    b.node("Neg", [x2], [negx2])
-    rot = f"{prefix}_rot"
-    b.node("Concat", [negx2, x1], [rot], axis=3)
-    a = f"{prefix}_a"
-    c = f"{prefix}_c"
-    out = f"{prefix}_out"
-    b.node("Mul", [x, cos4], [a])
-    b.node("Mul", [rot, sin4], [c])
-    b.node("Add", [a, c], [out])
-    return out
+    return apply_rope_tables(b, x, prefix, cos4, sin4, half, head_dim)
 
 
 def add_layer(b: GraphBuilder, x: str, layer: int, weights: dict, cos: str, sin: str, mask: str,
@@ -467,13 +472,141 @@ def add_layer(b: GraphBuilder, x: str, layer: int, weights: dict, cos: str, sin:
     return y, k_t, v_t
 
 
+def add_layer_stateful(b: GraphBuilder, x: str, layer: int, weights: dict, cos4: str, sin4: str,
+                       mask4: str, positions: str, cache_indices: str, eps: str, scale: str,
+                       max_seq: int, n_head: int, n_kv: int, head_dim: int, dim: int,
+                       hidden: int, kv_indices: str, cache_len: int,
+                       final_out: str | None = None):
+    """One Qwen3 layer with fixed-shape KV cache inputs/outputs and RoPE positions."""
+    p = f"L{layer}"
+    k_in = f"k_in_l{layer}"
+    v_in = f"v_in_l{layer}"
+    k_out = f"k_out_l{layer}"
+    v_out = f"v_out_l{layer}"
+    an = add_rms_norm(b, x, weights["an"], eps, f"{p}_an")
+    q = f"{p}_q_raw"
+    k = f"{p}_k_raw"
+    v = f"{p}_v_raw"
+    b.node("MatMul", [an, weights["wq"]], [q])
+    b.node("MatMul", [an, weights["wk"]], [k])
+    b.node("MatMul", [an, weights["wv"]], [v])
+
+    q_shape = b.const(f"{p}_qshape_tail", np.array([n_head, head_dim], dtype=np.int64))
+    k_shape = b.const(f"{p}_kshape_tail", np.array([n_kv, head_dim], dtype=np.int64))
+    v_shape = b.const(f"{p}_vshape_tail", np.array([n_kv, head_dim], dtype=np.int64))
+    q4 = f"{p}_q4"
+    k4 = f"{p}_k4"
+    v4 = f"{p}_v4"
+    b.node("Reshape", [q, shape_prefix_2d(b, q, q_shape, f"{p}_qr")], [q4])
+    b.node("Reshape", [k, shape_prefix_2d(b, k, k_shape, f"{p}_kr")], [k4])
+    b.node("Reshape", [v, shape_prefix_2d(b, v, v_shape, f"{p}_vr")], [v4])
+
+    qn = add_rms_norm(b, q4, weights["q_norm"], eps, f"{p}_qn")
+    kn = add_rms_norm(b, k4, weights["k_norm"], eps, f"{p}_kn")
+    q_rope = apply_rope_tables(b, qn, f"{p}_qrope", cos4, sin4, head_dim // 2, head_dim)
+    k_rope = apply_rope_tables(b, kn, f"{p}_krope", cos4, sin4, head_dim // 2, head_dim)
+
+    q_t = f"{p}_qt"
+    k_t = f"{p}_kt"
+    v_t = f"{p}_vt"
+    b.node("Transpose", [q_rope], [q_t], perm=[0, 2, 1, 3])
+    b.node("Transpose", [k_rope], [k_t], perm=[0, 2, 1, 3])
+    b.node("Transpose", [v4], [v_t], perm=[0, 2, 1, 3])
+
+    # Scatter the new K/V rows into the fixed-shape cache at positions.
+    upd_shape = b.const(f"{p}_upd_shape", np.array([-1, head_dim], dtype=np.int64))
+    k_upd = f"{p}_k_upd"
+    v_upd = f"{p}_v_upd"
+    b.node("Reshape", [k_t, upd_shape], [k_upd])
+    b.node("Reshape", [v_t, upd_shape], [v_upd])
+    b.node("ScatterND", [k_in, cache_indices, k_upd], [k_out])
+    b.node("ScatterND", [v_in, cache_indices, v_upd], [v_out])
+
+    # GQA-expanded attention over the full fixed-shape cache; mask rows are
+    # gathered by absolute query positions so decode steps see the cache prefix.
+    b.node("Gather", [k_out, kv_indices], [f"{p}_ke"], axis=1)
+    b.node("Gather", [v_out, kv_indices], [f"{p}_ve"], axis=1)
+    kt_t = f"{p}_ktt"
+    b.node("Transpose", [f"{p}_ke"], [kt_t], perm=[0, 1, 3, 2])
+    scores = f"{p}_scores"
+    b.node("MatMul", [q_t, kt_t], [scores])
+    scaled = f"{p}_scaled"
+    b.node("Mul", [scores, scale], [scaled])
+    masked = f"{p}_masked"
+    b.node("Add", [scaled, mask4], [masked])
+    probs = f"{p}_probs"
+    b.node("Softmax", [masked], [probs], axis=-1)
+    ctx = f"{p}_ctx"
+    b.node("MatMul", [probs, f"{p}_ve"], [ctx])
+    ctx_merged = f"{p}_ctxm"
+    b.node("Transpose", [ctx], [ctx_merged], perm=[0, 2, 1, 3])
+    ctx_flat = f"{p}_ctxf"
+    tail = b.const(f"{p}_ctx_tail", np.array([n_head * head_dim], dtype=np.int64))
+    b.node("Reshape", [ctx_merged, shape_prefix_2d(b, ctx_merged, tail, f"{p}_cf")], [ctx_flat])
+    attn_out = f"{p}_attnout"
+    b.node("MatMul", [ctx_flat, weights["wo"]], [attn_out])
+    h1 = f"{p}_h1"
+    b.node("Add", [x, attn_out], [h1])
+
+    fn = add_rms_norm(b, h1, weights["fn_w"], eps, f"{p}_fn")
+    gate = f"{p}_gate"
+    up = f"{p}_up"
+    b.node("MatMul", [fn, weights["wg"]], [gate])
+    b.node("MatMul", [fn, weights["wu"]], [up])
+    sig = f"{p}_sig"
+    silu = f"{p}_silu"
+    b.node("Sigmoid", [gate], [sig])
+    b.node("Mul", [gate, sig], [silu])
+    prod = f"{p}_prod"
+    b.node("Mul", [silu, up], [prod])
+    down = f"{p}_down"
+    b.node("MatMul", [prod, weights["wd"]], [down])
+    y = final_out if final_out else f"{p}_out"
+    b.node("Add", [h1, down], [y])
+    return y, k_out, v_out
+
+
+def build_cache_indices(b: GraphBuilder, positions: str, n_kv: int, head_dim: int, pfx: str) -> str:
+    """Build ScatterND indices [n_kv*S, 3] (batch=0, kv_head, position)."""
+    zero_scalar = b.const(f"{pfx}_zero_scalar", np.array(0, dtype=np.int64))
+    heads2d = b.const(f"{pfx}_heads2d", np.arange(n_kv, dtype=np.int64).reshape(n_kv, 1))
+    zero_heads = b.const(f"{pfx}_zero_heads", np.zeros((n_kv, 1), dtype=np.int64))
+    pos_row = f"{pfx}_pos_row"
+    b.node("Unsqueeze", [positions, b.const(f"{pfx}_pos_unsq_axis", np.array([0], dtype=np.int64))], [pos_row])
+    zero_row = f"{pfx}_zero_row"
+    b.node("Mul", [pos_row, zero_scalar], [zero_row])
+    head_grid = f"{pfx}_head_grid"
+    pos_grid = f"{pfx}_pos_grid"
+    b.node("Add", [heads2d, zero_row], [head_grid])
+    b.node("Add", [zero_heads, pos_row], [pos_grid])
+    flat_shape = b.const(f"{pfx}_flat_shape", np.array([-1], dtype=np.int64))
+    col_shape = b.const(f"{pfx}_col_shape", np.array([-1, 1], dtype=np.int64))
+    head_flat = f"{pfx}_head_flat"
+    pos_flat = f"{pfx}_pos_flat"
+    b.node("Reshape", [head_grid, flat_shape], [head_flat])
+    b.node("Reshape", [pos_grid, flat_shape], [pos_flat])
+    batch_flat = f"{pfx}_batch_flat"
+    b.node("Mul", [head_flat, zero_scalar], [batch_flat])
+    batch_col = f"{pfx}_batch_col"
+    head_col = f"{pfx}_head_col"
+    pos_col = f"{pfx}_pos_col"
+    b.node("Reshape", [batch_flat, col_shape], [batch_col])
+    b.node("Reshape", [head_flat, col_shape], [head_col])
+    b.node("Reshape", [pos_flat, col_shape], [pos_col])
+    indices = f"{pfx}_indices"
+    b.node("Concat", [batch_col, head_col, pos_col], [indices], axis=1)
+    return indices
+
+
 def build_layer_stage(gguf_path: Path, data_start, tensors, out_dir: Path, start: int, end: int,
                       dim: int, hidden: int, n_head: int, n_kv: int, head_dim: int, vocab: int,
                       max_seq: int, rope_theta: float, eps: float,
-                      input_name: str = "hidden", output_name: str = "hidden_out"):
+                      input_name: str = "hidden", output_name: str = "hidden_out",
+                      cache_len: int | None = None):
     stage_id = f"layers-{start:02d}-{end - 1:02d}"
     graph_name = f"{stage_id}.onnx"
     weights_file = f"{stage_id}.weights.bin"
+    stateful = cache_len is not None
     weights = WeightWriter(out_dir / weights_file)
     try:
         b = GraphBuilder(f"qm_qwen3_{stage_id.replace('-', '_')}", weights)
@@ -506,7 +639,6 @@ def build_layer_stage(gguf_path: Path, data_start, tensors, out_dir: Path, start
                 wm[short] = b.ext(name, arr, TensorProto.FLOAT)
             weights_by_layer.append(wm)
 
-        # Tables: cos/sin [max_seq, head_dim], causal mask [1,1,max_seq,max_seq].
         inv_freq = 1.0 / (rope_theta ** (np.arange(0, head_dim // 2, dtype=np.float64) * 2.0 / head_dim))
         pos = np.arange(max_seq, dtype=np.float64)[:, None]
         angles = pos * inv_freq[None, :]
@@ -514,47 +646,137 @@ def build_layer_stage(gguf_path: Path, data_start, tensors, out_dir: Path, start
         sin_half = np.sin(angles).astype(np.float32)
         cos_tab = b.const("rope_cos", np.concatenate([cos_half, cos_half], axis=1).astype(np.float32))
         sin_tab = b.const("rope_sin", np.concatenate([sin_half, sin_half], axis=1).astype(np.float32))
-        causal = np.triu(np.full((max_seq, max_seq), -1e9, dtype=np.float32), k=1)
-        mask_tab = b.const("causal_mask", causal.reshape(1, 1, max_seq, max_seq))
         eps_c = b.const("rms_eps", np.array(eps, dtype=np.float32))
         scale_c = b.const("attn_scale", np.array(1.0 / math.sqrt(head_dim), dtype=np.float32))
         kv_indices = b.const("kv_head_indices", np.array([h * n_kv // n_head for h in range(n_head)], dtype=np.int64))
 
-        x = input_name
-        kv_outputs = []
-        for layer in range(start, end):
-            is_last = layer == end - 1
-            x, k_t, v_t = add_layer(b, x, layer, weights_by_layer[layer - start], cos_tab, sin_tab, mask_tab,
-                                    eps_c, scale_c, max_seq, n_head, n_kv, head_dim, dim, hidden, kv_indices,
-                                    output_name if is_last else None)
-            kv_outputs.append((f"k_l{layer}", k_t))
-            kv_outputs.append((f"v_l{layer}", v_t))
-        outputs = [(output_name, x)] + kv_outputs
-        inp = [make_vi(input_name, "f32", [1, "seq", dim])]
+        inputs_desc = [{"name": input_name, "dtype": "f32", "shape": shape_dims_pipeline([1, "seq", dim])}]
+        outputs_desc = []
+        inp_vi = [make_vi(input_name, "f32", [1, "seq", dim])]
         out_vi = []
-        for name, _ in outputs:
-            if name == output_name:
-                out_vi.append(make_vi(output_name, "f32", [1, "seq", dim]))
-            else:
-                out_vi.append(make_vi(name, "f32", [1, n_kv, "seq", head_dim]))
-        model, ops = b.build(inp, out_vi)
+        states = []
+        x = input_name
+        state_cache_shape_json = [{"fixed": 1}, {"fixed": n_kv}, {"fixed": int(cache_len or 0)}, {"fixed": head_dim}]
+
+        if stateful:
+            assert cache_len is not None
+            # Query positions are pos_in..pos_in+S-1; pos_out advances by S.
+            shp = "stage_hidden_shape"
+            b.node("Shape", [x], [shp])
+            seq_vec = "stage_seq_vec"
+            b.node("Gather", [shp, b.const("stage_seq_idx", np.array([1], dtype=np.int64))], [seq_vec], axis=0)
+            pos_scalar = "stage_pos_scalar"
+            seq_scalar = "stage_seq_scalar"
+            squeeze_axes = b.const("stage_squeeze_axes", np.array([0], dtype=np.int64))
+            b.node("Squeeze", ["pos_in", squeeze_axes], [pos_scalar])
+            b.node("Squeeze", [seq_vec, squeeze_axes], [seq_scalar])
+            pos_end = "stage_pos_end"
+            b.node("Add", [pos_scalar, seq_scalar], [pos_end])
+            one_i64 = b.const("stage_one_i64", np.array(1, dtype=np.int64))
+            positions = "stage_positions"
+            b.node("Range", [pos_scalar, pos_end, one_i64], [positions])
+            b.node("Add", ["pos_in", seq_vec], ["pos_out"])
+
+            cos_rows = "stage_cos_rows"
+            sin_rows = "stage_sin_rows"
+            b.node("Gather", [cos_tab, positions], [cos_rows], axis=0)
+            b.node("Gather", [sin_tab, positions], [sin_rows], axis=0)
+            unsq_axes = b.const("stage_unsq_axes", np.array([0, 2], dtype=np.int64))
+            cos4 = "stage_cos4"
+            sin4 = "stage_sin4"
+            b.node("Unsqueeze", [cos_rows, unsq_axes], [cos4])
+            b.node("Unsqueeze", [sin_rows, unsq_axes], [sin4])
+
+            causal = (np.arange(cache_len, dtype=np.int64)[None, :] >
+                      np.arange(max_seq, dtype=np.int64)[:, None])
+            mask_table = np.where(causal, -1e9, 0.0).astype(np.float32)
+            mask_const = b.const("state_mask_table", mask_table)
+            mask_rows = "stage_mask_rows"
+            b.node("Gather", [mask_const, positions], [mask_rows], axis=0)
+            mask_axes = b.const("stage_mask_axes", np.array([0, 1], dtype=np.int64))
+            mask4 = "stage_mask4"
+            b.node("Unsqueeze", [mask_rows, mask_axes], [mask4])
+
+            cache_indices = build_cache_indices(b, positions, n_kv, head_dim, "stage_cache")
+            inputs_desc.append({"name": "pos_in", "dtype": "i64", "shape": [{"fixed": 1}]})
+            inp_vi.append(make_vi("pos_in", "i64", [1]))
+            outputs_desc.append({"name": "pos_out", "dtype": "i64", "shape": [{"fixed": 1}]})
+            out_vi.append(make_vi("pos_out", "i64", [1]))
+            states.append({"key": "pos", "kind": "hidden", "input": "pos_in", "output": "pos_out"})
+            for layer in range(start, end):
+                for kp in ("k", "v"):
+                    in_name = f"{kp}_in_l{layer}"
+                    out_name_state = f"{kp}_out_l{layer}"
+                    inputs_desc.append({"name": in_name, "dtype": "f32", "shape": state_cache_shape_json})
+                    inp_vi.append(make_vi(in_name, "f32", [1, n_kv, cache_len, head_dim]))
+                    outputs_desc.append({"name": out_name_state, "dtype": "f32", "shape": state_cache_shape_json})
+                    out_vi.append(make_vi(out_name_state, "f32", [1, n_kv, cache_len, head_dim]))
+                    states.append({
+                        "key": f"{kp}_l{layer}", "kind": "kv",
+                        "input": in_name, "output": out_name_state,
+                    })
+
+        if stateful:
+            kv_outputs = []
+            for layer in range(start, end):
+                is_last = layer == end - 1
+                x, k_out, v_out = add_layer_stateful(
+                    b, x, layer, weights_by_layer[layer - start], cos4, sin4, mask4, positions,
+                    cache_indices, eps_c, scale_c, max_seq, n_head, n_kv, head_dim, dim, hidden,
+                    kv_indices, int(cache_len), output_name if is_last else None)
+                kv_outputs.append((f"k_out_l{layer}", k_out))
+                kv_outputs.append((f"v_out_l{layer}", v_out))
+            outputs_desc.insert(0, {"name": output_name, "dtype": "f32", "shape": shape_dims_pipeline([1, "seq", dim])})
+            out_vi.insert(0, make_vi(output_name, "f32", [1, "seq", dim]))
+            # Reorder outputs: hidden, pos_out, then cache outputs matching inputs.
+            outputs_desc = [outputs_desc[0], outputs_desc[1]] + [
+                m for m in outputs_desc[2:]
+                if m["name"].startswith(("k_out_", "v_out_"))
+            ]
+            out_vi = [out_vi[0], out_vi[1]] + [
+                m for m in out_vi[2:]
+                if m.name.startswith(("k_out_", "v_out_"))
+            ]
+        else:
+            if cache_len is None:
+                causal = np.triu(np.full((max_seq, max_seq), -1e9, dtype=np.float32), k=1)
+                mask_tab = b.const("causal_mask", causal.reshape(1, 1, max_seq, max_seq))
+            kv_outputs = []
+            for layer in range(start, end):
+                is_last = layer == end - 1
+                x, k_t, v_t = add_layer(b, x, layer, weights_by_layer[layer - start], cos_tab, sin_tab, mask_tab,
+                                        eps_c, scale_c, max_seq, n_head, n_kv, head_dim, dim, hidden, kv_indices,
+                                        output_name if is_last else None)
+                kv_outputs.append((f"k_l{layer}", k_t))
+                kv_outputs.append((f"v_l{layer}", v_t))
+            outputs = [(output_name, x)] + kv_outputs
+            out_vi = []
+            for name, _ in outputs:
+                if name == output_name:
+                    out_vi.append(make_vi(output_name, "f32", [1, "seq", dim]))
+                else:
+                    out_vi.append(make_vi(name, "f32", [1, n_kv, "seq", head_dim]))
+            outputs_desc = [{"name": output_name, "dtype": "f32", "shape": shape_dims_pipeline([1, "seq", dim])}]
+            for layer in range(start, end):
+                for kp in ("k", "v"):
+                    outputs_desc.append({
+                        "name": f"{kp}_l{layer}", "dtype": "f32",
+                        "shape": shape_dims_pipeline([1, n_kv, "seq", head_dim]),
+                    })
+        model, ops = b.build(inp_vi, out_vi)
     finally:
         weights.close()
     graph_path = out_dir / graph_name
     graph_path.write_bytes(model.SerializeToString())
     onnx.checker.check_model(str(graph_path))
-    stage_outputs = [{"name": output_name, "dtype": "f32", "shape": shape_dims_pipeline([1, "seq", dim])}]
-    for layer in range(start, end):
-        for kp in ("k", "v"):
-            stage_outputs.append({
-                "name": f"{kp}_l{layer}", "dtype": "f32",
-                "shape": shape_dims_pipeline([1, n_kv, "seq", head_dim]),
-            })
-    return {
+    stage = {
         "id": stage_id, "order": 0, "graph_file": graph_name, "weight_files": [weights_file],
-        "inputs": [{"name": input_name, "dtype": "f32", "shape": shape_dims_pipeline([1, "seq", dim])}],
-        "outputs": stage_outputs, "ops": ops, "max_batch": 4, "context_max": None,
+        "inputs": inputs_desc, "outputs": outputs_desc, "ops": ops,
+        "max_batch": 4, "context_max": None,
     }
+    if stateful:
+        stage["states"] = states
+    return stage
 
 
 def build_head_stage(gguf_path: Path, data_start, tensors, out_dir: Path, dim: int, vocab: int, eps: float, input_name: str = "hidden"):
@@ -603,11 +825,19 @@ def main():
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--layers-per-stage", type=int, default=4)
     ap.add_argument("--max-seq", type=int, default=256)
+    ap.add_argument("--stateful", action="store_true", help="emit fixed-shape KV-cache states and absolute-position RoPE for multi-step decode")
+    ap.add_argument("--state-len", type=int, default=64, help="fixed KV-cache/context length when --stateful")
     ap.add_argument("--rope-theta", type=float, default=1e6)
     ap.add_argument("--rms-eps", type=float, default=1e-6)
     args = ap.parse_args()
     if args.layers_per_stage <= 0:
         ap.error("--layers-per-stage must be positive")
+    if args.stateful and args.state_len <= 0:
+        ap.error("--state-len must be positive")
+    if args.max_seq <= 0:
+        ap.error("--max-seq must be positive")
+    table_len = max(args.max_seq, args.state_len) if args.stateful else args.max_seq
+    context_max = args.state_len if args.stateful else args.max_seq
     out_dir: Path = args.out
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -640,8 +870,9 @@ def main():
         out_name = f"hidden_{order:02d}"
         st = build_layer_stage(args.gguf, data_start, tensors, out_dir, start, end,
                                dim, hidden, n_head, n_kv, head_dim, vocab,
-                               args.max_seq, args.rope_theta, args.rms_eps,
-                               input_name=hidden_name, output_name=out_name)
+                               table_len, args.rope_theta, args.rms_eps,
+                               input_name=hidden_name, output_name=out_name,
+                               cache_len=args.state_len if args.stateful else None)
         st["order"] = order
         order += 1
         stages.append(st)
@@ -651,7 +882,7 @@ def main():
     head["order"] = order
     stages.append(head)
     for st in stages:
-        st["context_max"] = args.max_seq
+        st["context_max"] = context_max
 
     edges = []
     for a, b in zip(stages, stages[1:]):
@@ -676,7 +907,9 @@ def main():
         "source_name": args.gguf.name,
         "dim": dim, "vocab": vocab, "layers": n_layers,
         "heads": n_head, "kv_heads": n_kv, "head_dim": head_dim, "ffn": hidden,
-        "max_seq": args.max_seq, "rope_theta": args.rope_theta, "rms_eps": args.rms_eps,
+        "max_seq": table_len, "stateful": args.stateful,
+        "state_len": args.state_len if args.stateful else 0,
+        "rope_theta": args.rope_theta, "rms_eps": args.rms_eps,
         "layers_per_stage": args.layers_per_stage,
         "note": "Weights are Q8_0 dequantized to F32 external data; activation math is F32.",
     }

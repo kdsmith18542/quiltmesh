@@ -985,12 +985,14 @@ config/helper requests enforce an explicit CPU-only execution-provider policy
 and reject non-CPU/GPU providers before graph/runtime use. Sink outputs may be
 integer token tensors or float f16/bf16/f32 logits decoded requester-side with
 deterministic temperature/top-k/top-p/seed sampling (zero temperature =
-argmax); real GPU execution-provider support, real-model autoregressive
-KV-cache state-binding decode, public
+argmax); real GPU execution-provider support, long-context/large-model KV-cache
+state-binding decode calibration, public
 blind-token issuer deployment/multi-instance state (optional private 0600
 persistence across restarts is implemented), external denylist distribution
 and real-model DeepSeek-class MoE scale remain pending. Real Qwen3 0.6B ONNX
-stage hidden/KV output validation and tolerance calibration passed (P3b).
+stage hidden/KV output validation and tolerance calibration passed (P3b), and
+stateful fixed-shape KV-cache/position bindings passed 4 greedy decode steps
+across 9 relay donors matching the S9 reference tokens (P3c).
 Stage execution debits measured helper process CPU time normalized by logical
 CPUs (falling back to one busy core) rather than wall time.
 `qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX

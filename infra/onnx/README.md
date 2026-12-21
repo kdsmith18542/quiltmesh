@@ -22,6 +22,15 @@ to F32 external-data files, and writes:
 - `files.json` — graph/weight sizes and SHA-256 digests;
 - `model-info.json` — extracted model dimensions and export flags.
 
+With `--stateful --state-len N`, each 4-layer stage also gets fixed-shape
+KV-cache inputs/outputs (`k_in_lN`/`k_out_lN`, `v_in_lN`/`v_out_lN`, shape
+`[1, 8, N, 128]` f32) and a `[1]` i64 absolute-position state (`pos_in` /
+`pos_out`) wired as descriptor `states` bindings. The graph scatters new K/V
+rows at the current positions (`ScatterND`), applies position-indexed RoPE
+tables and a precomputed absolute causal mask, and advances the position by
+the input sequence length. Use `--stateful --max-seq 32 --state-len 16` for
+the Qwen3 0.6B stateful validation.
+
 Graphs use only standard `ai.onnx` ops from `internal/pipeline.StandardOps`
 (opset 17), have no control flow/subgraphs/functions/custom ops, and keep
 weights in external data files so each stage slice is verified separately by
@@ -70,6 +79,30 @@ Build the helper (`cgo`) and the reference oracle, then run the gated tests:
   go test ./cmd/qm-daemon -run TestRealModelQwen3PipelineAcrossRelay -v)
 ```
 
-Both tests skip when their env vars are unset, so normal CI does not need a
-model file or ONNX Runtime. See [spikes/results/P3b.md](../../spikes/results/P3b.md)
-for measured tolerances and the cross-host relay run.
+Stateful export validation (fixed-shape KV-cache decode):
+
+```bash
+python infra/onnx/export_qwen3.py --gguf /path/to/Qwen3-0.6B-Q8_0.gguf \
+  --out /tmp/qwen3-onnx-stateful --layers-per-stage 4 \
+  --max-seq 32 --state-len 16 --stateful
+/tmp/qm-onnx-llama-ref -model /path/to/Qwen3-0.6B-Q8_0.gguf \
+  -tokens 9707,198,9 -generate-steps 4 -generate-json /tmp/qwen3-gen-ref.json
+(cd daemon && \
+  QM_REAL_MODEL_STATEFUL_ONNX_DIR=/tmp/qwen3-onnx-stateful \
+  QM_STAGE_EXECUTOR=/tmp/qm-stage-exec \
+  QM_REAL_MODEL_REFERENCE_JSON=/tmp/qwen3-ref.json \
+  QUILTMESH_TEST_ONNXRUNTIME=/path/to/libonnxruntime.so \
+  go test ./cmd/qm-stage-exec -run TestRealModelQwen3StatefulStageSlices -v)
+(cd daemon && \
+  QM_REAL_MODEL_STATEFUL_ONNX_DIR=/tmp/qwen3-onnx-stateful \
+  QM_STAGE_EXECUTOR=/tmp/qm-stage-exec \
+  QM_REAL_MODEL_STATEFUL_GENERATION_JSON=/tmp/qwen3-gen-ref.json \
+  QUILTMESH_TEST_ONNXRUNTIME=/path/to/libonnxruntime.so \
+  go test ./cmd/qm-daemon -run TestRealModelQwen3StatefulDecodeAcrossRelay -v)
+```
+
+All gated tests skip when their env vars are unset, so normal CI does not
+need a model file or ONNX Runtime. See
+[spikes/results/P3b.md](../../spikes/results/P3b.md) and
+[spikes/results/P3c.md](../../spikes/results/P3c.md) for measured tolerances,
+the cross-host relay run and stateful multi-step decode results.

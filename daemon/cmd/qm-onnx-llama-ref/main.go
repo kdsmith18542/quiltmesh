@@ -56,6 +56,8 @@ func main() {
 	token := flag.Int("token", 9707, "prompt token id (single-token forward)")
 	tokens := flag.String("tokens", "", "comma-separated token ids (multi-token forward; with -dump-layers writes NORM@i per token)")
 	seqJSON := flag.String("seq-json", "", "multi-token forward: write NORM/last hidden, per-layer KV and last-token top logits JSON to this path")
+	generateSteps := flag.Int("generate-steps", 0, "greedy autoregressive decode steps to run from -tokens")
+	generateJSON := flag.String("generate-json", "", "write generated tokens and per-step top logits JSON to this path")
 	ropeTheta := flag.Float64("rope-theta", 1e6, "RoPE theta (Qwen3 default 1e6)")
 	llama := flag.String("llama-logprobs", "", "optional JSON file with llama-server top_logprobs")
 	dump := flag.String("dump-layers", "", "write per-layer hidden (L0..Ln) to this file and exit")
@@ -255,6 +257,13 @@ func main() {
 		if len(toks) == 0 {
 			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref: empty -tokens")
 			os.Exit(1)
+		}
+		if *generateSteps > 0 {
+			if err := generateSeq(*model, toks, *generateSteps, float32(*ropeTheta), *generateJSON, *seqJSON); err != nil {
+				fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
+				os.Exit(1)
+			}
+			return
 		}
 		if err := runSeq(*model, toks, *llama, float32(*ropeTheta), *seqJSON); err != nil {
 			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
@@ -921,6 +930,143 @@ type seqCapture struct {
 }
 
 var activeSeqCapture *seqCapture
+
+// generateSeq runs greedy autoregressive decode from prompt token IDs by
+// recomputing the full causal sequence each step with the S9 reference oracle.
+// It is used to validate stateful ONNX stage decode/cache behavior.
+func generateSeq(path string, prompt []int, steps int, ropeTheta float32, outPath string, kvJSONPath string) error {
+	if steps <= 0 || len(prompt) == 0 {
+		return fmt.Errorf("invalid generation request")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	g, err := gguf.Parse(f, uint64(st.Size()))
+	if err != nil {
+		return err
+	}
+	tensors := tensorMap{}
+	for i := range g.Tensors {
+		tensors[g.Tensors[i].Name] = &g.Tensors[i]
+	}
+	embT := tensors["token_embd.weight"]
+	if embT == nil {
+		return fmt.Errorf("missing token_embd.weight")
+	}
+	dim := int(embT.Dims[0])
+	vocab := int(embT.Dims[1])
+	qT := tensors["blk.0.attn_q.weight"]
+	kT := tensors["blk.0.attn_k.weight"]
+	qNorm := tensors["blk.0.attn_q_norm.weight"]
+	if qT == nil || kT == nil || qNorm == nil {
+		return fmt.Errorf("missing blk.0 attention tensors")
+	}
+	headDim := int(qNorm.Dims[0])
+	nHead := int(qT.Dims[1]) / headDim
+	nKV := int(kT.Dims[1]) / headDim
+	nLayers := 0
+	for name := range tensors {
+		if strings.HasPrefix(name, "blk.") && strings.HasSuffix(name, ".attn_norm.weight") {
+			nLayers++
+		}
+	}
+	emb, err := readF32(f, g, embT)
+	if err != nil {
+		return err
+	}
+	outNormT := tensors["output_norm.weight"]
+	if outNormT == nil {
+		return fmt.Errorf("missing output_norm.weight")
+	}
+	outNorm, err := readF32(f, g, outNormT)
+	if err != nil {
+		return err
+	}
+	for _, tok := range prompt {
+		if tok < 0 || tok >= vocab {
+			return fmt.Errorf("token %d out of range %d", tok, vocab)
+		}
+	}
+	type topJSON struct {
+		ID      int     `json:"id"`
+		Logit   float64 `json:"logit"`
+		LogProb float64 `json:"logprob"`
+	}
+	type stepJSON struct {
+		Step     int       `json:"step"`
+		InputLen int       `json:"input_len"`
+		Next     int       `json:"next"`
+		Top      []topJSON `json:"top"`
+	}
+	seq := append([]int(nil), prompt...)
+	stepsOut := make([]stepJSON, 0, steps)
+	generated := make([]int, 0, steps)
+	for step := 1; step <= steps; step++ {
+		xs := make([][]float32, len(seq))
+		for t, tok := range seq {
+			xs[t] = make([]float32, dim)
+			copy(xs[t], emb[tok*dim:(tok+1)*dim])
+		}
+		for layer := 0; layer < nLayers; layer++ {
+			if err := forwardBlockSeq(f, g, tensors, layer, xs, dim, nHead, nKV, headDim, ropeTheta); err != nil {
+				return fmt.Errorf("step %d blk.%d: %w", step, layer, err)
+			}
+		}
+		norm := rmsNorm(xs[len(xs)-1], outNorm)
+		logits := make([]float64, vocab)
+		maxL := math.Inf(-1)
+		for v := 0; v < vocab; v++ {
+			var sum float64
+			for d := 0; d < dim; d++ {
+				sum += float64(norm[d]) * float64(emb[v*dim+d])
+			}
+			logits[v] = sum
+			if sum > maxL {
+				maxL = sum
+			}
+		}
+		var sumExp float64
+		for _, x := range logits {
+			sumExp += math.Exp(x - maxL)
+		}
+		logProb := make([]float64, vocab)
+		for i, x := range logits {
+			logProb[i] = x - maxL - math.Log(sumExp)
+		}
+		top := topK(logProb, 15)
+		tops := make([]topJSON, 0, len(top))
+		for _, e := range top {
+			tops = append(tops, topJSON{ID: e.id, Logit: logits[e.id], LogProb: e.lp})
+		}
+		next := top[0].id
+		stepsOut = append(stepsOut, stepJSON{Step: step, InputLen: len(seq), Next: next, Top: tops})
+		generated = append(generated, next)
+		seq = append(seq, next)
+	}
+	if outPath != "" {
+		raw, err := json.MarshalIndent(struct {
+			Model     string     `json:"model"`
+			Prompt    []int      `json:"prompt"`
+			Generated []int      `json:"generated"`
+			Tokens    []int      `json:"tokens"`
+			Steps     []stepJSON `json:"steps"`
+		}{Model: path, Prompt: prompt, Generated: generated, Tokens: seq, Steps: stepsOut}, "", " ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(outPath, raw, 0o600); err != nil {
+			return err
+		}
+	}
+	_ = kvJSONPath
+	return nil
+}
 
 func runSeq(path string, tokens []int, llamaPath string, ropeTheta float32, seqJSONPath string) error {
 	f, err := os.Open(path)

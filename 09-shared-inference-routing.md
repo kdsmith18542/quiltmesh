@@ -62,11 +62,13 @@ logits sink outputs are decoded requester-side with deterministic temperature/
 top-k/top-p/seed sampling (zero temperature = argmax). Real relay/iroh
 rendezvous deployment,
 advanced route/operator requester UI, real GPU-provider execution (CPU-only
-provider policy is enforced fail-closed), real-model autoregressive KV-cache state decode
-and real DeepSeek-class MoE scale/placement remain pending. Real Qwen3 0.6B
-ONNX stage slices with hidden inputs and per-layer post-RoPE KV outputs were
-validated against the S9 reference and across a multi-host relay pipeline
-([P3b](spikes/results/P3b.md)).
+provider policy is enforced fail-closed), long-context/large-model KV-cache
+state decode calibration and real DeepSeek-class MoE scale/placement remain
+pending. Real Qwen3 0.6B ONNX stage slices with hidden inputs and per-layer
+post-RoPE KV outputs were validated against the S9 reference and across a
+multi-host relay pipeline ([P3b](spikes/results/P3b.md)); fixed-shape
+KV-cache/position state bindings completed 4 greedy decode steps matching the
+S9 reference ([P3c](spikes/results/P3c.md)).
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -162,11 +164,12 @@ voiding so later receipts fail closed.
 Remaining: real relay/network deployment (iroh relay/rendezvous integration
 and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
 advanced route/operator requester UI, private-network vendor quote
-parsers/daemon route wiring/attested image deployment, real-model
-autoregressive KV-cache state-binding decode, real GPU-provider stage runtime,
+parsers/daemon route wiring/attested image deployment, long-context/large-model
+KV-cache state decode calibration, real GPU-provider stage runtime,
 real-model DeepSeek-class MoE scale/placement and the
 Phase 3 spikes/gates. Real Qwen3 0.6B ONNX stage hidden/KV output validation
-and tolerance calibration passed ([P3b](spikes/results/P3b.md)). The
+and tolerance calibration passed ([P3b](spikes/results/P3b.md)), and
+stateful KV-cache multi-step decode passed ([P3c](spikes/results/P3c.md)). The
 multi-tensor/branching-DAG/MoE-expert-group CPU ONNX stage boundary
 (`internal/onnx`, `internal/stageexec`, `cmd/qm-stage-exec`, `sharednode`,
 `sharedrequester` and governed `-shared-donor-config` stage mode) is
@@ -547,9 +550,10 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   in-memory state buffers when the request returns. Each decode step uses a
   fresh stage lease/session; state is never persisted or migrated donor-side
   (no disk state, no donor KV cache retention/migration), MoE expert-group
-  stages with state bindings are rejected, and real-model autoregressive
-  KV-cache state correctness/tolerance remains to validate (real multi-token
-  hidden/KV output validation passed in P3b). Recompute is the default on churn.
+  stages with state bindings are rejected. Real Qwen3 0.6B stateful KV-cache
+  decode with fixed-shape state bindings passed 4 greedy steps against the
+  S9 reference (P3c); long-context/large-model state calibration remains open.
+  Recompute is the default on churn.
 - Chunked tensor continuation: stage tensors may total up to 256 MiB per side
   with ≤1 MiB wire frames. If a stream is interrupted/preempted after verified
   chunks, the requester retains only the in-memory partial output (zeroed on
@@ -801,9 +805,10 @@ specs:
    stages, and explicit fixed-shape hidden/KV `states` bindings carried by
    the requester across `DecodeSteps` (zero-init step 1, verified tensor
    transport, in-memory zeroization, fresh lease per step) are implemented;
-   real multi-token hidden/KV outputs matched the S9 reference in P3b, while
+   real multi-token hidden/KV outputs matched the S9 reference in P3b and
+   fixed-shape KV-cache state decode passed for Qwen3 0.6B in P3c, while
    donor-side persistence/storage caps, cross-donor KV migration policy and
-   real-model autoregressive KV-cache state-binding decode remain open.
+   long-context/large-model state calibration remain open.
 4. **Warm-route discovery format** for stage availability/tickets across
    trackers/rendezvous without exposing prompts or stable identities; relay
    ticket rotation/expiry. The metadata-only signed tracker hint schema and
@@ -857,10 +862,12 @@ Before Phase 3 claims Shared mode inference:
    Qwen3 0.6B ONNX stage slices ran through the real helper and 9 distinct
    relay donors (including across two hosts), with final hidden cosine
    0.988480, per-layer K/V min cosine 0.999133 and matching top-1/top-15
-   tokens against the S9 reference. Still required: real-model autoregressive
-   KV-cache state-binding decode, OS sandbox confinement of the helper,
-   real GPU-provider execution (CPU-only provider policy enforced) and
-   hostile real-model/oversize tensor gates.
+   tokens against the S9 reference. Stateful KV-cache/position bindings then
+   passed 4 greedy decode steps across 9 relay donors matching the S9
+   reference tokens `[9707, 9, 2303, 9707]` ([P3c](spikes/results/P3c.md)).
+   Still required: long-context/large-model state decode calibration, OS
+   sandbox confinement of the helper, real GPU-provider execution (CPU-only
+   provider policy enforced) and hostile real-model/oversize tensor gates.
 2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;
    packet capture confirms donor sees relay, relay sees no plaintext; direct
    path/failure refuses or queues; padding/cadence test; privacy tests P4/P5
