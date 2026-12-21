@@ -74,17 +74,20 @@ func TestRequestPipelineSharedValidationAndUnsupportedShapes(t *testing.T) {
 		},
 	}
 	for name, mutate := range map[string]func(*PipelineRequest){
-		"no descriptor":         func(r *PipelineRequest) { r.Descriptor = nil },
-		"bad manifest":          func(r *PipelineRequest) { r.Manifest = "bad" },
-		"bad template":          func(r *PipelineRequest) { r.TemplateHash = "bad" },
-		"no prompt":             func(r *PipelineRequest) { r.PromptTokens = nil },
-		"too many tokens":       func(r *PipelineRequest) { r.PromptTokens = make([]uint64, sharedproto.MaxTokensPerFrame+1) },
-		"token out of range":    func(r *PipelineRequest) { r.PromptTokens = []uint64{1 << 33} },
-		"no routes":             func(r *PipelineRequest) { r.Routes = nil },
-		"no stage memory":       func(r *PipelineRequest) { r.StageMemory = nil },
-		"missing stage memory":  func(r *PipelineRequest) { r.StageMemory = map[string]uint64{"embed": 8} },
-		"context too small":     func(r *PipelineRequest) { r.MaxContext = 2 },
-		"deadline too large":    func(r *PipelineRequest) { r.DeadlineMs = sharedproto.MaxDeadlineMs + 1 },
+		"no descriptor":        func(r *PipelineRequest) { r.Descriptor = nil },
+		"bad manifest":         func(r *PipelineRequest) { r.Manifest = "bad" },
+		"bad template":         func(r *PipelineRequest) { r.TemplateHash = "bad" },
+		"no prompt":            func(r *PipelineRequest) { r.PromptTokens = nil },
+		"too many tokens":      func(r *PipelineRequest) { r.PromptTokens = make([]uint64, sharedproto.MaxTokensPerFrame+1) },
+		"token out of range":   func(r *PipelineRequest) { r.PromptTokens = []uint64{1 << 33} },
+		"no routes":            func(r *PipelineRequest) { r.Routes = nil },
+		"no stage memory":      func(r *PipelineRequest) { r.StageMemory = nil },
+		"missing stage memory": func(r *PipelineRequest) { r.StageMemory = map[string]uint64{"embed": 8} },
+		"context too small":    func(r *PipelineRequest) { r.MaxContext = 2 },
+		"deadline too large":   func(r *PipelineRequest) { r.DeadlineMs = sharedproto.MaxDeadlineMs + 1 },
+		"attempt timeout too large": func(r *PipelineRequest) {
+			r.StageAttemptTimeoutMs = sharedproto.MaxDeadlineMs + 1
+		},
 		"too many decode steps": func(r *PipelineRequest) { r.DecodeSteps = pipeline.MaxDecodeSteps + 1 },
 		"decode context overflow": func(r *PipelineRequest) {
 			r.DecodeSteps = 2
@@ -996,6 +999,325 @@ func TestRequestPipelineSharedRetriesFailedStageWithCheckpointRef(t *testing.T) 
 	second := <-checkpoints
 	if first == "" || first != second || !strings.HasPrefix(first, "ckpt:") {
 		t.Fatalf("head attempt checkpoint refs = %q / %q", first, second)
+	}
+}
+
+func TestRequestPipelineSharedStageAttemptTimeoutRetriesStalledDonor(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+
+	keys := make([]ed25519.PrivateKey, 3)
+	ids := make([]string, 3)
+	for i := range keys {
+		_, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[i] = key
+		ids[i] = identity.NodeID(key.Public().(ed25519.PublicKey))
+	}
+	embedRoute := pipelineTestRoute(ids[0], "embed", "session-timeout-embed1", ts.URL, now)
+	stallRoute := pipelineTestRoute(ids[1], "head", "session-timeout-head01", ts.URL, now)
+	stallRoute.RTTMs = 1
+	okRoute := pipelineTestRoute(ids[2], "head", "session-timeout-head02", ts.URL, now)
+	okRoute.RTTMs = 50
+
+	svc := testService(t)
+	svc.Now = clock
+	svc.HTTP = ts.Client()
+	localKey := testKey(1)
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "timeout-ledger.json"), testNodeID(localKey), reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 8,
+		Weights: map[string]float64{reciprocity.KindGenSteps: 1, reciprocity.KindStageSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ledger = ledger
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+	promptTokens := []uint64{7, 8, 9}
+	inputSpec := sharedproto.TensorSpec{Name: "input_ids", DType: "i64", Shape: []uint64{3}}
+	hiddenSpec := sharedproto.TensorSpec{Name: "hidden", DType: "u8", Shape: []uint64{3}}
+	tokenSpec := sharedproto.TensorSpec{Name: "tokens", DType: "u32", Shape: []uint64{3}}
+	releaseStall := make(chan struct{})
+
+	startDonor := func(route warmroute.RouteEntry, key ed25519.PrivateKey, inSpec, outSpec sharedproto.TensorSpec, transform func([]byte) ([]byte, error)) <-chan error {
+		ch := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
+				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
+				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+			})
+			if err != nil {
+				ch <- err
+				return
+			}
+			defer peer.Close()
+			_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{
+				Manifest: manifest, Stage: route.Stage, Tensor: inSpec, OutputTensor: &outSpec,
+				DonorKey: key, Now: clock, Transform: transform,
+				Admit: func(*sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
+					return &sharednode.DonorGrant{
+						LeaseID:    "lease-timeout-" + strings.TrimPrefix(route.SessionID, "session-timeout-"),
+						ContextLen: 1024, ExpiresMs: 5000,
+					}, ""
+				},
+			})
+			ch <- err
+		}()
+		return ch
+	}
+	waitErr := func(name string, ch <-chan error) error {
+		t.Helper()
+		select {
+		case err := <-ch:
+			return err
+		case <-time.After(8 * time.Second):
+			t.Fatalf("%s donor timed out", name)
+			return nil
+		}
+	}
+	embedErr := startDonor(embedRoute, keys[0], inputSpec, hiddenSpec, func(in []byte) ([]byte, error) {
+		out := make([]byte, 3)
+		for i := 0; i < 3; i++ {
+			out[i] = byte(binary.LittleEndian.Uint64(in[i*8:]) & 0xff)
+		}
+		return out, nil
+	})
+	stallErr := startDonor(stallRoute, keys[1], hiddenSpec, tokenSpec, func([]byte) ([]byte, error) {
+		select {
+		case <-releaseStall:
+			return nil, errors.New("released stalled donor")
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("stalled donor watchdog")
+		}
+	})
+	okErr := startDonor(okRoute, keys[2], hiddenSpec, tokenSpec, func(in []byte) ([]byte, error) {
+		out := make([]byte, 12)
+		for i := 0; i < 3; i++ {
+			binary.LittleEndian.PutUint32(out[i*4:], uint32(in[i])+3)
+		}
+		return out, nil
+	})
+
+	started := time.Now()
+	resp, err := svc.RequestPipelineShared(context.Background(), PipelineRequest{
+		Manifest: manifest, TemplateHash: templateHash, PromptTokens: promptTokens,
+		Descriptor: testPipelineDescriptor(), MaxContext: 1024, DeadlineMs: 8000,
+		StageMemory: map[string]uint64{"embed": 8, "head": 16},
+		Routes:      []warmroute.RouteEntry{embedRoute, stallRoute, okRoute},
+		MaxAttempts: 2, StageAttemptTimeoutMs: 1000,
+	})
+	elapsed := time.Since(started)
+	close(releaseStall)
+	if err != nil {
+		t.Fatalf("pipeline timeout retry request: %v", err)
+	}
+	if err := waitErr("embed", embedErr); err != nil {
+		t.Fatalf("embed donor: %v", err)
+	}
+	if err := waitErr("stalled head", stallErr); err == nil {
+		t.Fatal("stalled head donor unexpectedly succeeded")
+	}
+	if err := waitErr("retry head", okErr); err != nil {
+		t.Fatalf("retry head donor: %v", err)
+	}
+	if len(resp.OutputTokens) != 3 || resp.OutputTokens[0] != 10 || resp.OutputTokens[1] != 11 || resp.OutputTokens[2] != 12 {
+		t.Fatalf("timeout retry output tokens = %v", resp.OutputTokens)
+	}
+	if len(resp.Stages) != 2 || resp.Stages[0].Attempts != 1 || resp.Stages[1].Attempts != 2 ||
+		resp.Stages[1].DonorID != ids[2] || resp.Stages[1].Stage != "head" {
+		t.Fatalf("timeout retry stage metadata = %+v", resp.Stages)
+	}
+	if elapsed < time.Second || elapsed >= 4*time.Second {
+		t.Fatalf("timeout retry elapsed = %s, want [1s, 4s)", elapsed)
+	}
+}
+
+func TestRequestPipelineSharedExcludesFailedDonorFromLaterDecodeSteps(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := func() time.Time { return now }
+
+	keys := make([]ed25519.PrivateKey, 3)
+	ids := make([]string, 3)
+	for i := range keys {
+		_, key, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[i] = key
+		ids[i] = identity.NodeID(key.Public().(ed25519.PublicKey))
+	}
+	embedRoute := pipelineTestRoute(ids[0], "embed", "session-exclude-embed1", ts.URL, now)
+	stallRoute := pipelineTestRoute(ids[1], "head", "session-exclude-head01", ts.URL, now)
+	stallRoute.RTTMs = 1
+	okRoute := pipelineTestRoute(ids[2], "head", "session-exclude-head02", ts.URL, now)
+	okRoute.RTTMs = 50
+
+	svc := testService(t)
+	svc.Now = clock
+	svc.HTTP = ts.Client()
+	localKey := testKey(1)
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "exclude-ledger.json"), testNodeID(localKey), reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 16,
+		Weights: map[string]float64{reciprocity.KindGenSteps: 1, reciprocity.KindStageSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ledger = ledger
+	manifest := "man:" + strings.Repeat("a", 64)
+	templateHash := "sha256:" + strings.Repeat("b", 64)
+	inputSpec := sharedproto.TensorSpec{Name: "input_ids", DType: "i64", Shape: []uint64{1}}
+	hiddenSpec := sharedproto.TensorSpec{Name: "hidden", DType: "u8", Shape: []uint64{1}}
+	tokenSpec := sharedproto.TensorSpec{Name: "tokens", DType: "u32", Shape: []uint64{1}}
+	releaseStall := make(chan struct{})
+	const steps = 2
+
+	startLoopDonor := func(route warmroute.RouteEntry, key ed25519.PrivateKey, inSpec, outSpec sharedproto.TensorSpec,
+		transform func([]byte) ([]byte, error), sessions int) <-chan error {
+		ch := make(chan error, 1)
+		go func() {
+			for i := 0; i < sessions; i++ {
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+					RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
+					Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
+					HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+				})
+				if err != nil {
+					cancel()
+					ch <- err
+					return
+				}
+				_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{
+					Manifest: manifest, Stage: route.Stage, Tensor: inSpec, OutputTensor: &outSpec,
+					DonorKey: key, Now: clock, Transform: transform,
+					ValidateInputs: func(got []sharednode.StageTensor) error {
+						if len(got) != 1 || got[0].Tensor.Name != inSpec.Name || got[0].Tensor.DType != inSpec.DType ||
+							len(got[0].Tensor.Shape) != 1 || got[0].Tensor.Shape[0] == 0 {
+							return errors.New("unexpected input tensor")
+						}
+						return nil
+					},
+					Admit: func(*sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
+						return &sharednode.DonorGrant{
+							LeaseID:    "lease-exclude-" + strings.TrimPrefix(route.SessionID, "session-exclude-") + "-" + string(rune('a'+i)),
+							ContextLen: 1024, ExpiresMs: 5000,
+						}, ""
+					},
+				})
+				peer.Close()
+				cancel()
+				if err != nil {
+					ch <- err
+					return
+				}
+			}
+			ch <- nil
+		}()
+		return ch
+	}
+	waitErr := func(name string, ch <-chan error) error {
+		t.Helper()
+		select {
+		case err := <-ch:
+			return err
+		case <-time.After(8 * time.Second):
+			t.Fatalf("%s donor timed out", name)
+			return nil
+		}
+	}
+	embedTransform := func(in []byte) ([]byte, error) {
+		n := len(in) / 8
+		if n == 0 || len(in)%8 != 0 {
+			return nil, errors.New("bad prompt input")
+		}
+		out := make([]byte, n)
+		for i := 0; i < n; i++ {
+			out[i] = byte(binary.LittleEndian.Uint64(in[i*8:]))
+		}
+		return out, nil
+	}
+	headTransform := func(in []byte) ([]byte, error) {
+		if len(in) == 0 {
+			return nil, errors.New("bad hidden input")
+		}
+		out := make([]byte, len(in)*4)
+		for i, h := range in {
+			binary.LittleEndian.PutUint32(out[i*4:], uint32(h)+3)
+		}
+		return out, nil
+	}
+	embedErr := startLoopDonor(embedRoute, keys[0], inputSpec, hiddenSpec, embedTransform, steps)
+	stallErr := startLoopDonor(stallRoute, keys[1], hiddenSpec, tokenSpec, func([]byte) ([]byte, error) {
+		select {
+		case <-releaseStall:
+			return nil, errors.New("released stalled donor")
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("stalled donor watchdog")
+		}
+	}, 1)
+	okErr := startLoopDonor(okRoute, keys[2], hiddenSpec, tokenSpec, headTransform, steps)
+
+	resp, err := svc.RequestPipelineShared(context.Background(), PipelineRequest{
+		Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{7},
+		Descriptor: testPipelineDescriptor(), MaxContext: 1024, DeadlineMs: 8000,
+		StageMemory: map[string]uint64{"embed": 8, "head": 16},
+		Routes:      []warmroute.RouteEntry{embedRoute, stallRoute, okRoute},
+		DecodeSteps: steps, MaxAttempts: 2, StageAttemptTimeoutMs: 1000,
+	})
+	close(releaseStall)
+	if err != nil {
+		t.Fatalf("decode pipeline retry request: %v", err)
+	}
+	if err := waitErr("embed", embedErr); err != nil {
+		t.Fatalf("embed donor: %v", err)
+	}
+	if err := waitErr("stalled head", stallErr); err == nil {
+		t.Fatal("stalled head donor unexpectedly succeeded")
+	}
+	if err := waitErr("ok head", okErr); err != nil {
+		t.Fatalf("ok head donor: %v", err)
+	}
+	if resp.DecodeSteps != steps || len(resp.StepOutputs) != steps || len(resp.OutputTokens) != 1 || resp.OutputTokens[0] != 13 {
+		t.Fatalf("decode response = steps=%d stepOutputs=%v final=%v", resp.DecodeSteps, resp.StepOutputs, resp.OutputTokens)
+	}
+	wantSteps := [][]uint64{{10}, {13}}
+	for i := range wantSteps {
+		if len(resp.StepOutputs[i]) != len(wantSteps[i]) {
+			t.Fatalf("step %d outputs = %v, want %v", i+1, resp.StepOutputs[i], wantSteps[i])
+		}
+		for j := range wantSteps[i] {
+			if resp.StepOutputs[i][j] != wantSteps[i][j] {
+				t.Fatalf("step %d outputs = %v, want %v", i+1, resp.StepOutputs[i], wantSteps[i])
+			}
+		}
+	}
+	if len(resp.Stages) != 2*steps {
+		t.Fatalf("stage result count = %d, want %d", len(resp.Stages), 2*steps)
+	}
+	headStep1 := resp.Stages[1]
+	headStep2 := resp.Stages[3]
+	if headStep1.Stage != "head" || headStep1.Step != 1 || headStep1.DonorID != ids[2] || headStep1.Attempts != 2 {
+		t.Fatalf("head step 1 result = %+v", headStep1)
+	}
+	if headStep2.Stage != "head" || headStep2.Step != 2 || headStep2.DonorID != ids[2] || headStep2.Attempts != 1 {
+		t.Fatalf("head step 2 result = %+v, failed donor should be excluded after step 1", headStep2)
 	}
 }
 

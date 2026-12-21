@@ -230,18 +230,35 @@ private-network stages run only on attested confidential hardware.
   tighter Linux `qm-stage-exec` sandbox (Landlock read-only allowlist +
   seccomp denying sockets, writes, child exec, ptrace and admin syscalls)
   passed escape probes and real Qwen3 stage execution (`spikes/results/P3d.md`).
-  Long-context/large-model state decode, non-Linux helper-only stage sandbox,
-  real-GPU measurements of the allowlisted accelerator providers
-  (`cuda`/`tensorrt`/`coreml`/`dml`/`openvino` are accepted in stage
-  config/helper requests; unknown names and an ORT build without the EP fail
-  closed, no silent CPU fallback), real DeepSeek-class MoE partition/placement
-  measurements and the multi-donor throughput/churn gates below remain
-  unpassed.
+  **Multi-donor lab status (21 Dec 2026):** 11 real donor processes across
+  two Linux hosts under default 10% CPU/RAM volunteer envelopes served
+  tracker-discovered stateful 4-step Qwen3 0.6B decode requests (9 distinct
+  stage donors per request, receipts, exact S9 reference tokens) at a
+  measured **0.107 tokens/s** (37.4 s mean per 4-token request), and a
+  `SIGKILL` mid-step-2 primary head donor resumed on an alternate donor in
+  **6.206 s** (<10 s) with later steps staying on the alternate
+  (`spikes/results/P3e.md`). Long-context/large-model state decode, non-Linux
+  helper-only stage sandbox, real-GPU measurements of the allowlisted
+  accelerator providers (`cuda`/`tensorrt`/`coreml`/`dml`/`openvino` are
+  accepted in stage config/helper requests; unknown names and an ORT build
+  without the EP fail closed, no silent CPU fallback), real DeepSeek-class
+  MoE partition/placement measurements and target-audience ≥4-home-network
+  volunteer diversity remain open.
 - Gate: measure pipeline throughput under default 10% caps across ≥4
   home donors in one region and set the pass line from that spike
   (starting targets are not full-GPU speed). A model too big for any
-  single test machine must complete with correct output.
-- Gate: node killed mid-generation resumes <10s (recompute path).
+  single test machine must complete with correct output. **Lab evidence
+  (21 Dec 2026):** 11 donor processes across two lab Linux hosts under
+  default 10% CPU/RAM caps measured 0.107 tokens/s over 3×4-step stateful
+  decode requests (9 distinct donors/request, receipts, reference tokens);
+  pass line set at ≥0.10 tokens/s for this Qwen3 0.6B CPU slice pipeline
+  (`spikes/results/P3e.md`). ≥4 distinct home networks/volunteer machines in
+  one region remain required before this is claimed on the target audience.
+- Gate: node killed mid-generation resumes <10s (recompute path). **Lab
+  evidence (21 Dec 2026):** `SIGKILL` of the primary head donor during
+  decode step 2 resumed on an alternate donor in **6.206 s**, stayed on it
+  for steps 3–4, and matched all four reference tokens
+  (`spikes/results/P3e.md`).
 - Gate: spot-check overhead ≤5%; spot audits catch 100% of injected
   garbage-stage donors within 20 leases. **Evidence (software):** embed
   spot sampling is 2% of established-donor leases (new-donor window is a

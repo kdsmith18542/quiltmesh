@@ -28,6 +28,8 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
 
+const defaultStageAttemptTimeoutMs = 5000
+
 var (
 	// ErrUnsupportedPipeline rejects unsupported pipeline shapes (MoE expert
 	// groups, multiple roots/sinks, or malformed tensor wiring).
@@ -36,6 +38,8 @@ var (
 	// tensors (only integer token IDs or finite float f16/bf16/f32 logits are
 	// accepted).
 	ErrUnsupportedOutput = errors.New("sharedrequester: unsupported pipeline output")
+	// ErrTimeout indicates a single stage attempt exceeded its bound.
+	ErrTimeout = errors.New("sharedrequester: stage attempt timeout")
 )
 
 // PipelineRequest is the requester-side pipeline-stage text/token path. The
@@ -59,6 +63,11 @@ type PipelineRequest struct {
 	// (default 2, max 4). Retries reuse the same input checkpoint reference and
 	// select another eligible donor.
 	MaxAttempts int
+	// StageAttemptTimeoutMs bounds one stage attempt (handshake, input send,
+	// compute and output receive) so a killed or unresponsive donor is detected
+	// and recomputed on an alternate route. Zero uses the default 5 s; the
+	// effective bound is also capped by the overall request deadline.
+	StageAttemptTimeoutMs uint64
 	// DecodeSteps runs the pipeline for explicit stateful decode steps
 	// (default 1, max pipeline.MaxDecodeSteps). Step > 1 feeds the last token
 	// of the previous step's sink output into the root token input and carries
@@ -817,6 +826,14 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	if maxAttempts < 1 || maxAttempts > 4 {
 		return nil, ErrInvalidRequest
 	}
+	attemptTimeoutMs := req.StageAttemptTimeoutMs
+	if attemptTimeoutMs == 0 {
+		attemptTimeoutMs = defaultStageAttemptTimeoutMs
+	}
+	if attemptTimeoutMs > sharedproto.MaxDeadlineMs {
+		return nil, ErrInvalidRequest
+	}
+	attemptTimeout := time.Duration(attemptTimeoutMs) * time.Millisecond
 	decodeSteps := req.DecodeSteps
 	if decodeSteps == 0 {
 		decodeSteps = 1
@@ -863,6 +880,10 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	for _, e := range req.Descriptor.Edges {
 		edges = append(edges, [2]string{e.From, e.To})
 	}
+	// failedDonors tracks donors that failed a stage attempt and applies to
+	// every retry and later decode step of this request, so a dead donor is
+	// not selected again while its tracker route is still cached.
+	failedDonors := map[string]bool{}
 	buildWarmPlan := func(at time.Time) ([]warmroute.RouteEntry, []warmroute.RouteEntry, error) {
 		routes := append([]warmroute.RouteEntry(nil), req.Routes...)
 		if len(routes) == 0 {
@@ -877,9 +898,12 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 				routes = append(routes, found...)
 			}
 		}
-		if s.Denied != nil || s.RelayAllowed != nil {
+		if s.Denied != nil || s.RelayAllowed != nil || len(failedDonors) > 0 {
 			filtered := routes[:0]
 			for _, r := range routes {
+				if failedDonors[r.DonorID] {
+					continue
+				}
 				if s.Denied != nil && s.Denied(r.DonorID) {
 					continue
 				}
@@ -919,16 +943,6 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 		}
 		return ordered, routes, nil
 	}
-	fixedRoutes := len(req.Routes) > 0
-	var fixedOrdered []warmroute.RouteEntry
-	var fixedCandidates []warmroute.RouteEntry
-	if fixedRoutes {
-		fixedOrdered, fixedCandidates, err = buildWarmPlan(nowFn().UTC())
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, ErrInvalidRequest
@@ -938,18 +952,13 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	if decodeSteps > 1 {
 		resp.DecodeSteps = int(decodeSteps)
 	}
-	failedDonors := map[string]bool{}
 	persistentState := make(map[string]map[string]sharedproto.StageTensor)
 	defer func() { wipeStageState(persistentState) }()
 	var prevTokens []uint64
 	for step := uint64(1); step <= decodeSteps; step++ {
-		orderedPlan := fixedOrdered
-		candidateRoutes := fixedCandidates
-		if !fixedRoutes {
-			orderedPlan, candidateRoutes, err = buildWarmPlan(nowFn().UTC())
-			if err != nil {
-				return nil, err
-			}
+		orderedPlan, candidateRoutes, err := buildWarmPlan(nowFn().UTC())
+		if err != nil {
+			return nil, err
 		}
 		stageOutputs := make(map[string]map[string]sharedproto.StageTensor, len(order))
 		groupSelected := make([]map[string]bool, len(execPlan.Groups))
@@ -1081,29 +1090,40 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 						return nil, ErrInvalidRequest
 					}
 				}
-				peer, err := sharednet.OpenPeer(reqCtx, sharednet.PeerConfig{
+				attemptCtx, attemptCancel := context.WithTimeout(reqCtx, attemptTimeout)
+				peer, err := sharednet.OpenPeer(attemptCtx, sharednet.PeerConfig{
 					RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: sessionID,
 					Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: nowFn,
 				})
 				if err != nil {
+					attemptExpired := attemptCtx.Err() == context.DeadlineExceeded
+					attemptCancel()
 					if reqCtx.Err() != nil {
 						return nil, reqCtx.Err()
 					}
+					if attemptExpired {
+						err = fmt.Errorf("%w: %v", ErrTimeout, err)
+					}
 					stageErr = err
 				} else {
-					respAttempt, nextResume, reqErr := sharednode.RequestStageResuming(reqCtx, peer, sharednode.StageRequest{
+					respAttempt, nextResume, reqErr := sharednode.RequestStageResuming(attemptCtx, peer, sharednode.StageRequest{
 						Manifest: req.Manifest, Stage: st.ID, SessionID: sessionID, RelayTicket: route.RelayTicket,
 						Inputs: inputs, InputSpecDigest: inputDigest, OutputSpecDigest: outputDigest,
 						MaxSteps: 1, DeadlineMs: deadlineMs, ContextLen: uint64(ctxLen), Batch: 1,
 						RequesterKey: reqKey, DonorID: route.DonorID, Queue: s.Queue,
 						CheckpointRef: inputCheckpoint, Compression: st.Compression, Now: nowFn,
 					}, resume)
+					attemptExpired := attemptCtx.Err() == context.DeadlineExceeded
+					attemptCancel()
 					peer.Close()
 					resume = nextResume
 					nextResume = sharednode.StageResume{}
 					if reqErr != nil {
 						if reqCtx.Err() != nil {
 							return nil, reqCtx.Err()
+						}
+						if attemptExpired {
+							reqErr = fmt.Errorf("%w: %v", ErrTimeout, reqErr)
 						}
 						stageErr = reqErr
 					} else if respAttempt == nil || respAttempt.Receipt == nil {

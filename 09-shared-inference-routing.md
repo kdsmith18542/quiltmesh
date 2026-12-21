@@ -68,7 +68,10 @@ pending. Real Qwen3 0.6B ONNX stage slices with hidden inputs and per-layer
 post-RoPE KV outputs were validated against the S9 reference and across a
 multi-host relay pipeline ([P3b](spikes/results/P3b.md)); fixed-shape
 KV-cache/position state bindings completed 4 greedy decode steps matching the
-S9 reference ([P3c](spikes/results/P3c.md)). On Linux the helper self-confines
+S9 reference ([P3c](spikes/results/P3c.md)). Under default 10% volunteer
+envelopes, an 11-donor-process two-host lab pipeline measured 0.107 tokens/s
+for 4-step stateful decode and 6.206 s churn resume
+([P3e](spikes/results/P3e.md)). On Linux the helper self-confines
 with Landlock + seccomp before ONNX Runtime loads (read-only stage/runtime
 paths only, no network/writes/child exec/ptrace; [P3d](spikes/results/P3d.md)).
 
@@ -542,7 +545,13 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   retries the stage (`MaxAttempts`, default 2, max 4) on another distinct
   route within the request deadline, reusing the same input checkpoint ref
   and recomputing from the last confirmed completed stages; receipts are
-  applied only for successful attempts. The requester keeps prompt/output
+  applied only for successful attempts. Each attempt is bounded by
+  `StageAttemptTimeoutMs` (default 5 s, capped by the request deadline) over
+  handshake, stage offer/accept, input transport, compute and output/receipt
+  receive, so a killed or stalled donor fails over instead of waiting for the
+  whole pipeline deadline. Failed donors are excluded from retries and later
+  decode steps in the same request, and the warm-route plan is rebuilt per
+  decode step. The requester keeps prompt/output
   token IDs and rank-ordered checkpoint refs in memory. Explicit fixed-shape
   hidden/KV `states` bindings are transported as ordinary named stage input/
   output tensors on every step: the requester zero-initializes state on
@@ -884,6 +893,12 @@ Before Phase 3 claims Shared mode inference:
 4. **Phase 3 spike — pipeline:** small multi-stage model or synthetic stage DAG
    across ≥4 home donors under default caps; throughput measured and pass
    line set by spike (not full-GPU assumption); churn/resume and receipts.
+   **Lab evidence (21 Dec 2026):** 11 donor processes across two lab Linux
+   hosts under default 10% caps served repeated stateful Qwen3 0.6B 4-step
+   decodes at 0.107 tokens/s (9 distinct donor IDs/request, receipts, exact
+   reference tokens) and resumed from a step-2 `SIGKILL` in 6.206 s on an
+   alternate donor ([P3e](spikes/results/P3e.md)); ≥4 distinct home networks
+   in one region remain open.
 5. **Phase 3 spike — DeepSeek MoE (routing runtime partially implemented):**
    descriptor-driven top-k expert-slice selection, distinct-donor fan-out,
    zero-filled unselected slices, combine aggregation and executed-stage

@@ -971,7 +971,10 @@ issuer public-key JSON to give donor queues a concrete `PriorityVerifier`.
 Stage offers send metadata-only `checkpoint_ref` hashes derived from verified
 tensor inputs/outputs; failed stage attempts retry/recompute up to
 `MaxAttempts` (default 2) on another distinct donor within the request
-deadline and only successful attempts apply receipts. Optional descriptor
+deadline and only successful attempts apply receipts. Each stage attempt is
+bounded by `StageAttemptTimeoutMs` (default 5 s, capped by the request
+deadline), and donors that fail are excluded from retries and later decode
+steps of the same request. Optional descriptor
 `states` bindings carry explicit fixed-shape hidden/KV tensors across
 `DecodeSteps` (zero-initialized, transported over stage input/output frames
 with digests, wiped from memory on return; no donor-side persistence/migration
@@ -992,7 +995,11 @@ persistence across restarts is implemented), external denylist distribution
 and real-model DeepSeek-class MoE scale remain pending. Real Qwen3 0.6B ONNX
 stage hidden/KV output validation and tolerance calibration passed (P3b), and
 stateful fixed-shape KV-cache/position bindings passed 4 greedy decode steps
-across 9 relay donors matching the S9 reference tokens (P3c).
+across 9 relay donors matching the S9 reference tokens (P3c). Under default
+10% volunteer envelopes, an 11-donor-process two-host lab pipeline measured
+0.107 tokens/s for 4-step stateful decode and resumed from a mid-decode
+step-2 donor `SIGKILL` in 6.206 s on an alternate donor (P3e;
+`spikes/results/P3e.md`).
 Stage execution debits measured helper process CPU time normalized by logical
 CPUs (falling back to one busy core) rather than wall time.
 `qm-stage-exec` runs persistently per stage with up to 4 warm CPU ONNX

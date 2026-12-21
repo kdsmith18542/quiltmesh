@@ -109,6 +109,8 @@ tighter Landlock + seccomp helper sandbox; escape-probe coverage lives in
 
 All gated tests skip when their env vars are unset, so normal CI does not
 need a model file or ONNX Runtime. See
-[spikes/results/P3b.md](../../spikes/results/P3b.md) and
-[spikes/results/P3c.md](../../spikes/results/P3c.md) for measured tolerances,
-the cross-host relay run and stateful multi-step decode results.
+[spikes/results/P3b.md](../../spikes/results/P3b.md),
+[spikes/results/P3c.md](../../spikes/results/P3c.md) and
+[spikes/results/P3e.md](../../spikes/results/P3e.md) for measured tolerances,
+the cross-host relay run, stateful multi-step decode results and the
+multi-donor throughput/churn gate.
