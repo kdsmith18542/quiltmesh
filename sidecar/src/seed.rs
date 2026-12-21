@@ -29,6 +29,8 @@ use crate::{
 };
 
 const BLOCK: BlockSize = BlockSize::from_chunk_log(4);
+/// At most four seed-prep hashes run at once (bounded disk/CPU pressure).
+static PREP_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub struct Limiter {
     st: Mutex<(Instant, u64, f64)>, // start, bytes sent since start, bytes/s
@@ -334,45 +336,50 @@ impl SeedService {
             .with_context(|| format!("open seed file {}", file.display()))?
             .len();
         let file_for_prep = file.clone();
-        let prepared = tokio::task::spawn_blocking(move || -> Result<Vec<([u8; 32], SeedTile)>> {
-            let mut f = File::open(&file_for_prep)?;
-            let mut out = Vec::with_capacity(tiles.len());
-            for (i, tile) in tiles.iter().enumerate() {
-                if tile.length == 0
-                    || tile
-                        .offset
-                        .checked_add(tile.length)
-                        .map_or(true, |end| end > file_size)
-                {
-                    bail!("tile {i} out of file bounds");
+        let prepared = {
+            // Bound concurrent tile verification so a node seeding many models
+            // does not saturate its disk/CPU and starve governor lease renewal.
+            let _prep_permit = PREP_GATE.acquire().await.context("seed prep gate closed")?;
+            tokio::task::spawn_blocking(move || -> Result<Vec<([u8; 32], SeedTile)>> {
+                let mut f = File::open(&file_for_prep)?;
+                let mut out = Vec::with_capacity(tiles.len());
+                for (i, tile) in tiles.iter().enumerate() {
+                    if tile.length == 0
+                        || tile
+                            .offset
+                            .checked_add(tile.length)
+                            .map_or(true, |end| end > file_size)
+                    {
+                        bail!("tile {i} out of file bounds");
+                    }
+                    use std::io::{Seek, SeekFrom};
+                    f.seek(SeekFrom::Start(tile.offset))?;
+                    let tree = BaoTree::new(tile.length, BLOCK);
+                    let mut data = Vec::with_capacity(tree.outboard_size() as usize);
+                    let root = bao_tree::io::sync::outboard_post_order(
+                        io::BufReader::with_capacity(1 << 20, (&mut f).take(tile.length)),
+                        tree,
+                        &mut data,
+                    )?;
+                    let ob = PostOrderMemOutboard { root, tree, data };
+                    if ob.root != tile.hash()? {
+                        bail!("tile {i} does not match its BLAKE3 id");
+                    }
+                    out.push((
+                        *ob.root.as_bytes(),
+                        SeedTile {
+                            file: file_for_prep.clone(),
+                            offset: tile.offset,
+                            length: tile.length,
+                            outboard: ob,
+                        },
+                    ));
                 }
-                use std::io::{Seek, SeekFrom};
-                f.seek(SeekFrom::Start(tile.offset))?;
-                let tree = BaoTree::new(tile.length, BLOCK);
-                let mut data = Vec::with_capacity(tree.outboard_size() as usize);
-                let root = bao_tree::io::sync::outboard_post_order(
-                    io::BufReader::with_capacity(1 << 20, (&mut f).take(tile.length)),
-                    tree,
-                    &mut data,
-                )?;
-                let ob = PostOrderMemOutboard { root, tree, data };
-                if ob.root != tile.hash()? {
-                    bail!("tile {i} does not match its BLAKE3 id");
-                }
-                out.push((
-                    *ob.root.as_bytes(),
-                    SeedTile {
-                        file: file_for_prep.clone(),
-                        offset: tile.offset,
-                        length: tile.length,
-                        outboard: ob,
-                    },
-                ));
-            }
-            Ok(out)
-        })
-        .await
-        .context("seed prep task")??;
+                Ok(out)
+            })
+            .await
+            .context("seed prep task")??
+        };
 
         let (ticket, ticket_str, port, short) = self.ensure_endpoint(bind).await?;
         let own_addr: EndpointAddr =

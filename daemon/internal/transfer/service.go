@@ -788,6 +788,15 @@ func (s *Service) startMissingSeeds() {
 		if !localModelExists(lm) {
 			continue
 		}
+		// Pipeline stage donors keep only their own slice files locally; a
+		// partial file set cannot be seeded as the full model.
+		if len(lm.Files) > 0 {
+			if len(lm.Files) != len(e.Manifest.Files) {
+				continue
+			}
+		} else if len(e.Manifest.Files) != 1 {
+			continue
+		}
 		s.mu.Lock()
 		should := s.shouldSeedLocked()
 		if !should {
