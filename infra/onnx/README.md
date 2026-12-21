@@ -32,7 +32,10 @@ the input sequence length. Use `--stateful --max-seq 32 --state-len 16` for
 the initial Qwen3 0.6B stateful validation (P3c); the larger
 `--stateful --max-seq 64 --state-len 64` calibration with a 20-token prompt
 and 4 decode steps is recorded in
-[spikes/results/P3h.md](../../spikes/results/P3h.md).
+[spikes/results/P3h.md](../../spikes/results/P3h.md); the full 128-slot cache
+calibration (`--stateful --max-seq 128 --state-len 128`, 125-token prompt + 4
+decode steps) is recorded in
+[spikes/results/P3i.md](../../spikes/results/P3i.md).
 
 Graphs use only standard `ai.onnx` ops from `internal/pipeline.StandardOps`
 (opset 17), have no control flow/subgraphs/functions/custom ops, and keep
@@ -116,9 +119,10 @@ need a model file or ONNX Runtime. See
 [spikes/results/P3c.md](../../spikes/results/P3c.md),
 [spikes/results/P3e.md](../../spikes/results/P3e.md),
 [spikes/results/P3f.md](../../spikes/results/P3f.md),
-[spikes/results/P3g.md](../../spikes/results/P3g.md) and
-[spikes/results/P3h.md](../../spikes/results/P3h.md) for measured tolerances,
+[spikes/results/P3g.md](../../spikes/results/P3g.md),
+[spikes/results/P3h.md](../../spikes/results/P3h.md) and
+[spikes/results/P3i.md](../../spikes/results/P3i.md) for measured tolerances,
 the cross-host relay run, stateful multi-step decode results (including the
-64-slot larger-context calibration), the multi-donor throughput/churn gate,
-the cross-host garbage-stage spot-check injection gate and the
-established-donor spot-check overhead measurement.
+64-slot and fully-filled 128-slot calibrations), the multi-donor
+throughput/churn gate, the cross-host garbage-stage spot-check injection gate
+and the established-donor spot-check overhead measurement.

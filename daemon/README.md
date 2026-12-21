@@ -998,7 +998,11 @@ stateful fixed-shape KV-cache/position bindings passed 4 greedy decode steps
 across 9 relay donors matching the S9 reference tokens (P3c). Scaling the
 stateful cache to `state_len=64`/`max_seq=64` with a 20-token prompt and 4
 decode steps matched S9 reference `[9, 9707, 198, 9]` (P3h;
-`spikes/results/P3h.md`). Under default
+`spikes/results/P3h.md`). A 128-slot cache filled completely with a
+125-token prompt + 4 decode steps also matched S9 reference
+`[9, 9707, 198, 9]` across 9 distinct relay donors, using the production
+90 s stage lease for the ~72 MiB head logits output (P3i;
+`spikes/results/P3i.md`). Under default
 10% volunteer envelopes, an 11-donor-process two-host lab pipeline measured
 0.107 tokens/s for 4-step stateful decode and resumed from a mid-decode
 step-2 donor `SIGKILL` in 6.206 s on an alternate donor (P3e;

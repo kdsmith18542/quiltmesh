@@ -231,8 +231,12 @@ private-network stages run only on attested confidential hardware.
   calibrated with a 20-token prompt + 4 decode steps: prefill hidden min
   cosine 0.988480, 56 KV tensors min cosine 0.999326, unwritten cache tail
   zero, and relay decode matched S9 reference `[9, 9707, 198, 9]`
-  (`spikes/results/P3h.md`). A tighter Linux `qm-stage-exec` sandbox
-  (Landlock read-only allowlist +
+  (`spikes/results/P3h.md`). Scaling again to a 128-slot cache with a
+  125-token prompt + 4 decode steps filled **128/128 cache slots** and
+  matched S9 reference `[9, 9707, 198, 9]` across 9 distinct relay donors
+  (prefill hidden min cosine 0.988480, 56 KV tensors min cosine 0.999243,
+  zero prefill tail) (`spikes/results/P3i.md`). A tighter Linux
+  `qm-stage-exec` sandbox (Landlock read-only allowlist +
   seccomp denying sockets, writes, child exec, ptrace and admin syscalls)
   passed escape probes and real Qwen3 stage execution (`spikes/results/P3d.md`).
   **Multi-donor lab status (21 Dec 2026):** 11 real donor processes across
@@ -243,7 +247,7 @@ private-network stages run only on attested confidential hardware.
   `SIGKILL` mid-step-2 primary head donor resumed on an alternate donor in
   **6.206 s** (<10 s) with later steps staying on the alternate
   (`spikes/results/P3e.md`). Long-context/large-model state decode beyond
-  the 64-slot calibration, non-Linux helper-only stage sandbox, real-GPU
+  the 128-slot calibration, non-Linux helper-only stage sandbox, real-GPU
   measurements of the allowlisted
   accelerator providers (`cuda`/`tensorrt`/`coreml`/`dml`/`openvino` are
   accepted in stage config/helper requests; unknown names and an ORT build

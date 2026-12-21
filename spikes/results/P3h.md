@@ -126,8 +126,9 @@ TOKENS=9707,198,9,9707,198,9,9707,198,9,9707,198,9,9707,198,9,9707,198,9,9707,19
 ## Limits / still open
 
 - Context/state length calibrated to **64** with a 20-token prompt and 4
-  decode steps (positions through 22); full 64-token prompt/decode occupancy
-  and long-context (1K+) calibration are still open.
+  decode steps (positions through 22); a subsequent run filled a 128-slot
+  cache at positions 0–127 ([P3i](P3i.md)), while long-context (1K+)
+  calibration is still open.
 - Decode-step validation checks generated token agreement against the S9
   full-recompute oracle; per-step hidden/KV numeric references during
   autoregressive decode beyond prefill are not captured.

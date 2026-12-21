@@ -230,6 +230,7 @@ func TestRealModelQwen3StatefulDecodeAcrossRelay(t *testing.T) {
 						ValidateInput:  ds.runner.ValidateInput,
 						ValidateInputs: ds.runner.ValidateInputs,
 						MaxBatch:       descStageBatch(&desc, ds.id),
+						LeaseTTLMs:     90_000,
 						DonorKey:       ds.key,
 						ExecuteTensors: sharednode.MultiStageExecutorFunc(func(execCtx context.Context, lease string, inputs []sharednode.StageTensor) ([]sharednode.StageTensor, error) {
 							return ds.runner.ExecuteStageTensors(execCtx, lease, inputs)

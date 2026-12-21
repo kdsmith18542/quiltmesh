@@ -74,7 +74,10 @@ for 4-step stateful decode and 6.206 s churn resume
 ([P3e](spikes/results/P3e.md)). Scaling the stateful cache to 64 slots with a
 20-token prompt and 4 decode steps matched the S9 reference tokens
 `[9, 9707, 198, 9]` across 9 relay donors, with zero unwritten cache tail
-([P3h](spikes/results/P3h.md)). On Linux the helper self-confines
+([P3h](spikes/results/P3h.md)). A 128-slot cache filled completely by a
+125-token prompt plus 4 decode steps also matched S9 `[9, 9707, 198, 9]`
+across 9 relay donors ([P3i](spikes/results/P3i.md)). On Linux the helper
+self-confines
 with Landlock + seccomp before ONNX Runtime loads (read-only stage/runtime
 paths only, no network/writes/child exec/ptrace; [P3d](spikes/results/P3d.md)).
 
@@ -568,8 +571,12 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   decode with fixed-shape state bindings passed 4 greedy steps against the
   S9 reference (P3c); a larger 64-slot cache (`state_len=64`, 20-token prompt,
   positions through 22) also matched the S9 reference `[9, 9707, 198, 9]` with
-  zero unwritten tail slots (P3h). Longer-context/large-model state
-  calibration remains open. Recompute is the default on churn.
+  zero unwritten tail slots (P3h). A 128-slot state cache filled across
+  positions 0–127 (125-token prompt + 4 decode steps) also matched S9
+  `[9, 9707, 198, 9]` across 9 distinct relay donors, with the production
+  90 s protocol lease required for the ~72 MiB `head` logits output (P3i).
+  Longer-context/large-model state calibration remains open. Recompute is
+  the default on churn.
 - Chunked tensor continuation: stage tensors may total up to 256 MiB per side
   with ≤1 MiB wire frames. If a stream is interrupted/preempted after verified
   chunks, the requester retains only the in-memory partial output (zeroed on
@@ -894,6 +901,9 @@ Before Phase 3 claims Shared mode inference:
    The same stateful path with `state_len=64`/`max_seq=64`, a 20-token prompt
    and 4 decode steps matched S9 `[9, 9707, 198, 9]`, with prefill KV min
    cosine 0.999326 and zero unwritten cache tail ([P3h](spikes/results/P3h.md)).
+   Filling a 128-slot cache completely (125-token prompt + 4 decode steps)
+   matched S9 `[9, 9707, 198, 9]` across 9 relay donors with prefill KV min
+   cosine 0.999243 ([P3i](spikes/results/P3i.md)).
    Linux helper confinement ([P3d](spikes/results/P3d.md)): a tighter
    Landlock read-only allowlist + seccomp filter blocks network, writes,
    child execution, ptrace and administrative syscalls; escape probes and all
