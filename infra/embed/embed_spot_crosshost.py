@@ -48,9 +48,9 @@ def donor_unit(tag):
     return (f"qm-embed2-{tag}-donor", f"qm-embed2-{tag}-gov")
 
 
-def install_donor(ssh, tag, relay_url, tracker_url, ticket, session, model_path, bin_dir, lab):
-    root = f"/var/lib/qm-embed2-{tag}"
-    remote_bin = f"/srv/qm/embed2-{tag}"
+def install_donor(ssh, tag, relay_url, tracker_url, ticket, session, model_path, llama_path, bin_dir, lab):
+    root = f"/var/lib/qm-lab-embed2-{tag}"
+    remote_bin = f"/opt/qm-lab/embed2-{tag}"
     donor_unit_name, gov_unit = donor_unit(tag)
     state = {"version": 1, "models": {MODEL_ID: {
         "id": MODEL_ID, "path": model_path, "size": MODEL_SIZE, "sha256": MODEL_SHA,
@@ -98,14 +98,14 @@ for i in $(seq 1 100); do sudo test -s {root}/gov/governor.json && break; sleep 
 sudo systemd-run --quiet --unit {donor_unit_name} --uid quiltmesh --gid quiltmesh -p ProtectHome=yes -p PrivateTmp=yes \
   -p Environment=QUILTMESH_METERED=0 \
   {remote_bin}/qm-daemon -state-dir {root}/state -addr 127.0.0.1:18892 -sidecar /nonexistent \
-  -requests-url "" -governor-config {root}/gov/governor.json -llama-server /srv/qm/llama/llama-server \
+  -requests-url "" -governor-config {root}/gov/governor.json -llama-server {llama_path} \
   -shared-donor-config {root}/donor.json -tracker {tracker_url} -assume-idle {op_args}""")
     return donor_unit_name, gov_unit
 
 
 def stop_donor(ssh, tag):
     donor_unit_name, gov_unit = donor_unit(tag)
-    root = f"/var/lib/qm-embed2-{tag}"
+    root = f"/var/lib/qm-lab-embed2-{tag}"
     p4.ssh(ssh, f"sudo systemctl stop {donor_unit_name} {gov_unit} 2>/dev/null; "
                 f"sudo systemctl reset-failed {donor_unit_name} {gov_unit} 2>/dev/null; "
                 f"sudo rm -rf {root}; true", check=False)
@@ -120,7 +120,8 @@ def main():
     ap.add_argument("--bin-dir", required=True)
     ap.add_argument("--llama", required=True, help="local llama-server (tokenizer only)")
     ap.add_argument("--model", required=True, help="local copy of the embedding GGUF (tokenizer only)")
-    ap.add_argument("--donor-model", default=f"/srv/qm/models/{MODEL_SHA}")
+    ap.add_argument("--donor-model", required=True, help="model file path on each donor host")
+    ap.add_argument("--donor-llama", required=True, help="llama-server path on each donor host")
     ap.add_argument("--work", default=None)
     ap.add_argument("--keep-donors", action="store_true")
     a = ap.parse_args()
@@ -148,7 +149,7 @@ def main():
             session = f"embed2-{tag}-session-" + secrets.token_hex(8)
             log(f"installing donor {tag}")
             units.append((ssh, tag))
-            install_donor(ssh, tag, a.relay_url, a.tracker_url, ticket, session, a.donor_model, a.bin_dir, lab)
+            install_donor(ssh, tag, a.relay_url, a.tracker_url, ticket, session, a.donor_model, a.donor_llama, a.bin_dir, lab)
             sessions.append(session)
 
         def routes():

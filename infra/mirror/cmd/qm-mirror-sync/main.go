@@ -1,7 +1,7 @@
 // qm-mirror-sync copies one pinned upstream file into the mirror directory.
 //
 //	qm-mirror-sync -repo Qwen/Qwen3-8B-GGUF -commit <40-hex> -file Qwen3-8B-Q4_K_M.gguf \
-//	               -dir /srv/qm/models -budget-gb 1000
+//	               -dir ./models -budget-gb 1000
 //
 // Only https on the allowlist (huggingface.co, *.hf.co) is followed. The
 // file is streamed to a temp name, its SHA-256 is checked against the
@@ -65,7 +65,7 @@ func main() {
 	repo := flag.String("repo", "", "owner/name")
 	commit := flag.String("commit", "", "pinned 40-hex commit")
 	file := flag.String("file", "", "file name in the repo")
-	dir := flag.String("dir", "/srv/qm/models", "mirror directory")
+	dir := flag.String("dir", "models", "mirror directory")
 	budget := flag.Float64("budget-gb", 1000, "size budget for the directory, GB")
 	flag.Parse()
 	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(*commit) || *repo == "" || *file == "" ||

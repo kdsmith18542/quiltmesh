@@ -33,6 +33,7 @@ the signed `class=embedding` manifest.
 python3 infra/embed/embed_crosshost.py \
   --donor-ssh <donor> --relay-ssh <relay-host> \
   --relay-url https://relay1.quiltmesh.com --tracker-url https://tracker.quiltmesh.com \
+  --donor-llama <donor llama-server> --donor-model <donor model path> \
   --bin-dir /tmp/qm-p4-bin --llama <local llama-server> --model <local embedding GGUF> \
   --work /tmp/qm-embed-p-run
 ```
@@ -44,7 +45,7 @@ addresses: keep those local.
 ## Run (two-host spot check)
 
 Both donor hosts need the embedding GGUF at `--donor-model` and a
-`llama-server` wrapper at `/srv/qm/llama/llama-server`. Each host
+`llama-server` at `--donor-llama`. Each host
 runs one `mode: "embedding"` donor session; the requester's embed spot
 runtime re-embeds on the other donor and records the cosine.
 
@@ -52,6 +53,7 @@ runtime re-embeds on the other donor and records the cosine.
 python3 infra/embed/embed_spot_crosshost.py \
   --donor-ssh <donor-a> --donor-ssh <donor-b> \
   --relay-url https://relay1.quiltmesh.com --tracker-url https://tracker.quiltmesh.com \
+  --donor-llama <donor llama-server> --donor-model <donor model path> \
   --bin-dir /tmp/qm-p4-bin --llama <local llama-server> --model <local embedding GGUF> \
   --work /tmp/qm-embed-spot-run
 ```

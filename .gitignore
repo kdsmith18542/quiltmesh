@@ -13,3 +13,7 @@
 .DS_Store
 __pycache__/
 /bin/
+# Server deployment configs and runbook stay out of the public repo.
+/infra/server/*
+!/infra/server/index.html
+!/infra/server/privacy.html

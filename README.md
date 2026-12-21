@@ -87,7 +87,7 @@ Full instructions: [app/README.md](app/README.md) (desktop app) and
 `https://requests.quiltmesh.com`, `https://catalog.quiltmesh.com`,
 `https://updates.quiltmesh.com`, `https://relay1.quiltmesh.com` and
 `https://relay2.quiltmesh.com`. A project seed node serves the built-in
-preview models. Deployment notes: [infra/server/README.md](infra/server/README.md).
+preview models.
 
 ## Documentation
 

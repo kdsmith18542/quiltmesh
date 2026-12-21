@@ -29,7 +29,7 @@ import (
 )
 
 var (
-	addr    = flag.String("addr", "127.0.0.1:8790", "listen address")
+	addr    = flag.String("addr", "127.0.0.1:8080", "listen address")
 	dir     = flag.String("dir", "/data", "directory of <sha256> files")
 	upMbit  = flag.Float64("up-mbit", 400, "total upload cap, Mbit/s")
 	perIP   = flag.Int("per-ip", 16, "max concurrent requests per client IP")

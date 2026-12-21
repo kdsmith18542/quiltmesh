@@ -45,8 +45,8 @@ MODEL_SIZE = 639446688
 # Qwen3-0.6B attention geometry for the donor's KV budget.
 KV = {"kv_layers": 28, "kv_heads": 8, "kv_head_dim": 128, "kv_dtype": "f16"}
 
-REMOTE_ROOT = "/var/lib/qm-p4"
-REMOTE_BIN = "/srv/qm/p4"
+REMOTE_ROOT = "/var/lib/qm-lab-p4"
+REMOTE_BIN = "/opt/qm-lab/p4"
 DONOR_API = "127.0.0.1:18792"
 DONOR_GOV = "127.0.0.1:18793"
 
@@ -334,8 +334,8 @@ def main():
     ap.add_argument("--bin-dir", required=True, help="local dir with linux/amd64 qm-daemon and qm-governor, plus a local qm-sign")
     ap.add_argument("--llama", required=True, help="local llama-server (tokenizer only)")
     ap.add_argument("--model", required=True, help="local copy of the Qwen3 0.6B Q8_0 GGUF (tokenizer only)")
-    ap.add_argument("--donor-llama", default="/srv/qm/llama/llama-server")
-    ap.add_argument("--donor-model", default=f"/srv/qm/models/{MODEL_SHA}")
+    ap.add_argument("--donor-llama", required=True, help="llama-server path on the donor host")
+    ap.add_argument("--donor-model", required=True, help="model file path on the donor host")
     ap.add_argument("--work", default=None)
     ap.add_argument("--keep-donor", action="store_true", help="leave donor state for inspection")
     ap.add_argument("--workarounds", action="store_true",

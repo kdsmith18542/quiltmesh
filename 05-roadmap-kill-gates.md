@@ -27,7 +27,7 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
   ([results](spikes/results/S1.md)).
 - Spike: HTTPS fallback — range requests to the upstream host
   (Hugging Face) for tile-sized ranges: speed, rate limits, terms of
-  use; project mirror (now the dedicated server, 06 #12).
+  use; project mirror (a project server, 06 #12).
   **S2: pass** on one connection; week-long allowlist re-check,
   other networks/volunteers, Hugging Face egress question and public
   mirror TLS/hostname open ([results](spikes/results/S2.md)).

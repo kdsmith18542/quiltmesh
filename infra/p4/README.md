@@ -13,10 +13,9 @@ Results: [spikes/results/P4.md](../../spikes/results/P4.md).
   tokenize the canary and decode the reply.
 - **Donor host:** SSH with passwordless `sudo`, `tcpdump`, systemd, a
   no-login `quiltmesh` user, `llama-server` (pinned b13465) and the same
-  GGUF. Defaults: `/srv/qm/llama/llama-server`,
-  `/srv/qm/models/<sha256>`.
+  GGUF, passed as `--donor-llama` and `--donor-model`.
 - **Relay host:** SSH with `sudo` (journal sweep) and the tracker reachable
-  on its loopback for the fail-closed step (`--relay-host-tracker`).
+  from it for the fail-closed step (`--relay-host-tracker`).
 
 ## Run
 
@@ -33,6 +32,8 @@ leaves the work directory and is not a production key.
 python3 infra/p4/p4_crosshost.py \
   --donor-ssh <donor> --relay-ssh <relay-host> \
   --relay-url https://relay1.quiltmesh.com --tracker-url https://tracker.quiltmesh.com \
+  --relay-host-tracker <tracker address as seen from the relay host> \
+  --donor-llama <donor llama-server> --donor-model <donor GGUF path> \
   --bin-dir /tmp/qm-p4-bin --llama <local llama-server> --model <local Qwen3-0.6B-Q8_0.gguf>
 ```
 

@@ -44,8 +44,8 @@ OUTPUT_DIM = 768
 # nomic-embed-text-v1.5 (nomic-bert) attention geometry for the donor's KV budget.
 KV = {"kv_layers": 12, "kv_heads": 12, "kv_head_dim": 64, "kv_dtype": "f16"}
 
-REMOTE_ROOT = "/var/lib/qm-embed"
-REMOTE_BIN = "/srv/qm/embed"
+REMOTE_ROOT = "/var/lib/qm-lab-embed"
+REMOTE_BIN = "/opt/qm-lab/embed"
 UNITS = "qm-embed-donor qm-embed-gov qm-embed-cap"
 
 
@@ -90,8 +90,8 @@ def main():
     ap.add_argument("--bin-dir", required=True, help="local dir with linux/amd64 qm-daemon and qm-governor, plus a local qm-sign")
     ap.add_argument("--llama", required=True, help="local llama-server (tokenizer only)")
     ap.add_argument("--model", required=True, help="local copy of the embedding GGUF (tokenizer only)")
-    ap.add_argument("--donor-llama", default="/srv/qm/llama/llama-server")
-    ap.add_argument("--donor-model", default=f"/srv/qm/models/{MODEL_SHA}")
+    ap.add_argument("--donor-llama", required=True, help="llama-server path on the donor host")
+    ap.add_argument("--donor-model", required=True, help="model file path on the donor host")
     ap.add_argument("--work", default=None)
     ap.add_argument("--keep-donor", action="store_true")
     a = ap.parse_args()

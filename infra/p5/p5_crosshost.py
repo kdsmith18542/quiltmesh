@@ -36,8 +36,8 @@ if os.environ.get("QM_P4_DIR"):
     sys.path.insert(0, os.environ["QM_P4_DIR"])
 import p4_crosshost as p4  # noqa: E402
 
-REMOTE_ROOT = "/var/lib/qm-p5"
-REMOTE_BIN = "/srv/qm/p5"
+REMOTE_ROOT = "/var/lib/qm-lab-p5"
+REMOTE_BIN = "/opt/qm-lab/p5"
 UNITS = "qm-p5-donor qm-p5-gov qm-p5-cap qm-p5-hs"
 
 # (name, prompt tokens, output limit). 60 and 140 tokens both land in the
@@ -199,8 +199,8 @@ def main():
     ap.add_argument("--bin-dir", required=True)
     ap.add_argument("--llama", required=True)
     ap.add_argument("--model", required=True)
-    ap.add_argument("--donor-llama", default="/srv/qm/llama/llama-server")
-    ap.add_argument("--donor-model", default=f"/srv/qm/models/{p4.MODEL_SHA}")
+    ap.add_argument("--donor-llama", required=True, help="llama-server path on the donor host")
+    ap.add_argument("--donor-model", required=True, help="model file path on the donor host")
     ap.add_argument("--work", default=None)
     ap.add_argument("--keep-donor", action="store_true")
     ap.add_argument("--analyse", metavar="WORK_DIR", help="re-analyse a finished run's work dir and exit")

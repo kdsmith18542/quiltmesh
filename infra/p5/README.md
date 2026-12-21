@@ -18,6 +18,7 @@ log in to it.
 python3 infra/p5/p5_crosshost.py \
   --donor-ssh <donor> \
   --relay-url https://relay1.quiltmesh.com --tracker-url https://tracker.quiltmesh.com \
+  --donor-llama <donor llama-server> --donor-model <donor model path> \
   --bin-dir /tmp/qm-p4-bin --llama <local llama-server> --model <local Qwen3-0.6B-Q8_0.gguf> \
   --work /tmp/qm-p5-run
 ```
