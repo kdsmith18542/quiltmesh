@@ -572,7 +572,9 @@ func (s *Service) watchUploadMonth() {
 			return
 		case <-ticker.C:
 			s.guardTick()
-			s.reannounceDue()
+			// Tracker announces can block for up to 5 s each; run them off the
+			// lease-renewal loop so the short governor lease stays fresh.
+			go s.reannounceDue()
 		}
 	}
 }
