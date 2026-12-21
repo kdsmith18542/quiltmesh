@@ -126,6 +126,16 @@ fn daemon_args() -> Vec<String> {
     args
 }
 
+#[cfg(windows)]
+fn hide_child_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_child_console(_command: &mut Command) {}
+
 fn stop_child(child: &mut Child, grace: Duration) {
     // Closing stdin triggers the child's -watch-stdin shutdown path; the
     // supervisor then stops its systemd unit / daemon gracefully before we
@@ -166,6 +176,7 @@ fn spawn_daemon_if_needed() -> Option<Child> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    hide_child_console(&mut command);
     match command.spawn() {
         Ok(child) => Some(child),
         Err(err) => {
@@ -255,6 +266,7 @@ fn spawn_governor_if_needed() -> Option<Child> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    hide_child_console(&mut command);
     match command.spawn() {
         Ok(child) => Some(child),
         Err(err) => {
