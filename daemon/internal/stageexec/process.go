@@ -22,7 +22,11 @@ type stageProc struct {
 }
 
 func (s *Stage) startProc() (*stageProc, error) {
-	args := []string(nil)
+	sandboxArgs, err := s.helperSandboxArgs()
+	if err != nil {
+		return nil, ErrInvalidConfig
+	}
+	args := append([]string(nil), sandboxArgs...)
 	if s.cfg.OnnxRuntimePath != "" {
 		args = append(args, "-onnxruntime", s.cfg.OnnxRuntimePath)
 	}

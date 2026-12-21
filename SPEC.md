@@ -556,7 +556,10 @@ the Phase 3 spike plan are in
   strictly (`internal/onnx`), verifies signed stage files and tensor
   specs (`internal/stageexec`), and runs one stage per governed lease in a
   separate `qm-stage-exec` process using CPU ONNX Runtime over a bounded
-  stdio frame with discarded stderr and content-free errors; up to 64 named
+  stdio frame with discarded stderr and content-free errors; on Linux the
+  helper self-confines with a tighter Landlock read-only filesystem allowlist
+  plus seccomp (no network, writes, child exec, ptrace or administrative
+  syscalls) before loading ONNX Runtime (P3d); up to 64 named
   input/output tensors per stage step are carried with `tensor_index`/
   `tensor_count` and stage tensors larger than one data frame are split/
   reassembled over bounded `stage_input_chunk`/`stage_output_chunk` messages

@@ -226,8 +226,11 @@ private-network stages run only on attested confidential hardware.
   within calibrated tolerances (`spikes/results/P3b.md`). Stateful stage
   graphs with fixed-shape KV-cache/position state bindings then completed 4
   greedy decode steps across 9 distinct relay donors, matching the S9
-  reference tokens `[9707, 9, 2303, 9707]` (`spikes/results/P3c.md`).
-  Long-context/large-model state decode, OS sandbox confinement,
+  reference tokens `[9707, 9, 2303, 9707]` (`spikes/results/P3c.md`). A
+  tighter Linux `qm-stage-exec` sandbox (Landlock read-only allowlist +
+  seccomp denying sockets, writes, child exec, ptrace and admin syscalls)
+  passed escape probes and real Qwen3 stage execution (`spikes/results/P3d.md`).
+  Long-context/large-model state decode, non-Linux helper-only stage sandbox,
   real-GPU measurements of the allowlisted accelerator providers
   (`cuda`/`tensorrt`/`coreml`/`dml`/`openvino` are accepted in stage
   config/helper requests; unknown names and an ORT build without the EP fail

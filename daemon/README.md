@@ -1234,6 +1234,18 @@ text. CPU execution is single-threaded and bounded by the stage request's
 output/timeout limits. Without cgo the helper builds a fail-closed stub that
 returns `runtime_unavailable`.
 
+On Linux `qm-daemon` automatically launches `qm-stage-exec` with `-sandbox`
+plus `-sandbox-ro-file`/`-sandbox-ro-dir` flags naming only the verified stage
+graph/weight files, executor and ONNX Runtime library directory. The helper
+applies a tighter Landlock read-only allowlist and seccomp filter (TSYNC)
+before loading ONNX Runtime: no network sockets, no writable filesystem, no
+child execution, no ptrace/process-memory access and no namespace/mount/
+kernel-administration syscalls. The stages still run under the supervisor
+daemon's cgroup/duty caps; on other platforms the child inherits the daemon
+supervisor's AppContainer/Seatbelt confinement, while a separate helper-only
+wrapper there remains open. If the requested Linux sandbox cannot be enforced
+the helper exits fail-closed. See `spikes/results/P3d.md`.
+
 ## API (v0.1)
 
 - `GET /api/status` — daemon version, `mode` (`local` or `shared`), device

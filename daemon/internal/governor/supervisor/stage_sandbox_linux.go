@@ -1,0 +1,103 @@
+//go:build linux
+
+package supervisor
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/landlock-lsm/go-landlock/landlock"
+	llsyscall "github.com/landlock-lsm/go-landlock/landlock/syscall"
+)
+
+func validateStageSandboxPaths(dirs, files []string) ([]string, []string, error) {
+	cleanDirs := make([]string, 0, len(dirs))
+	seenDir := map[string]bool{}
+	for _, raw := range dirs {
+		raw = filepath.Clean(raw)
+		if raw == "" || raw == "." || !filepath.IsAbs(raw) {
+			return nil, nil, fmt.Errorf("stage sandbox read-only dir must be absolute")
+		}
+		info, err := os.Stat(raw)
+		if err != nil || !info.IsDir() {
+			return nil, nil, fmt.Errorf("stage sandbox read-only dir unavailable")
+		}
+		if !seenDir[raw] {
+			seenDir[raw] = true
+			cleanDirs = append(cleanDirs, raw)
+		}
+	}
+	cleanFiles := make([]string, 0, len(files))
+	seenFile := map[string]bool{}
+	for _, raw := range files {
+		raw = filepath.Clean(raw)
+		if raw == "" || raw == "." || !filepath.IsAbs(raw) {
+			return nil, nil, fmt.Errorf("stage sandbox read-only file must be absolute")
+		}
+		info, err := os.Stat(raw)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, nil, fmt.Errorf("stage sandbox read-only file unavailable")
+		}
+		if !seenFile[raw] {
+			seenFile[raw] = true
+			cleanFiles = append(cleanFiles, raw)
+		}
+	}
+	return cleanDirs, cleanFiles, nil
+}
+
+// ApplyStageSandbox restricts the calling qm-stage-exec process with a
+// dedicated Linux Landlock filesystem allowlist plus a seccomp syscall filter.
+// Unlike the daemon's supervisor domain, it grants no writable state
+// directory and no network sockets: only the system runtime directories,
+// the stage graph/weight/ONNX runtime files, and character devices needed by
+// the Go/ONNX runtimes are reachable. It fails closed if either layer cannot
+// be enforced.
+func ApplyStageSandbox(opts StageSandboxOptions) (Report, error) {
+	abi, err := llsyscall.LandlockGetABIVersion()
+	if err != nil || abi <= 0 {
+		return Report{}, fmt.Errorf("%w: landlock unavailable", ErrStageSandboxUnavailable)
+	}
+	dirs, files, err := validateStageSandboxPaths(opts.ReadOnlyDirs, opts.ReadOnlyFiles)
+	if err != nil {
+		return Report{}, err
+	}
+	// System runtime trees only; no home, /tmp, state, /etc (except loader and
+	// timezone cache), network configuration or other user data.
+	roDirs := []string{"/usr", "/lib", "/lib64", "/bin", "/sbin"}
+	roDirs = append(roDirs, dirs...)
+	roFiles := []string{
+		"/etc/ld.so.cache",
+		"/etc/ld.so.preload",
+		"/etc/localtime",
+		"/dev/urandom",
+		"/dev/random",
+	}
+	roFiles = append(roFiles, files...)
+	rules := []landlock.Rule{
+		landlock.RODirs(roDirs...).IgnoreIfMissing(),
+		landlock.ROFiles(roFiles...).IgnoreIfMissing(),
+		landlock.RWFiles("/dev/null", "/dev/zero", "/dev/full").IgnoreIfMissing(),
+	}
+	// V8 carries all FS rights plus TCP-network and IPC-scope restrictions; no
+	// network rules means TCP bind/connect and cross-domain IPC fail closed.
+	if err := landlock.V8.BestEffort().Restrict(rules...); err != nil {
+		return Report{}, fmt.Errorf("%w: landlock restrict: %v", ErrStageSandboxUnavailable, err)
+	}
+	if err := denyStageHelperSyscalls(); err != nil {
+		return Report{}, fmt.Errorf("%w: seccomp: %v", ErrStageSandboxUnavailable, err)
+	}
+	return FinalizeReport(Report{
+		Platform:    "linux",
+		Layers:      []Layer{{Name: "landlock", Status: StatusEnforced}, {Name: "seccomp", Status: StatusEnforced}},
+		LandlockABI: abi,
+		Supervised:  true,
+	}), nil
+}
+
+// StageSandboxSupported reports whether the current kernel exposes Landlock.
+func StageSandboxSupported() bool {
+	abi, err := llsyscall.LandlockGetABIVersion()
+	return err == nil && abi > 0
+}

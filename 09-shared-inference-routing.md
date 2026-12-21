@@ -68,7 +68,9 @@ pending. Real Qwen3 0.6B ONNX stage slices with hidden inputs and per-layer
 post-RoPE KV outputs were validated against the S9 reference and across a
 multi-host relay pipeline ([P3b](spikes/results/P3b.md)); fixed-shape
 KV-cache/position state bindings completed 4 greedy decode steps matching the
-S9 reference ([P3c](spikes/results/P3c.md)).
+S9 reference ([P3c](spikes/results/P3c.md)). On Linux the helper self-confines
+with Landlock + seccomp before ONNX Runtime loads (read-only stage/runtime
+paths only, no network/writes/child exec/ptrace; [P3d](spikes/results/P3d.md)).
 
 **Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
 - `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
@@ -865,9 +867,13 @@ Before Phase 3 claims Shared mode inference:
    tokens against the S9 reference. Stateful KV-cache/position bindings then
    passed 4 greedy decode steps across 9 relay donors matching the S9
    reference tokens `[9707, 9, 2303, 9707]` ([P3c](spikes/results/P3c.md)).
-   Still required: long-context/large-model state decode calibration, OS
-   sandbox confinement of the helper, real GPU-provider execution (CPU-only
-   provider policy enforced) and hostile real-model/oversize tensor gates.
+   Linux helper confinement ([P3d](spikes/results/P3d.md)): a tighter
+   Landlock read-only allowlist + seccomp filter blocks network, writes,
+   child execution, ptrace and administrative syscalls; escape probes and all
+   real stage tests pass through the sandboxed helper. Still required:
+   long-context/large-model state decode calibration, non-Linux helper-only
+   sandbox wrappers, real GPU-provider execution (CPU-only provider policy
+   enforced) and hostile real-model/oversize tensor gates.
 2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;
    packet capture confirms donor sees relay, relay sees no plaintext; direct
    path/failure refuses or queues; padding/cadence test; privacy tests P4/P5

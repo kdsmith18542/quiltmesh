@@ -101,6 +101,12 @@ python infra/onnx/export_qwen3.py --gguf /path/to/Qwen3-0.6B-Q8_0.gguf \
   go test ./cmd/qm-daemon -run TestRealModelQwen3StatefulDecodeAcrossRelay -v)
 ```
 
+On Linux, `stageexec.Stage` automatically passes `-sandbox` and read-only
+path flags to `qm-stage-exec`, so these real-model tests run through the
+tighter Landlock + seccomp helper sandbox; escape-probe coverage lives in
+`cmd/qm-stage-exec` (`TestStageSandboxEscapeProbes`) and
+`spikes/results/P3d.md`.
+
 All gated tests skip when their env vars are unset, so normal CI does not
 need a model file or ONNX Runtime. See
 [spikes/results/P3b.md](../../spikes/results/P3b.md) and
