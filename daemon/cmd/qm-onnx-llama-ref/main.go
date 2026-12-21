@@ -55,6 +55,7 @@ func main() {
 	model := flag.String("model", "", "GGUF model path")
 	token := flag.Int("token", 9707, "prompt token id (single-token forward)")
 	tokens := flag.String("tokens", "", "comma-separated token ids (multi-token forward; with -dump-layers writes NORM@i per token)")
+	seqJSON := flag.String("seq-json", "", "multi-token forward: write NORM/last hidden, per-layer KV and last-token top logits JSON to this path")
 	ropeTheta := flag.Float64("rope-theta", 1e6, "RoPE theta (Qwen3 default 1e6)")
 	llama := flag.String("llama-logprobs", "", "optional JSON file with llama-server top_logprobs")
 	dump := flag.String("dump-layers", "", "write per-layer hidden (L0..Ln) to this file and exit")
@@ -255,7 +256,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref: empty -tokens")
 			os.Exit(1)
 		}
-		if err := runSeq(*model, toks, *llama, float32(*ropeTheta)); err != nil {
+		if err := runSeq(*model, toks, *llama, float32(*ropeTheta), *seqJSON); err != nil {
 			fmt.Fprintln(os.Stderr, "qm-onnx-llama-ref:", err)
 			os.Exit(1)
 		}
@@ -911,7 +912,17 @@ func dumpLayers(path string, tokens []int, outFile string, ropeTheta float32) er
 
 // runSeq runs a multi-token forward and prints per-token NORM hidden states
 // as JSON (used by the embedding eval harness).
-func runSeq(path string, tokens []int, llamaPath string, ropeTheta float32) error {
+// seqCapture collects per-layer post-RoPE K/V token vectors during a
+// multi-token reference forward so stage outputs can be compared against the
+// S9 reference oracle. It is nil outside -seq-json runs.
+type seqCapture struct {
+	k [][][]float32 // [layer][token][nKV*headDim]
+	v [][][]float32
+}
+
+var activeSeqCapture *seqCapture
+
+func runSeq(path string, tokens []int, llamaPath string, ropeTheta float32, seqJSONPath string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -972,6 +983,13 @@ func runSeq(path string, tokens []int, llamaPath string, ropeTheta float32) erro
 		xs[t] = make([]float32, dim)
 		copy(xs[t], emb[tok*dim:(tok+1)*dim])
 	}
+	if seqJSONPath != "" {
+		activeSeqCapture = &seqCapture{
+			k: make([][][]float32, nLayers),
+			v: make([][][]float32, nLayers),
+		}
+		defer func() { activeSeqCapture = nil }()
+	}
 	for layer := 0; layer < nLayers; layer++ {
 		if err := forwardBlockSeq(f, g, tensors, layer, xs, dim, nHead, nKV, headDim, ropeTheta); err != nil {
 			return fmt.Errorf("blk.%d: %w", layer, err)
@@ -980,6 +998,73 @@ func runSeq(path string, tokens []int, llamaPath string, ropeTheta float32) erro
 	norms := make([][]float32, len(xs))
 	for t := range xs {
 		norms[t] = rmsNorm(xs[t], outNorm)
+	}
+	if seqJSONPath != "" {
+		type kvJSON struct {
+			K [][][]float32 `json:"k"` // [kv_head][seq][head_dim]
+			V [][][]float32 `json:"v"`
+		}
+		type topJSON struct {
+			ID      int     `json:"id"`
+			Logit   float64 `json:"logit"`
+			LogProb float64 `json:"logprob"`
+		}
+		kv := make(map[string]kvJSON, nLayers)
+		for layer := 0; layer < nLayers; layer++ {
+			var kk, vv [][][]float32
+			kk = make([][][]float32, nKV)
+			vv = make([][][]float32, nKV)
+			for kvh := 0; kvh < nKV; kvh++ {
+				kk[kvh] = make([][]float32, len(tokens))
+				vv[kvh] = make([][]float32, len(tokens))
+				for t := 0; t < len(tokens); t++ {
+					kk[kvh][t] = append([]float32(nil), activeSeqCapture.k[layer][t][kvh*headDim:(kvh+1)*headDim]...)
+					vv[kvh][t] = append([]float32(nil), activeSeqCapture.v[layer][t][kvh*headDim:(kvh+1)*headDim]...)
+				}
+			}
+			kv[fmt.Sprintf("%d", layer)] = kvJSON{K: kk, V: vv}
+		}
+		lastNorm := norms[len(norms)-1]
+		logits := make([]float64, vocab)
+		maxL := math.Inf(-1)
+		for v := 0; v < vocab; v++ {
+			var s float64
+			for d := 0; d < dim; d++ {
+				s += float64(lastNorm[d]) * float64(emb[v*dim+d])
+			}
+			logits[v] = s
+			if s > maxL {
+				maxL = s
+			}
+		}
+		var sumExp float64
+		for _, x := range logits {
+			sumExp += math.Exp(x - maxL)
+		}
+		logProb := make([]float64, vocab)
+		for i, x := range logits {
+			logProb[i] = x - maxL - math.Log(sumExp)
+		}
+		top := topK(logProb, 15)
+		tops := make([]topJSON, 0, len(top))
+		for _, e := range top {
+			tops = append(tops, topJSON{ID: e.id, Logit: logits[e.id], LogProb: e.lp})
+		}
+		raw, err := json.MarshalIndent(struct {
+			Model  string            `json:"model"`
+			Tokens []int             `json:"tokens"`
+			Norm   [][]float32       `json:"norm"`
+			Last   [][]float32       `json:"last"`
+			KV     map[string]kvJSON `json:"kv"`
+			Top    []topJSON         `json:"top"`
+		}{Model: path, Tokens: tokens, Norm: norms, Last: xs, KV: kv, Top: tops}, "", " ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(seqJSONPath, raw, 0o600); err != nil {
+			return err
+		}
+		return nil
 	}
 	rep := struct {
 		Model  string      `json:"model"`
@@ -1108,6 +1193,17 @@ func forwardBlockSeq(f *os.File, g *gguf.File, ts tensorMap, layer int, xs [][]f
 			copy(ks[t][off:off+headDim], rmsNorm(ks[t][off:off+headDim], kNorm))
 			ropeNeoX(ks[t][off:off+headDim], t, ropeTheta)
 		}
+	}
+
+	if activeSeqCapture != nil {
+		ck := make([][]float32, nTok)
+		cv := make([][]float32, nTok)
+		for t := range ks {
+			ck[t] = append([]float32(nil), ks[t]...)
+			cv[t] = append([]float32(nil), vs[t]...)
+		}
+		activeSeqCapture.k[layer] = ck
+		activeSeqCapture.v[layer] = cv
 	}
 
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))

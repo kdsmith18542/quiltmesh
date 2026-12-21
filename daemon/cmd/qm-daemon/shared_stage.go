@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
@@ -129,11 +130,28 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 				}
 			}()
 			start := nowFn()
-			outputs, execErr := plan.StageRunner.ExecuteStageTensors(runCtx, lease, inputs)
+			outputs, helperCPU, cpuSampled, execErr := plan.StageRunner.ExecuteStageTensorsMeasured(runCtx, lease, inputs)
 			close(done)
-			elapsed := nowFn().Sub(start)
+			end := nowFn()
+			elapsed := end.Sub(start)
 			if elapsed > 0 {
-				_, _ = gov.Debit(spec.Request.Resource, nowFn(), elapsed)
+				// CPU duty is a share of total machine CPU time across all
+				// cores. The helper is a separate process, so use its measured
+				// CPU time normalized by logical CPUs (falling back to one busy
+				// core when sampling is unavailable). GPU duty stays wall time.
+				actual := elapsed
+				if spec.Request.Resource == governor.ResourceCPU {
+					cores := float64(runtime.NumCPU())
+					if cores < 1 {
+						cores = 1
+					}
+					if cpuSampled && helperCPU >= 0 {
+						actual = time.Duration(float64(helperCPU) / cores)
+					} else {
+						actual = time.Duration(float64(elapsed) / cores)
+					}
+				}
+				_, _ = gov.DebitInterval(spec.Request.Resource, end, elapsed, actual)
 			}
 			gov.RevokeLease(lease)
 			if execErr != nil {

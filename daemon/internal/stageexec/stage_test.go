@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,6 +60,17 @@ func runFakeStageExec() {
 		case "sleep":
 			time.Sleep(5 * time.Second)
 			os.Exit(2)
+		case "spin":
+			deadline := time.Now().Add(120 * time.Millisecond)
+			var acc uint64 = 1
+			for time.Now().Before(deadline) {
+				for i := 0; i < 10000; i++ {
+					acc = acc*6364136223846793005 + 1442695040888963407
+				}
+			}
+			if acc == 0 {
+				os.Exit(2)
+			}
 		case "wrongshape":
 			out := TensorDesc{Name: req.OutputName, DType: req.Input.DType, Shape: []uint64{1}}
 			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: true, Output: &out, DataBytes: 1})
@@ -184,6 +196,33 @@ func TestStageExecuteProtocolValidationAndOutput(t *testing.T) {
 	}
 	if _, _, err := stage.ExecuteStage(context.Background(), "", in, data); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("missing lease error = %v", err)
+	}
+}
+
+func TestStageHelperMeasuredCPUUsage(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("process CPU accounting is implemented on Linux and Windows")
+	}
+	stage, _ := testStage(t)
+	in, data := testInput()
+	t.Setenv("QM_FAKE_STAGE_MODE", "spin")
+	// First call may spawn a fresh helper; it should still report CPU.
+	_, firstCPU, firstOK, err := stage.ExecuteStageTensorsMeasured(context.Background(), "lease-stage-0001",
+		[]sharedproto.StageTensor{{Tensor: in, Data: data}})
+	if err != nil {
+		t.Fatalf("first measured execute: %v", err)
+	}
+	if !firstOK || firstCPU <= 0 {
+		t.Fatalf("first helper CPU = %v sampled=%v, want >0 sampled", firstCPU, firstOK)
+	}
+	// Warm helper delta on the second request must also be positive.
+	_, secondCPU, secondOK, err := stage.ExecuteStageTensorsMeasured(context.Background(), "lease-stage-0002",
+		[]sharedproto.StageTensor{{Tensor: in, Data: data}})
+	if err != nil {
+		t.Fatalf("second measured execute: %v", err)
+	}
+	if !secondOK || secondCPU <= 0 {
+		t.Fatalf("second helper CPU = %v sampled=%v, want >0 sampled", secondCPU, secondOK)
 	}
 }
 

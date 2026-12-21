@@ -217,15 +217,20 @@ private-network stages run only on attested confidential hardware.
   daemon join stage, and descriptor-driven synthetic MoE expert-group
   routing/fan-out/combine with per-stage receipts, metadata checkpoint refs
   + retry/recompute on stage donor churn, and explicit fixed-shape
-  hidden/KV `states` bindings carried across requester-driven decode steps);
-  real-model hidden/KV state validation and tolerance comparison against a
-  real transformer graph, OS sandbox confinement, real-GPU measurements of
-  the allowlisted accelerator providers (`cuda`/`tensorrt`/`coreml`/`dml`/
-  `openvino` are accepted in stage config/helper requests; unknown names and
-  an ORT build without the EP fail closed, no silent CPU fallback),
-  real DeepSeek-class MoE
-  partition/placement measurements and the multi-donor throughput/churn
-  gates below remain unpassed.
+  hidden/KV `states` bindings carried across requester-driven decode steps).
+  **Real-model status (21 Dec 2026):** Qwen3 0.6B was exported into 9 ONNX
+  stage slices (embed, seven 4-layer slices, tied lm_head) with external
+  weights and ran through the real `qm-stage-exec` helper, 9 distinct relay
+  donors, and across two hosts through the project TLS relay with per-stage
+  receipts. Final hidden/KV/top-1 outputs matched the S9 GGUF reference
+  within calibrated tolerances (`spikes/results/P3b.md`). Real-model
+  autoregressive KV-cache state-binding decode, OS sandbox confinement,
+  real-GPU measurements of the allowlisted accelerator providers
+  (`cuda`/`tensorrt`/`coreml`/`dml`/`openvino` are accepted in stage
+  config/helper requests; unknown names and an ORT build without the EP fail
+  closed, no silent CPU fallback), real DeepSeek-class MoE partition/placement
+  measurements and the multi-donor throughput/churn gates below remain
+  unpassed.
 - Gate: measure pipeline throughput under default 10% caps across ≥4
   home donors in one region and set the pass line from that spike
   (starting targets are not full-GPU speed). A model too big for any

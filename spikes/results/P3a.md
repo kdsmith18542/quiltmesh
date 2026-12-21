@@ -79,7 +79,7 @@ rotation.
   `manifest: preview` while the operator labels are verified.
 - Operator root is currently a single offline project key (not threshold
   split); the role certificate is capped at 7 days and the revocation snapshot
-  at 30 days, so rotation is manual for now.
+  at 30 days, so certificates/revocations must be rotated before expiry.
 - Relay, tracker and maintainer share the same operator; this proves the
   maintainer fallback protocol and labels, not operator split-trust.
 - No signed catalogue/hosted index release yet.

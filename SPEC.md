@@ -718,8 +718,8 @@ Open:
   index trust policy (06 #35; workflow/acceptance tests in
   [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
 - Detailed Shared inference open items (pipeline
-  manifest schema vNext, real-model hidden/KV state behavior and KV
-  migration policy, relay transport,
+  manifest schema vNext, real-model autoregressive KV-cache state behavior
+  and KV migration policy, relay transport,
   blind-token crypto selection, DeepSeek partition sizes/throughput) are
   tracked in [09-shared-inference-routing.md](09-shared-inference-routing.md) §9;
   identity/credit open items in

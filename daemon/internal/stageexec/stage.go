@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/compression"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/onnx"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
@@ -500,21 +501,30 @@ func (s *Stage) orderedInputs(inputs []sharedproto.StageTensor) ([]sharedproto.S
 // ExecuteStageTensors runs one stage with named input/output tensors through
 // the separate qm-stage-exec process boundary.
 func (s *Stage) ExecuteStageTensors(ctx context.Context, leaseID string, inputs []sharedproto.StageTensor) ([]sharedproto.StageTensor, error) {
+	outputs, _, _, err := s.ExecuteStageTensorsMeasured(ctx, leaseID, inputs)
+	return outputs, err
+}
+
+// ExecuteStageTensorsMeasured runs one stage like ExecuteStageTensors and
+// also reports CPU time consumed by the persistent qm-stage-exec process
+// during the request. When cpuSampled is false the caller should fall back to
+// a conservative time-based estimate.
+func (s *Stage) ExecuteStageTensorsMeasured(ctx context.Context, leaseID string, inputs []sharedproto.StageTensor) ([]sharedproto.StageTensor, time.Duration, bool, error) {
 	if s == nil || ctx == nil || leaseID == "" {
-		return nil, ErrInvalidConfig
+		return nil, 0, false, ErrInvalidConfig
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	orderedInputs, err := s.orderedInputs(inputs)
 	if err != nil {
 		if strings.Contains(err.Error(), "input") {
-			return nil, ErrInvalidInput
+			return nil, 0, false, ErrInvalidInput
 		}
-		return nil, ErrInvalidInput
+		return nil, 0, false, ErrInvalidInput
 	}
 	if err := s.recheckFiles(); err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	single := len(s.inputs) == 1 && len(s.outputs) == 1
 	req := HelperRequest{
@@ -544,50 +554,71 @@ func (s *Stage) ExecuteStageTensors(ctx context.Context, leaseID string, inputs 
 		req.AllowedWeightFiles = append(req.AllowedWeightFiles, w.Name)
 	}
 	if err := ValidateHelperRequest(&req); err != nil {
-		return nil, ErrInvalidConfig
+		return nil, 0, false, ErrInvalidConfig
 	}
 	var header bytes.Buffer
 	if err := WriteHeader(&header, &req); err != nil {
-		return nil, ErrProtocol
+		return nil, 0, false, ErrProtocol
 	}
 	if !single {
 		defer zeroBytes(payloadData)
 	}
 	s.execMu.Lock()
+	var beforeCPU, afterCPU time.Duration
+	beforeOK, afterOK := false, false
+	if pid := s.helperPIDLocked(); pid > 0 {
+		beforeCPU, beforeOK = hardware.ProcessCPUTime(pid)
+	}
 	resp, rawData, err := s.executeHelperLocked(ctx, header.Bytes(), payloadData)
+	if pid := s.helperPIDLocked(); pid > 0 {
+		afterCPU, afterOK = hardware.ProcessCPUTime(pid)
+	}
 	s.execMu.Unlock()
+	cpuUsed := time.Duration(0)
+	cpuSampled := afterOK && afterCPU >= 0
+	if cpuSampled {
+		if beforeOK && afterCPU >= beforeCPU {
+			cpuUsed = afterCPU - beforeCPU
+		} else if !beforeOK {
+			// A fresh helper was spawned for this request; its process CPU is
+			// entirely attributable to this execution.
+			cpuUsed = afterCPU
+		} else {
+			cpuSampled = false
+		}
+	}
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	defer zeroBytes(rawData)
 	if resp.DataBytes > s.cfg.MaxOutputBytes {
-		return nil, ErrOutputTooLarge
+		return nil, 0, false, ErrOutputTooLarge
 	}
 	if !resp.OK {
 		if resp.Output != nil || len(resp.Outputs) != 0 || resp.DataBytes != 0 || resp.ErrorCode == "" || len(resp.ErrorCode) > 64 {
-			return nil, ErrProtocol
+			return nil, 0, false, ErrProtocol
 		}
-		return nil, fmt.Errorf("%w: %s", ErrHelperRejected, resp.ErrorCode)
+		return nil, 0, false, fmt.Errorf("%w: %s", ErrHelperRejected, resp.ErrorCode)
 	}
 	if resp.ErrorCode != "" || resp.DataBytes == 0 || uint64(len(rawData)) != resp.DataBytes {
-		return nil, ErrProtocol
+		return nil, 0, false, ErrProtocol
 	}
 	if single {
 		if resp.Output == nil || len(resp.Outputs) != 0 {
-			return nil, ErrProtocol
+			return nil, 0, false, ErrProtocol
 		}
 		outData := append([]byte(nil), rawData...)
 		actual := sharedproto.TensorSpec{Name: resp.Output.Name, DType: resp.Output.DType, Shape: append([]uint64(nil), resp.Output.Shape...)}
 		if _, err := sharedproto.ValidateTensorSpec(actual); err != nil {
-			return nil, ErrInvalidOutput
+			return nil, 0, false, ErrInvalidOutput
 		}
 		if !matchConcreteTensor(s.outputs[0], actual) || sharedproto.ValidateStageTensorData(actual, outData) != nil {
-			return nil, ErrInvalidOutput
+			return nil, 0, false, ErrInvalidOutput
 		}
-		return []sharedproto.StageTensor{{Tensor: actual, Data: outData}}, nil
+		return []sharedproto.StageTensor{{Tensor: actual, Data: outData}}, cpuUsed, cpuSampled, nil
 	}
 	if resp.Output != nil || len(resp.Outputs) != len(s.outputs) {
-		return nil, ErrInvalidOutput
+		return nil, 0, false, ErrInvalidOutput
 	}
 	allData := rawData
 	patterns := make(map[string]pipeline.TensorSpec, len(s.outputs))
@@ -599,34 +630,42 @@ func (s *Stage) ExecuteStageTensors(ctx context.Context, leaseID string, inputs 
 	for _, outDesc := range resp.Outputs {
 		pattern, ok := patterns[outDesc.Name]
 		if !ok {
-			return nil, ErrInvalidOutput
+			return nil, 0, false, ErrInvalidOutput
 		}
 		if _, dup := byName[outDesc.Name]; dup {
-			return nil, ErrInvalidOutput
+			return nil, 0, false, ErrInvalidOutput
 		}
 		actual := sharedproto.TensorSpec{Name: outDesc.Name, DType: outDesc.DType, Shape: append([]uint64(nil), outDesc.Shape...)}
 		if _, err := sharedproto.ValidateTensorSpec(actual); err != nil || !matchConcreteTensor(pattern, actual) {
-			return nil, ErrInvalidOutput
+			return nil, 0, false, ErrInvalidOutput
 		}
 		size, ok := TensorDescBytes(outDesc)
 		if !ok || size == 0 || uint64(offset) > uint64(len(allData)) || size > uint64(len(allData)-offset) {
-			return nil, ErrInvalidOutput
+			return nil, 0, false, ErrInvalidOutput
 		}
 		chunk := append([]byte(nil), allData[offset:offset+int(size)]...)
 		if sharedproto.ValidateStageTensorData(actual, chunk) != nil {
-			return nil, ErrInvalidOutput
+			return nil, 0, false, ErrInvalidOutput
 		}
 		byName[outDesc.Name] = sharedproto.StageTensor{Tensor: actual, Data: chunk}
 		offset += int(size)
 	}
 	if offset != len(allData) || len(byName) != len(s.outputs) {
-		return nil, ErrInvalidOutput
+		return nil, 0, false, ErrInvalidOutput
 	}
 	ordered := make([]sharedproto.StageTensor, len(s.outputs))
 	for i, pattern := range s.outputs {
 		ordered[i] = byName[pattern.Name]
 	}
-	return ordered, nil
+	return ordered, cpuUsed, cpuSampled, nil
+}
+
+// helperPIDLocked returns the warm helper PID. Caller must hold s.execMu.
+func (s *Stage) helperPIDLocked() int {
+	if s.proc == nil || s.proc.exited() || s.proc.cmd == nil || s.proc.cmd.Process == nil {
+		return 0
+	}
+	return s.proc.cmd.Process.Pid
 }
 
 func zeroBytes(b []byte) {
