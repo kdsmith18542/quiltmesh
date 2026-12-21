@@ -74,11 +74,29 @@ With the normal Linux `qm-stage-exec -sandbox` path:
   device nodes (and any required driver metadata) before governed Linux
   CUDA/TensorRT donors can run under the sandbox.
 - Follow-up implemented: `qm-stage-exec -sandbox-gpu` now adds existing
-  NVIDIA/DRI device nodes only when `stageexec` was configured for an explicit
-  accelerator provider (`cuda`/`tensorrt`/`openvino`); CPU helpers keep the
-  device-free allowlist. Escape-probe and provider-gating tests cover both
-  paths. A real sandboxed CUDA rerun is still needed to confirm the complete
-  CUDA runtime path under Landlock.
+  NVIDIA/DRI device nodes (with the Landlock ioctl-device right) only when
+  `stageexec` was configured for an explicit accelerator provider
+  (`cuda`/`tensorrt`/`openvino`); CPU helpers keep the device-free allowlist.
+  It also allows only the narrow accelerator runtime metadata reads and
+  AF_UNIX socket family needed by CUDA UVM, while AF_INET/AF_INET6/raw
+  sockets and the rest of the escape-probe denials stay closed.
+
+## Sandboxed CUDA revalidation
+
+After the provider-gated sandbox changes, the same stateful Qwen3 0.6B
+export was re-run through the real `qm-stage-exec -sandbox -sandbox-gpu`
+path on a local Linux host with an NVIDIA GeForce GTX 1080 8 GB (driver
+580.196.07, ONNX Runtime 1.22.0 CUDA 12.9 wheels):
+
+| Check | Sandboxed CUDA result |
+|---|---|
+| Prefill hidden vs S9 ref | min cosine 0.988480, max abs Δ 165.4233 |
+| Per-layer KV cache vs S9 ref | 56 tensors, min cosine 0.999133, max abs Δ 1.3276 |
+| Top-15 logprob delta vs S9 ref | mean 0.0463, max 0.1200 |
+| Stage timings | embed 0.432 s; layers 0.352–0.463 s; head 0.459 s |
+| Stage-slices test runtime | 5.52 s |
+| 4-step relay decode | exact `[9707, 9, 2303, 9707]`, 9 donors, elapsed 4.217 s (test 6.47 s) |
+| Escape probes | still block secret/etc/parent-proc reads, writes, child exec, TCP connect/listen and raw AF_INET sockets; AF_UNIX-only GPU path passes |
 
 ## Limits / still open
 
@@ -87,4 +105,5 @@ With the normal Linux `qm-stage-exec -sandbox` path:
 - TensorRT was not measured (the TensorRT runtime package was not installed).
 - CUDA is slower than CPU for this tiny model on the RTX 3090; do not assume
   accelerator speedups without per-stage profiling.
-- Linux GPU-device sandbox allowlisting remains a code/deployment follow-up.
+- Local sandboxed CUDA revalidation ran on a GTX 1080; multi-donor GPU-duty/VRAM
+  caps and larger GPU stage workloads remain open.

@@ -110,22 +110,52 @@ func ApplyStageSandbox(opts StageSandboxOptions) (Report, error) {
 		"/dev/random",
 	}
 	roFiles = append(roFiles, files...)
+	var gpuDevicePaths []string
+	if opts.AllowGPU {
+		// CUDA/ONNX Runtime read CPU topology and process memory layout plus
+		// NVIDIA driver metadata during device initialization; permit only
+		// these read-only introspection paths, never general /proc or /sys.
+		roDirs = append(roDirs,
+			"/sys/devices/system/cpu",
+			"/sys/devices/system/node",
+			"/sys/bus/pci/devices",
+			"/sys/devices/system/memory",
+		)
+		roFiles = append(roFiles,
+			"/proc/cpuinfo",
+			"/proc/stat",
+			"/proc/self/maps",
+			"/proc/self/cmdline",
+			"/proc/self/status",
+			"/proc/devices",
+			"/proc/modules",
+			"/proc/sys/vm/mmap_min_addr",
+			"/sys/devices/system/memory/block_size_bytes",
+		)
+		if info, err := os.Stat("/proc/driver/nvidia"); err == nil && info.IsDir() {
+			roDirs = append(roDirs, "/proc/driver/nvidia")
+		}
+		gpuDevicePaths = stageGPUDevicePaths()
+	}
 	rules := []landlock.Rule{
 		landlock.RODirs(roDirs...).IgnoreIfMissing(),
 		landlock.ROFiles(roFiles...).IgnoreIfMissing(),
 		landlock.RWFiles("/dev/null", "/dev/zero", "/dev/full").IgnoreIfMissing(),
 	}
+	if len(gpuDevicePaths) > 0 {
+		rules = append(rules, landlock.RWFiles(gpuDevicePaths...).WithIoctlDev().IgnoreIfMissing())
+	}
 	if opts.AllowGPU {
-		if devices := stageGPUDevicePaths(); len(devices) > 0 {
-			rules = append(rules, landlock.RWFiles(devices...).IgnoreIfMissing())
-		}
+		// Runtime worker threads set their own /proc/self/task/<tid>/comm
+		// label. Restrict writable procfs access to this process's task dir.
+		rules = append(rules, landlock.RWDirs("/proc/self/task").IgnoreIfMissing())
 	}
 	// V8 carries all FS rights plus TCP-network and IPC-scope restrictions; no
 	// network rules means TCP bind/connect and cross-domain IPC fail closed.
 	if err := landlock.V8.BestEffort().Restrict(rules...); err != nil {
 		return Report{}, fmt.Errorf("%w: landlock restrict: %v", ErrStageSandboxUnavailable, err)
 	}
-	if err := denyStageHelperSyscalls(); err != nil {
+	if err := denyStageHelperSyscalls(opts.AllowGPU); err != nil {
 		return Report{}, fmt.Errorf("%w: seccomp: %v", ErrStageSandboxUnavailable, err)
 	}
 	return FinalizeReport(Report{

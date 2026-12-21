@@ -128,7 +128,7 @@ var stageHelperSyscalls = map[string]map[string]uint32{
 	},
 }
 
-func denyStageHelperSyscalls() error {
+func denyStageHelperSyscalls(allowUnixSocket bool) error {
 	arch, err := nativeAuditArch()
 	if err != nil {
 		return err
@@ -138,7 +138,16 @@ func denyStageHelperSyscalls() error {
 		return fmt.Errorf("seccomp: no stage syscall table for %s", runtime.GOARCH)
 	}
 	names := make([]string, 0, len(table))
+	unixSocketSyscalls := map[string]bool{
+		"socket": true, "socketpair": true, "bind": true, "connect": true,
+		"accept": true, "accept4": true, "sendto": true, "recvfrom": true,
+		"sendmsg": true, "recvmsg": true, "shutdown": true, "getsockname": true,
+		"getpeername": true, "setsockopt": true, "getsockopt": true, "listen": true,
+	}
 	for name := range table {
+		if allowUnixSocket && unixSocketSyscalls[name] {
+			continue
+		}
 		names = append(names, name)
 	}
 	// Stable order is not required for correctness, but deterministic output
@@ -164,6 +173,24 @@ func denyStageHelperSyscalls() error {
 			bpfIns{bpfJeqK, 0, 1, nr},
 			bpfIns{bpfRetK, 0, 0, errno},
 		)
+	}
+	if allowUnixSocket {
+		// Allow AF_UNIX sockets only (needed by CUDA UVM IPC); every other
+		// socket domain fails with EPERM. With AF_INET/AF_INET6 socket
+		// creation blocked, the allowed socket syscalls cannot open network
+		// sockets and Landlock still blocks filesystem/abstract scope escapes.
+		for _, name := range []string{"socket", "socketpair"} {
+			nr := table[name]
+			if nr == 0 {
+				continue
+			}
+			prog = append(prog,
+				bpfIns{bpfJeqK, 0, 3, nr}, // socket/socketpair -> inspect domain, else allow
+				bpfIns{bpfLdW, 0, 0, 16},  // args[0] low 32 bits
+				bpfIns{bpfJeqK, 1, 0, 1},  // AF_UNIX -> allow
+				bpfIns{bpfRetK, 0, 0, errno},
+			)
+		}
 	}
 	prog = append(prog, bpfIns{bpfRetK, 0, 0, bpfAllow})
 	return installSeccompFilter(prog)

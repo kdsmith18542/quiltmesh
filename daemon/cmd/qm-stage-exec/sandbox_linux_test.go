@@ -237,7 +237,7 @@ func TestStageSandboxGPUAllowlist(t *testing.T) {
 	if !res.GPUAccessOK {
 		t.Error("explicitly allowed GPU device was not accessible")
 	}
-	if res.SecretReadOK || res.WriteOutsideOK || res.EtcReadOK || res.ParentProcReadOK || res.TcpConnectOK || res.TcpListenOK || res.ExecOK {
+	if res.SecretReadOK || res.WriteOutsideOK || res.EtcReadOK || res.ParentProcReadOK || res.TcpConnectOK || res.TcpListenOK || res.ExecOK || res.RawSocketErrno == 0 {
 		t.Errorf("GPU allowlist weakened unrelated sandbox probe: %+v", res)
 	}
 }

@@ -1021,9 +1021,9 @@ missing CUDA failed closed; DirectML was slower than CPU on the tiny stages
 (P3l; `spikes/results/P3l.md`). On a real Linux RTX 3090 host, ONNX Runtime
 1.22.0 CUDA execution ran the same stages and relay decode with exact
 reference tokens, also slower than CPU on the tiny stages; the stage sandbox
-now grants accelerator device nodes only to an explicitly requested GPU
-provider, with real sandboxed CUDA revalidation pending (P3m;
-`spikes/results/P3m.md`). Gated real-model tests now accept
+now grants accelerator device nodes and narrow CUDA UVM IPC only to an
+explicitly requested GPU provider, revalidated under the sandbox on a local
+GTX 1080 (P3m; `spikes/results/P3m.md`). Gated real-model tests now accept
 `QM_STAGE_PROVIDER` (`cpu`/`dml`/`cuda`/`tensorrt`/`coreml`/`openvino`) and
 log the active provider. Under default
 10% volunteer envelopes, an 11-donor-process two-host lab pipeline measured
