@@ -652,7 +652,7 @@ the Phase 3 spike plan are in
 
 ### 10.4 Embedding models (post-v2, specified now)
 
-Full design: [docs/superpowers/specs/2026-12-20-embedding-models-design.md](docs/superpowers/specs/2026-12-20-embedding-models-design.md).
+Full design: [docs/design/embedding-models.md](docs/design/embedding-models.md).
 Not in v1/v2; specified so catalogue and wire choices stay compatible.
 
 - **Manifest class:** `class: "embedding"` (default `chat`) with signed

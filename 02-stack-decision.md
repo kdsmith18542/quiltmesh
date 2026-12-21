@@ -2,8 +2,7 @@
 
 Draft 0.4, 18 Dec 2026. Source links for the specific figures below
 (CVE, IMC '26, iroh direct-connect rate, Go 1.27 mldsa, ort release) are
-held in the project research notes and must be checked into the
-repository before a public release.
+not yet in this repository.
 
 ## Headline
 

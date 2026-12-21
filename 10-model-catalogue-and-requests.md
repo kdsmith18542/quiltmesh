@@ -21,7 +21,7 @@ flow with a `class=embedding` bucket. The requests API accepts
 `class: "chat" | "embedding"` on `POST /v0/requests` (default `chat`);
 unknown class is rejected; still no weight uploads. First eval numbers:
 [spikes/results/E1.md](spikes/results/E1.md). Design:
-[docs/superpowers/specs/2026-12-20-embedding-models-design.md](docs/superpowers/specs/2026-12-20-embedding-models-design.md);
+[docs/design/embedding-models.md](docs/design/embedding-models.md);
 decision 06 #44. Not in v1/v2.
 
 ## 1. Goals and non-goals

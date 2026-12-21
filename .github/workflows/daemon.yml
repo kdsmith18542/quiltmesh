@@ -96,5 +96,6 @@ jobs:
       - name: Governor, requester and tracker unit tests
         run: go test -p 8 -count=1 ./internal/governor/... ./internal/sharedrequester ./internal/tracker ./internal/infer
       - name: Shared end-to-end (real daemons)
+        if: success() || failure()
         run: go test -p 8 -count=1 -v ./cmd/qm-daemon -run 'TestRealDaemonShared|TestSharedRoute'
 

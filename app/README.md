@@ -50,10 +50,9 @@ npm test           # formatter/catalogue tests + mocked daemon UI tests
 cargo check -j 8 --manifest-path src-tauri/Cargo.toml
 ```
 
-Use at most 8 parallel jobs on the 8 GB GPU dev machine. The UI never starts
-inference itself; the daemon defaults to CPU-only llama-server (`-ngl 0`)
-and caps context at 4096. Do not run GPU builds or large-context models as
-part of UI work; see `../07-phase0-spikes.md` for GPU safety rules.
+The UI never starts inference itself; the daemon defaults to CPU-only
+llama-server (`-ngl 0`) and caps context at 4096, so UI work needs no GPU.
+GPU test settings are in `../07-phase0-spikes.md`.
 
 ## What is wired to the daemon
 

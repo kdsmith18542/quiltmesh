@@ -133,8 +133,8 @@ opt-ins (06 #28). No donor-served model inference in v1 (06 #29).
   **Evidence (21 Dec 2026):** one mid-range Windows gaming PC profiled
   (`spikes/results/W1.md`); the daemon now fails closed when GPU is
   requested but the executor holds no GPU compute resources (the
-  silent CPU fallback llama.cpp exhibits with a missing CUDA runtime —
-  caught on this box).
+  silent CPU fallback llama.cpp exhibits with a missing CUDA runtime,
+  first seen on that PC).
 - Gate: red-team, per layer (full criteria in 03 Kill gate) —
   compromised executor: cap holds (Windows/Linux), overshoot ≤2.5 s
   per incident (macOS); compromised daemon: can't raise the cap,
@@ -276,9 +276,7 @@ maintainer-hosted; donated capacity serves Shared mode only.
 Local + Shared **vector embeddings** for RAG/search/clustering. Catalogue
 class `embedding` with signed pooling; Local API first; Shared `embed_*`
 messages later. Design:
-[docs/superpowers/specs/2026-12-20-embedding-models-design.md](docs/superpowers/specs/2026-12-20-embedding-models-design.md);
-plan:
-[docs/superpowers/plans/2026-12-20-embedding-models.md](docs/superpowers/plans/2026-12-20-embedding-models.md);
+[docs/design/embedding-models.md](docs/design/embedding-models.md);
 decision 06 #44. SPEC §10.4.
 
 - Gate: cosine(Ours, Reference) ≥ 0.999 mean on a fixed sentence set

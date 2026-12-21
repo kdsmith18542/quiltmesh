@@ -491,8 +491,7 @@ only behind passed gates.
     activity logs or receipts. Gate: cosine ≥ 0.999 vs a reference on a fixed
     sentence set (Q8_0 tolerance from S9, not bitwise). Tiler `embed`/`head`
     roles already exist (SPEC §2.1). Full design
-    `docs/superpowers/specs/2026-12-20-embedding-models-design.md`; plan
-    `docs/superpowers/plans/2026-12-20-embedding-models.md`. Not in v1/v2.
+    `docs/design/embedding-models.md`. Not in v1/v2.
 45. **Shared mode is slices only; maintainer nodes are a capped fallback**
     (20 Dec 2026; supersedes the whole-model clauses of #30/#34).
     - **Local mode:** the user runs the whole model privately at full
@@ -520,6 +519,7 @@ only behind passed gates.
     *Consequence:* Shared embeddings and small models need slice support
     (or the maintainer fallback) until embedding/small-model pipelines
     exist.
+
 ## Still open
 
 Blocking before Phase 0 development starts:

@@ -137,9 +137,7 @@ func TestWatchdogActivityLogTransitionsKillsAndClient(t *testing.T) {
 	if strings.Contains(string(raw), "4242") {
 		t.Fatalf("activity log leaked PID: %s", raw)
 	}
-	if info, err := os.Stat(filepath.Join(filepath.Dir(store.Path()), "activity.json")); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("watchdog activity file mode = %v err=%v", info.Mode().Perm(), err)
-	}
+	assertPrivateFile(t, filepath.Join(filepath.Dir(store.Path()), "activity.json"), "watchdog activity file")
 	// Events reload from disk across a watchdog restart.
 	reopened, err := NewServer(ServerConfig{
 		Store: store, APIToken: "api2", NativeToken: "native-secret",

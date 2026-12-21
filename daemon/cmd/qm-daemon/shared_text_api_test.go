@@ -441,10 +441,7 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 		t.Fatalf("donor cache slice entry = %+v", sliceEntry)
 	}
 	cachedModelPath := filepath.Join(donorState, "cache", sliceEntry.ID, "test-model.gguf")
-	info, err := os.Stat(cachedModelPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("donor cached model mode=%v err=%v", info, err)
-	}
+	assertPrivateFile(t, cachedModelPath, "donor cached model")
 	cachedBytes, err := os.ReadFile(cachedModelPath)
 	if err != nil || !bytes.Equal(cachedBytes, modelBytes) {
 		t.Fatalf("donor cached model bytes mismatch: %v", err)
@@ -463,9 +460,7 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 	// Verifier/cache state contains only public tokenizer assets at 0600 and
 	// never prompt/reply canaries.
 	cachePath := filepath.Join(reqState, "tokenizer-cache", hashHex(tokRaw))
-	if info, err := os.Stat(cachePath); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("tokenizer cache mode=%v err=%v", info.Mode().Perm(), err)
-	}
+	assertPrivateFile(t, cachePath, "tokenizer cache")
 	if err := filepath.Walk(reqState, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return err

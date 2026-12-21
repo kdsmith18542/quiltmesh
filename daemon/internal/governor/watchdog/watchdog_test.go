@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -83,15 +84,11 @@ func TestEnvelopeStorePersistenceAndPermissions(t *testing.T) {
 	if err := store.Save(next); err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(store.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o600 {
-		t.Fatalf("envelope file mode = %o, want 0600", st.Mode().Perm())
-	}
-	if di, err := os.Stat(dir); err != nil || di.Mode().Perm() != 0o700 {
-		t.Fatalf("governor state dir mode = %v err=%v", di, err)
+	assertPrivateFile(t, store.Path(), "envelope file")
+	if runtime.GOOS != "windows" {
+		if di, err := os.Stat(dir); err != nil || di.Mode().Perm() != 0o700 {
+			t.Fatalf("governor state dir mode = %v err=%v", di, err)
+		}
 	}
 	// A fresh opener reloads the persisted Shared envelope.
 	reopened, err := OpenEnvelopeStore(dir)
@@ -367,10 +364,7 @@ func TestConfigFilePermissionsAndContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(path)
-	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("config mode = %v err=%v", st.Mode().Perm(), err)
-	}
+	assertPrivateFile(t, path, "config file")
 	raw, _ := os.ReadFile(path)
 	if strings.Contains(string(raw), "native-secret") {
 		t.Fatal("governor config leaked native token")
