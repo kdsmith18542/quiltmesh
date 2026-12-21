@@ -58,8 +58,7 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
   validator survives fuzzing. **S8: pass with carry-overs** (24h fuzz,
   wider real-file sample incl. MoE/split, expert grouping, hostile files
   in the S5 sandbox) ([results](spikes/results/S8.md)); 8 real starter-line
-  MoE GGUFs tiled and 4 load/generation smokes recorded, with 4 larger
-  starter smokes blocked on high-RAM host cost ([details](spikes/results/S8.md#starter-line-loadgeneration-smoke-partial-21-dec-2026)).
+  MoE GGUFs tiled and all 8 load/generation smokes recorded ([details](spikes/results/S8.md#starter-line-loadgeneration-smoke-21-dec-2026)).
 - Gate: each spike passes or the named fallback is adopted.
 
 ## Phase 0 — Consumer manifest + tile fetch prototype
