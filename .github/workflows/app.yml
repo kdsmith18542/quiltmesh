@@ -45,3 +45,57 @@ jobs:
       - name: Tauri Rust tests (pipe client/bridge)
         working-directory: app
         run: cargo test -j 4 --locked --manifest-path src-tauri/Cargo.toml --lib
+
+  # Real desktop bundles (unsigned — S4 signing certs pending). Produces the
+  # Windows NSIS/MSI installer, a Linux AppImage/deb and a macOS app/dmg so
+  # the app can be installed and launched like a product build.
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+          - os: ubuntu-22.04
+            label: linux
+          - os: macos-latest
+            label: macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Linux build dependencies
+        if: matrix.label == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Install frontend deps
+        working-directory: app
+        run: npm ci
+      - name: Bundle
+        working-directory: app
+        run: npx tauri build
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          mkdir -p bundle-out
+          if [ "${{ matrix.label }}" = "windows" ]; then
+            find app/src-tauri/target/release/bundle -type f \( -name '*.msi' -o -name '*.exe' \) -exec cp {} bundle-out/ \;
+          elif [ "${{ matrix.label }}" = "macos" ]; then
+            find app/src-tauri/target/release/bundle -type f \( -name '*.dmg' -o -name '*.app.tar.gz' \) -exec cp {} bundle-out/ \;
+          else
+            find app/src-tauri/target/release/bundle -type f \( -name '*.AppImage' -o -name '*.deb' \) -exec cp {} bundle-out/ \;
+          fi
+          ls -la bundle-out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quiltmesh-${{ matrix.label }}
+          path: bundle-out/
+          if-no-files-found: error
+          retention-days: 14

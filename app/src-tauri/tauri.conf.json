@@ -27,7 +27,11 @@
     }
   },
   "bundle": {
-    "active": false,
-    "targets": "all"
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "copyright": "AGPL-3.0-or-later",
+    "shortDescription": "Open models, together.",
+    "longDescription": "Quiltmesh is a token-free network and desktop app for open AI models: private local inference and opt-in shared inference on ordinary donors."
   }
 }
