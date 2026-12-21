@@ -13,7 +13,7 @@ type DutyLimit struct {
 	DutyPct  float64
 	WindowMs int64
 	BurstMs  int64
-	// Operator selects the operator cap ceiling (100%) instead of the
+	// Operator selects the maintainer CPU ceiling (25%) instead of the
 	// volunteer 10% envelope ceiling.
 	Operator bool
 }
@@ -21,7 +21,7 @@ type DutyLimit struct {
 func validateDutyLimit(limit DutyLimit) error {
 	maxPct := MaxDutyPct
 	if limit.Operator {
-		maxPct = MaxOperatorDutyPct
+		maxPct = MaxOperatorCPUDutyPct
 	}
 	if math.IsNaN(limit.DutyPct) || math.IsInf(limit.DutyPct, 0) || limit.DutyPct < 0 || limit.DutyPct > maxPct {
 		return fmt.Errorf("dutyPct must be between 0 and %g", maxPct)

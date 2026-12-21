@@ -137,14 +137,14 @@ func TestChatSharedTokensLogprobsTopKAndPrivacy(t *testing.T) {
 	}
 }
 
-// P4 finding 2: prompt processing longer than the burst must not pause an
-// operator donor running at 100% duty.
-func TestChatSharedTokensSlowPrefillAtFullDuty(t *testing.T) {
+// P4 finding 2: prompt processing that fits the burst must not pause a donor
+// at the 10% ceiling. (Maintainer nodes are CPU-only and capped at 25%, so
+// the earlier 100%-duty maintainer GPU case no longer exists.)
+func TestChatSharedTokensSlowPrefillWithinBurst(t *testing.T) {
 	t.Setenv("QM_FAKE_LLAMA_PREFILL_MS", "450")
 	f := newSharedFixture(t, "0", func(env *governor.Envelope) {
-		env.Operator = true
-		env.Resources.GPU.DutyPct = 100
-		env.Resources.GPU.BurstMs = 250
+		env.Resources.GPU.DutyPct = governor.MaxDutyPct
+		env.Resources.GPU.BurstMs = 2000
 	})
 	f.spec.Request.MaxOutputTokens = 64
 	out, err := f.manager.ChatSharedTokens(context.Background(), "m", f.modelPath, f.spec, encodeFakeTokens("hi"))
@@ -197,11 +197,12 @@ func TestChatSharedGatesReasoningDeltas(t *testing.T) {
 	}
 }
 
+// fullDutyFixture gives streaming tests a burst large enough that duty
+// pacing never pauses them, at the volunteer 10% ceiling.
 func fullDutyFixture(t *testing.T, delayMS string) *sharedFixture {
 	f := newSharedFixture(t, delayMS, func(env *governor.Envelope) {
-		env.Operator = true
-		env.Resources.GPU.DutyPct = 100
-		env.Resources.GPU.BurstMs = 250
+		env.Resources.GPU.DutyPct = governor.MaxDutyPct
+		env.Resources.GPU.BurstMs = 5000
 	})
 	f.spec.Request.MaxOutputTokens = 64
 	return f

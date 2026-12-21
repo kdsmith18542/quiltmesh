@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"net"
 	"net/http"
 	"os"
@@ -22,7 +23,12 @@ func TestMain(m *testing.M) {
 		runFakeLlama()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	// Pin machine totals so the 10%-of-machine memory ceiling does not
+	// depend on the test host's RAM or GPU.
+	restore := governor.OverrideMachineMemory(governor.MachineMemory{RAMBytes: 64 << 30, VRAMBytes: 16 << 30})
+	code := m.Run()
+	restore()
+	os.Exit(code)
 }
 
 func runFakeLlama() {
@@ -71,6 +77,21 @@ func runFakeLlama() {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"tokens": tokens})
+	})
+	// /embeddings returns a fixed per-token hidden sequence after an optional
+	// QM_FAKE_LLAMA_EMBED_DELAY_MS forward time.
+	mux.HandleFunc("/embeddings", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if raw := os.Getenv("QM_FAKE_LLAMA_EMBED_DELAY_MS"); raw != "" {
+			if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]map[string]any{{"embedding": [][]float32{{1, 0, 0, 0}, {0, 1, 0, 0}}}})
 	})
 	mux.HandleFunc("/detokenize", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {

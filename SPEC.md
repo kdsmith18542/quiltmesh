@@ -424,7 +424,7 @@ confidential hardware and never silently falls back to Shared mode.
 |---|---|---|
 | Local inference | nobody else; no donation, listener, mapping or swarm traffic | yes |
 | Household / private relay | machines the user paired | opt-in |
-| Shared mode, whole model (3a) | the donor running the model sees the prompt and answer, without a stable account, key or IP tied to the sender (the prompt itself can identify them; §10.2). A malicious host can inspect what it computes. | explicit Shared mode + warning |
+| Shared mode, maintainer fallback (3a) | the maintainer node running the model sees the prompt and answer, without a stable account, key or IP tied to the sender (the prompt itself can identify them; §10.2). A malicious host can inspect what it computes. | explicit Shared mode + warning |
 | Shared mode, pipeline (3b) | stage operators can partly reconstruct inputs from activations, without a stable account, key or IP tied to the sender; first/last layers local where the requester can run them (otherwise those donors see prompt and answer). A malicious host can inspect what it computes. | explicit Shared mode + warning |
 | Private network mode | nobody but the user: runs only on attested confidential hardware (boost nodes, premium servers, rare donors), §10.1 | opt-in when available; never a silent fallback |
 
@@ -528,7 +528,8 @@ the Phase 3 spike plan are in
 [09-shared-inference-routing.md](09-shared-inference-routing.md)
 (06 #38); this section is the normative summary.
 
-- **Warm whole-model routing (3a):** `gen_offer` (man, max tokens,
+- **Maintainer whole-model fallback (3a; maintainer nodes only, 06 #45):**
+  `gen_offer` (man, max tokens,
   deadline, sampling params) → `gen_accept` (lease id) / `gen_decline`;
   `gen_input` (lease, prompt token ids); `gen_output` (lease, token ids
   with top-k logprobs for spot checks); `gen_cancel`. The requester
@@ -694,9 +695,10 @@ Fixed (starting values, revisable with evidence in 06):
 - HTTPS: 8 parallel ranges, re-resolve hourly (06 #21).
 - Spot-check rate and tolerance as in §10.
 - Shared mode caps: sliding-window ~10% duty/bandwidth ceilings with
-  bounded bursts and preemption; whole-model routing only where the
-  model fits the donor envelope; pipeline slices fit donor memory caps
-  (calibrate in Phase 3 spikes) (06 #33/#34).
+  bounded bursts and preemption; memory ≤10% of the machine's own
+  RAM/VRAM; volunteer donors run pipeline slices only, never a whole
+  model; whole-model routes only from certified maintainer nodes
+  (CPU-only, 25% CPU/RAM) (06 #33/#34/#45).
 
 Open:
 - Hugging Face's egress allowance for anonymous app traffic (S2: no

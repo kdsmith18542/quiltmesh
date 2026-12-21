@@ -210,7 +210,7 @@ func (m *ResourceMonitor) Sample(ctx context.Context) ResourceSnapshot {
 	snap := ResourceSnapshot{
 		SampledAt:        now,
 		Source:           sample.Source,
-		VRAMLimitBytes:   env.Resources.GPU.VRAMBytes,
+		VRAMLimitBytes:   monitorVRAMCap(env, sample.VRAMTotalBytes),
 		TrackedProcesses: len(m.tracked),
 	}
 
@@ -305,7 +305,7 @@ func (m *ResourceMonitor) Sample(ctx context.Context) ResourceSnapshot {
 				total, _ = uint64AddSaturating(total, bytes)
 				candidates = append(candidates, candidate{pid: pid, bytes: bytes})
 			}
-			capBytes := env.Resources.GPU.VRAMBytes
+			capBytes := monitorVRAMCap(env, sample.VRAMTotalBytes)
 			if total > capBytes {
 				snap.VRAMOvershootBytes = total - capBytes
 				sort.Slice(candidates, func(i, j int) bool {
@@ -347,7 +347,7 @@ func (m *ResourceMonitor) Snapshot(now time.Time) ResourceSnapshot {
 	defer m.mu.Unlock()
 	snap := m.snap
 	snap.TrackedProcesses = len(m.tracked)
-	snap.VRAMLimitBytes = m.gov.Envelope().Resources.GPU.VRAMBytes
+	snap.VRAMLimitBytes = monitorVRAMCap(m.gov.Envelope(), CurrentMachineMemory().VRAMBytes)
 	m.fillKillStateLocked(&snap)
 	return snap
 }
@@ -437,4 +437,16 @@ func uint64AddSaturating(a, b uint64) (uint64, bool) {
 		return ^uint64(0), false
 	}
 	return a + b, true
+}
+
+// monitorVRAMCap is the VRAM the monitor lets donor processes hold: the
+// envelope limit, never more than 10% of the measured VRAM (0 on maintainer
+// nodes, which are CPU-only, so any tracked GPU use there is over the cap).
+// When the sample has no total, the probed machine total is used.
+func monitorVRAMCap(env Envelope, sampledTotal uint64) uint64 {
+	total := sampledTotal
+	if total == 0 {
+		total = CurrentMachineMemory().VRAMBytes
+	}
+	return MemoryCeiling(env, ResourceGPU, MachineMemory{VRAMBytes: total})
 }

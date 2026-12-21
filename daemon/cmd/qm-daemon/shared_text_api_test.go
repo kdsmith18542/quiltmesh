@@ -286,6 +286,9 @@ func TestRealDaemonSharedTextTokenizerPath(t *testing.T) {
 
 	fakeLlama := buildFakeLlamaBinary(t, dir)
 	governorExe := buildGovernorBinary(t, dir)
+	// Whole-model routes are maintainer-only: the boost-certified donor runs
+	// on the maintainer governor profile.
+	seedMaintainerGovernor(t, donorGovState)
 	donorGov, _ := startTestGovernor(t, governorExe, donorGovState)
 	defer donorGov.stop(true)
 	reqGov, _ := startTestGovernor(t, governorExe, reqGovState)

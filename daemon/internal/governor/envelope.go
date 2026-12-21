@@ -20,10 +20,20 @@ const (
 
 	// MaxDutyPct is the hard 10% volunteer duty ceiling (06 #4/#33/#34).
 	MaxDutyPct = 10.0
-	// MaxOperatorDutyPct is the operator/boost node duty ceiling. Operator
-	// nodes are separate maintainer capacity outside the volunteer envelope
-	// (11 §1); they still have a finite 0-100% hard bound.
+	// MaxOperatorDutyPct is the maintainer (operator) node network ceiling.
+	// Maintainer nodes are project-run bootstrap capacity (seeding, relay,
+	// tracker) whose bandwidth is theirs to give; it still has a finite
+	// 0-100% hard bound.
 	MaxOperatorDutyPct = 100.0
+	// MaxOperatorCPUDutyPct caps maintainer CPU inference so a maintainer
+	// node stays a fallback/gap-filler, never a primary inference server.
+	MaxOperatorCPUDutyPct = 25.0
+	// MaxMemoryPct is the volunteer memory ceiling: a donor never uses more
+	// than 10% of the machine's own RAM (CPU work) or VRAM (GPU work), so a
+	// donor only ever loads slices of a model, never a whole large model.
+	MaxMemoryPct = 10.0
+	// MaxOperatorMemoryPct is the maintainer node memory ceiling.
+	MaxOperatorMemoryPct = 25.0
 	// MaxMonthlyUploadBytes is the 50 GiB volunteer monthly upload ceiling.
 	MaxMonthlyUploadBytes uint64 = 50 << 30
 	// MaxOperatorMonthlyUploadBytes bounds positive operator monthly caps;
@@ -180,9 +190,26 @@ func maxDutyPctFor(operator bool) float64 {
 	return MaxDutyPct
 }
 
-func validateDuty(name string, enabled bool, pct float64, windowMs, burstMs int64, operator bool) error {
-	_ = enabled
-	if err := finiteInRange(name+".dutyPct", pct, 0, maxDutyPctFor(operator)); err != nil {
+// maxCPUDutyPctFor is the CPU duty ceiling: 10% for volunteers, 25% for
+// maintainer nodes.
+func maxCPUDutyPctFor(operator bool) float64 {
+	if operator {
+		return MaxOperatorCPUDutyPct
+	}
+	return MaxDutyPct
+}
+
+// maxMemoryPctFor is the share of the machine's own RAM/VRAM Shared work may
+// use: 10% for volunteers, 25% for maintainer nodes.
+func maxMemoryPctFor(operator bool) float64 {
+	if operator {
+		return MaxOperatorMemoryPct
+	}
+	return MaxMemoryPct
+}
+
+func validateDuty(name string, pct float64, windowMs, burstMs int64, maxPct float64) error {
+	if err := finiteInRange(name+".dutyPct", pct, 0, maxPct); err != nil {
 		return err
 	}
 	if windowMs <= 0 || windowMs > maxDutyWindowMs {
@@ -204,11 +231,16 @@ func (e Envelope) Validate() error {
 	if e.LeaseMs <= 0 || e.LeaseMs > maxLeaseMs {
 		return fmt.Errorf("leaseMs must be between 1 and %d", maxLeaseMs)
 	}
-	if err := validateDuty("cpu", e.Resources.CPU.Enabled, e.Resources.CPU.DutyPct, e.Resources.CPU.WindowMs, e.Resources.CPU.BurstMs, e.Operator); err != nil {
+	if err := validateDuty("cpu", e.Resources.CPU.DutyPct, e.Resources.CPU.WindowMs, e.Resources.CPU.BurstMs, maxCPUDutyPctFor(e.Operator)); err != nil {
 		return err
 	}
-	if err := validateDuty("gpu", e.Resources.GPU.Enabled, e.Resources.GPU.DutyPct, e.Resources.GPU.WindowMs, e.Resources.GPU.BurstMs, e.Operator); err != nil {
+	// GPU donation is volunteer-only and always under the 10% ceiling;
+	// maintainer nodes are CPU-only.
+	if err := validateDuty("gpu", e.Resources.GPU.DutyPct, e.Resources.GPU.WindowMs, e.Resources.GPU.BurstMs, MaxDutyPct); err != nil {
 		return err
+	}
+	if e.Operator && e.Resources.GPU.Enabled {
+		return errors.New("maintainer nodes are CPU-only: gpu must be disabled")
 	}
 	if e.Resources.GPU.VRAMBytes == 0 {
 		return errors.New("gpu.vramBytes must be positive")
@@ -422,6 +454,9 @@ func (r GPUResource) DutyLimit() DutyLimit {
 }
 
 // DutyLimitFor returns the DutyBucket limit for the GPU resource profile.
+// GPU work is never on the maintainer profile, so the volunteer 10% ceiling
+// always applies.
 func (r GPUResource) DutyLimitFor(operator bool) DutyLimit {
-	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs, Operator: operator}
+	_ = operator
+	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs}
 }

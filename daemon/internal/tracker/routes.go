@@ -24,6 +24,9 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
 
+// WholeModelStage is the route stage id of a whole-model route.
+const WholeModelStage = "model"
+
 const (
 	maxRouteAnnounceSkew = 15 * time.Minute
 	maxRouteHintBytes    = 64 << 10
@@ -353,6 +356,12 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := VerifyRouteAnnounce(req, now); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid route announce")
+		return
+	}
+	// A whole-model route is maintainer-only: volunteer donors announce model
+	// slices (pipeline stages) and never a whole model.
+	if req.Hint.Stage == WholeModelStage && req.Hint.OperatorCert == "" {
+		writeError(w, http.StatusBadRequest, "whole-model routes are maintainer-only")
 		return
 	}
 	if req.Hint.OperatorCert != "" {

@@ -912,6 +912,10 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		if err != nil {
 			return fmt.Errorf("shared donor config: %w", err)
 		}
+		if sharedDonor.Stage == "" && !initialEnv.Operator {
+			sharedDonor.Close()
+			return fmt.Errorf("shared donor config: %w", errWholeModelDonor)
+		}
 		sharedDonor.Cache = donorCache
 		defer sharedDonor.Close()
 	}

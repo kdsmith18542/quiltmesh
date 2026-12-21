@@ -38,7 +38,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			case <-parentCtx.Done():
 				return
 			case <-ticker.C:
-				if !sharedDonorActive(gov.Envelope(), plan.Resource) {
+				if !sharedDonorActive(gov.Envelope(), plan) {
 					cancelSession()
 					return
 				}

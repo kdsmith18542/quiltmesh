@@ -11,9 +11,9 @@ evidence that changed it.
 
 **v1 = Phases 0–2** (download, Local inference, opt-in Shared mode
 seeding — useful on its own).
-**v2 = Phase 3** (Shared mode inference: warm whole-model routes where
-they fit, then pipelines for DeepSeek-class MoE models too big for one
-donor). Phase 4 monetization can start once v1 has users.
+**v2 = Phase 3** (Shared mode inference: slice pipelines across donors
+within their 10% caps, with capped CPU-only maintainer nodes as a
+fallback; DeepSeek-class MoE is the long-term target; 06 #45). Phase 4 monetization can start once v1 has users.
 
 ## Pre-Phase 0 — Specs and stack spikes
 Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.md).
@@ -159,25 +159,26 @@ mode with the donor-readable warning, while private network mode runs
 only on attested confidential hardware (boost/premium/rare donors;
 06 #32).
 
-### 3a — Warm whole-model routes (where the model fits)
-A Shared mode request goes to one opted-in donor that holds the whole
-model and whose donation envelope fits model + KV/activation headroom
-(capped by its RAM/VRAM/duty window), or to an operator boost/premium
-node. It runs in sandboxed `llama-server`; tokens stream back over
-iroh. Queue, portable receipts, spot audits, trust labels. Ordinary
-donors run with the SPEC §10.2 Shared mode measures; no silent
-downgrade from private network mode. Models too large for one donor
-use 3b.
+### 3a — Maintainer fallback and small-model slices
+Volunteer donors never load a whole model (06 #45). Until the swarm can
+form a slice pipeline for a model, a Shared mode request may fall back to
+a certified maintainer node: CPU-only, capped at 25% CPU and RAM, running
+a small model in sandboxed `llama-server`, or filling a missing pipeline
+slice. Tokens stream back over iroh. Queue, portable receipts, spot
+audits, trust labels. Ordinary donors run with the SPEC §10.2 Shared
+mode measures; no silent downgrade from private network mode. All other
+models use 3b. Premium ad-backed inference servers come after launch.
 - Spike first: client verifies a confidential-VM + GPU attestation
   against a logged image digest and binds the session key to it;
   measure the speed cost against the same GPU without it.
 - Gate: in Shared mode, with ≥20 opted-in donors in one region, measure
   first-token and sustained token rate at the 75th percentile under
   the default 10% caps; set the pass line from the spike's measured
-  achievable rate (no full-GPU-speed assumption). Operator/boost and
-  private-network nodes must meet a conversational target: first token
-  ≤10 s and ≥10 tokens/s for a 7–8B model at the 75th percentile, with
-  at least one attested node in a region.
+  achievable rate (no full-GPU-speed assumption). Premium and
+  private-network nodes (after launch) must meet a conversational
+  target: first token ≤10 s and ≥10 tokens/s for a 7–8B model at the
+  75th percentile, with at least one attested node in a region. CPU-only
+  maintainer nodes at a 25% cap are not expected to meet it.
 - Gate: spot audits catch 100% of injected wrong-model or garbage
   donors within 20 requests each.
 - Gate: queue fairness and per-identity rate limits hold under a

@@ -559,3 +559,24 @@ func TestP3P6SharedCanarySweepLogsStateAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The whole embedding forward runs after the only pre-work checkpoint; it
+// must still be charged against the duty cap.
+func TestEmbedSharedChargesForwardTimeToDutyCap(t *testing.T) {
+	t.Setenv("QM_FAKE_LLAMA_EMBED_DELAY_MS", "120")
+	f := newSharedFixture(t, "", nil)
+	spec := f.spec
+	spec.Request.MaxOutputTokens = 1
+	vec, err := f.manager.EmbedSharedTokens(context.Background(), "m", f.modelPath, EmbedSharedRequest{
+		Spec: spec, Input: []uint64{73, 106}, Pooling: PoolingMean,
+	})
+	if err != nil {
+		t.Fatalf("EmbedSharedTokens: %v", err)
+	}
+	if len(vec) != 4 {
+		t.Fatalf("embedding dim = %d", len(vec))
+	}
+	if spent := f.gov.Snapshot(time.Now()).GPU.WindowSpent; spent < 100*time.Millisecond {
+		t.Fatalf("embedding forward charged %v to the duty cap, want >= 100ms", spent)
+	}
+}

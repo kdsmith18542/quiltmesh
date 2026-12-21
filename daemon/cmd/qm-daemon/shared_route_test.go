@@ -14,14 +14,14 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
-func waitTrackerRoutes(t *testing.T, cli *tracker.Client, manifest string, want int) tracker.RouteResponse {
+func waitTrackerRoutes(t *testing.T, cli *tracker.Client, manifest, stage string, want int) tracker.RouteResponse {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	var last tracker.RouteResponse
 	var lastErr error
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		got, err := cli.Routes(ctx, manifest, "model")
+		got, err := cli.Routes(ctx, manifest, stage)
 		cancel()
 		if err == nil {
 			last = got
@@ -59,7 +59,8 @@ func TestSharedRouteAnnouncerPublishesAndWithdraws(t *testing.T) {
 		Manifest: manifest, ModelID: "m", RelayURL: "https://relay.example:443",
 		RelayTicket: "relay-ticket-0123456789", SessionID: "session-donor-0001",
 		Resource: governor.ResourceCPU, MaxContextTokens: 1024, MaxBatchTokens: 64,
-		MaxBatchOutputTokens: 16,
+		MaxBatchOutputTokens: 16, MaxOutputTokens: 16, Stage: "layers-0",
+		WeightsBytes: 4 << 20, KV: governor.KVConfig{Layers: 2, KVHeads: 2, HeadDim: 32, Dtype: "f16"},
 	}
 	tr := tracker.New(time.Hour, 1800)
 	srv := httptest.NewServer(tr.Handler())
@@ -90,18 +91,53 @@ func TestSharedRouteAnnouncerPublishesAndWithdraws(t *testing.T) {
 	if !ok || hint.CapsClass != "gpu-small" || hint.MemoryBytes != 12345678 {
 		t.Fatalf("gpu route hint = %+v ok=%v", hint, ok)
 	}
-	stagePlan := *plan
-	stagePlan.Stage = "embed"
-	stageAnn := *a
-	stageAnn.plan = &stagePlan
-	if hint, ok := stageAnn.routeHint(env, now); !ok || hint.Stage != "embed" {
+	if hint, ok := a.routeHint(env, now); !ok || hint.Stage != "layers-0" {
 		t.Fatalf("stage route hint = %+v ok=%v", hint, ok)
+	}
+
+	// The advertised memory is never more than 10% of the machine (64 GiB in
+	// tests), whatever the envelope says.
+	bigEnv := env
+	bigEnv.Resources.RAM.MaxBytes = 32 << 30
+	if hint, ok := a.routeHint(bigEnv, now); !ok || hint.MemoryBytes != uint64(64<<30)/10 {
+		t.Fatalf("route hint memory above 10%% of machine: %+v ok=%v", hint, ok)
+	}
+	// A slice that does not fit inside the allowance is not advertised.
+	hugePlan := *plan
+	hugePlan.WeightsBytes = 8 << 30
+	hugeAnn := *a
+	hugeAnn.plan = &hugePlan
+	if _, ok := hugeAnn.routeHint(env, now); ok {
+		t.Fatal("route hint advertised for a slice above the memory allowance")
+	}
+
+	// Whole-model donating is maintainer-only and CPU-only.
+	wholePlan := *plan
+	wholePlan.Stage = ""
+	wholeAnn := *a
+	wholeAnn.plan = &wholePlan
+	if _, ok := wholeAnn.routeHint(env, now); ok {
+		t.Fatal("volunteer advertised a whole-model route")
+	}
+	maintEnv := env
+	maintEnv.Operator = true
+	if hint, ok := wholeAnn.routeHint(maintEnv, now); !ok || hint.Stage != "model" {
+		t.Fatalf("maintainer whole-model route hint = %+v ok=%v", hint, ok)
+	}
+	maintGPU := wholePlan
+	maintGPU.Resource = governor.ResourceGPU
+	maintGPUAnn := *a
+	maintGPUAnn.plan = &maintGPU
+	maintGPUEnv := gpuEnv
+	maintGPUEnv.Operator = true
+	if _, ok := maintGPUAnn.routeHint(maintGPUEnv, now); ok {
+		t.Fatal("maintainer advertised a GPU route")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go a.run(ctx)
-	got := waitTrackerRoutes(t, cli, manifest, 1)
+	got := waitTrackerRoutes(t, cli, manifest, "layers-0", 1)
 	donorID := identity.NodeID(key.Public().(ed25519.PublicKey))
 	signed := got.Routes[0]
 	if err := tracker.VerifyRouteAnnounce(signed, now); err != nil {
@@ -119,7 +155,7 @@ func TestSharedRouteAnnouncerPublishesAndWithdraws(t *testing.T) {
 	if _, err := gov.ApplyUIUpdate(off, now); err != nil {
 		t.Fatalf("disable Shared: %v", err)
 	}
-	waitTrackerRoutes(t, cli, manifest, 0)
+	waitTrackerRoutes(t, cli, manifest, "layers-0", 0)
 	cancel()
 	time.Sleep(20 * time.Millisecond)
 }

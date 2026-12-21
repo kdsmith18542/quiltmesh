@@ -64,9 +64,9 @@ at the end.
 - **Local inference & whole-model execution: sandboxed `llama-server`
   subprocess** (Ollama precedent: Go daemon supervises native runner).
   CPU/CUDA/Metal/Vulkan/ROCm, n_gpu_layers, KV control. Used for Local
-  inference at the user's chosen settings and, in Shared mode, for
-  whole-model routing only when the model fits the donor's cap/envelope
-  or an operator boost node. No subset-layer stage API; never expose
+  inference at the user's chosen settings and, in Shared mode, only for
+  the maintainer-node small-model fallback (volunteer donors never load a
+  whole model; 06 #45). No subset-layer stage API; never expose
   ggml RPC publicly (unauthenticated, CVE-2026-137567).
   S6 requirements (03 / SPEC §7.1): `llama-server` listens only on a
   Unix socket in a 0700 directory (Windows: named pipe/Unix socket where
@@ -76,12 +76,10 @@ at the end.
   daemon over IPC where possible; any daemon TCP listener requires an
   exact `Host`, refuses foreign `Origin` and CORS preflight, and checks
   a 0600 bearer token. Never run `llama-server` on TCP without a key.
-- **Shared mode whole-model routing (Phase 3a)** reuses the sandboxed
+- **Maintainer whole-model fallback** reuses the sandboxed
   `llama-server` executor; the remote request reaches it only through
-  the daemon's own messages. Ordinary donors run only in Shared mode
-  and only while the model plus KV/activation headroom fits their
-  memory/duty caps; operator boost/premium nodes are outside the
-  volunteer 10% envelope.
+  the daemon's own messages. Only certified maintainer nodes (CPU-only,
+  25% CPU/RAM caps) run it; volunteer donors run slices only (06 #45).
 - **Shared mode pipeline stages (Phase 3b, including DeepSeek-class
   MoE): ONNX Runtime raw sessions**, one signed subgraph per stage,
   explicit hidden-state + past_key_values tensors, external-data

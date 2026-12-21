@@ -305,8 +305,8 @@ func TestOperatorEnvelopeProfileCapsAndImmutability(t *testing.T) {
 	op := DefaultEnvelope()
 	op.Operator = true
 	op.SharedMode = true
-	op.Resources.CPU.DutyPct = 100
-	op.Resources.GPU.DutyPct = 100
+	op.Resources.CPU.DutyPct = MaxOperatorCPUDutyPct
+	op.Resources.GPU.DutyPct = 0
 	op.Resources.Disk.MaxBytes = 500 << 30
 	op.Resources.Network.Enabled = true
 	op.Resources.Network.UpPct = 100
@@ -328,7 +328,9 @@ func TestOperatorEnvelopeProfileCapsAndImmutability(t *testing.T) {
 	}
 	// Operator ceilings are finite and still validated.
 	for name, mutate := range map[string]func(*Envelope){
-		"duty over 100":    func(e *Envelope) { e.Resources.CPU.DutyPct = 100.1 },
+		"cpu duty over 25": func(e *Envelope) { e.Resources.CPU.DutyPct = MaxOperatorCPUDutyPct + 0.1 },
+		"gpu duty over 10": func(e *Envelope) { e.Resources.GPU.DutyPct = MaxDutyPct + 0.1 },
+		"gpu enabled":      func(e *Envelope) { e.Resources.GPU.Enabled = true },
 		"network pct over": func(e *Envelope) { e.Resources.Network.UpPct = 100.1 },
 		"disk over":        func(e *Envelope) { e.Resources.Disk.MaxBytes = MaxOperatorDiskBytes + 1 },
 		"monthly over":     func(e *Envelope) { e.Resources.UploadBytesMonth = MaxOperatorMonthlyUploadBytes + 1 },
@@ -360,11 +362,14 @@ func TestOperatorEnvelopeProfileCapsAndImmutability(t *testing.T) {
 	if _, err := ApplyNativeUpdate(op, changed); err == nil {
 		t.Fatal("native update changed operator profile")
 	}
-	// Operator DutyBucket accepts the 100% profile while volunteer buckets
-	// retain the 10% hard ceiling.
+	// Maintainer DutyBucket accepts the 25% CPU profile but not 100%, while
+	// volunteer buckets retain the 10% hard ceiling.
 	now := time.Unix(1700000000, 0)
-	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100, WindowMs: 1000, BurstMs: 100, Operator: true}, now); err != nil {
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: MaxOperatorCPUDutyPct, WindowMs: 1000, BurstMs: 100, Operator: true}, now); err != nil {
 		t.Fatalf("operator duty bucket rejected: %v", err)
+	}
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100, WindowMs: 1000, BurstMs: 100, Operator: true}, now); err == nil {
+		t.Fatal("operator duty bucket accepted 100%")
 	}
 	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100, WindowMs: 1000, BurstMs: 100}, now); err == nil {
 		t.Fatal("volunteer duty bucket accepted 100%")

@@ -297,6 +297,10 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 
 	fakeLlama := buildFakeLlamaBinary(t, dir)
 	governorExe := buildGovernorBinary(t, dir)
+	// Whole-model routes are maintainer-only: the donor runs as a certified
+	// maintainer node and the requester pins the maintainer roots.
+	maintainers := newTestMaintainerTrust(t, dir)
+	donorMaintainerArgs := maintainers.maintainerDonor(t, donorPriv.Public().(ed25519.PublicKey), donorGovState, "maint-api-1")
 	donorGov, _ := startTestGovernor(t, governorExe, donorGovState)
 	defer donorGov.stop(true)
 	reqGov, _ := startTestGovernor(t, governorExe, reqGovState)
@@ -363,10 +367,10 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 		}
 	}
 	donorDaemon := startDaemon(donorState, donorGovState,
-		[]string{"-llama-server", fakeLlama, "-shared-donor-config", donorCfgPath},
+		append([]string{"-llama-server", fakeLlama, "-shared-donor-config", donorCfgPath}, donorMaintainerArgs...),
 		[]string{"QM_FAKE_LLAMA=1", "QM_FAKE_LLAMA_REPLY=" + replyText})
 	defer stopDaemon(donorDaemon)
-	reqDaemon := startDaemon(reqState, reqGovState, nil, nil)
+	reqDaemon := startDaemon(reqState, reqGovState, maintainers.requesterArgs(), nil)
 	defer stopDaemon(reqDaemon)
 
 	client := &http.Client{Timeout: 10 * time.Second}

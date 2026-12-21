@@ -133,7 +133,7 @@ func TestQMRouteCLITrackerDiscovery(t *testing.T) {
 	manifest := "man:" + strings.Repeat("cd", 32)
 	req := warmroute.PlanRequest{
 		Manifest: manifest, Mode: warmroute.ModeWhole,
-		Stages: []warmroute.StageRequirement{{ID: "model", MemoryBytes: 128, ContextLen: 512, Batch: 1}},
+		Stages: []warmroute.StageRequirement{{ID: "layers-0", MemoryBytes: 128, ContextLen: 512, Batch: 1}},
 	}
 	dir := t.TempDir()
 	reqRaw, _ := json.Marshal(req)
@@ -150,7 +150,7 @@ func TestQMRouteCLITrackerDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	hint := tracker.RouteHint{
-		Manifest: manifest, Stage: "model",
+		Manifest: manifest, Stage: "layers-0",
 		RelayURL: "https://relay.example:443", RelayTicket: "relay-ticket-0123456789",
 		SessionID: "session-route-0001", CapsClass: "cpu-small", Loaded: true,
 		MemoryBytes: 4096, ContextMax: 4096, MaxBatch: 8, RTTMs: 5, BandwidthMbps: 20,

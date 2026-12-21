@@ -196,14 +196,19 @@ receipts. Linux AMD sysfs aggregate GPU sampling is fallback-only
   explicit user opt-in (06 #33).
 - A Shared mode requester needs **no model file** and runs no model locally.
   It receives token outputs (and can display them) while donors hold slices.
-- Shared mode uses two routes, in order of simplicity:
-  - **3a whole-model route:** one donor holds the complete model and serves it
-    only when the model plus KV/activation headroom fits its Shared mode
-    envelope, or an operator boost/premium node serves it outside the
-    volunteer 10% envelope (06 #30/#34).
-  - **3b pipeline route:** models too large for one donor (including a
-    DeepSeek-class MoE target) are split into stages/expert slices stored on
-    multiple donors; the requester coordinates the pipeline.
+- Shared mode has its own chat, which routes to the swarm and, when needed,
+  to maintainer nodes (06 #45):
+  - **3b pipeline route (the swarm):** models are split into stages/expert
+    slices stored on multiple donors; the requester coordinates the
+    pipeline. Each slice fits inside its donor's caps (at most 10% of the
+    machine's own RAM/VRAM and 10% CPU/GPU time). This is the only route a
+    volunteer donor serves: a volunteer never loads a whole model, even one
+    it downloaded for Local use.
+  - **3a maintainer fallback:** a certified maintainer node (CPU-only, 25%
+    CPU/RAM caps) fills a missing pipeline slice or, as a last resort,
+    serves a small model whole. A requester accepts a whole-model route only
+    with a verified maintainer (boost/premium) role certificate, and
+    trackers refuse uncertified whole-model announcements.
 - Donors execute only **allowlisted, signed, data-only** model/stage files
   from trusted catalogue manifests (SPEC §4–5). No message can carry code,
   a graph, a script, custom kernels or arbitrary payloads.
@@ -216,18 +221,21 @@ receipts. Linux AMD sysfs aggregate GPU sampling is fallback-only
   §5; direct-path fallback is forbidden for inference traffic. Private
   network mode runs only in attested sessions (SPEC §10.1) and never silently
   falls back to Shared mode.
-- Operator boost/premium nodes are labelled project servers using unique
-  per-node role certificates (12 §2.1), follow the same signed manifests,
-  receipts and audit rules, and never gain special ranking/control powers;
-  their capacity envelopes are not the volunteer 10% caps.
+- Maintainer and (after launch) premium nodes are labelled project servers
+  using unique per-node role certificates (12 §2.1), follow the same signed
+  manifests, receipts and audit rules, and never gain special
+  ranking/control powers; their capacity envelopes are not the volunteer 10%
+  caps (maintainers: CPU-only, 25% CPU/RAM).
 
 ## 2. Model variants for Shared mode
 
-### 2.1 Whole-model variant (3a)
+### 2.1 Whole-model variant (3a, maintainer nodes only)
 
-Uses the existing GGUF manifest (SPEC §2–4). The donor MUST have the complete
+Uses the existing GGUF manifest (SPEC §2–4). Only a certified maintainer node
+serves this variant; a volunteer daemon refuses a whole-model donor
+configuration at startup (06 #45). The maintainer MUST have the complete
 verified model on local storage under explicit cache/download consent
-(06 #28). The donor MUST reject a `gen_offer` when the model + KV/activation
+(06 #28). The maintainer MUST reject a `gen_offer` when the model + KV/activation
 headroom exceeds its current memory/VRAM allowance, when the required
 context/batch exceeds its schedule, or when its duty budget cannot grant a
 lease.

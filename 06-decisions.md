@@ -261,7 +261,9 @@ only behind passed gates.
     open policy question.
 
 30. **Shared mode inference: warm whole-model where it fits, pipelines
-    for DeepSeek-class models** (18 Dec 2026; refined by #33/#34).
+    for DeepSeek-class models** (18 Dec 2026; refined by #33/#34;
+    **superseded by #45**: volunteer donors run slices only, never a
+    whole model).
     Goal: Shared mode acts as one model library and inference server,
     so a user who can't or won't run a model locally still picks a
     model and chats without downloading or running it locally, and no
@@ -348,7 +350,8 @@ only behind passed gates.
     models too big for their PC opt into Shared mode with clear
     disclosure.
 34. **Shared mode inference caps: duty windows with bounded bursts**
-    (18 Dec 2026). The ≤10% donation caps are sliding-window duty/
+    (18 Dec 2026; whole-model and operator-node clauses superseded by
+    #45). The ≤10% donation caps are sliding-window duty/
     throughput ceilings, not instantaneous maximum use. A forward pass
     or kernel is a burst; inference work is chunked, preempted, queued
     and evicted on foreground/battery/metered/lease loss, and the
@@ -490,6 +493,33 @@ only behind passed gates.
     roles already exist (SPEC §2.1). Full design
     `docs/superpowers/specs/2026-12-20-embedding-models-design.md`; plan
     `docs/superpowers/plans/2026-12-20-embedding-models.md`. Not in v1/v2.
+45. **Shared mode is slices only; maintainer nodes are a capped fallback**
+    (20 Dec 2026; supersedes the whole-model clauses of #30/#34).
+    - **Local mode:** the user runs the whole model privately at full
+      resources. The user is not a donor; donation switches off.
+    - **Shared mode:** the user is a donor under caps. They may have the
+      full model file on disk because they downloaded it for Local use,
+      but a volunteer donor never loads a whole model. It only loads
+      model **slices** (pipeline stages/experts, cut like torrent pieces),
+      each sized so the donor stays within 10% of its own RAM/VRAM and
+      10% of its CPU/GPU time. Memory caps are a share of the machine's
+      measured RAM/VRAM, not fixed byte sizes; an unmeasured total fails
+      closed.
+    - **Shared mode chat** routes to the serverless swarm (slice
+      pipelines across donors) and, when needed, to maintainer nodes.
+    - **Maintainer nodes** are project-run bootstrap capacity: seeding,
+      mirror, relay and tracker first. For inference they are CPU-only,
+      capped at 25% CPU and 25% RAM, fill missing pipeline slices while
+      the swarm is small, and may run a small model whole only as a last
+      resort. A whole-model route is accepted only with a verified
+      maintainer (boost/premium) role certificate; trackers refuse
+      uncertified whole-model announcements.
+    - **Premium ad-backed inference servers** come after launch.
+    *Why:* loading a whole model already exceeds a 10% donation on most
+    machines, so a whole-model volunteer route cannot respect the cap.
+    *Consequence:* Shared embeddings and small models need slice support
+    (or the maintainer fallback) until embedding/small-model pipelines
+    exist.
 ## Still open
 
 Blocking before Phase 0 development starts:

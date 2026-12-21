@@ -107,11 +107,12 @@ under the same fair-use rules as donors and labelled as project servers:
   capacity). They prioritise rare tiles, newly published models and
   launch-day rushes, so downloads stay fast when few people hold a model
   and less load falls on the upstream host. Can start in v1.
-- **GPU nodes:** serve free whole-model requests where they fit
-  (Phase 3a) and provide pipeline/expert capacity for models nobody's
-  home machine can hold, including DeepSeek-class MoE (3b), cutting
-  queue time for everyone. Operator nodes are outside the volunteer
-  10% envelope, so they carry conversational speed.
+- **GPU nodes (after launch):** premium ad-backed inference servers
+  provide pipeline/expert capacity for models nobody's home machine can
+  hold, including DeepSeek-class MoE, cutting queue time for everyone.
+  At launch, maintainer nodes are CPU-only and capped at 25% CPU (06 #45):
+  they fill missing slices and serve small models as a fallback, and
+  their main job is seeding, mirror, relay and tracker.
 - **CPU nodes:** spot-check audits, small models, relays for
   connection setup, and pipeline stages that run acceptably on CPU.
 

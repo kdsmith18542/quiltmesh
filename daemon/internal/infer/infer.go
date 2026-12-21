@@ -641,6 +641,13 @@ func (m *Manager) runShared(ctx context.Context, modelID, modelPath string, spec
 	}
 	started := nowFn()
 	streamErr := run(proc, beforeDelta, maxTokens)
+	// Charge the compute since the last checkpoint (the tail after the final
+	// token, or a whole embedding forward) so every donated second counts
+	// against the duty cap.
+	if end := nowFn(); end.After(last) {
+		_, _ = m.cfg.Governor.Debit(req.Resource, end, end.Sub(last))
+		last = end
+	}
 	duration := nowFn().Sub(started).Milliseconds()
 	if duration < 0 {
 		duration = 0

@@ -41,14 +41,22 @@ sandboxed executors (03). It enforces **Shared mode contribution only**:
 - Caps apply only when the user has enabled Shared mode and a specific
   resource contribution; every resource toggle defaults off and leaving
   Shared mode stops all donated work immediately (06 #33).
-- Operator boost/premium nodes are separate operator-owned capacity outside
-  the volunteer envelope; they use the same protocol/labels and are not
-  governed by a volunteer's 10% ceiling. The governor envelope carries an
-  explicit `operator: true` profile (set in the governor-owned state file at
-  startup, immutable through UI/native updates) with finite 0–100% duty caps,
-  explicit network/storage/monthly settings (durable `uploadBytesMonth: 0`
-  means no monthly upload cap for operators), and separate public role
-  certificate/labels. Volunteer envelopes retain the hard 10%/50 GiB caps.
+- Maintainer (operator) nodes are separate project-run capacity outside the
+  volunteer envelope; they use the same protocol/labels. The governor
+  envelope carries an explicit `operator: true` profile (set in the
+  governor-owned state file at startup, immutable through UI/native updates)
+  with: CPU duty ≤25% (`MaxOperatorCPUDutyPct`) so a maintainer stays a
+  fallback, never the inference server; no GPU work (GPU must be disabled);
+  RAM ≤25% of the machine; network up/down 0–100% with explicit overrides;
+  storage/monthly settings (durable `uploadBytesMonth: 0` means no monthly
+  upload cap for operators); and separate public role certificate/labels.
+  Volunteer envelopes retain the hard 10%/50 GiB caps.
+- **Memory is a share of the machine, not only a byte limit** (06 #45). The
+  effective RAM/VRAM ceiling is the lower of the envelope byte limit and
+  10% of the machine's measured total (25% RAM for maintainers). Admission,
+  the advertised route memory and the OS sandbox memory limit all use it;
+  an unmeasured total fails closed. A volunteer donor only runs model
+  slices that fit this ceiling and never loads a whole model.
 
 ## 2. Envelope model
 

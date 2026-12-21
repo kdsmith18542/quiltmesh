@@ -17,7 +17,7 @@ import (
 
 func testRouteHint(now time.Time) RouteHint {
 	return RouteHint{
-		Manifest: testMan(), Stage: "model",
+		Manifest: testMan(), Stage: "stage-0",
 		RelayURL: "https://relay.example:443", RelayTicket: "relay-ticket-0123456789",
 		SessionID: "session-donor-0001", CapsClass: "cpu-small", Loaded: true,
 		MemoryBytes: 4096, ContextMax: 4096, MaxBatch: 8, RTTMs: 15, BandwidthMbps: 25,
@@ -75,11 +75,23 @@ func TestRouteAnnounceQueryVerifyAndWithdraw(t *testing.T) {
 		t.Fatal("signed route hint with bad session id")
 	}
 
+	// Whole-model routes are maintainer-only: without an operator
+	// certificate the tracker refuses them.
+	whole := testRouteHint(now)
+	whole.Stage = WholeModelStage
+	wholeSigned, err := SignRouteAnnounce(whole, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.AnnounceRoute(ctx, wholeSigned); err == nil || !strings.Contains(err.Error(), "maintainer-only") {
+		t.Fatalf("uncertified whole-model route announce err = %v", err)
+	}
+
 	ann, err := cli.AnnounceRoute(ctx, signed)
 	if err != nil || ann.Interval != 1800 {
 		t.Fatalf("announce route = %+v err=%v", ann, err)
 	}
-	got, err := cli.Routes(ctx, testMan(), "model")
+	got, err := cli.Routes(ctx, testMan(), "stage-0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +126,7 @@ func TestRouteAnnounceQueryVerifyAndWithdraw(t *testing.T) {
 		t.Fatal("accepted tampered route announce")
 	}
 
-	withdraw, err := SignRouteWithdraw(testMan(), "model", key, now)
+	withdraw, err := SignRouteWithdraw(testMan(), "stage-0", key, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +188,7 @@ func TestRouteHintExpiryAndCapacity(t *testing.T) {
 	}
 	// Expired hints are pruned on read and verification fails closed.
 	now = now.Add(3 * time.Minute)
-	got, err := cli.Routes(ctx, testMan(), "model")
+	got, err := cli.Routes(ctx, testMan(), "stage-0")
 	if err != nil || len(got.Routes) != 0 {
 		t.Fatalf("expired routes = %+v err=%v", got.Routes, err)
 	}
@@ -237,7 +249,7 @@ func TestRouteOperatorCertificatePossessionAndBounds(t *testing.T) {
 	if _, err := cli.AnnounceRoute(context.Background(), signed); err != nil {
 		t.Fatalf("announce operator route: %v", err)
 	}
-	listed, err := cli.Routes(context.Background(), testMan(), "model")
+	listed, err := cli.Routes(context.Background(), testMan(), "stage-0")
 	if err != nil || len(listed.Routes) != 1 || listed.Routes[0].Hint.OperatorCert != hint.OperatorCert {
 		t.Fatalf("listed operator route = %+v err=%v", listed.Routes, err)
 	}

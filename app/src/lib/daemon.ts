@@ -269,6 +269,7 @@ export interface ApiGovernorDutyResource {
 export interface ApiGovernorEnvelope {
   v: number;
   sharedMode: boolean;
+  operator?: boolean;
   resources: {
     cpu: ApiGovernorDutyResource;
     gpu: ApiGovernorDutyResource & { vramBytes: number };

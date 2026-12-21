@@ -267,16 +267,15 @@ func (g *Governor) Admit(req AdmissionRequest, limits AdmissionLimits, guards Gu
 	if err != nil {
 		return denyDecision(DenyInvalidRequest, MemoryEstimate{})
 	}
-	var memoryLimit uint64
-	var bucket *DutyBucket
+	bucket := g.cpu
 	if req.Resource == ResourceGPU {
-		memoryLimit = g.env.Resources.GPU.VRAMBytes
 		bucket = g.gpu
-	} else {
-		memoryLimit = g.env.Resources.RAM.MaxBytes
-		bucket = g.cpu
 	}
-	if est.PeakBytes > memoryLimit {
+	// The memory ceiling is the envelope limit, never more than 10% of the
+	// machine's own RAM/VRAM (25% on maintainer nodes): a donor only loads a
+	// slice that fits, never a whole model that does not.
+	memoryLimit := MemoryCeiling(g.env, req.Resource, CurrentMachineMemory())
+	if memoryLimit == 0 || est.PeakBytes > memoryLimit {
 		return denyDecision(DenyMemoryExceeded, est)
 	}
 	earliest, ok := bucket.EarliestFundTime(now, req.FirstQuantum)

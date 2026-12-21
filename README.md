@@ -4,9 +4,10 @@ Quiltmesh is a token-free network and desktop app for open AI models,
 built for ordinary people on home PCs, laptops and home connections
 (institutions are out of scope): LimeWire-style discovery,
 BitTorrent-style tile distribution, private Local inference and opt-in
-Shared mode inference (no model download needed; warm whole-model and
-stage/expert warm routes, with DeepSeek-class MoE as the long-term
-target), opt-in hard-capped resource donation, reciprocity credits
+Shared mode inference (no model download needed; its own chat routes to
+a swarm of donors each running only slices of a model inside 10% caps,
+with capped CPU-only maintainer nodes as a fallback; DeepSeek-class MoE is
+the long-term target), opt-in hard-capped resource donation, reciprocity credits
 instead of a token, and light monetization (sponsor zone, ad-boost,
 premium servers) that never paywalls access.
 
@@ -66,9 +67,10 @@ primitives (`internal/warmroute` with churn re-planning + `qm-route`,
 `internal/pipeline`, `internal/sharedsession`,
 `internal/sharednet` TLS relay transport + `qm-relay` + `internal/sharednode`
 requester/donor drivers + `infer.ChatSharedTokens`, daemon
-`-shared-donor-config` single-session donor wiring (whole-model or signed
-ONNX pipeline stage via `internal/stageexec` + `qm-stage-exec` CPU ONNX
-Runtime helper with strict `internal/onnx` graph validation),
+`-shared-donor-config` single-session donor wiring (signed ONNX pipeline
+stage via `internal/stageexec` + `qm-stage-exec` CPU ONNX Runtime helper with
+strict `internal/onnx` graph validation; whole-model only on certified
+maintainer nodes, 06 #45),
 `POST /api/shared/chat`
 requester API with warmroute selection + over-wire signed receipt exchange +
 ephemeral-conversation-key ledger credit/denylist voiding,

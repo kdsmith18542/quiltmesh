@@ -48,7 +48,10 @@ func testService(t *testing.T) *Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Service{Ledger: ledger}
+	// Whole-model routes are maintainer-only; most tests here exercise the
+	// request flow, so they accept test routes without certificates.
+	// TestWholeModelRoutesRequireVerifiedMaintainer covers the real check.
+	return &Service{Ledger: ledger, wholeRouteAllowed: func(warmroute.RouteEntry, time.Time) bool { return true }}
 }
 
 func testRoute(donorID, manifest string, now time.Time) warmroute.RouteEntry {
@@ -227,7 +230,7 @@ func TestDiscoverRoutesVerifiesHintsAndFiltersDenied(t *testing.T) {
 	key := testKey(7)
 	donorID := testNodeID(key)
 	hint := tracker.RouteHint{
-		Manifest: manifest, Stage: "model",
+		Manifest: manifest, Stage: "layers-0",
 		RelayURL: "https://relay.example:443", RelayTicket: "relay-ticket-0123456789",
 		SessionID: "session-warm-0001", CapsClass: "cpu-small", Loaded: true,
 		MemoryBytes: 4096, ContextMax: 4096, MaxBatch: 8, RTTMs: 10, BandwidthMbps: 50,
@@ -246,7 +249,7 @@ func TestDiscoverRoutesVerifiesHintsAndFiltersDenied(t *testing.T) {
 	}
 	svc.TrackerURLs = []string{trackerSrv.URL}
 	svc.HTTP = trackerSrv.Client()
-	routes, err := svc.discoverRoutes(context.Background(), manifest, "model", now)
+	routes, err := svc.discoverRoutes(context.Background(), manifest, "layers-0", now)
 	if err != nil {
 		t.Fatalf("discover routes: %v", err)
 	}
@@ -256,7 +259,7 @@ func TestDiscoverRoutesVerifiesHintsAndFiltersDenied(t *testing.T) {
 	}
 	// Denied donors are filtered during discovery and never reach selection.
 	svc.Denied = func(id string) bool { return id == donorID }
-	if _, err := svc.discoverRoutes(context.Background(), manifest, "model", now); !errors.Is(err, ErrNoRoute) {
+	if _, err := svc.discoverRoutes(context.Background(), manifest, "layers-0", now); !errors.Is(err, ErrNoRoute) {
 		t.Fatalf("denied discovery error = %v, want ErrNoRoute", err)
 	}
 	svc.Denied = nil
@@ -275,7 +278,7 @@ func TestDiscoverRoutesVerifiesHintsAndFiltersDenied(t *testing.T) {
 	defer badSrv.Close()
 	svc.TrackerURLs = []string{badSrv.URL}
 	svc.HTTP = badSrv.Client()
-	if _, err := svc.discoverRoutes(context.Background(), manifest, "model", now); !errors.Is(err, ErrNoRoute) {
+	if _, err := svc.discoverRoutes(context.Background(), manifest, "layers-0", now); !errors.Is(err, ErrNoRoute) {
 		t.Fatalf("tampered discovery error = %v, want ErrNoRoute", err)
 	}
 
@@ -285,7 +288,7 @@ func TestDiscoverRoutesVerifiesHintsAndFiltersDenied(t *testing.T) {
 	closed.Close()
 	svc.TrackerURLs = []string{closedURL}
 	svc.HTTP = &http.Client{Timeout: 500 * time.Millisecond}
-	if _, err := svc.discoverRoutes(context.Background(), manifest, "model", now); !errors.Is(err, ErrDiscoveryUnavailable) {
+	if _, err := svc.discoverRoutes(context.Background(), manifest, "layers-0", now); !errors.Is(err, ErrDiscoveryUnavailable) {
 		t.Fatalf("unreachable discovery error = %v, want ErrDiscoveryUnavailable", err)
 	}
 }
@@ -453,6 +456,67 @@ func TestRouteLabelsVerifyOperatorCertificateAndPossession(t *testing.T) {
 	if got := svc.routeLabelsFor(Request{Manifest: manifestDigest}, jointEntry, now); got == nil ||
 		got.OperatorProvenance != rolecert.OperatorOrdinaryDonor || got.Verification.OperatorRole {
 		t.Fatalf("untrusted operator labels = %+v", got)
+	}
+}
+
+// A volunteer route serving a whole model is never selected: only a route
+// whose maintainer (boost/premium) certificate verifies against the pinned
+// roots is eligible.
+func TestWholeModelRoutesRequireVerifiedMaintainer(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	manifestDigest := "man:" + strings.Repeat("a", 64)
+	rootSigner, err := provenance.GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rolecert.Root{Name: "project", Project: true, Keys: rootSigner.Keys()}
+	verifier, err := rolecert.NewRouteVerifier([]rolecert.Root{root}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maintainerKey := testKey(9)
+	volunteer := testRoute(testNodeID(testKey(8)), manifestDigest, now)
+	maintainer := testRoute(testNodeID(maintainerKey), manifestDigest, now)
+	cert := rolecert.Certificate{
+		V: rolecert.SchemaVersion, Role: rolecert.RoleBoost, NodeKey: rolecert.FormatNodeKey(maintainerKey.Public().(ed25519.PublicKey)),
+		PrivacyClass: rolecert.PrivacyOperatorReadable, Capabilities: []string{"inference"},
+		IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+		Serial: "maint-1", RevocationRef: "https://example.invalid/revocations",
+	}
+	certEnv, err := rolecert.SignCertificate(rootSigner, &cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawCert, err := json.Marshal(certEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	possession, err := rolecert.SignPossession(maintainerKey, tracker.RoutePossessionContext(tracker.RouteHint{
+		Manifest: maintainer.Manifest, Stage: maintainer.Stage, DonorID: maintainer.DonorID,
+		RelayURL: maintainer.RelayURL, RelayTicket: maintainer.RelayTicket, SessionID: maintainer.SessionID,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	maintainer.OperatorCert = base64.StdEncoding.EncodeToString(rawCert)
+	maintainer.OperatorPossession = base64.StdEncoding.EncodeToString(possession)
+
+	svc := testService(t)
+	svc.wholeRouteAllowed = nil
+	svc.OperatorTrust = verifier
+	req := Request{Manifest: manifestDigest, Routes: []warmroute.RouteEntry{volunteer}}
+	if _, err := svc.selectRoute(req, "model", 1024, 1, now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("volunteer whole-model route selected: err=%v", err)
+	}
+	req.Routes = []warmroute.RouteEntry{volunteer, maintainer}
+	got, err := svc.selectRoute(req, "model", 1024, 1, now)
+	if err != nil || got.DonorID != maintainer.DonorID {
+		t.Fatalf("maintainer route not selected: %+v err=%v", got, err)
+	}
+	// Without pinned roots no whole-model route is trusted.
+	svc.OperatorTrust = nil
+	if _, err := svc.selectRoute(req, "model", 1024, 1, now); !errors.Is(err, ErrNoRoute) {
+		t.Fatalf("whole-model route selected without operator roots: err=%v", err)
 	}
 }
 

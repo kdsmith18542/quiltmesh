@@ -121,6 +121,10 @@ func TestRealDaemonSharedSpotChecksAcrossTwoDonors(t *testing.T) {
 	donorGovStates := make([]string, 2)
 	donorCfgPaths := make([]string, 2)
 	donorIDs := make([]string, 2)
+	// Whole-model routes are maintainer-only: both donors run as certified
+	// maintainer nodes and the requester pins the maintainer roots.
+	maintainers := newTestMaintainerTrust(t, dir)
+	donorMaintainerArgs := make([][]string, 2)
 	for i := 0; i < 2; i++ {
 		stateDir := filepath.Join(dir, "donor"+string(rune('a'+i))+"-state")
 		govStateDir := filepath.Join(dir, "donor"+string(rune('a'+i))+"-gov")
@@ -134,6 +138,7 @@ func TestRealDaemonSharedSpotChecksAcrossTwoDonors(t *testing.T) {
 		}
 		key := ed25519.NewKeyFromSeed(seed)
 		donorIDs[i] = identity.NodeID(key.Public().(ed25519.PublicKey))
+		donorMaintainerArgs[i] = maintainers.maintainerDonor(t, key.Public().(ed25519.PublicKey), govStateDir, "maint-spot-"+string(rune('a'+i)))
 		if err := os.WriteFile(filepath.Join(stateDir, "node.key"), []byte(base64.RawURLEncoding.EncodeToString(seed)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -179,13 +184,13 @@ func TestRealDaemonSharedSpotChecksAcrossTwoDonors(t *testing.T) {
 		donorGov, _ := startTestGovernor(t, governorExe, donorGovStates[i])
 		defer donorGov.stop(true)
 		donors[i] = startDaemon("donor", donorStates[i], donorGovStates[i],
-			[]string{"-llama-server", fakeLlama, "-shared-donor-config", donorCfgPaths[i]},
+			append([]string{"-llama-server", fakeLlama, "-shared-donor-config", donorCfgPaths[i]}, donorMaintainerArgs[i]...),
 			[]string{"QM_FAKE_LLAMA=1", "QM_FAKE_LLAMA_REPLY=" + replyText})
 		defer stopDaemon(donors[i])
 	}
 	reqGov, _ := startTestGovernor(t, governorExe, reqGovState)
 	defer reqGov.stop(true)
-	reqDaemon := startDaemon("requester", reqState, reqGovState, nil, nil)
+	reqDaemon := startDaemon("requester", reqState, reqGovState, maintainers.requesterArgs(), nil)
 	defer stopDaemon(reqDaemon)
 
 	client := &http.Client{Timeout: 10 * time.Second}

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"strings"
@@ -63,6 +64,9 @@ func (a *sharedRouteAnnouncer) routeTTL() time.Duration {
 	return sharedRouteTTL
 }
 
+// sharedDonorMemoryAllowance is the memory a Shared donor may advertise and
+// use on resource: the envelope limit, never more than 10% of this machine's
+// own RAM/VRAM (25% on maintainer nodes, which are CPU-only).
 func sharedDonorMemoryAllowance(env governor.Envelope, resource governor.ResourceKind) (uint64, bool) {
 	if !env.SharedMode {
 		return 0, false
@@ -72,24 +76,52 @@ func sharedDonorMemoryAllowance(env governor.Envelope, resource governor.Resourc
 		if !env.Resources.CPU.Enabled || !env.Resources.RAM.Enabled || env.Resources.RAM.MaxBytes == 0 {
 			return 0, false
 		}
-		return env.Resources.RAM.MaxBytes, true
 	case governor.ResourceGPU:
 		if !env.Resources.GPU.Enabled || env.Resources.GPU.VRAMBytes == 0 {
 			return 0, false
 		}
-		return env.Resources.GPU.VRAMBytes, true
 	default:
 		return 0, false
 	}
+	ceiling := governor.MemoryCeiling(env, resource, governor.CurrentMachineMemory())
+	if ceiling == 0 {
+		return 0, false
+	}
+	return ceiling, true
 }
 
-func sharedDonorActive(env governor.Envelope, resource governor.ResourceKind) bool {
-	_, ok := sharedDonorMemoryAllowance(env, resource)
-	return ok
+// errWholeModelDonor is returned for a whole-model donor config on a
+// volunteer node: volunteers donate only slices of a model, never a whole
+// model (whole models run privately in Local mode).
+var errWholeModelDonor = errors.New("volunteer Shared donors run model slices (pipeline stages) only; whole-model donating is limited to maintainer nodes")
+
+// sharedDonorPlanAllowed reports whether plan may run under env: Shared mode
+// and its resource are on, a whole-model plan is only on a maintainer node,
+// and the plan's peak memory fits the memory allowance.
+func sharedDonorPlanAllowed(env governor.Envelope, plan *sharedDonorPlan) bool {
+	if plan == nil {
+		return false
+	}
+	allowance, ok := sharedDonorMemoryAllowance(env, plan.Resource)
+	if !ok {
+		return false
+	}
+	if plan.Stage == "" && !env.Operator {
+		return false
+	}
+	need := plan.peakMemoryBytes()
+	return need > 0 && need <= allowance
+}
+
+func sharedDonorActive(env governor.Envelope, plan *sharedDonorPlan) bool {
+	return sharedDonorPlanAllowed(env, plan)
 }
 
 func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (tracker.RouteHint, bool) {
 	if a == nil || a.plan == nil {
+		return tracker.RouteHint{}, false
+	}
+	if !sharedDonorPlanAllowed(env, a.plan) {
 		return tracker.RouteHint{}, false
 	}
 	memoryCap, ok := sharedDonorMemoryAllowance(env, a.plan.Resource)

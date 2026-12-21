@@ -211,44 +211,46 @@ func TestDutyBucketUpdateLimitLowerAndRaise(t *testing.T) {
 
 // A debit measured over a busy interval refills concurrently during that
 // interval: the burst cap bounds idle refill (11 §3.1), not refill earned
-// while the work was running. At 100% duty a busy step longer than the
-// burst must not leave debt (P4: 450 ms prompt processing vs 250 ms burst).
+// while the work was running.
 func TestDutyBucketDebitRefillsDuringBusyInterval(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	mustBucket := func(t *testing.T, pct float64, windowMs, burstMs int64, now time.Time) *DutyBucket {
+	mustBucket := func(t *testing.T, pct float64, operator bool, now time.Time) *DutyBucket {
 		t.Helper()
-		b, err := NewDutyBucket(DutyLimit{DutyPct: pct, WindowMs: windowMs, BurstMs: burstMs, Operator: true}, now)
+		b, err := NewDutyBucket(DutyLimit{DutyPct: pct, WindowMs: 10000, BurstMs: 250, Operator: operator}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return b
 	}
-	full := mustBucket(t, 100, 10000, 250, now)
-	end := now.Add(450 * time.Millisecond)
-	if res := full.Debit(end, 450*time.Millisecond); res.Tokens != 250*time.Millisecond {
-		t.Fatalf("100%% duty busy debit tokens = %v, want 250ms", res.Tokens)
-	}
-	if !full.CanConsume(end, 100*time.Millisecond) {
-		t.Fatal("100% duty paused after a busy step longer than the burst")
+	end := now.Add(200 * time.Millisecond)
+
+	// Maintainer ceiling (25%): a 200 ms step earns 50 ms while costing 200 ms.
+	op := mustBucket(t, MaxOperatorCPUDutyPct, true, now)
+	if res := op.Debit(end, 200*time.Millisecond); res.Tokens != 100*time.Millisecond {
+		t.Fatalf("25%% duty busy debit tokens = %v, want 100ms", res.Tokens)
 	}
 
-	// At 50% duty the same step earns 225 ms while costing 450 ms.
-	half := mustBucket(t, 50, 10000, 250, now)
-	if res := half.Debit(end, 450*time.Millisecond); res.Tokens != 25*time.Millisecond {
-		t.Fatalf("50%% duty busy debit tokens = %v, want 25ms", res.Tokens)
+	// Volunteer ceiling (10%): the same step earns 20 ms.
+	vol := mustBucket(t, MaxDutyPct, false, now)
+	if res := vol.Debit(end, 200*time.Millisecond); res.Tokens != 70*time.Millisecond {
+		t.Fatalf("10%% duty busy debit tokens = %v, want 70ms", res.Tokens)
 	}
 
 	// Idle time before the busy interval still refills only up to the burst.
-	idle := mustBucket(t, 50, 10000, 250, now)
+	idle := mustBucket(t, MaxOperatorCPUDutyPct, true, now)
 	late := now.Add(10 * time.Second)
-	if res := idle.Debit(late, 450*time.Millisecond); res.Tokens != 25*time.Millisecond {
-		t.Fatalf("idle-then-busy debit tokens = %v, want 25ms", res.Tokens)
+	if res := idle.Debit(late, 200*time.Millisecond); res.Tokens != 100*time.Millisecond {
+		t.Fatalf("idle-then-busy debit tokens = %v, want 100ms", res.Tokens)
 	}
+}
 
-	// The strict trailing-window bound is unchanged: spend beyond
-	// windowMs*r + B is still reported as overshoot.
-	hard := mustBucket(t, 100, 1000, 250, now)
-	if res := hard.Debit(now.Add(1500*time.Millisecond), 1500*time.Millisecond); res.LastOvershoot != 250*time.Millisecond {
-		t.Fatalf("window overshoot = %+v", res)
+// Maintainer CPU duty is capped at 25% and volunteer duty at 10%.
+func TestDutyBucketCeilings(t *testing.T) {
+	now := time.Now()
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: MaxOperatorCPUDutyPct + 0.1, WindowMs: 10000, BurstMs: 250, Operator: true}, now); err == nil {
+		t.Fatal("maintainer bucket accepted duty above 25%")
+	}
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: MaxDutyPct + 0.1, WindowMs: 10000, BurstMs: 250}, now); err == nil {
+		t.Fatal("volunteer bucket accepted duty above 10%")
 	}
 }

@@ -263,16 +263,20 @@ work packages are specified in
   queued and evicted on foreground/battery/metered/lease loss, and the
   governor reports the window, burst bound and measured overshoot
   honestly (CPU quota via cgroup/Job Object or macOS watchdog; GPU duty
-  bucket because consumer GPUs lack a hard % cap). Whole-model or stage
-  execution must fit the RAM/VRAM cap with KV/activation headroom, or
-  it is not accepted; larger models use pipeline stages, and operator
-  boost/premium nodes are outside the volunteer 10% envelope.
+  bucket because consumer GPUs lack a hard % cap). Stage execution must
+  fit the RAM/VRAM cap with KV/activation headroom, or it is not
+  accepted. Volunteer donors run model slices only, never a whole model
+  (06 #45). Maintainer nodes run on their own profile: CPU-only, at most
+  25% CPU and 25% of RAM.
 - **Every resource capped:** CPU time, GPU duty, VRAM, RAM, disk,
   up/down bandwidth, data/month, hours/day. No routing around.
   Default Shared mode caps (06 #4/#34; user can only lower or turn
   off): CPU ≤10% of total CPU time over 10 s; GPU ≤10% busy duty over
-  10 s and only when the GPU is otherwise idle; VRAM ≤10% (max 1 GiB);
-  RAM ≤10% (max 2 GiB); tile cache for others ≤10% of free disk (max
+  10 s and only when the GPU is otherwise idle; VRAM ≤10% of the
+  machine's measured VRAM (default max 1 GiB); RAM ≤10% of the machine's
+  measured RAM (default max 2 GiB) — the governor, the admission check,
+  the advertised route memory and the OS sandbox all apply the lower of
+  the byte limit and 10% of the machine; tile cache for others ≤10% of free disk (max
   50 GiB, only when storage/cache donation is opted in); bandwidth
   ≤10% of measured up/down with separate upload/download speed toggles
   (BitTorrent-style, user-lowerable); upload 50 GiB/month, 0 on
@@ -291,9 +295,8 @@ work packages are specified in
 - **What donated capacity serves:** v1 donation is seeding tiles the
   user already has, plus spot-check CPU later; donated CPU/GPU is not
   used to serve other users' inference in v1. In Phase 3, opted-in
-  CPU/GPU runs Shared mode inference — whole-model requests where they
-  fit the donor envelope, or pipeline stage/expert slices (06 #30/#33/
-  #34) — within the caps, for eligible curated models requested by the
+  CPU/GPU runs Shared mode inference as pipeline stage/expert slices
+  (06 #33/#34/#45) — never a whole model — within the caps, for eligible curated models requested by the
   network (general content label by default, subject to content-category
   opt-ins), not arbitrary workloads. It is not necessarily limited to
   the donor's own selected model; whether donors get per-model allowlists

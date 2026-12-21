@@ -75,21 +75,26 @@ visible). Governor is a separate process above the daemon/executors
 4. **Inference engine — two executors, not one** (stack verification
    17 Dec 2026). Local inference runs the whole model in a sandboxed
    `llama-server` subprocess at whatever rate/settings the user chooses;
-   it is never donation. Shared mode has two routes: warm whole-model
-   routing (a donor holding the whole model serves a remote request when
-   the model fits its envelope; 06 #30/#34) and requester-coordinated
-   pipelines for models too large for one donor: ONNX Runtime raw
-   sessions, one signed subgraph per stage, explicit hidden-state + KV
-   tensors, with stage/expert slices sized to fit donor memory caps.
+   it is never donation. Shared mode runs requester-coordinated
+   pipelines of **slices**: ONNX Runtime raw sessions, one signed
+   subgraph per stage, explicit hidden-state + KV tensors, with each
+   stage/expert slice sized to fit inside a donor's caps (at most 10% of
+   its own RAM/VRAM and 10% CPU/GPU time). A volunteer donor never loads
+   a whole model, even one it has downloaded for Local use (06 #45).
+   Maintainer nodes — project-run, CPU-only, capped at 25% CPU — fill
+   missing slices while the swarm is small and may run a small model
+   whole as a last-resort fallback; requesters only accept a whole-model
+   route carrying a verified maintainer role certificate.
    DeepSeek-class MoE is the long-term pipeline target; start with
-   smaller models to prove warm routes. Message schemas, state machines,
+   smaller models to prove the pipeline. Message schemas, state machines,
    warm-route placement and spike plan:
    [09-shared-inference-routing.md](09-shared-inference-routing.md).
    llama.cpp has no subset-layer stage API and its RPC is
-   unauthenticated — never expose it (whole-model routing goes through
-   the daemon's own messages, never `llama-server`'s HTTP port). Modes:
-   Local inference; Shared mode whole-model; Shared mode pipeline stage
-   execution over encrypted QUIC in small preemptible units; draft+cascade;
+   unauthenticated — never expose it (maintainer whole-model fallback goes
+   through the daemon's own messages, never `llama-server`'s HTTP port).
+   Modes: Local inference; Shared mode pipeline stage
+   execution over encrypted QUIC in small preemptible units; maintainer
+   fallback; draft+cascade;
    batch work units with quorum. Requester daemon coordinates its own pipeline — no
    central scheduler. Batch projects use federated coordinators.
    Checkpoint/resume on churn; recompute beats KV migration on WAN.
@@ -128,10 +133,12 @@ billing service outside the protocol.
 download via verified HTTPS/mirror (or use local files) → validate →
 run locally; nothing leaves the machine and nothing is donated.
 
-**Shared mode:** search curated signed catalogue → verify manifest
-signature/log → compiler plan → warm whole-model route where it fits,
-or recruit stage/expert pipeline (requester needs no local model;
-progressive local download optional) → stream tokens with trust label →
+**Shared mode:** Shared mode's own chat → search curated signed
+catalogue → verify manifest signature/log → compiler plan → recruit a
+stage/expert slice pipeline across donors, with maintainer nodes filling
+missing slices or serving a small model as a fallback (requester needs no
+local model; progressive local download optional) → stream tokens with
+trust label →
 receipts update reciprocity → opt-in seed/cache/donate within caps.
 
 ## Open decisions

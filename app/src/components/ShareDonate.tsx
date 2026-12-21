@@ -135,7 +135,13 @@ export function ShareDonate({
   const ramAvailable = Math.min(ramTotal, device?.ramAvailableBytes ?? 0);
   const ramUsed = Math.max(0, ramTotal - ramAvailable);
   const ramUsedPct = ramTotal > 0 ? Math.min(100, (ramUsed / ramTotal) * 100) : 0;
-  const ramCap = governor?.envelope.resources.ram.maxBytes;
+  // The effective donation cap is the envelope limit, never more than 10% of
+  // this machine's RAM (25% on maintainer nodes), matching the governor.
+  const envRamCap = governor?.envelope.resources.ram.maxBytes;
+  const ramShare = governor?.envelope.operator ? 0.25 : 0.1;
+  const ramCap = envRamCap !== undefined && ramTotal > 0
+    ? Math.min(envRamCap, Math.floor(ramTotal * ramShare))
+    : envRamCap;
   const diskTotal = device?.diskTotalBytes ?? 0;
   const diskFree = Math.min(diskTotal > 0 ? diskTotal : device?.diskFreeBytes ?? 0, device?.diskFreeBytes ?? 0);
   const diskUsedPct = diskTotal > 0 ? Math.min(100, ((diskTotal - diskFree) / diskTotal) * 100) : 0;

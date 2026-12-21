@@ -33,36 +33,47 @@ them (06 #28, #33).
    Shared mode adds peer transfer, seeding and warm stage caches within
    caps.
 3. **A budget compiler as the brain.** Per request it decides: run Local
-   inference, request a warm Shared mode route (whole model or stage/
-   expert pipeline), fetch tiles, draft+verify, queue, or batch
+   inference, request a warm Shared mode route (a stage/expert pipeline
+   across donors, or a maintainer-node fallback), fetch tiles,
+   draft+verify, queue, or batch
    volunteer-style — optimizing across memory, network, quality (≤10%
    loss budget), privacy/trust tier, and speed.
 4. **The network is one shared model library and inference server.**
-   In Local inference a user runs their own model at whatever rate and
-   settings they choose; nothing is shared. In Shared mode a user can
-   pick a model and chat without downloading or running it locally:
-   storage is spread across opted-in caches, and inference runs on a
-   warm route — a donor holding the whole model when it fits its
-   donation envelope, or a requester-coordinated pipeline of stage/
-   expert slices across donors for models too large for one machine
-   (DeepSeek-class MoE is the long-term target). Speeds: local instant;
-   LAN/private relay; Shared mode warm routes queued and slower under
-   caps; BOINC-style batch with quorum. Slower is acceptable; that is
-   what makes heterogeneous/CPU donors and churn survivable. Local
-   inference is the private option. Shared mode is explicitly labelled:
-   ordinary donors can read what they compute (encrypted relays protect
-   transit and IP linkage, not the donor's machine). Private network
-   mode later runs only on attested confidential hardware (boost/premium
-   servers, rare donors).
-5. **Progressive acquisition.** In Shared mode a warm route can serve
-   the model while the tiles you actually use download in the
-   background, until the model becomes local. Use becomes ownership.
+   In Local inference a user runs their own model, whole, at whatever rate
+   and settings they choose; nothing is shared or donated, and the user is
+   not a donor. In Shared mode a user can pick a model and chat without
+   downloading or running it locally: Shared mode has its own chat, which
+   routes to the serverless swarm and, when needed, to maintainer nodes.
+   Storage is spread across opted-in caches, and inference runs as a
+   requester-coordinated pipeline of stage/expert **slices** across donors —
+   models are cut into pieces, like torrents, so no donor ever loads a
+   whole model. Each slice is sized so a donor stays inside its caps: at
+   most 10% of its own RAM/VRAM and 10% of its CPU/GPU time. A donor may
+   have the full model file on disk because they downloaded it for Local
+   use, but in Shared mode it only ever loads slices. Maintainer nodes
+   (project-run bootstrap capacity, CPU-only and capped at 25% CPU) fill
+   missing slices while the swarm is small and serve small models when no
+   pipeline can form; they are a fallback, not the inference server.
+   DeepSeek-class MoE is the long-term target. Speeds: local instant;
+   LAN/private relay; Shared mode pipelines queued and slower under caps;
+   BOINC-style batch with quorum. Slower is acceptable; that is what makes
+   heterogeneous/CPU donors and churn survivable. Local inference is the
+   private option. Shared mode is explicitly labelled: ordinary donors can
+   read what they compute (encrypted relays protect transit and IP
+   linkage, not the donor's machine). Premium ad-backed inference servers
+   come after launch; private network mode later runs only on attested
+   confidential hardware (premium servers, rare donors).
+5. **Progressive acquisition.** In Shared mode the swarm can serve the
+   model while the tiles you actually use download in the background,
+   until the model becomes local for private Local inference. Use becomes
+   ownership.
 6. **Reciprocity without money.** In Shared mode, donate seeding/storage/
    CPU/bursty GPU inside your envelope; earn non-transferable, decaying
    priority. No token, no emissions, no speculation, no mercenary supply.
 7. **Resource governor as social contract.** Donation exists only in
    Shared mode and is opt-in per resource; sliding-window duty caps
-   (~10% with bounded bursts and preemption), user can only lower them,
+   (~10% with bounded bursts and preemption) and a memory cap of 10% of
+   the machine's own RAM/VRAM, user can only lower them,
    enforced outside the daemon, visible meters, pause/kill anytime.
    Local inference is never donation.
 8. **Anti-hijack by construction.** No arbitrary code or workloads,

@@ -135,11 +135,13 @@ func TestWatchdogResourceMonitorProcessTrackingAndVRAMKill(t *testing.T) {
 	}
 
 	// Second sample measures 50 ms GPU busy and kills the tracked donor
-	// above 1 GiB VRAM, revoking its lease.
+	// above its VRAM cap (the 1 GiB envelope limit clamped to 10% of the
+	// fake 8 GiB card), revoking its lease.
 	snap = srv.Monitor().Sample(context.Background())
+	wantCap := uint64(8<<30) / 10
 	if snap.GPUBusy != 50*time.Millisecond || snap.KillCount != 1 ||
 		snap.LastKillReason != governor.DenyVRAMExceeded || snap.LastKillBytes != 1200<<20 ||
-		snap.VRAMOvershootBytes != 176<<20 || snap.TrackedProcesses != 0 {
+		snap.VRAMLimitBytes != wantCap || snap.VRAMOvershootBytes != 1200<<20-wantCap || snap.TrackedProcesses != 0 {
 		t.Fatalf("over-limit sample = %+v", snap)
 	}
 	killMu.Lock()

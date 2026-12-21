@@ -331,8 +331,11 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		}
 		stageRunner = runner
 	}
-	weights := cfg.WeightsBytes
-	if weights == 0 {
+	// Weights are measured from the signed manifest's file sizes; a config
+	// value may only raise the estimate, never shrink it below the files, so
+	// a slice cannot under-report its size to pass the 10% memory ceiling.
+	weights := uint64(0)
+	{
 		if cfg.Stage != "" {
 			for _, f := range stageFiles {
 				if f.Size > ^uint64(0)-weights {
@@ -348,6 +351,9 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 				weights += f.Size
 			}
 		}
+	}
+	if cfg.WeightsBytes > weights {
+		weights = cfg.WeightsBytes
 	}
 	if weights == 0 {
 		return nil, errors.New("shared donor weights size unavailable")
@@ -442,6 +448,20 @@ func stageLocalPaths(mf *manifest.Manifest, local store.LocalModel, names []stri
 		return nil, stageexec.ErrInvalidFile
 	}
 	return paths, nil
+}
+
+// peakMemoryBytes is the plan's worst-case memory (weights + KV + activations
+// + runtime) at its maximum context, as the governor admission math counts
+// it; 0 when it cannot be computed.
+func (p *sharedDonorPlan) peakMemoryBytes() uint64 {
+	if p == nil {
+		return 0
+	}
+	est, err := governor.PeakMemory(p.specFor("", p.MaxOutputTokens).Request)
+	if err != nil {
+		return 0
+	}
+	return est.PeakBytes
 }
 
 func (p *sharedDonorPlan) specFor(leaseID string, maxTokens uint64) infer.SharedSpec {
@@ -669,7 +689,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
 			for {
-				if sharedDonorActive(gov.Envelope(), plan.Resource) {
+				if sharedDonorActive(gov.Envelope(), plan) {
 					return true
 				}
 				select {
@@ -717,7 +737,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 					case <-sessionCtx.Done():
 						return
 					case <-ticker.C:
-						if !sharedDonorActive(gov.Envelope(), current.Resource) {
+						if !sharedDonorActive(gov.Envelope(), current) {
 							cancel()
 							return
 						}
@@ -736,7 +756,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			}()
 			log.Printf("shared donor session starting for model %s", current.ModelID)
 			err := runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, portable, httpClient)
-			activeAfter := sharedDonorActive(gov.Envelope(), current.Resource)
+			activeAfter := sharedDonorActive(gov.Envelope(), current)
 			cancel()
 			watcher.Wait()
 			announcer.Wait()

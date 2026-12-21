@@ -129,6 +129,19 @@ type Service struct {
 	// SpotRoutes optionally supplies alternate replay route hints (excluding
 	// the given original donor); nil uses tracker discovery.
 	SpotRoutes func(ctx context.Context, manifest, stage, excludeDonor string, now time.Time) ([]warmroute.RouteEntry, error)
+
+	// wholeRouteAllowed overrides the maintainer check for whole-model
+	// routes (unit tests only); nil means verifiedMaintainer.
+	wholeRouteAllowed func(entry warmroute.RouteEntry, now time.Time) bool
+}
+
+// maintainerRoute reports whether a whole-model route may be used: only a
+// verified maintainer node may serve a whole model.
+func (s *Service) maintainerRoute(entry warmroute.RouteEntry, now time.Time) bool {
+	if s.wholeRouteAllowed != nil {
+		return s.wholeRouteAllowed(entry, now)
+	}
+	return s.verifiedMaintainer(entry, now) != nil
 }
 
 func randomSessionID() (string, error) {
@@ -143,6 +156,13 @@ func (s *Service) selectRoute(req Request, stage string, contextLen uint32, batc
 	entries := make([]warmroute.RouteEntry, 0, len(req.Routes))
 	for _, entry := range req.Routes {
 		if s.Denied != nil && s.Denied(entry.DonorID) {
+			continue
+		}
+		// A whole-model route is maintainer-only: volunteer donors run model
+		// slices (pipeline stages) under their 10% caps and never load a
+		// whole model, so a whole-model route without a verified maintainer
+		// certificate is never used.
+		if !s.maintainerRoute(entry, now) {
 			continue
 		}
 		if s.RelayAllowed != nil && !s.RelayAllowed(entry.RelayURL, now) {
@@ -182,25 +202,36 @@ func (s *Service) selectRoute(req Request, stage string, contextLen uint32, batc
 	return chosen, nil
 }
 
-func (s *Service) routeLabelsFor(req Request, chosen warmroute.RouteEntry, now time.Time) *rolecert.Labels {
-	var verified *rolecert.VerifiedCertificate
-	if s != nil && s.OperatorTrust != nil && chosen.OperatorCert != "" && chosen.OperatorPossession != "" {
-		rawCert, certErr := base64.StdEncoding.DecodeString(chosen.OperatorCert)
-		rawSig, sigErr := base64.StdEncoding.DecodeString(chosen.OperatorPossession)
-		if certErr == nil && sigErr == nil {
-			if env, err := rolecert.DecodeEnvelope(rawCert); err == nil {
-				ctx := tracker.RoutePossessionContext(tracker.RouteHint{
-					Manifest: chosen.Manifest, Stage: chosen.Stage, DonorID: chosen.DonorID,
-					RelayURL: chosen.RelayURL, RelayTicket: chosen.RelayTicket, SessionID: chosen.SessionID,
-				})
-				if v, err := s.OperatorTrust.VerifyRouteOperator(env, ctx, rawSig, now); err == nil &&
-					v.NodeKeyID() == chosen.DonorID &&
-					(v.Certificate.Role == rolecert.RoleBoost || v.Certificate.Role == rolecert.RolePremium) {
-					verified = v
-				}
-			}
-		}
+// verifiedMaintainer returns the verified maintainer (boost/premium role)
+// certificate of a route entry, or nil when the entry carries no valid one
+// for this requester's pinned operator roots.
+func (s *Service) verifiedMaintainer(chosen warmroute.RouteEntry, now time.Time) *rolecert.VerifiedCertificate {
+	if s == nil || s.OperatorTrust == nil || chosen.OperatorCert == "" || chosen.OperatorPossession == "" {
+		return nil
 	}
+	rawCert, certErr := base64.StdEncoding.DecodeString(chosen.OperatorCert)
+	rawSig, sigErr := base64.StdEncoding.DecodeString(chosen.OperatorPossession)
+	if certErr != nil || sigErr != nil {
+		return nil
+	}
+	env, err := rolecert.DecodeEnvelope(rawCert)
+	if err != nil {
+		return nil
+	}
+	ctx := tracker.RoutePossessionContext(tracker.RouteHint{
+		Manifest: chosen.Manifest, Stage: chosen.Stage, DonorID: chosen.DonorID,
+		RelayURL: chosen.RelayURL, RelayTicket: chosen.RelayTicket, SessionID: chosen.SessionID,
+	})
+	v, err := s.OperatorTrust.VerifyRouteOperator(env, ctx, rawSig, now)
+	if err != nil || v.NodeKeyID() != chosen.DonorID ||
+		(v.Certificate.Role != rolecert.RoleBoost && v.Certificate.Role != rolecert.RolePremium) {
+		return nil
+	}
+	return v
+}
+
+func (s *Service) routeLabelsFor(req Request, chosen warmroute.RouteEntry, now time.Time) *rolecert.Labels {
+	verified := s.verifiedMaintainer(chosen, now)
 	labels, err := rolecert.DeriveLabels(rolecert.LabelInput{
 		Operator: verified, ManifestSigned: req.ManifestSigned, SpotCheck: rolecert.SpotCheckNone,
 	})
