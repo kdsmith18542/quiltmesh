@@ -346,3 +346,64 @@ func TestChatErrorDoesNotEchoPromptContent(t *testing.T) {
 		t.Fatalf("executor error echoed prompt content: %v", err)
 	}
 }
+
+func TestGPURequestedButNotOnGPUFailsClosed(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc/self/exe on this platform")
+	}
+	t.Setenv("QM_FAKE_LLAMA", "1")
+	modelPath := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Config{
+		StateDir:        t.TempDir(),
+		LlamaServerPath: os.Args[0],
+		ContextSize:     1024,
+		GPU:             true,
+		StartTimeout:    5 * time.Second,
+		GPUVerify:       func(context.Context, int) bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, func(string) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "silent CPU fallback") {
+		t.Fatalf("expected fail-closed GPU error, got %v", err)
+	}
+}
+
+func TestGPURequestedAndOnGPUPasses(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc/self/exe on this platform")
+	}
+	t.Setenv("QM_FAKE_LLAMA", "1")
+	modelPath := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Config{
+		StateDir:        t.TempDir(),
+		LlamaServerPath: os.Args[0],
+		ContextSize:     1024,
+		GPU:             true,
+		StartTimeout:    5 * time.Second,
+		GPUVerify:       func(context.Context, int) bool { return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	var got strings.Builder
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, func(delta string) error {
+		got.WriteString(delta)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.String() == "" {
+		t.Fatal("empty reply")
+	}
+}

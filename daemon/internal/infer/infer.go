@@ -31,6 +31,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 )
@@ -47,6 +48,11 @@ type Config struct {
 	GPU             bool
 	ExtraArgs       []string
 	StartTimeout    time.Duration
+	// GPUVerify reports whether a process currently holds GPU compute
+	// resources. Used after startup when GPU is requested so a missing or
+	// broken accelerator runtime fails closed instead of silently running
+	// on CPU (see spikes/results/W1.md). Defaults to the nvidia-smi check.
+	GPUVerify func(ctx context.Context, pid int) bool
 	// Governor/SharedGuards are required only for Shared-mode donor execution
 	// (ChatShared). Local inference Chat intentionally bypasses donation caps
 	// (11 §1). Without both, ChatShared fails closed.
@@ -215,6 +221,23 @@ func randomKey() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// defaultGPUVerify reports whether a PID currently holds GPU compute
+// resources via nvidia-smi. It returns false when the process is absent
+// from the compute-apps list or the sampler cannot attribute processes.
+func defaultGPUVerify(ctx context.Context, pid int) bool {
+	s := &hardware.NVIDIASampler{}
+	sample, err := s.Sample(ctx)
+	if err != nil || !sample.ProcessesKnown {
+		return false
+	}
+	for _, p := range sample.Processes {
+		if p.PID == pid {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) buildArgs(socket, modelPath string, embedding bool) []string {
 	args := []string{
 		"--host", socket,
@@ -227,7 +250,11 @@ func (m *Manager) buildArgs(socket, modelPath string, embedding bool) []string {
 		// llama-server serves /embeddings only with --embedding (501 otherwise).
 		args = append(args, "--embedding")
 	}
-	if !m.cfg.GPU {
+	if m.cfg.GPU {
+		// Request full GPU offload; the post-start check fails closed if the
+		// accelerator did not actually take the model.
+		args = append(args, "-ngl", "99")
+	} else {
 		args = append(args, "-ngl", "0")
 	}
 	args = append(args, m.cfg.ExtraArgs...)
@@ -413,6 +440,20 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
+				// GPU is requested: the executor must actually hold GPU
+				// compute resources. A missing/broken accelerator runtime
+				// fails closed rather than silently running on CPU.
+				if m.cfg.GPU {
+					verify := m.cfg.GPUVerify
+					if verify == nil {
+						verify = defaultGPUVerify
+					}
+					if !verify(context.Background(), proc.pid()) {
+						proc.stop()
+						_ = os.RemoveAll(socketDir)
+						return nil, errors.New("infer: GPU requested but executor holds no GPU compute resources (refusing silent CPU fallback)")
+					}
+				}
 				// Runtime executor output is never needed after startup;
 				// discard it so a verbose/leaky server cannot retain prompt
 				// content in the daemon's memory log tail.

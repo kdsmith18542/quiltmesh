@@ -93,7 +93,11 @@ Model requests page (submit/vote; advisory; maintainer review before
 tiling/signing; no arbitrary uploads, 06 #35 and
 [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
 - Gate: compiler predicts TPOT within 20% on 3 heterogeneous home
-  machines (incl. a budget laptop).
+  machines (incl. a budget laptop). **Evidence (21 Dec 2026):** one real
+  Windows home PC profiled (i5-4690K / 16 GB / GTX 1050 Ti / NVMe) with
+  Qwen3 0.6B Q8_0: CPU tg 28.5 t/s, CUDA tg 91.2 t/s, CUDA pp512
+  2408 t/s (`spikes/results/W1.md`). Compiler prediction accuracy vs
+  these numbers and two more machines remain open.
 - Gate: picks a quant whose quality is ≤3pp below the full-precision
   model on the fixed eval suite (SPEC §12: perplexity on a fixed text
   set + MMLU subset + GSM8K + IFEval); ≤10% is the hard ceiling.
@@ -117,6 +121,11 @@ tiles (+ spot-check CPU later); storage/cache and seeding are separate
 opt-ins (06 #28). No donor-served model inference in v1 (06 #29).
 - Gate: foreground degradation <5%, zero VRAM-pressure events on a
   mid-range Windows gaming PC, a budget Windows laptop and a MacBook.
+  **Evidence (21 Dec 2026):** one mid-range Windows gaming PC profiled
+  (`spikes/results/W1.md`); the daemon now fails closed when GPU is
+  requested but the executor holds no GPU compute resources (the
+  silent CPU fallback llama.cpp exhibits with a missing CUDA runtime —
+  caught on this box).
 - Gate: red-team, per layer (full criteria in 03 Kill gate) —
   compromised executor: cap holds (Windows/Linux), overshoot ≤2.5 s
   per incident (macOS); compromised daemon: can't raise the cap,
