@@ -334,9 +334,14 @@ executor, separate watchdog and the Linux/Windows/macOS OS supervisor adapters:
   `r=dutyPct/100`, effective burst `B=min(burstMs, windowMs*r, windowMs)`,
   idle refill cap, strict trailing-window check
   (`spent + nextQuantum <= windowMs*r + B`), monotonic/backward-clock-safe
-  accounting, `CanConsume`/`TryConsume`/measured `Debit` with honest
-  overshoot/debt reporting, `EarliestFundTime`, `UpdateLimit` clamping existing
-  tokens/events when caps lower, and metadata-only `DutySnapshot`.
+  accounting, `CanConsume`/`TryConsume`/measured `Debit` and
+  `DebitInterval(now, wall, actual)` with honest overshoot/debt reporting,
+  `EarliestFundTime`, `UpdateLimit` clamping existing
+  tokens/events when caps lower, and metadata-only `DutySnapshot`. CPU
+  accounting debits measured executor process CPU time normalized by logical
+  CPU count (`/proc/<pid>/stat` on Linux, `GetProcessTimes` on Windows) over
+  the wall interval, matching the 06 #4 "total CPU time across all cores"
+  definition; GPU accounting debits busy wall time.
 - **Admission math (§3.3):** conservative peak memory
   `weights + KV(context, dtype) + activationPeak + runtimeOverhead` with
   checked overflow arithmetic; KV support for `f32`/`f16`/`bf16`/`q8_0`/`q4_0`
