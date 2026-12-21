@@ -10,12 +10,14 @@ interface ModelDetailProps {
   onBack: () => void;
   onGetAndRun: (model: Model) => void;
   onOpenChat: (modelId: string) => void;
+  onOpenEmbed: (modelId: string) => void;
   onOpenDownloads: () => void;
   sharedMode?: boolean;
 }
 
-export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpenChat, onOpenDownloads, sharedMode = false }: ModelDetailProps) {
+export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false }: ModelDetailProps) {
   const fit = getFit(model);
+  const isEmbedding = model.class === 'embedding';
   const activeJob = job && (job.status === 'downloading' || job.status === 'paused') ? job : undefined;
   const remainingBytes = model.sizeBytes * (1 - (activeJob?.progress ?? 0) / 100);
   const eta = activeJob
@@ -37,6 +39,7 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
             <div className="title-badges">
               <span className="pill pill-quiet"><Icon name="shield" size={13} /> {model.trust}</span>
               <span className={`fit-pill tone-${fit.tone}`}>{fit.label}</span>
+              {isEmbedding && <span className="badge-class"><Icon name="grid" size={12} /> Embedding</span>}
             </div>
             <h1>{model.name}</h1>
             <p className="detail-subtitle">{model.family} · {model.variant} · {model.license}</p>
@@ -44,10 +47,16 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
         </div>
         <div className="detail-action">
           {downloaded ? (
-            <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
-              Open chat <Icon name="arrow-right" size={17} />
-            </button>
-          ) : sharedMode && model.sharedReady ? (
+            isEmbedding ? (
+              <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenEmbed(model.id)}>
+                Open embeddings <Icon name="arrow-right" size={17} />
+              </button>
+            ) : (
+              <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
+                Open chat <Icon name="arrow-right" size={17} />
+              </button>
+            )
+          ) : sharedMode && model.sharedReady && !isEmbedding ? (
             <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
               Open Shared chat <Icon name="arrow-right" size={17} />
             </button>

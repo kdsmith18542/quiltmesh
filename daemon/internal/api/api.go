@@ -519,6 +519,13 @@ type ModelView struct {
 	Downloaded  bool          `json:"downloaded"`
 	Job         *download.Job `json:"job,omitempty"`
 	SharedReady bool          `json:"sharedReady,omitempty"`
+	// Class is "chat" (default) or "embedding" (06 #44). The app must not
+	// offer chat on an embedding model or vice versa.
+	Class     string `json:"class,omitempty"`
+	Pooling   string `json:"pooling,omitempty"`
+	OutputDim uint32 `json:"outputDim,omitempty"`
+	MaxSeqLen uint32 `json:"maxSeqLen,omitempty"`
+	Normalize bool   `json:"normalize,omitempty"`
 }
 
 func (s *Server) modelView(e catalog.Entry) ModelView {
@@ -541,6 +548,14 @@ func (s *Server) modelView(e catalog.Entry) ModelView {
 		Trust:       e.Trust,
 		Tags:        e.Tags,
 		SharedReady: s.sharedRequester != nil && s.sharedTokenizer != nil && e.Manifest.Tokenizer != nil,
+		Class:       strings.TrimSpace(e.Manifest.Model.Class),
+		Pooling:     strings.TrimSpace(e.Manifest.Model.Pooling),
+		OutputDim:   e.Manifest.Model.OutputDim,
+		MaxSeqLen:   e.Manifest.Model.MaxSeqLen,
+		Normalize:   e.Manifest.Model.Normalize,
+	}
+	if v.Class == "" {
+		v.Class = manifest.ClassChat
 	}
 	if v.Tags == nil {
 		v.Tags = []string{}

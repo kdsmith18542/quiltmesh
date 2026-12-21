@@ -29,8 +29,7 @@
   --body: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
+:root[data-theme="dark"] {
     color-scheme: dark;
     --bg: #101713;
     --surface: #17211c;
@@ -55,7 +54,7 @@
     --sidebar-muted: #91a99c;
     --shadow: 0 12px 34px rgba(0, 0, 0, 0.28);
     --shadow-soft: 0 2px 8px rgba(0, 0, 0, 0.18);
-  }
+
 }
 
 * {
@@ -535,10 +534,9 @@ h3 {
   border-color: var(--accent-strong);
 }
 
-@media (prefers-color-scheme: dark) {
-  .btn-primary {
+:root[data-theme="dark"] .btn-primary {
     color: #0e1c16;
-  }
+
 }
 
 .btn-primary:disabled {
@@ -712,10 +710,9 @@ h3 {
   border-color: var(--accent);
 }
 
-@media (prefers-color-scheme: dark) {
-  .filter-chip.is-active {
+:root[data-theme="dark"] .filter-chip.is-active {
     color: #0e1c16;
-  }
+
 }
 
 .model-grid {
@@ -1408,10 +1405,9 @@ h3 {
   border-bottom-right-radius: 5px;
 }
 
-@media (prefers-color-scheme: dark) {
-  .role-user .message-bubble {
+:root[data-theme="dark"] .role-user .message-bubble {
     color: #0e1c16;
-  }
+
 }
 
 .role-assistant .message-bubble {
@@ -1866,13 +1862,12 @@ h3 {
     var(--bg);
 }
 
-@media (prefers-color-scheme: dark) {
-  .onboarding-backdrop {
+:root[data-theme="dark"] .onboarding-backdrop {
     background:
       radial-gradient(60% 70% at 0% 0%, rgba(34, 70, 55, 0.35), transparent 70%),
       radial-gradient(60% 70% at 100% 100%, rgba(76, 52, 30, 0.25), transparent 70%),
       var(--bg);
-  }
+
 }
 
 .onboarding-card {
@@ -2566,4 +2561,48 @@ h3 {
 
 .portable-row .fine-print {
   margin: 6px 0 0;
+}
+
+.appearance-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.badge-class {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid var(--line);
+}
+
+:root[data-theme="dark"] .badge-class {
+  color: var(--accent-strong);
+}
+
+.embed-box {
+  display: grid;
+  gap: 12px;
+}
+
+.embed-output {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 220px;
+  overflow-y: auto;
 }

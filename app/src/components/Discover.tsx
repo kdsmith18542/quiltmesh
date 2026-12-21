@@ -12,6 +12,7 @@ interface DiscoverProps {
   device: DeviceProfile | null;
   onOpenModel: (modelId: string) => void;
   onOpenChat: (modelId: string) => void;
+  onOpenEmbed: (modelId: string) => void;
   sharedMode?: boolean;
 }
 
@@ -23,7 +24,7 @@ const filters: { id: CatalogueFilter; label: string }[] = [
   { id: 'downloaded', label: 'Downloaded' },
 ];
 
-export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onOpenChat, sharedMode = false }: DiscoverProps) {
+export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onOpenChat, onOpenEmbed, sharedMode = false }: DiscoverProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<CatalogueFilter>('all');
 
@@ -114,6 +115,7 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
                     <h2>{model.name}</h2>
                     <p className="model-variant">{model.family} · {model.variant}</p>
                   </div>
+                  {model.class === 'embedding' && <span className="badge-class"><Icon name="grid" size={12} /> Embedding</span>}
                   <span className={`fit-pill tone-${fit.tone}`}>{fit.label}</span>
                 </div>
 
@@ -144,10 +146,16 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
                 <div className="model-card-foot">
                   <span className="fit-note">{fit.note}</span>
                   {downloaded ? (
-                    <button type="button" className="btn btn-primary" onClick={() => onOpenChat(model.id)}>
-                      Open chat <Icon name="arrow-right" size={16} />
-                    </button>
-                  ) : sharedMode && model.sharedReady ? (
+                    model.class === 'embedding' ? (
+                      <button type="button" className="btn btn-primary" onClick={() => onOpenEmbed(model.id)}>
+                        Embed text <Icon name="arrow-right" size={16} />
+                      </button>
+                    ) : (
+                      <button type="button" className="btn btn-primary" onClick={() => onOpenChat(model.id)}>
+                        Open chat <Icon name="arrow-right" size={16} />
+                      </button>
+                    )
+                  ) : sharedMode && model.sharedReady && model.class !== 'embedding' ? (
                     <button type="button" className="btn btn-primary" onClick={() => onOpenChat(model.id)}>
                       Open Shared chat <Icon name="arrow-right" size={16} />
                     </button>

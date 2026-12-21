@@ -604,7 +604,7 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.getByText(promptCanary)).toBeTruthy();
     expect(chatBodies.some((body) => body.includes(promptCanary))).toBe(true);
     // Only the onboarding flag may live in Web Storage; chat content never does.
-    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+    expect(storageDump()).toBe('local:qm.appearance=system\nlocal:qm.preview.onboarded=1\ncookie:');
     expect(storageDump()).not.toContain('QM-APP-CANARY');
     expect(idbOpen).not.toHaveBeenCalled();
     const consoleLines = [
@@ -744,7 +744,7 @@ describe('Quiltmesh app with daemon API', () => {
     expect(warning.textContent).toContain('Local inference keeps it on this PC');
     // The warning names fixed categories only; it never repeats matched text.
     expect(warning.textContent).not.toContain(secretCanary);
-    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+    expect(storageDump()).toBe('local:qm.appearance=system\nlocal:qm.preview.onboarded=1\ncookie:');
     // The warning is non-blocking: sending still works.
     fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
     await screen.findByText('sensitive reply');
@@ -789,7 +789,7 @@ describe('Quiltmesh app with daemon API', () => {
       expect(downloaded).toHaveLength(1);
       expect(downloaded[0]).toMatch(/^quiltmesh-chat-\d{8}T\d{6}Z\.md$/);
       expect(await screen.findByText(/Downloaded a local export file/)).toBeTruthy();
-      expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+      expect(storageDump()).toBe('local:qm.appearance=system\nlocal:qm.preview.onboarded=1\ncookie:');
       // Cancelling the plain warning writes nothing.
       confirmSpy.mockReturnValue(false);
       fireEvent.click(screen.getByRole('button', { name: /Export this conversation/ }));
@@ -830,7 +830,7 @@ describe('Quiltmesh app with daemon API', () => {
     expect(sendBeacon).not.toHaveBeenCalled();
     expect(webSocket).not.toHaveBeenCalled();
     // Only the onboarding flag may exist; no telemetry/analytics counters or IDs.
-    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+    expect(storageDump()).toBe('local:qm.appearance=system\nlocal:qm.preview.onboarded=1\ncookie:');
   });
 
 
@@ -885,7 +885,7 @@ describe('Quiltmesh app with daemon API', () => {
     expect(sharedBodies[0]).toContain('__QM_NAME_2__');
     expect(sharedBodies[0]).not.toContain('alice@example.com');
     expect(sharedBodies[0]).not.toContain('Alice Smith');
-    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+    expect(storageDump()).toBe('local:qm.appearance=system\nlocal:qm.preview.onboarded=1\ncookie:');
 
     // New chat clears the in-memory vault so numbering and mappings restart,
     // and no prompt/reply/placeholder content persists in Web Storage.
@@ -899,9 +899,49 @@ describe('Quiltmesh app with daemon API', () => {
     expect(sharedBodies[1]).toContain('__QM_NAME_2__');
     expect(sharedBodies[1]).not.toContain('bob@example.com');
     expect(sharedBodies[1]).not.toContain('Bob Jones');
-    expect(storageDump()).toBe('local:qm.preview.onboarded=1\ncookie:');
+    expect(storageDump()).toBe('local:qm.appearance=system\nlocal:qm.preview.onboarded=1\ncookie:');
     expect(storageDump()).not.toContain('QM-');
     expect(storageDump()).not.toContain('alice@example.com');
     expect(storageDump()).not.toContain('bob@example.com');
+  });
+
+  it('embedding models show the embed path, not chat', async () => {
+    models = models.map((m) =>
+      m.id === 'qwen3-0.6b-q8'
+        ? { ...m, id: 'nomic-embed', name: 'nomic-embed v1.5', class: 'embedding', pooling: 'mean', outputDim: 768, maxSeqLen: 512, normalize: true, downloaded: true }
+        : m,
+    );
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('nomic-embed v1.5');
+    // Card marks the class and offers embeddings, never chat.
+    expect(screen.getAllByText('Embedding').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: /Embed text/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Open chat/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Embed text/ }));
+    expect(await screen.findByRole('heading', { name: 'nomic-embed v1.5' })).toBeTruthy();
+    expect(screen.getByText(/mean pooling/)).toBeTruthy();
+    expect(screen.getByText(/768 dimensions/)).toBeTruthy();
+  });
+
+  it('appearance toggle switches data-theme and persists across reload', async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    expect(document.documentElement.dataset.theme).toBe('light');
+
+    fireEvent.click(screen.getByRole('button', { name: /Settings/ }));
+    fireEvent.click(screen.getByRole('radio', { name: /Dark/ }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(window.localStorage.getItem('qm.appearance')).toBe('dark');
+
+    fireEvent.click(screen.getByRole('radio', { name: /System/ }));
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(window.localStorage.getItem('qm.appearance')).toBe('system');
   });
 });

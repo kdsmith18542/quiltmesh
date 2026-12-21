@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatView } from './components/ChatView';
 import { Discover } from './components/Discover';
 import { Downloads } from './components/Downloads';
+import { EmbedView } from './components/EmbedView';
 import { Icon } from './components/Icons';
 import { ModelDetail } from './components/ModelDetail';
 import { ModelRequests } from './components/ModelRequests';
@@ -19,7 +20,8 @@ import {
 } from './lib/daemon';
 import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
 import { createPlaceholderVault, type PlaceholderVault } from './lib/placeholder';
-import type { ChatMessage, DownloadJob, Model, View } from './types';
+import { applyAppearance, loadAppearance, saveAppearance } from './lib/theme';
+import type { Appearance, ChatMessage, DownloadJob, Model, View } from './types';
 
 const STORAGE_ONBOARDED = 'qm.preview.onboarded';
 
@@ -63,8 +65,19 @@ export default function App() {
   const [pendingChatModel, setPendingChatModel] = useState<string | null>(null);
   const [chatEpoch, setChatEpoch] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  const [appearance, setAppearance] = useState<Appearance>(() => loadAppearance());
   const abortRef = useRef<Map<string, AbortController>>(new Map());
   const placeholderVaults = useRef<Map<string, PlaceholderVault>>(new Map());
+
+  useEffect(() => {
+    applyAppearance(appearance);
+    saveAppearance(appearance);
+    if (appearance !== 'system') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyAppearance('system');
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [appearance]);
 
   const load = useCallback(async (showLoading: boolean) => {
     if (showLoading) setLoading(true);
@@ -162,7 +175,7 @@ export default function App() {
 
   const featuredModel = useMemo(() => {
     if (view.name === 'model') return models.find((model) => model.id === view.id);
-    if (view.name === 'chat') return models.find((model) => model.id === view.modelId);
+    if (view.name === 'chat' || view.name === 'embed') return models.find((model) => model.id === view.modelId);
     return undefined;
   }, [models, view]);
 
@@ -542,6 +555,7 @@ export default function App() {
             device={status?.device ?? null}
             onOpenModel={(id) => setView({ name: 'model', id })}
             onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
+            onOpenEmbed={(id) => setView({ name: 'embed', modelId: id })}
             sharedMode={settings.sharedMode}
           />
         )}
@@ -554,6 +568,7 @@ export default function App() {
               onBack={() => setView({ name: 'discover' })}
               onGetAndRun={(model) => void startDownload(model)}
               onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
+              onOpenEmbed={(id) => setView({ name: 'embed', modelId: id })}
               onOpenDownloads={() => setView({ name: 'downloads' })}
               sharedMode={settings.sharedMode}
             />
@@ -605,6 +620,13 @@ export default function App() {
             onBrowse={() => setView({ name: 'discover' })}
           />
         )}
+        {view.name === 'embed' && featuredModel && (
+          <EmbedView
+            model={featuredModel}
+            sharedMode={settings.sharedMode}
+            onBack={() => setView({ name: 'model', id: featuredModel.id })}
+          />
+        )}
         {view.name === 'share' && (
           <ShareDonate
             settings={settings}
@@ -626,6 +648,8 @@ export default function App() {
         {view.name === 'settings' && (
           <Settings
             device={status?.device ?? null}
+            appearance={appearance}
+            onAppearanceChange={setAppearance}
             onReviewConsent={() => {
               setOnboarded(false);
               setView({ name: 'discover' });

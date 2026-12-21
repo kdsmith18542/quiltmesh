@@ -42,6 +42,12 @@ export interface ApiModel {
   downloaded: boolean;
   sharedReady?: boolean;
   job?: ApiJob;
+  /** "chat" (default) or "embedding" — never offer chat on an embedding model. */
+  class?: string;
+  pooling?: string;
+  outputDim?: number;
+  maxSeqLen?: number;
+  normalize?: boolean;
 }
 
 export interface ApiIdleState {
@@ -303,6 +309,14 @@ export interface ApiSharedChatResult {
   labels?: ApiTrustLabels;
 }
 
+export interface ApiEmbeddingsResult {
+  model: string;
+  dim: number;
+  pooling: string;
+  vectors: number[][];
+  truncate: boolean;
+}
+
 export type ApiRequestStatus =
   | 'open'
   | 'duplicate'
@@ -526,6 +540,18 @@ export const daemonApi = {
       signal,
     });
     return (await res.json()) as ApiSharedChatResult;
+  },
+  embed: async (
+    id: string,
+    body: { input: string[]; truncate?: boolean },
+    signal?: AbortSignal,
+  ): Promise<ApiEmbeddingsResult> => {
+    const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/embeddings`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    });
+    return (await res.json()) as ApiEmbeddingsResult;
   },
   requests: async (params: ApiRequestQuery = {}, signal?: AbortSignal): Promise<ApiRequestList> => {
     const qs = new URLSearchParams();

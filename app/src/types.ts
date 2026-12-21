@@ -2,6 +2,7 @@ export type View =
   | { name: 'discover' }
   | { name: 'model'; id: string }
   | { name: 'chat'; modelId: string }
+  | { name: 'embed'; modelId: string }
   | { name: 'requests' }
   | { name: 'downloads' }
   | { name: 'share' }
@@ -24,7 +25,15 @@ export interface Model {
   trust: string;
   tags: string[];
   sharedReady?: boolean;
+  /** "chat" (default) or "embedding" (signed manifest class). */
+  class?: string;
+  pooling?: string;
+  outputDim?: number;
+  maxSeqLen?: number;
+  normalize?: boolean;
 }
+
+export type Appearance = 'system' | 'light' | 'dark';
 
 export type DownloadStatus = 'downloading' | 'paused' | 'done' | 'error';
 

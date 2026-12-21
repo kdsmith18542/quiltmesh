@@ -1,16 +1,18 @@
 import { getFit } from '../data/catalog';
-import type { DownloadJob, Model } from '../types';
+import type { Appearance, DownloadJob, Model } from '../types';
 import type { DeviceProfile } from '../lib/daemon';
 import { formatBytes } from '../lib/format';
 import { Icon } from './Icons';
 
 interface SettingsProps {
   device: DeviceProfile | null;
+  appearance: Appearance;
+  onAppearanceChange: (appearance: Appearance) => void;
   onReviewConsent: () => void;
   onReload: () => void;
 }
 
-export function Settings({ device, onReviewConsent, onReload }: SettingsProps) {
+export function Settings({ device, appearance, onAppearanceChange, onReviewConsent, onReload }: SettingsProps) {
   return (
     <div className="page">
       <header className="page-head">
@@ -22,6 +24,28 @@ export function Settings({ device, onReviewConsent, onReload }: SettingsProps) {
       </header>
 
       <div className="settings-grid">
+        <section className="card">
+          <h2 className="card-title">Appearance</h2>
+          <p className="muted-text small-text">
+            Match your system, or choose light or dark. Stored on this device only.
+          </p>
+          <div className="appearance-row" role="radiogroup" aria-label="Appearance">
+            {([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={appearance === value}
+                className={`btn ${appearance === value ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => onAppearanceChange(value)}
+              >
+                <Icon name={value === 'dark' ? 'moon' : value === 'light' ? 'sun' : 'grid'} size={16} />
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
+
         <section className="card">
           <h2 className="card-title">This PC</h2>
           <dl className="detail-list">
