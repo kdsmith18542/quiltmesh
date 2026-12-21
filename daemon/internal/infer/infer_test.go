@@ -234,7 +234,7 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := strings.Join(m.buildArgs("/tmp/sock", "/models/m.gguf", false), " ")
+	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false), " ")
 	if !strings.Contains(args, "--host /tmp/sock") || !strings.Contains(args, "-c 4096") || !strings.Contains(args, "-ngl 0") || !strings.Contains(args, "--log-disable") {
 		t.Fatalf("unsafe or missing default args: %s", args)
 	}

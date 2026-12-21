@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -221,6 +222,31 @@ func randomKey() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// llamaEndpoint returns the llama-server --host/--port arguments plus the
+// network and address the daemon's HTTP client should dial. Unix-domain
+// sockets are used where available; Windows has no AF_UNIX in this path, so
+// a loopback TCP port is taken instead. The port is reserved then closed
+// immediately before llama-server binds it (single local executor,
+// acceptable race).
+func llamaEndpoint(socketDir string) (hostArg, portArg, network, addr string, err error) {
+	if runtime.GOOS != "windows" {
+		sock := filepath.Join(socketDir, "llama.sock")
+		return sock, "", "unix", sock, nil
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("reserve executor port: %w", err)
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = ln.Close()
+		return "", "", "", "", errors.New("reserve executor port: not tcp")
+	}
+	addr = tcpAddr.String()
+	_ = ln.Close()
+	return "127.0.0.1", strconv.Itoa(tcpAddr.Port), "tcp", addr, nil
+}
+
 // defaultGPUVerify reports whether a PID currently holds GPU compute
 // resources via nvidia-smi. It returns false when the process is absent
 // from the compute-apps list or the sampler cannot attribute processes.
@@ -238,13 +264,16 @@ func defaultGPUVerify(ctx context.Context, pid int) bool {
 	return false
 }
 
-func (m *Manager) buildArgs(socket, modelPath string, embedding bool) []string {
+func (m *Manager) buildArgs(host, port, modelPath string, embedding bool) []string {
 	args := []string{
-		"--host", socket,
+		"--host", host,
 		"--no-webui",
 		"--log-disable",
 		"-m", modelPath,
 		"-c", strconv.Itoa(m.cfg.ContextSize),
+	}
+	if port != "" {
+		args = append(args, "--port", port)
 	}
 	if embedding {
 		// llama-server serves /embeddings only with --embedding (501 otherwise).
@@ -363,6 +392,13 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 		_ = os.RemoveAll(socketDir)
 		return nil, err
 	}
+	// Unix sockets are used where the OS supports them; Windows llama-server
+	// binds a loopback TCP port instead (no AF_UNIX in the MVP path).
+	hostArg, portArg, dialNetwork, dialAddr, err := llamaEndpoint(socketDir)
+	if err != nil {
+		_ = os.RemoveAll(socketDir)
+		return nil, err
+	}
 	socket := filepath.Join(socketDir, "llama.sock")
 	logBuf := &tailBuffer{}
 	proc := &serverProc{
@@ -381,7 +417,7 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 			_ = os.RemoveAll(socketDir)
 			return nil, err
 		}
-		pid, err := client.Spawn(llamaPath, m.buildArgs(socket, modelPath, embedding), key)
+		pid, err := client.Spawn(llamaPath, m.buildArgs(hostArg, portArg, modelPath, embedding), key)
 		if err != nil {
 			_ = os.RemoveAll(socketDir)
 			return nil, fmt.Errorf("local executor helper spawn: %w", err)
@@ -395,7 +431,7 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 			close(proc.done)
 		}()
 	} else {
-		cmd := exec.Command(llamaPath, m.buildArgs(socket, modelPath, embedding)...)
+		cmd := exec.Command(llamaPath, m.buildArgs(hostArg, portArg, modelPath, embedding)...)
 		cmd.Env = append(os.Environ(), "LLAMA_API_KEY="+key)
 		cmd.Stdout = logBuf
 		cmd.Stderr = logBuf
@@ -421,7 +457,7 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 	proc.client = &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
+			return d.DialContext(ctx, dialNetwork, dialAddr)
 		},
 		DisableCompression: true,
 	}}
