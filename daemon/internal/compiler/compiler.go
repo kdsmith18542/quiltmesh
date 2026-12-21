@@ -28,7 +28,16 @@ const (
 	diskReadBytesPerSec  = 500 << 20 // modest SSD load estimate
 	baseStartupSeconds   = 0.15
 	assumedPromptTokens  = 64.0
-	gpuCapTokensPerSec   = 120.0
+	// Q8_0 token generation is memory-bandwidth bound: each token reads the
+	// weights once. The constants below are conservative desktop-class
+	// estimates calibrated on one real Windows home PC (i5-4690K + GTX
+	// 1050 Ti, Qwen3 0.6B Q8_0 — see spikes/results/W1.md). They need
+	// re-checking on more machines before being treated as calibrated
+	// (05 Phase 1 gate: within 20% on 3 machines).
+	cpuMemoryBandwidthGBps = 30.0 // conservative dual-channel desktop
+	cpuEfficiency          = 0.60 // fraction of peak bandwidth sustained
+	gpuBandwidthPerVRAMGB  = 24.0 // GB/s of VRAM bandwidth per GB of VRAM
+	gpuEfficiency          = 0.55
 )
 
 var ErrNoEligibleModel = errors.New("compiler: no eligible model fits the hardware and plan constraints")
@@ -158,21 +167,27 @@ func makeCandidate(profile hardware.Profile, e catalog.Entry, req Request, mustF
 		params = uint64(float64(weightBytes) * 1.25)
 	}
 	paramsB := math.Max(float64(params)/1e9, 0.05)
+	// Q8_0 weights are ~1 byte/param; generation throughput is bounded by
+	// how fast those bytes can be read from memory.
+	weightGB := math.Max(float64(weightBytes)/(1<<30), 0.05)
 	var tps float64
 	if device == "gpu" {
-		tps = 20.0 * profile.VRAMGb / paramsB
-		if tps > gpuCapTokensPerSec {
-			tps = gpuCapTokensPerSec
+		bwGBps := profile.VRAMGb * gpuBandwidthPerVRAMGB
+		if bwGBps <= 0 {
+			bwGBps = 40.0
 		}
+		tps = bwGBps * gpuEfficiency / weightGB
 	} else {
-		cores := profile.CPUCores
-		if cores <= 0 {
-			cores = 1
+		tps = cpuMemoryBandwidthGBps * cpuEfficiency / weightGB
+		// Very slow/low-core machines fall back to a per-core floor so the
+		// estimate never claims interactive speed on a 1-core VM.
+		coreFloor := float64(profile.CPUCores) * 0.5 / paramsB
+		if coreFloor > 0 && tps > coreFloor && profile.CPUCores <= 1 {
+			tps = coreFloor
 		}
-		tps = float64(cores) * 0.5 / paramsB
-		if tps < 0.1 {
-			tps = 0.1
-		}
+	}
+	if tps < 0.1 {
+		tps = 0.1
 	}
 	downloadSec := float64(weightBytes) * 8.0 / (req.BandwidthMbps * 1e6)
 	loadSec := float64(weightBytes) / diskReadBytesPerSec

@@ -164,7 +164,10 @@ func ParseNVIDIAGPUOutput(raw string) (busyPct float64, usedBytes, totalBytes ui
 // ParseNVIDIAProcessOutput parses nounits CSV rows of pid,used_memory (MiB)
 // from `nvidia-smi --query-compute-apps`. It aggregates multiple entries for
 // the same PID and sorts by PID. known is false when the output is
-// malformed, so the caller never mistakes unattributed memory for zero usage.
+// malformed, so the caller never mistakes unattributed memory for zero
+// usage. A process listed by the query is a GPU compute process even when
+// its used_memory reads as [N/A] (some drivers); that entry is kept with
+// zero bytes rather than failing the whole attribution.
 func ParseNVIDIAProcessOutput(raw string) (processes []GPUProcessUsage, known bool) {
 	lines := nonEmptyCSVLines(raw)
 	byPID := map[int]uint64{}
@@ -181,15 +184,24 @@ func ParseNVIDIAProcessOutput(raw string) (processes []GPUProcessUsage, known bo
 		if err != nil || pid64 <= 0 {
 			return nil, false
 		}
-		usedMiB, err := parseNVIDIAMemoryMiB(fields[1])
+		pid := int(pid64)
+		memText := strings.TrimSpace(fields[1])
+		usedMiB, err := parseNVIDIAMemoryMiB(memText)
 		if err != nil {
-			return nil, false
+			// [N/A] / unreadable text: the process is still a GPU compute
+			// app. Keep it with zero bytes. A parseable-but-invalid number
+			// (negative) is malformed output and fails attribution.
+			lower := strings.ToLower(memText)
+			if lower == "[n/a]" || lower == "n/a" || lower == "" {
+				usedMiB = 0
+			} else {
+				return nil, false
+			}
 		}
 		bytes, ok := mibToBytes(usedMiB)
 		if !ok {
 			return nil, false
 		}
-		pid := int(pid64)
 		sum, ok := bytesAdd(byPID[pid], bytes)
 		if !ok {
 			return nil, false

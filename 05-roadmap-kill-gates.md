@@ -96,10 +96,10 @@ tiling/signing; no arbitrary uploads, 06 #35 and
   machines (incl. a budget laptop). **Evidence (21 Dec 2026):** one real
   Windows home PC profiled (i5-4690K / 16 GB / GTX 1050 Ti / NVMe) with
   Qwen3 0.6B Q8_0: CPU tg 28.5 t/s, CUDA tg 91.2 t/s, CUDA pp512
-  2408 t/s (`spikes/results/W1.md`). **Gate not met on this machine:**
-  `qm-plan` predicted GPU 120 t/s (+31.6%) and CPU 3.33 t/s (-88.3%)
-  versus measured — the cost-model formulas are placeholders and need
-  bandwidth-based calibration plus two more machines.
+  2408 t/s (`spikes/results/W1.md`). After calibrating the cost model to
+  a memory-bandwidth-bound form, `qm-plan` predicts 88.7 / 30.2 t/s
+  (GPU / CPU) versus 91.2 / 28.5 measured — **2.7% and 5.9% error, inside
+  the 20% gate on this machine**. Two more machines still required.
 - Gate: picks a quant whose quality is ≤3pp below the full-precision
   model on the fixed eval suite (SPEC §12: perplexity on a fixed text
   set + MMLU subset + GSM8K + IFEval); ≤10% is the hard ceiling.

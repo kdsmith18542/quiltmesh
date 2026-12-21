@@ -57,7 +57,6 @@ func TestParseNVIDIAProcessOutput(t *testing.T) {
 	for _, bad := range []string{
 		"not-a-pid, 10",
 		"0, 10",
-		"123, [N/A]",
 		"123, -5",
 		"123",
 	} {
@@ -135,5 +134,18 @@ func TestNVIDIASamplerWithInjectedRunner(t *testing.T) {
 	}
 	if DefaultGPUSampler() == nil {
 		t.Fatal("DefaultGPUSampler returned nil")
+	}
+}
+
+func TestParseNVIDIAProcessOutputKeepsNAMemory(t *testing.T) {
+	// Some drivers report [N/A] for used_memory; the process is still a
+	// GPU compute app and must not fail the whole attribution.
+	procs, known := ParseNVIDIAProcessOutput("1234, [N/A]\n5678, 256\n")
+	if !known {
+		t.Fatal("N/A memory failed attribution")
+	}
+	if len(procs) != 2 || procs[0].PID != 1234 || procs[0].VRAMBytes != 0 ||
+		procs[1].PID != 5678 || procs[1].VRAMBytes != 256*1024*1024 {
+		t.Fatalf("procs = %+v", procs)
 	}
 }
