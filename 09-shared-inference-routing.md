@@ -71,7 +71,10 @@ KV-cache/position state bindings completed 4 greedy decode steps matching the
 S9 reference ([P3c](spikes/results/P3c.md)). Under default 10% volunteer
 envelopes, an 11-donor-process two-host lab pipeline measured 0.107 tokens/s
 for 4-step stateful decode and 6.206 s churn resume
-([P3e](spikes/results/P3e.md)). On Linux the helper self-confines
+([P3e](spikes/results/P3e.md)). Scaling the stateful cache to 64 slots with a
+20-token prompt and 4 decode steps matched the S9 reference tokens
+`[9, 9707, 198, 9]` across 9 relay donors, with zero unwritten cache tail
+([P3h](spikes/results/P3h.md)). On Linux the helper self-confines
 with Landlock + seccomp before ONNX Runtime loads (read-only stage/runtime
 paths only, no network/writes/child exec/ptrace; [P3d](spikes/results/P3d.md)).
 
@@ -563,8 +566,10 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   (no disk state, no donor KV cache retention/migration), MoE expert-group
   stages with state bindings are rejected. Real Qwen3 0.6B stateful KV-cache
   decode with fixed-shape state bindings passed 4 greedy steps against the
-  S9 reference (P3c); long-context/large-model state calibration remains open.
-  Recompute is the default on churn.
+  S9 reference (P3c); a larger 64-slot cache (`state_len=64`, 20-token prompt,
+  positions through 22) also matched the S9 reference `[9, 9707, 198, 9]` with
+  zero unwritten tail slots (P3h). Longer-context/large-model state
+  calibration remains open. Recompute is the default on churn.
 - Chunked tensor continuation: stage tensors may total up to 256 MiB per side
   with ≤1 MiB wire frames. If a stream is interrupted/preempted after verified
   chunks, the requester retains only the in-memory partial output (zeroed on
@@ -886,6 +891,9 @@ Before Phase 3 claims Shared mode inference:
    tokens against the S9 reference. Stateful KV-cache/position bindings then
    passed 4 greedy decode steps across 9 relay donors matching the S9
    reference tokens `[9707, 9, 2303, 9707]` ([P3c](spikes/results/P3c.md)).
+   The same stateful path with `state_len=64`/`max_seq=64`, a 20-token prompt
+   and 4 decode steps matched S9 `[9, 9707, 198, 9]`, with prefill KV min
+   cosine 0.999326 and zero unwritten cache tail ([P3h](spikes/results/P3h.md)).
    Linux helper confinement ([P3d](spikes/results/P3d.md)): a tighter
    Landlock read-only allowlist + seccomp filter blocks network, writes,
    child execution, ptrace and administrative syscalls; escape probes and all

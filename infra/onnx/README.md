@@ -29,7 +29,10 @@ KV-cache inputs/outputs (`k_in_lN`/`k_out_lN`, `v_in_lN`/`v_out_lN`, shape
 rows at the current positions (`ScatterND`), applies position-indexed RoPE
 tables and a precomputed absolute causal mask, and advances the position by
 the input sequence length. Use `--stateful --max-seq 32 --state-len 16` for
-the Qwen3 0.6B stateful validation.
+the initial Qwen3 0.6B stateful validation (P3c); the larger
+`--stateful --max-seq 64 --state-len 64` calibration with a 20-token prompt
+and 4 decode steps is recorded in
+[spikes/results/P3h.md](../../spikes/results/P3h.md).
 
 Graphs use only standard `ai.onnx` ops from `internal/pipeline.StandardOps`
 (opset 17), have no control flow/subgraphs/functions/custom ops, and keep
@@ -112,8 +115,10 @@ need a model file or ONNX Runtime. See
 [spikes/results/P3b.md](../../spikes/results/P3b.md),
 [spikes/results/P3c.md](../../spikes/results/P3c.md),
 [spikes/results/P3e.md](../../spikes/results/P3e.md),
-[spikes/results/P3f.md](../../spikes/results/P3f.md) and
-[spikes/results/P3g.md](../../spikes/results/P3g.md) for measured tolerances,
-the cross-host relay run, stateful multi-step decode results, the
-multi-donor throughput/churn gate, the cross-host garbage-stage spot-check
-injection gate and the established-donor spot-check overhead measurement.
+[spikes/results/P3f.md](../../spikes/results/P3f.md),
+[spikes/results/P3g.md](../../spikes/results/P3g.md) and
+[spikes/results/P3h.md](../../spikes/results/P3h.md) for measured tolerances,
+the cross-host relay run, stateful multi-step decode results (including the
+64-slot larger-context calibration), the multi-donor throughput/churn gate,
+the cross-host garbage-stage spot-check injection gate and the
+established-donor spot-check overhead measurement.

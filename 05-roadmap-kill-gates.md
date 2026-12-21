@@ -226,8 +226,13 @@ private-network stages run only on attested confidential hardware.
   within calibrated tolerances (`spikes/results/P3b.md`). Stateful stage
   graphs with fixed-shape KV-cache/position state bindings then completed 4
   greedy decode steps across 9 distinct relay donors, matching the S9
-  reference tokens `[9707, 9, 2303, 9707]` (`spikes/results/P3c.md`). A
-  tighter Linux `qm-stage-exec` sandbox (Landlock read-only allowlist +
+  reference tokens `[9707, 9, 2303, 9707]` (`spikes/results/P3c.md`). The
+  stateful export was then scaled to `state_len=64`/`max_seq=64` and
+  calibrated with a 20-token prompt + 4 decode steps: prefill hidden min
+  cosine 0.988480, 56 KV tensors min cosine 0.999326, unwritten cache tail
+  zero, and relay decode matched S9 reference `[9, 9707, 198, 9]`
+  (`spikes/results/P3h.md`). A tighter Linux `qm-stage-exec` sandbox
+  (Landlock read-only allowlist +
   seccomp denying sockets, writes, child exec, ptrace and admin syscalls)
   passed escape probes and real Qwen3 stage execution (`spikes/results/P3d.md`).
   **Multi-donor lab status (21 Dec 2026):** 11 real donor processes across
@@ -237,8 +242,9 @@ private-network stages run only on attested confidential hardware.
   measured **0.107 tokens/s** (37.4 s mean per 4-token request), and a
   `SIGKILL` mid-step-2 primary head donor resumed on an alternate donor in
   **6.206 s** (<10 s) with later steps staying on the alternate
-  (`spikes/results/P3e.md`). Long-context/large-model state decode, non-Linux
-  helper-only stage sandbox, real-GPU measurements of the allowlisted
+  (`spikes/results/P3e.md`). Long-context/large-model state decode beyond
+  the 64-slot calibration, non-Linux helper-only stage sandbox, real-GPU
+  measurements of the allowlisted
   accelerator providers (`cuda`/`tensorrt`/`coreml`/`dml`/`openvino` are
   accepted in stage config/helper requests; unknown names and an ORT build
   without the EP fail closed, no silent CPU fallback), real DeepSeek-class

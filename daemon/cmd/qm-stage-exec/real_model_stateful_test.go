@@ -312,6 +312,55 @@ func TestRealModelQwen3StatefulStageSlices(t *testing.T) {
 	if posVal != int64(seq) {
 		t.Fatalf("prefill position state = %d, want %d", posVal, seq)
 	}
+	// Prefill only touches cache slots 0..seq-1; unwritten slots in a larger
+	// fixed cache must stay zero rather than inheriting stale values.
+	nonZeroTail := 0
+	for layer, outMap := range outputsByLayer {
+		for _, cmp := range []struct {
+			key string
+			kp  string
+		}{{"k_out_l" + intString(layer), "k_out"}, {"v_out_l" + intString(layer), "v_out"}} {
+			out, ok := outMap[cmp.key]
+			if !ok {
+				t.Fatalf("layer %d missing %s cache output", layer, cmp.kp)
+			}
+			if len(out.Tensor.Shape) != 4 || out.Tensor.Shape[2] != cacheLen {
+				t.Fatalf("layer %d %s cache shape = %v, want fixed len %d", layer, cmp.kp, out.Tensor.Shape, cacheLen)
+			}
+			got := f32FromBytes(out.Data)
+			headStride := int(cacheLen) * 128
+			for kvh := 0; kvh < int(out.Tensor.Shape[1]); kvh++ {
+				for slot := seq; slot < cacheLen; slot++ {
+					base := kvh*headStride + int(slot)*128
+					for _, v := range got[base : base+128] {
+						if v != 0 {
+							nonZeroTail++
+						}
+					}
+				}
+			}
+		}
+	}
+	if nonZeroTail != 0 {
+		t.Fatalf("prefill KV cache unwritten tail slots contain %d non-zero values (cache_len=%d seq=%d)", nonZeroTail, cacheLen, seq)
+	}
+	stageStateBytes := 0
+	for _, st := range desc.Stages {
+		if len(st.States) == 0 {
+			continue
+		}
+		for _, b := range st.States {
+			for _, in := range st.Inputs {
+				if in.Name == b.Input {
+					spec := sharedproto.TensorSpec{Name: in.Name, DType: in.DType, Shape: fixedShape(in.Shape)}
+					stageStateBytes += tensorBytes(spec)
+				}
+			}
+		}
+		break
+	}
+	t.Logf("stateful KV cache layout: cache_len=%d used_prefix=%d zero_tail_slots=%d per_layer_stage_state_bytes=%d",
+		cacheLen, seq, cacheLen-seq, stageStateBytes)
 
 	const vocab = 151936
 	logitVals := f32FromBytes(logits.Data)

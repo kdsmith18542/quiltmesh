@@ -335,6 +335,19 @@ func TestRealModelQwen3StatefulDecodeAcrossRelay(t *testing.T) {
 			t.Fatal("stage donor did not finish")
 		}
 	}
-	t.Logf("stateful real-model pipeline: %d stages x %d steps, %d distinct donors, tokens=%v, elapsed=%s",
-		len(desc.Stages), decodeSteps, len(seenDonors), got, elapsed.Round(time.Millisecond))
+	stateLen := uint64(0)
+	for _, st := range desc.Stages {
+		for _, b := range st.States {
+			if b.Kind != pipeline.StateKindKV {
+				continue
+			}
+			for _, in := range st.Inputs {
+				if in.Name == b.Input && len(in.Shape) >= 3 {
+					stateLen = in.Shape[2].Fixed
+				}
+			}
+		}
+	}
+	t.Logf("stateful real-model pipeline: %d stages x %d steps, context_max=%d state_len=%d prompt_tokens=%d, %d distinct donors, tokens=%v, elapsed=%s",
+		len(desc.Stages), decodeSteps, maxContext, stateLen, len(tokens), len(seenDonors), got, elapsed.Round(time.Millisecond))
 }
