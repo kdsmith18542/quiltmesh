@@ -50,6 +50,10 @@ pub const ALPN: &[u8] = b"quiltmesh/0";
 const MDNS_TYPE: &str = "_quiltmesh._tcp.local.";
 const TICKET_CHUNK: usize = 180;
 const RELAYS_ENV: &str = "QUILTMESH_RELAYS";
+// Seed/fetch commands carry one TileDef per manifest tile; large 100B+ models
+// serialize to hundreds of KiB, so the 64 KiB control-frame intuition is too
+// small for this trusted local IPC channel.
+const MAX_COMMAND_LINE: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct TileDef {
@@ -373,21 +377,13 @@ pub async fn run_sidecar() -> Result<()> {
             Ok(Some(l)) => l,
             _ => break, // daemon died or closed stdin
         };
-        if line.len() > 64 * 1024 {
-            let _ = tx.send(json!({"ev": "error", "id": 0, "msg": "command too long"}));
-            continue;
-        }
-        let req: Req = match serde_json::from_str(&line) {
+        let req: Req = match parse_command_line(&line) {
             Ok(r) => r,
-            Err(_) => {
-                // Never echo parser errors: serde may include offending input
-                // values, and P3 requires logs/IPC to stay content-free.
-                let id = serde_json::from_str::<Value>(&line)
-                    .ok()
-                    .and_then(|v| v.get("id").and_then(|x| x.as_u64()))
-                    .unwrap_or(0);
-                eprintln!("qm-transfer: bad command");
-                let _ = tx.send(json!({"ev": "error", "id": id, "msg": "bad command"}));
+            Err((msg, id)) => {
+                if msg == "bad command" {
+                    eprintln!("qm-transfer: bad command");
+                }
+                let _ = tx.send(json!({"ev": "error", "id": id, "msg": msg}));
                 continue;
             }
         };
@@ -625,6 +621,22 @@ fn verified_load(bytes: &u64) -> u64 {
     *bytes
 }
 
+fn command_id(line: &str) -> u64 {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|v| v.get("id").and_then(|x| x.as_u64()))
+        .unwrap_or(0)
+}
+
+fn parse_command_line(line: &str) -> Result<Req, (&'static str, u64)> {
+    if line.len() > MAX_COMMAND_LINE {
+        return Err(("command too long", command_id(line)));
+    }
+    // Never echo parser errors: serde may include offending input values, and
+    // P3 requires logs/IPC to stay content-free.
+    serde_json::from_str::<Req>(line).map_err(|_| ("bad command", command_id(line)))
+}
+
 fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -720,6 +732,50 @@ mod tests {
         assert!(chunks.iter().all(|(_, v)| v.len() <= TICKET_CHUNK));
         let joined: String = chunks.into_iter().map(|(_, v)| v).collect();
         assert_eq!(joined, ticket);
+    }
+
+    #[test]
+    fn large_tile_manifest_command_parses() {
+        // A ~68 GB model yields 650+ 128 MiB tiles, pushing the seed JSON line
+        // past the old 64 KiB cap.
+        let tiles: Vec<String> = (0..700_u64)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"tile:{}","offset":{},"length":134217728,"role":"body"}}"#,
+                    "ab".repeat(32),
+                    i * 134217728
+                )
+            })
+            .collect();
+        let line = format!(
+            r#"{{"cmd":"seed","id":11,"file":"/models/big.gguf","tiles":[{}],"man":"man:test"}}"#,
+            tiles.join(",")
+        );
+        assert!(line.len() > 64 * 1024, "test line too small: {}", line.len());
+        match parse_command_line(&line) {
+            Ok(Req::Seed { id, tiles, .. }) => {
+                assert_eq!(id, 11);
+                assert_eq!(tiles.len(), 700);
+            }
+            Ok(_) => panic!("wrong command variant"),
+            Err((msg, _)) => panic!("large seed command rejected: {msg}"),
+        }
+    }
+
+    #[test]
+    fn bad_or_oversized_command_keeps_request_id() {
+        assert!(matches!(
+            parse_command_line(r#"{"cmd":"nope","id":7}"#),
+            Err(("bad command", 7))
+        ));
+        let huge = format!(
+            r#"{{"cmd":"seed","id":42,"pad":"{}"}}"#,
+            "x".repeat(MAX_COMMAND_LINE)
+        );
+        assert!(matches!(
+            parse_command_line(&huge),
+            Err(("command too long", 42))
+        ));
     }
 
     #[test]
