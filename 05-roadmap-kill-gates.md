@@ -101,13 +101,12 @@ Model requests page (submit/vote; advisory; maintainer review before
 tiling/signing; no arbitrary uploads, 06 #35 and
 [10-model-catalogue-and-requests.md](10-model-catalogue-and-requests.md)).
 - Gate: compiler predicts TPOT within 20% on 3 heterogeneous home
-  machines (incl. a budget laptop). **Evidence (21 Dec 2026):** one real
-  Windows home PC profiled (i5-4690K / 16 GB / GTX 1050 Ti / NVMe) with
-  Qwen3 0.6B Q8_0: CPU tg 28.5 t/s, CUDA tg 91.2 t/s, CUDA pp512
-  2408 t/s (`spikes/results/W1.md`). After calibrating the cost model to
-  a memory-bandwidth-bound form, `qm-plan` predicts 88.7 / 30.2 t/s
-  (GPU / CPU) versus 91.2 / 28.5 measured — **2.7% and 5.9% error, inside
-  the 20% gate on this machine**. Two more machines still required.
+  machines (incl. a budget laptop). **Evidence (21 Dec 2026):** two real
+  machines / three device configurations all inside 20%
+  (`spikes/results/W1.md`, `W2.md`): i5-4690K 4-core CPU +5.9%, Azure
+  Xeon 8370C 2-core VM CPU -15.2%, GTX 1050 Ti GPU -2.7%. A third
+  physical machine (budget laptop) is still required before the gate is
+  claimed as passed.
 - Gate: picks a quant whose quality is ≤3pp below the full-precision
   model on the fixed eval suite (SPEC §12: perplexity on a fixed text
   set + MMLU subset + GSM8K + IFEval); ≤10% is the hard ceiling.

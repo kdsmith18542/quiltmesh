@@ -29,15 +29,16 @@ const (
 	baseStartupSeconds   = 0.15
 	assumedPromptTokens  = 64.0
 	// Q8_0 token generation is memory-bandwidth bound: each token reads the
-	// weights once. The constants below are conservative desktop-class
-	// estimates calibrated on one real Windows home PC (i5-4690K + GTX
-	// 1050 Ti, Qwen3 0.6B Q8_0 — see spikes/results/W1.md). They need
-	// re-checking on more machines before being treated as calibrated
-	// (05 Phase 1 gate: within 20% on 3 machines).
-	cpuMemoryBandwidthGBps = 30.0 // conservative dual-channel desktop
-	cpuEfficiency          = 0.60 // fraction of peak bandwidth sustained
-	gpuBandwidthPerVRAMGB  = 24.0 // GB/s of VRAM bandwidth per GB of VRAM
-	gpuEfficiency          = 0.55
+	// weights once. The constants below are calibrated on two real machines
+	// (see spikes/results/W1.md, W2.md): an i5-4690K desktop and an Azure
+	// Xeon VM. They still miss 20% on the VM because per-core throughput
+	// varies with CPU generation — a measured benchmark at install time or
+	// more CPU features are needed before the Phase 1 gate is met.
+	cpuMemoryBandwidthGBps  = 30.0 // cap: saturated multi-channel desktop
+	cpuBandwidthPerCoreGBps = 8.5  // scale: memory channels grow with cores
+	cpuEfficiency           = 0.60 // fraction of peak bandwidth sustained
+	gpuBandwidthPerVRAMGB   = 24.0 // GB/s of VRAM bandwidth per GB of VRAM
+	gpuEfficiency           = 0.55
 )
 
 var ErrNoEligibleModel = errors.New("compiler: no eligible model fits the hardware and plan constraints")
@@ -178,11 +179,17 @@ func makeCandidate(profile hardware.Profile, e catalog.Entry, req Request, mustF
 		}
 		tps = bwGBps * gpuEfficiency / weightGB
 	} else {
-		tps = cpuMemoryBandwidthGBps * cpuEfficiency / weightGB
+		// Memory channels scale with cores, up to the desktop cap.
+		cores := profile.CPUCores
+		if cores <= 0 {
+			cores = 1
+		}
+		bwGBps := math.Min(cpuMemoryBandwidthGBps, float64(cores)*cpuBandwidthPerCoreGBps)
+		tps = bwGBps * cpuEfficiency / weightGB
 		// Very slow/low-core machines fall back to a per-core floor so the
 		// estimate never claims interactive speed on a 1-core VM.
-		coreFloor := float64(profile.CPUCores) * 0.5 / paramsB
-		if coreFloor > 0 && tps > coreFloor && profile.CPUCores <= 1 {
+		coreFloor := float64(cores) * 0.5 / paramsB
+		if coreFloor > 0 && tps > coreFloor && cores <= 1 {
 			tps = coreFloor
 		}
 	}
