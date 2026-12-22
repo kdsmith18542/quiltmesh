@@ -45,7 +45,10 @@ calibration crossing the 256-token boundary (`--stateful --max-seq 512
 provider calibration (GTX 1050 Ti) is in
 [spikes/results/P3l.md](../../spikes/results/P3l.md); real Linux CUDA
 provider calibration (RTX 3090) is in
-[spikes/results/P3m.md](../../spikes/results/P3m.md). Gated real-model tests
+[spikes/results/P3m.md](../../spikes/results/P3m.md); CUDA slices under the
+governor's GPU/VRAM monitor (`TestRealGPUStagesUnderResourceMonitor` in
+`internal/stageexec`) are in [spikes/results/P3p.md](../../spikes/results/P3p.md).
+Gated real-model tests
 accept `QM_STAGE_PROVIDER` (empty/`cpu`, `dml`, `cuda`, `tensorrt`,
 `coreml`, `openvino`) to select the helper execution provider; missing
 providers fail closed with `runtime_unavailable`.

@@ -343,8 +343,8 @@ pieces connect, with flags and paths, is in
   GPU stage helpers, are registered per execution; measured busy time is
   charged to the GPU duty cap and the largest tracked process is killed
   over the VRAM cap. GPU stage donors refuse to start without the
-  monitor. Checked on a GTX 1080 by
-  `TestRealGPUMonitorMetersAndKillsTrackedProcess` (opt-in).
+  monitor. Checked on a GTX 1080 with real Qwen3 CUDA slices
+  ([P3p](spikes/results/P3p.md)).
 - **Disk cache and HTTPS pacing:** a private capped cache tree; HTTPS
   fallback shares the download rate limit.
 

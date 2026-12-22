@@ -140,8 +140,8 @@ stage helpers on all three OSes ([P3d](spikes/results/P3d.md),
 
 GPU stage helpers are registered with the governor's GPU monitor for
 each execution: measured busy time counts against the GPU duty cap and
-the helper is killed over the VRAM cap (checked with a real CUDA process
-on a GTX 1080). Open: an ONNX CUDA stage run under that monitor, real
+the helper is killed over the VRAM cap; real Qwen3 CUDA slices pass under
+the monitor on a GTX 1080 ([P3p](spikes/results/P3p.md)). Open: real
 DeepSeek-class partition measurements, long-context state beyond 512 slots, volunteer
 diversity. Non-gating follow-ups:
 [context-state-economics](docs/design/context-state-economics.md).
