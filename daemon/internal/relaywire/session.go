@@ -470,6 +470,16 @@ func frameHeader(kind FrameKind, seq uint64) []byte {
 	return h
 }
 
+// FrameSeq reads the sequence number from a sealed frame's header without
+// authenticating it, so a link with several frames in flight can put them in
+// order before Open. It reports false for a frame too short to be one.
+func FrameSeq(frame []byte) (uint64, bool) {
+	if len(frame) < frameHeaderSize+frameTagSize {
+		return 0, false
+	}
+	return binary.BigEndian.Uint64(frame[2:10]), true
+}
+
 // Seal pads, encrypts and authenticates one frame. Ciphertext length reveals
 // only the padded bucket, not exact plaintext size.
 func (s *Session) Seal(kind FrameKind, plaintext []byte) ([]byte, error) {

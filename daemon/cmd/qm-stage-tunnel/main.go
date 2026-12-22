@@ -19,7 +19,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,29 +26,18 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stagelink"
 )
 
-// Leave room for the 4-byte length prefix inside a data frame.
 const chunk = relaywire.MaxDataPayload
 
 var (
-	framesOut, framesIn atomic.Int64
-	bytesOut, bytesIn   atomic.Int64
-	padOut              atomic.Int64
-	// coalesce is how long the sender keeps reading after the first bytes
-	// of a write, so one stage message becomes one frame. Each extra frame
-	// costs a relay round trip, because sends are acknowledged in order.
-	coalesce time.Duration
-	// sendDepth frames may be posted at once; recvDepth long-polls stay open.
-	sendDepth, recvDepth int
-	// maxFrame caps the payload of one frame (testing: forces splits).
-	maxFrame int
+	stats       stagelink.Stats
+	linkOptions = stagelink.Options{Stats: &stats}
 )
 
 func main() {
@@ -65,16 +53,19 @@ func main() {
 	prefix := fs.String("session-prefix", "", "session ID prefix shared by both sides")
 	local := fs.String("local", "", "listen: loopback address to accept on; dial: worker address to connect to")
 	wait := fs.Duration("wait", 500*time.Millisecond, "long-poll wait per receive request")
-	fs.IntVar(&maxFrame, "max-frame", chunk, "largest payload per frame in bytes (lower it to test split messages)")
-	fs.IntVar(&sendDepth, "send-depth", 4, "frames posted to the relay at once")
-	fs.IntVar(&recvDepth, "recv-depth", 4, "long-poll receives kept open at once")
+	fs.IntVar(&linkOptions.MaxFrame, "max-frame", chunk, "largest payload per frame in bytes (lower it to test split messages)")
+	fs.IntVar(&linkOptions.SendDepth, "send-depth", stagelink.DefaultDepth, "frames posted to the relay at once")
+	fs.IntVar(&linkOptions.RecvDepth, "recv-depth", stagelink.DefaultDepth, "long-poll receives kept open at once")
 	relayClock := fs.Bool("relay-clock", false, "take the handshake time from the relay's Date header instead of the local clock")
-	fs.DurationVar(&coalesce, "coalesce", time.Millisecond, "keep reading this long after the first bytes before sending a frame; 0 sends each read")
+	fs.DurationVar(&linkOptions.Coalesce, "coalesce", stagelink.DefaultCoalesce, "keep reading this long after the first bytes before sending a frame; 0 sends each read")
 	_ = fs.Parse(os.Args[2:])
-	if maxFrame < 1 || maxFrame > chunk {
+	if linkOptions.Coalesce == 0 {
+		linkOptions.Coalesce = -1 // stagelink reads zero as its default
+	}
+	if linkOptions.MaxFrame < 1 || linkOptions.MaxFrame > chunk {
 		log.Fatalf("-max-frame must be 1..%d", chunk)
 	}
-	if sendDepth < 1 || recvDepth < 1 {
+	if linkOptions.SendDepth < 1 || linkOptions.RecvDepth < 1 {
 		log.Fatal("-send-depth and -recv-depth must be at least 1")
 	}
 	if *relayURL == "" || *ticket == "" || *prefix == "" || *local == "" {
@@ -115,7 +106,7 @@ func httpClient(caFile string) (*http.Client, error) {
 		}
 		cfg.RootCAs = pool
 	}
-	tr := &http.Transport{TLSClientConfig: cfg, MaxIdleConnsPerHost: 16}
+	tr := &http.Transport{TLSClientConfig: cfg, MaxIdleConnsPerHost: 16, ForceAttemptHTTP2: true}
 	return &http.Client{Timeout: 15 * time.Second, Transport: tr}, nil
 }
 
@@ -149,7 +140,7 @@ func relayOffset(client *http.Client, relay string) (time.Duration, error) {
 func (t *tunnel) report() {
 	for range time.Tick(10 * time.Second) {
 		log.Printf("frames out=%d in=%d payload bytes out=%d in=%d wire bytes out=%d",
-			framesOut.Load(), framesIn.Load(), bytesOut.Load(), bytesIn.Load(), padOut.Load())
+			stats.FramesOut.Load(), stats.FramesIn.Load(), stats.BytesOut.Load(), stats.BytesIn.Load(), stats.WireOut.Load())
 	}
 }
 
@@ -244,188 +235,9 @@ func (t *tunnel) dial(addr string) error {
 	}
 }
 
-// readMore keeps reading into buf[n:] until the connection is quiet for the
-// coalesce window or buf is full. A timeout is not an error.
-func readMore(c net.Conn, buf []byte, n int) (int, error) {
-	for n < len(buf) {
-		_ = c.SetReadDeadline(time.Now().Add(coalesce))
-		m, err := c.Read(buf[n:])
-		n += m
-		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				break
-			}
-			_ = c.SetReadDeadline(time.Time{})
-			return n, err
-		}
-	}
-	_ = c.SetReadDeadline(time.Time{})
-	return n, nil
-}
-
-// pump copies bytes both ways until either side closes. Each TCP read (or
-// coalesced run of reads) becomes one sealed data frame; an empty data frame
-// signals close. Up to sendDepth frames are posted at once and recvDepth
-// long-polls stay open, so a message split across frames does not pay a
-// relay round trip per frame. Frames may then reach the relay out of order;
-// the receiver restores order from the authenticated sequence number in each
-// frame header before opening it.
+// pump runs one link and logs why it ended, unless a side simply closed.
 func pump(id string, c net.Conn, ep *sharednet.Endpoint, sess *relaywire.Session) {
-	ctx, cancel := context.WithCancel(context.Background())
-	var once sync.Once
-	done := func() { once.Do(func() { cancel(); c.Close(); sess.Close() }) }
-	defer done()
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-	}
-
-	// Sending: the reader queues bytes; whenever one of sendDepth senders is
-	// free it seals everything queued (up to maxFrame) into one frame and
-	// posts it. Bytes that arrive while every sender is busy therefore
-	// leave together, and a message split across frames does not wait a
-	// relay round trip per frame. Sealing happens under the queue lock, so
-	// sequence numbers follow byte order.
-	var (
-		qmu      sync.Mutex
-		qcond    = sync.NewCond(&qmu)
-		queued   []byte
-		eof      bool
-		sentEOF  bool
-		maxQueue = 4 * chunk
-	)
-	go func() {
-		<-ctx.Done()
-		qmu.Lock()
-		eof = true
-		qcond.Broadcast()
-		qmu.Unlock()
-	}()
-	go func() {
-		buf := make([]byte, maxFrame)
-		for {
-			n, err := c.Read(buf)
-			if err == nil && coalesce > 0 {
-				n, err = readMore(c, buf, n)
-			}
-			qmu.Lock()
-			for len(queued) >= maxQueue && !eof {
-				qcond.Wait()
-			}
-			queued = append(queued, buf[:n]...)
-			bytesOut.Add(int64(n))
-			if err != nil {
-				eof = true
-			}
-			qcond.Broadcast()
-			stop := eof
-			qmu.Unlock()
-			if stop {
-				return
-			}
-		}
-	}()
-	var senders sync.WaitGroup
-	for i := 0; i < sendDepth; i++ {
-		senders.Add(1)
-		go func() {
-			defer senders.Done()
-			for {
-				qmu.Lock()
-				for len(queued) == 0 && !eof {
-					qcond.Wait()
-				}
-				if ctx.Err() != nil || (len(queued) == 0 && sentEOF) {
-					qmu.Unlock()
-					return
-				}
-				var payload []byte
-				if len(queued) > 0 {
-					n := min(len(queued), maxFrame)
-					payload = append([]byte(nil), queued[:n]...)
-					queued = queued[n:]
-				} else {
-					sentEOF = true // an empty data frame signals close
-				}
-				frame, err := sess.Seal(relaywire.FrameData, payload)
-				qcond.Broadcast()
-				qmu.Unlock()
-				if err != nil {
-					done()
-					return
-				}
-				if err := ep.Send(ctx, frame); err != nil {
-					done()
-					return
-				}
-				framesOut.Add(1)
-				padOut.Add(int64(len(frame)))
-			}
-		}()
-	}
-	go func() { senders.Wait(); done() }()
-
-	// Receiving: recvDepth long-polls feed one reordering loop.
-	raws := make(chan []byte, 4*recvDepth)
-	for i := 0; i < recvDepth; i++ {
-		go func() {
-			for {
-				raw, err := ep.Recv(ctx)
-				if err != nil {
-					if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
-						log.Printf("%s: recv: %v", id, err)
-					}
-					done()
-					return
-				}
-				select {
-				case raws <- raw:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-	}
-	const maxPending = 256
-	pending := map[uint64][]byte{}
-	var next uint64
-	for {
-		var raw []byte
-		select {
-		case raw = <-raws:
-		case <-ctx.Done():
-			return
-		}
-		if len(raw) < 10 {
-			log.Printf("%s: short frame", id)
-			return
-		}
-		seq := binary.BigEndian.Uint64(raw[2:10])
-		if seq < next || len(pending) >= maxPending {
-			log.Printf("%s: frame %d out of window (next %d, pending %d)", id, seq, next, len(pending))
-			return
-		}
-		pending[seq] = raw
-		for {
-			f, ok := pending[next]
-			if !ok {
-				break
-			}
-			delete(pending, next)
-			next++
-			_, data, err := sess.Open(f)
-			if err != nil {
-				log.Printf("%s: open frame: %v", id, err)
-				return
-			}
-			if len(data) == 0 {
-				return
-			}
-			framesIn.Add(1)
-			bytesIn.Add(int64(len(data)))
-			if _, err := c.Write(data); err != nil {
-				return
-			}
-		}
+	if err := stagelink.Pump(context.Background(), c, ep, sess, linkOptions); err != nil {
+		log.Printf("%s: %v", id, err)
 	}
 }
