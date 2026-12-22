@@ -625,14 +625,11 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 		return nil, err
 	}
 	if cfg.RelayClock {
-		off, err := relayClockOffset(ctx, cfg.HTTP, cfg.RelayURL, cfg.Now)
+		now, err := RelayNow(ctx, cfg.HTTP, cfg.RelayURL, cfg.Now)
 		if err != nil {
 			return nil, err
 		}
-		if off != 0 {
-			local := cfg.Now
-			cfg.Now = func() time.Time { return local().Add(off) }
-		}
+		cfg.Now = now
 	}
 	kp := cfg.OwnKey
 	if kp == nil {

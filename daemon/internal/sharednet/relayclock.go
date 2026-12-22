@@ -58,6 +58,16 @@ func relayClockOffset(ctx context.Context, client *http.Client, relayURL string,
 	return applyRelayClockBounds(e.offset)
 }
 
+// RelayNow returns now moved to agree with the relay's clock, for building
+// introduces on a host whose own clock is wrong.
+func RelayNow(ctx context.Context, client *http.Client, relayURL string, now func() time.Time) (func() time.Time, error) {
+	off, err := relayClockOffset(ctx, client, relayURL, now)
+	if err != nil || off == 0 {
+		return now, err
+	}
+	return func() time.Time { return now().Add(off) }, nil
+}
+
 func applyRelayClockBounds(off time.Duration) (time.Duration, error) {
 	abs := off
 	if abs < 0 {

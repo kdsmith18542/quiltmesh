@@ -1,0 +1,312 @@
+package chain
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stagelink"
+)
+
+// ErrNotLoopback reports a worker address that other hosts could reach.
+var ErrNotLoopback = errors.New("chain: worker addresses must be loopback")
+
+var errRecord = errors.New("chain: malformed link record")
+
+// A link carries any number of worker connections, one after another or at
+// once, as records of [type][connection id][length][data].
+const (
+	recordOpen byte = iota + 1
+	recordData
+	recordClose // the sender of this record has no more data
+)
+
+const (
+	recordHeader = 9
+	recordMax    = 64 << 10
+)
+
+// Digest is a running SHA-256 and byte count of what a link carried from the
+// connecting worker to the listening one.
+type Digest struct {
+	mu sync.Mutex
+	h  hash.Hash
+	n  uint64
+}
+
+func (d *Digest) add(b []byte) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.h == nil {
+		d.h = sha256.New()
+	}
+	d.h.Write(b)
+	d.n += uint64(len(b))
+}
+
+// Sum returns "sha256:<hex>" and the byte count so far.
+func (d *Digest) Sum() (string, uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.h == nil {
+		d.h = sha256.New()
+	}
+	return "sha256:" + hex.EncodeToString(d.h.Sum(nil)), d.n
+}
+
+// ServeSend accepts the local worker's connections on ln and carries each over
+// the link, until ctx ends or the link breaks. It closes ln, and returns nil
+// when the peer closed the link.
+func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest) error {
+	if !loopback(ln.Addr().String()) {
+		return ErrNotLoopback
+	}
+	m := startMux(ctx, c, s)
+	defer m.stop()
+	defer context.AfterFunc(m.ctx, func() { ln.Close() })()
+	go func() {
+		for id := uint32(1); ; id++ {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mc := m.add(id, conn)
+			if mc == nil || m.write(recordOpen, id, nil) != nil {
+				conn.Close()
+				return
+			}
+			go m.copyOut(mc, d)
+		}
+	}()
+	return m.result(ctx, m.demux(func(kind byte, id uint32, data []byte) error {
+		return m.deliver(kind, id, data, nil)
+	}))
+}
+
+// ServeReceive connects to the local worker at addr for each connection the
+// peer opens. ready bounds how long each connect waits for the worker to
+// listen, which covers its model load.
+func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stagelink.Courier, s *relaywire.Session, d *Digest) error {
+	if !loopback(addr) {
+		return ErrNotLoopback
+	}
+	m := startMux(ctx, c, s)
+	defer m.stop()
+	return m.result(ctx, m.demux(func(kind byte, id uint32, data []byte) error {
+		if kind != recordOpen {
+			return m.deliver(kind, id, data, d)
+		}
+		conn, err := dialWorker(m.ctx, addr, ready)
+		if err != nil {
+			return err
+		}
+		mc := m.add(id, conn)
+		if mc == nil {
+			conn.Close()
+			return errRecord
+		}
+		go m.copyOut(mc, nil)
+		return nil
+	}))
+}
+
+func loopback(addr string) bool {
+	ap, err := netip.ParseAddrPort(addr)
+	return err == nil && ap.Addr().IsLoopback()
+}
+
+func dialWorker(ctx context.Context, addr string, ready time.Duration) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, ready)
+	defer cancel()
+	var d net.Dialer
+	for {
+		conn, err := d.DialContext(ctx, "tcp", addr)
+		if err == nil {
+			return conn, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("chain: worker did not listen: %w", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+type muxConn struct {
+	id                    uint32
+	conn                  net.Conn
+	localDone, remoteDone bool
+}
+
+// mux multiplexes worker connections over one stagelink.Pump, which it feeds
+// through an in-memory pipe.
+type mux struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	app    net.Conn
+	pumped chan error
+
+	wmu sync.Mutex // one record at a time
+
+	mu     sync.Mutex
+	conns  map[uint32]*muxConn
+	closed bool
+}
+
+func startMux(ctx context.Context, c stagelink.Courier, s *relaywire.Session) *mux {
+	m := &mux{pumped: make(chan error, 1), conns: map[uint32]*muxConn{}}
+	m.ctx, m.cancel = context.WithCancel(ctx)
+	app, link := net.Pipe()
+	m.app = app
+	go func() { m.pumped <- stagelink.Pump(m.ctx, link, c, s, stagelink.Options{}) }()
+	context.AfterFunc(m.ctx, func() { app.Close() })
+	return m
+}
+
+// stop closes every worker connection and the link.
+func (m *mux) stop() {
+	m.mu.Lock()
+	m.closed = true
+	for _, mc := range m.conns {
+		mc.conn.Close()
+	}
+	m.mu.Unlock()
+	m.app.Close()
+	m.cancel()
+}
+
+// result prefers the caller's cancellation, then the demux error, then how the
+// pump ended.
+func (m *mux) result(ctx context.Context, demuxErr error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if demuxErr != nil {
+		return demuxErr
+	}
+	m.app.Close()
+	err := <-m.pumped
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+// demux hands each record from the peer to handle. It returns nil when the
+// link ended.
+func (m *mux) demux(handle func(kind byte, id uint32, data []byte) error) error {
+	header := make([]byte, recordHeader)
+	buf := make([]byte, recordMax)
+	for {
+		if _, err := io.ReadFull(m.app, header); err != nil {
+			return nil
+		}
+		n := binary.BigEndian.Uint32(header[5:])
+		if n > recordMax {
+			return errRecord
+		}
+		if _, err := io.ReadFull(m.app, buf[:n]); err != nil {
+			return nil
+		}
+		if err := handle(header[0], binary.BigEndian.Uint32(header[1:]), buf[:n]); err != nil {
+			return err
+		}
+	}
+}
+
+// deliver applies a data or close record to its connection. Records for a
+// connection already gone are dropped.
+func (m *mux) deliver(kind byte, id uint32, data []byte, d *Digest) error {
+	if kind != recordData && kind != recordClose {
+		return errRecord
+	}
+	m.mu.Lock()
+	mc := m.conns[id]
+	m.mu.Unlock()
+	if mc == nil {
+		return nil
+	}
+	if kind == recordClose {
+		if tc, ok := mc.conn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		m.finish(mc, false)
+		return nil
+	}
+	if d != nil {
+		d.add(data)
+	}
+	if _, err := mc.conn.Write(data); err != nil {
+		mc.conn.Close() // copyOut then reports the close
+	}
+	return nil
+}
+
+func (m *mux) add(id uint32, conn net.Conn) *muxConn {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.conns[id] != nil {
+		return nil
+	}
+	mc := &muxConn{id: id, conn: conn}
+	m.conns[id] = mc
+	return mc
+}
+
+// copyOut sends what the local worker writes until it closes.
+func (m *mux) copyOut(mc *muxConn, d *Digest) {
+	buf := make([]byte, recordMax)
+	for {
+		n, err := mc.conn.Read(buf)
+		if n > 0 {
+			if d != nil {
+				d.add(buf[:n])
+			}
+			if m.write(recordData, mc.id, buf[:n]) != nil {
+				return
+			}
+		}
+		if err != nil {
+			_ = m.write(recordClose, mc.id, nil)
+			m.finish(mc, true)
+			return
+		}
+	}
+}
+
+// finish records that one direction ended and drops the connection after both.
+func (m *mux) finish(mc *muxConn, local bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if local {
+		mc.localDone = true
+	} else {
+		mc.remoteDone = true
+	}
+	if mc.localDone && mc.remoteDone {
+		mc.conn.Close()
+		delete(m.conns, mc.id)
+	}
+}
+
+func (m *mux) write(kind byte, id uint32, data []byte) error {
+	record := make([]byte, recordHeader+len(data))
+	record[0] = kind
+	binary.BigEndian.PutUint32(record[1:], id)
+	binary.BigEndian.PutUint32(record[5:], uint32(len(data)))
+	copy(record[recordHeader:], data)
+	m.wmu.Lock()
+	defer m.wmu.Unlock()
+	_, err := m.app.Write(record)
+	return err
+}
