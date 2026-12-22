@@ -758,5 +758,9 @@ func (p *Peer) Close() error {
 // bounded timeout for tests/dev callers that do not inject one. Loopback tests
 // should inject httptest.Server.Client() to trust the ephemeral test CA.
 func DefaultTLSClient() *http.Client {
-	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}}}
+	// ForceAttemptHTTP2: setting TLSClientConfig would otherwise turn HTTP/2
+	// off, and one shared connection keeps its send window between tokens.
+	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true,
+	}}
 }

@@ -847,7 +847,7 @@ func sharedHTTPClient(caPath string) (*http.Client, error) {
 		Timeout: 20 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13, RootCAs: pool,
-		}},
+		}, ForceAttemptHTTP2: true},
 	}, nil
 }
 
