@@ -152,6 +152,26 @@ governor duty within its window.
 
 Measure: a change's effect on the benchmark is visible the next day.
 
+## How we work
+
+- **Short branches, merged often.** One branch per piece of work, named
+  after its track (`t1-slice-runtime`, `t2-draft-trees`), merged into
+  main within days or a couple of weeks once its tests pass. No
+  long-lived experimental branch.
+- **Experimental code ships switched off.** New work lands on main behind
+  a Go build tag or a daemon flag (for example
+  `-experimental-stage-runtime`), off by default and in releases, so main
+  stays releasable while research continues.
+- **The ggml/llama.cpp fork is its own repository,** pinned by version the
+  way `infra/release/fetch-llama.sh` pins llama.cpp. It is the one
+  long-lived branch: it tracks upstream, is rebased onto new releases,
+  and sends patches upstream where they are accepted.
+- **Throwaway spikes stay on their branch.** A quick hack to answer one
+  question (for example tree verification in a patched llama.cpp) is
+  recorded in `spikes/results/` and the branch is deleted, not merged.
+- **One baseline.** Benchmarks and results go to main through the T10
+  lab, so every track measures against the same numbers.
+
 ## Staffing sketch
 
 One person on T10 first; two on T1; one on T2; one on T3 and T4; T5 and
