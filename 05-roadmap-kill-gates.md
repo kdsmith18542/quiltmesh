@@ -78,6 +78,8 @@ mode switch ([11](11-resource-governor-design.md),
 donates; Shared mode is an explicit opt-in with sliding-window caps.
 Shared mode donates assigned slices, not the user's model files (06 #46);
 the alpha still seeds downloaded models and serves no inference.
+Seeding becomes a separate "Share my downloads" switch in both modes,
+with a share ratio and contribution tiers in the app (06 #47, #48).
 
 - Foreground degradation <5% and zero VRAM-pressure events on a gaming
   PC, a budget laptop and a MacBook. One PC profiled

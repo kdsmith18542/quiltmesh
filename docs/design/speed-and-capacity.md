@@ -83,6 +83,7 @@ seeder), no inference route hints.
 | C4 | **Maintainer nodes fill gaps.** Capped CPU maintainer nodes (06 #45) host stages the swarm leaves uncovered, labelled as project servers | A route exists from day one |
 | C5 | **Smaller slices.** 4-bit weights, lower GPU runtime overhead ([moe-pipeline](moe-pipeline.md) W2, W6) | More layers per donor, fewer hops |
 | C6 | **Batching (S10)** | One slice serves several requesters at once |
+| C7 | **"Share my downloads" in both modes** with a share ratio and contribution tiers (06 #47, #48) | More whole-model seeders; less load on the mirror |
 
 ## Testing without dozens of GPUs
 
@@ -103,6 +104,8 @@ seeder), no inference route hints.
 2. S4 and S2, then S3 (relay and protocol changes; 09 and 08 updates).
 3. C2 automatic slice assignment with the app's Shared mode switch
    (06 #46), then the C1 capacity map.
-4. MoE work packages from [moe-pipeline](moe-pipeline.md) in parallel,
+4. C7: the "Share my downloads" switch in both modes, share ratio and
+   contribution score in the app; Shared queue priority tokens after.
+5. MoE work packages from [moe-pipeline](moe-pipeline.md) in parallel,
    measured with the emulated lab.
-5. S7 multi-token passes once a real MoE route runs.
+6. S7 multi-token passes once a real MoE route runs.

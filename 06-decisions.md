@@ -324,7 +324,8 @@ only behind passed gates.
     - **Local inference** (default): private; verified HTTPS/mirror
       downloads and local execution at whatever rate/settings the user
       chooses; no donation of any kind, no tracker announce, no peer
-      serving, no listener or router port mapping, no swarm traffic.
+      serving, no listener or router port mapping, no swarm traffic,
+      unless the user turns on "Share my downloads" (#47).
       Switching back to Local inference stops all Shared work, leases,
       listeners and mappings; chosen local files remain.
     - **Shared mode** (explicit opt-in after a plain-language warning):
@@ -526,6 +527,49 @@ only behind passed gates.
     ([speed-and-capacity](docs/design/speed-and-capacity.md) C2) before
     Shared mode donates anything; until then it must not report
     "donating". The alpha still seeds downloaded models in Shared mode.
+47. **"Share my downloads" is its own switch, in both modes** (21 Dec
+    2026; amends #33 and #46). Seeding the user's downloaded models is a
+    separate opt-in, off by default, available in Local and Shared mode
+    alike, like a torrent client.
+    - Downloads always start from the mirror (more mirrors later) and
+      add peers in parallel only when that is faster; peers never make a
+      download slower than the mirror alone. The mirror serves files by
+      digest and never re-packs them; the manifest's tiles are the
+      pieces.
+    - When a download finishes, the app offers to share it. Defaults:
+      share only while the app is open and the machine is idle, pause on
+      battery and metered networks, the existing upload/download limits
+      and 50 GiB monthly upload cap; all adjustable.
+    - The switch discloses that peers and the tracker see the user's IP
+      address and which models they share. Local inference stays
+      private either way.
+    - Later: suggest sharing models with few seeders; super-seeding on
+      the mirror for launch-day spikes of a new model.
+    *Why:* only Local users hold complete models, so a Shared-only
+    switch would leave the mirror carrying every download; off by
+    default keeps Local mode's "nothing leaves unless you choose".
+48. **Share ratio and contributor rewards** (21 Dec 2026). The app shows
+    a share ratio and a contribution score; contribution, not ratio,
+    earns priority, including a contributor lane on premium servers
+    ([12 §3.4](12-identity-reciprocity-credits.md#34-share-ratio-contribution-score-and-rewards)).
+    - **Share ratio** (uploaded ÷ downloaded bytes, per model and total)
+      is shown locally like a torrent client. It is a display, never a
+      gate or a priority input.
+    - **Contribution score:** verified work only (12 §3.2): receipted
+      tile bytes uploaded, receipted slice steps, audits; weighted for
+      rare models, decayed, capped per device per day.
+    - **Rewards, in order:** download priority from peers (local
+      tit-for-tat); Shared mode queue priority; then, once premium
+      servers exist and the Phase 4 farming gate passes, a contributor
+      lane on premium servers for the highest tiers.
+    - **Tiers, not a ranking.** Published thresholds per epoch, set so
+      the lane is not oversubscribed. A public leaderboard is opt-in and
+      pseudonymous.
+    - Free Shared mode inference stays available to everyone at fair
+      use; contribution improves position, never access.
+    *Why:* ratio alone punishes people who download a lot and rewards
+    nothing in Shared mode compute; verified work covers both seeding
+    and slices and resists farming.
 
 ## Still open
 

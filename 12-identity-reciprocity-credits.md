@@ -207,6 +207,36 @@ In v1:
 - Pairwise receipts/ledger do not prove work globally and are not redeemable
   across peers in v1.
 
+### 3.4 Share ratio, contribution score and rewards
+
+Shown in the app (06 #47, #48):
+
+- **Share ratio:** uploaded ÷ downloaded tile bytes, per model and in
+  total, computed from the local ledger. Display only: it never gates
+  access or sets priority, so heavy downloaders are not penalised and
+  nothing rewards uploading junk.
+- **Contribution score:** the decayed, capped sum of verified work from
+  §3.2: tile bytes uploaded that the receiving peer receipted and
+  verified, slice steps that passed spot checks, audits. Rare models
+  weigh more; self-dealing (the same few peers, own devices) earns
+  little because of the distinct-peer limits in §6.
+- **Tiers:** the score maps to a small number of tiers with published
+  thresholds per epoch. There is no global ranking; the app shows the
+  user's own tier. An opt-in pseudonymous leaderboard may come later.
+
+Rewards, each gated as listed:
+
+| Reward | How it is paid | Gate |
+|---|---|---|
+| Download priority from peers | local pairwise ledger (§3.3) | shipped primitive |
+| Shared mode queue priority | blind priority tokens (§4.2) | Phase 3 privacy tests |
+| Contributor lane on premium servers | blind priority tokens of a premium-lane denomination, issued to the highest tiers; the lane is a capped share of premium capacity, so paying users keep their service | premium servers live and the Phase 4 farming gate |
+
+Spending a token reveals only its tier and epoch, so a premium server
+learns that a request comes from a contributor, not which one. Tokens
+stay short-lived, non-transferable by policy and with no cash value
+(§4.2).
+
 ## 4. Portable receipts and blind priority tokens (Phase 3/4)
 
 Portable credits/priority tokens are only introduced behind the Phase 3
@@ -327,8 +357,8 @@ Priority tokens MUST satisfy:
   technically possible for bearer tokens; caps/expiry/verifier limits make it
   low-value, and terms allow revocation/voiding of farming/transferred
   tokens.
-- **Premium conversion:** separate from queue tokens; off until Phase 4
-  farming gate passes; capped, diminishing, per-identity/device, funded from
+- **Premium conversion:** separate from queue tokens except the
+  contributor lane in §3.4; off until Phase 4 farming gate passes; capped, diminishing, per-identity/device, funded from
   the published reward pool; conversion terms approved before enabling.
 
 ### 4.3 Issuer governance
