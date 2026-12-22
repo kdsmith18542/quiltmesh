@@ -1,16 +1,42 @@
 # Research and development tracks
 
-Status: plan, 21 Dec 2026. Longer-running work behind the Shared mode
-speed plan in [speed-and-capacity](speed-and-capacity.md). Each track has
+Status: plan, 22 Dec 2026. Longer-running work behind the Shared mode
+speed plan in [speed-and-capacity](speed-and-capacity.md). This is future
+work: it is shaped by the state of the art (see [Prior work](#prior-work))
+rather than by today's specs, which change as tracks land. Each track has
 a first milestone with a measurable result. Local mode is out of scope:
 it stays the stock llama.cpp runtime on the user's own hardware.
+
+## Targets
+
+Starting targets for Shared mode, estimates to calibrate in T10:
+
+| Measure | Target |
+|---|---|
+| First token, follow-up on a warm route | ≤3 s |
+| First token, new conversation | ≤10 s |
+| Tokens/s, GLM-4.7-Flash-class model on a regional route | ≥5 |
+| Accepted tokens per pass | ≥4 |
+| Stage failure to resumed generation | <10 s |
+
+## Rules every track keeps
+
+These come from the product, not from a particular implementation:
+
+- Output is lossless: speculation uses standard acceptance, so answers
+  match plain decoding. Relaxed acceptance of "low-impact" tokens is not
+  used.
+- Donors stay within their share (06 #4, #49) and step aside on user
+  activity.
+- Donors see hidden states; nothing claims otherwise until T8 proves it.
+- No stable per-donor or per-requester profiles are built anywhere.
 
 ## Order
 
 T10 (the lab) comes first because every other track is measured with it.
-T1 (the slice runtime) is the main dependency: most speed work needs an
-executor we control. T2 is the largest multiplier once T1 can verify
-trees.
+T1 (the slice runtime) is the main dependency. T2 and T5 are the largest
+multipliers: T2 accepts more tokens per pass, T5 picks models that need
+fewer passes.
 
 | # | Track | Depends on |
 |---|---|---|
@@ -20,116 +46,164 @@ trees.
 | T3 | Transport | T10 |
 | T4 | Route planner and churn | T3, C1/C2 |
 | T5 | Network-suited models | T10 |
-| T6 | Prefill and first-token time | T1, T3 |
-| T7 | Verifying donor work | T1, T3 |
-| T8 | Hidden-state privacy | T1 (research) |
+| T6 | Prefill, long context and first-token time | T1, T3 |
+| T7 | Verifying donor work | T1 |
+| T8 | Hidden-state privacy | research |
 | T9 | Donor experience | T1 |
 
 ## T1 Slice runtime on ggml
 
-llama.cpp targets one machine running a whole model. A pipeline slice
-needs:
+A pipeline slice needs what a whole-model runtime does not:
 
-- loading only a range of layers (and, for MoE, a set of experts);
-- KV state per route and conversation, with rollback when drafted
-  positions are rejected;
+- loading a contiguous range of layers (and, for MoE, a set of experts)
+  straight from the catalog GGUF's tiles;
+- **donor-resident KV** for each conversation, with rollback of rejected
+  draft positions;
+- **dual caches for churn** (as in Petals): the donor holds KV, the
+  requester keeps the small inputs it sent to each stage (about 4 KiB per
+  token per hop), so a replacement donor rebuilds its state from those
+  inputs without rerunning the whole route;
 - verifying a tree of drafted positions in one pass (tree attention
   mask);
 - batching several conversations per pass;
-- a fixed hidden-state input/output format (f16/bf16);
-- preemption between small units of work, and exact duty metering for
-  the governor.
+- preemption between small units of work and exact duty metering;
+- batch-invariant kernels where cheap, so a replay on the same backend
+  matches bit for bit (helps T7).
 
-Approach: a small `qm-stage` executor on **ggml** (the tensor library
-under llama.cpp), reusing its CUDA, Vulkan, Metal and CPU kernels rather
-than writing kernels. Patch llama.cpp only where needed and upstream the
-patches, so new model architectures stay cheap to follow. The existing
-stage executor and governor contract stay the integration point.
+**Build or adopt first.** Mesh LLM's Skippy (Apache-2.0) already runs
+contiguous GGUF layer ranges as stages on llama.cpp over iroh, and
+prima.cpp shards KV by layer and exchanges only activations. Evaluate
+both against these needs before writing our own; reuse or fork what
+fits, with the governor, sandbox and relay messages as the integration
+points.
 
-First milestone: one GLM-4.7-Flash slice verifies 32 tree positions in
-about the time of one, rolls back KV state correctly, and serves 4
-conversations in one pass.
+First milestone: one GLM-4.7-Flash slice holds donor-resident KV,
+verifies 32 tree positions in about the time of one, rolls back
+correctly, and a replacement donor resumes from the requester's stage
+inputs in under 2 s.
 
 ## T2 Multi-token passes
 
 A network pass costs about the same for 1 position as for 32, so wide
-draft trees pay off far more than on one machine (S7, B1, B3, B4).
+draft trees pay off far more than on one machine.
 
-- Draft heads (EAGLE-3 style) trained per popular catalog model, or the
-  model's own multi-token-prediction head where it has one.
-- Tree width sized from the route's measured hop time.
-- Several passes in flight, with rollback on mismatch.
-- The drafter runs on the requester only when its PC can, otherwise on
-  the first donor or a project server near the route.
+- **Drafter next to the route, not at the far end.** Analyses of
+  edge–cloud speculation show the gain shrinks as the drafter's round
+  trip grows. Draft on the first or last donor, or a project node in the
+  same region; draft on the requester only on a fast link.
+- **Native MTP heads first.** Models that ship multi-token-prediction
+  drafters (Gemma 4, DeepSeek-style MTP) need no training; FastMTP-style
+  fine-tuning raises their acceptance for multi-step drafting. EAGLE-3
+  style heads for popular models without them.
+- **Asynchronous trees.** Keep several fixed-budget trees in flight; tag
+  each with the committed prefix it was drafted from and drop stale trees
+  before any donor computes them (SpecRelay); prune invalid branches
+  early and verify the most likely branches first (FlowSpec, PipeInfer).
+- Tree width sized from the route's measured hop time; tree sizes padded
+  to fixed buckets so traffic shape stays uniform.
 
 Measure: accepted tokens per pass on real chat prompts; target 4 or more.
 
 ## T3 Transport
 
 - Relay forwarding chain (S3) over one long-lived QUIC stream per route
-  (S4).
+  (S4), and the ring loop (B5).
 - Regional relays, so both legs of a hop stay short.
-- **Hedged slow stages:** send the slowest stage's pass to two donors
-  holding the slice and take the first answer; the duplicate result also
-  serves T7.
+- **Deferred hedging:** send a backup request only after a stage exceeds
+  its 95th-percentile time, which cuts the latency tail for about 5%
+  extra load (The Tail at Scale). The backup goes to a project node where
+  possible, since a second donor also sees the hidden states.
 
 Measure: per-hop p50 and p99 time across emulated home links.
 
 ## T4 Route planner and churn
 
-- Central route planning on the tracker from measured latencies: slice
-  choice, donor order and backups (Parallax-style dynamic programming).
-- **Availability prediction** from donor history (idle patterns by time
-  of day): warm backups before a likely drop-out; give large and boosted
-  slices (06 #49) to donors likely to stay.
+- Route planning on the tracker as an advisory planner: slice choice,
+  donor order, backups (Parallax-style dynamic programming); requesters
+  and donors still decide.
+- **Availability prediction, simple and local.** On SETI@home traces the
+  most practical predictor was the last observed value combined with a
+  long-term availability rank. Each donor computes this locally and
+  reports only a coarse class; the tracker keeps no history.
 - MoE expert placement from expert co-activation statistics.
 
 Measure: failed or stalled requests per hour under recorded churn.
 
 ## T5 Network-suited models
 
-- Layer pruning with a short recovery fine-tune: "network editions" of
-  popular models with fewer layers (B11).
+The biggest structural lever: passes per answer.
+
+- **Diffusion language models.** Open diffusion models now generate many
+  tokens per forward pass (DiffusionGemma 26B A4B reports about 20 tokens
+  per pass with quality close to its autoregressive base; LLaDA 2 reaches
+  100B). In a pipeline, tokens per pass multiplies directly. Research:
+  block diffusion over slices, KV handling for bidirectional blocks, and
+  quality against the autoregressive model on `qm-eval-0`.
+- **Models with MTP drafters** (Gemma 4 family, DeepSeek-style) as the
+  preferred autoregressive Shared mode models.
+- **Layer pruning only with care.** Pruning keeps knowledge benchmarks
+  but can collapse long reasoning after one or two layers, and fine-tuning
+  does not restore it. Use only for non-reasoning chat models, always
+  tested on long reasoning tasks.
 - 3-bit quantisation with a proper quality evaluation.
-- Early adoption of models that emit several tokens per pass
-  (multi-token-prediction heads, diffusion language models).
+- Project-made artifacts (draft heads, pruned variants) follow the rule
+  in [design-gaps](design-gaps.md#a9-project-made-model-artifacts) A9.
 
-Measure: quality loss against hop reduction, per model.
+Measure: answer quality against passes per answer, per model.
 
-## T6 Prefill and first-token time
+## T6 Prefill, long context and first-token time
 
-- Chunked prefill sized to the donor duty burst (S9).
+- Chunked prefill sized to the donor duty burst (S9), overlapped across
+  stages.
 - Compressed hidden states during prefill, where activation volume
-  dominates.
-- Per-user prompt prefix caching on warm routes; nothing shared across
+  dominates (Pluralis).
+- Per-user prompt prefix reuse on warm routes; nothing shared across
   users.
+- Dynamic KV in the slice runtime and per-route context limits: 8k, then
+  32k tokens.
 - Prefill while typing, opt-in (B9).
 
-Measure: time to first token for a 2,000-token prompt.
+Measure: time to first token for a 2,000-token prompt; longest context a
+route serves within its donors' shares.
 
 ## T7 Verifying donor work
 
-- Cheap fingerprints of slice outputs (TOPLOC-style locality-sensitive
-  hashes of activations), checked against spot re-execution.
-- Hedged duplicates from T3 as free spot checks.
+- **Activation fingerprints per slice:** compact fingerprints of a
+  slice's output (TOPLOC-style hashes, or random projections as in
+  Activation-DiFR), checked by replay on a backup donor or project node.
+- **Known limits to design around:** TOPLOC's tolerances are tuned per
+  precision and list sampling and speculative decoding as limitations;
+  thresholds for mixed CPU, CUDA, Vulkan and Metal routes must be
+  measured. Same-backend replays can be exact with batch-invariant
+  kernels (T1).
+- Token-level checks (Token-DiFR) on whole answers as a cheap second
+  line.
 - Feeds receipts and the contribution score (06 #48).
 
-Measure: detection rate for wrong or skipped work, and cost per token.
+Measure: detection rate for wrong, quantised or skipped work; false
+positives across mixed backends; cost per token.
 
 ## T8 Hidden-state privacy
 
-Donors can read the hidden states passing through their layers; the
-Shared mode chat says so. No full fix is known. Research directions:
+Treat hidden states as readable. Research to date:
 
-- more of the first and last layers in the requester kit, where it stays
-  light;
-- output-preserving transforms (permutations, masking) of hidden states
-  between stages;
-- confidential-computing GPUs for project-run servers.
+- Inversion recovers long prompts even from middle layers; noise,
+  quantisation, dropout and differential-privacy defenses fail without
+  ruining quality.
+- Permutation schemes have been broken by distribution attacks; attribute
+  inference works on intermediate states alone.
+- Promising but not drop-in: orthogonally equivariant transformers (need
+  a fine-tuned model variant) and covariant obfuscation (weights
+  transformed with secret keys). In an open network the key holder is the
+  problem: anyone can be a requester, so a shared key protects nothing.
 
-Measure: what an honest-but-curious donor can recover from its slice's
-inputs, per transform. Any relaxation of the donor-readable label needs a
-decision.
+Directions: minimise exposure (fewer donors per conversation, no hedging
+to donors, regional cells); confidential-computing GPUs for project-run
+nodes (private network mode); per-route keyed obfuscation only if a
+scheme emerges where the requester, not the project, holds the key.
+
+Measure: token recovery by a state-of-the-art inversion attack against
+each defense, per layer depth.
 
 ## T9 Donor experience
 
@@ -143,12 +217,13 @@ governor duty within its window.
 
 ## T10 Simulator and benchmark lab
 
-- A discrete-event simulator of the network driven by recorded latency
-  and churn traces.
+- A discrete-event simulator driven by recorded latency and churn traces
+  (public volunteer-computing traces to start).
 - The emulated-link lab (netem profiles N1–N6, many donor processes per
   host) plus a few real GPUs.
-- A nightly benchmark of tokens/s and time to first token per track,
-  kept as a history.
+- A nightly benchmark of the targets above per track, kept as a history.
+- Field data later through an opt-in, metadata-only metric set
+  ([design-gaps](design-gaps.md#b-missing-plans) B7).
 
 Measure: a change's effect on the benchmark is visible the next day.
 
@@ -176,3 +251,41 @@ Measure: a change's effect on the benchmark is visible the next day.
 
 One person on T10 first; two on T1; one on T2; one on T3 and T4; T5 and
 T7 as part-time research; T8 as a long-term track.
+
+## Prior work
+
+- Pipelined serving of 1T+ models on consumer GPUs (Pluralis, Dec 2026):
+  placement, speculation, chunked prefill, prefill activation compression.
+  <https://pluralis.ai/blog/decentralized-serving-of-1t-models/>
+- Browser peer-to-peer inference with pipelined MTP drafting
+  (ClusterChat, Dec 2026). <https://clusterchat.io/blog/deepseek-v41-consumer-wan>
+- Parallax placement and per-request routing; decentralized speculative
+  decoding. <https://arxiv.org/html/2509.26182>,
+  <https://arxiv.org/html/2511.11733>
+- Mesh LLM and its Skippy stage runtime (GGUF layer packages over iroh).
+  <https://github.com/Mesh-LLM/mesh-llm>
+- prima.cpp: layer-sharded KV, only activations exchanged (ICLR 2026).
+  <https://github.com/OpenCPIL/prima.cpp>
+- Petals: dual attention caches for fault-tolerant inference.
+  <https://proceedings.neurips.cc/paper_files/paper/2023/file/28bf1419b9a1f908c15f6195f58cb865-Paper-Conference.pdf>
+- Speculation over distance: SpecRelay <https://arxiv.org/html/2611.18963>,
+  FlowSpec <https://arxiv.org/html/2507.02620v3>,
+  PipeInfer <https://arxiv.org/html/2407.11798>,
+  "Speculation at a Distance" <https://arxiv.org/html/2606.25091>.
+- MTP drafters: Gemma 4 <https://blog.google/innovation-and-ai/technology/developers-tools/multi-token-prediction-gemma-4>,
+  FastMTP fine-tuning <https://developers.redhat.com/articles/2026/09/08/optimize-vllm-speculative-decoding-fastmtp-heads>.
+- Diffusion models: DiffusionGemma <https://arxiv.org/html/2608.00146v1>,
+  LLaDA 2 <https://arxiv.org/pdf/2512.15745>.
+- Layer pruning and reasoning (COLM 2026).
+  <https://proceedings.colm.cc/paper_files/paper/2026/file/e967909e07965c258f8b368c4b7318a5-Paper-Conference.pdf>
+- Verification: TOPLOC <https://proceedings.mlr.press/v267/ong25a.html>,
+  DiFR <https://arxiv.org/html/2511.20621>,
+  bit-exact verification <https://arxiv.org/html/2606.00279>.
+- Hidden-state privacy: internal state inversion (USENIX Security 2025)
+  <https://www.usenix.org/system/files/usenixsecurity25-dong-tian.pdf>,
+  attribute inference <https://aclanthology.org/2026.findings-acl.1172.pdf>,
+  orthogonal equivariance <https://arxiv.org/html/2606.16461>,
+  covariant obfuscation <https://arxiv.org/html/2603.01499>.
+- Availability prediction on SETI@home traces
+  <https://aip.ifi.uni-heidelberg.de/research/papers/2010/NOMS_2010_-_Andrzejak__Kondo__Anderson.pdf>;
+  hedged requests (The Tail at Scale) <https://cacm.acm.org/research/the-tail-at-scale>.
