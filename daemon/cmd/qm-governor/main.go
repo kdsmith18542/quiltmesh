@@ -29,6 +29,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
 )
@@ -175,6 +176,16 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, monitor
 		sandboxOptions.TasksMax = initialLimits.TasksMax
 		command := append([]string{superviseDaemon}, daemonArgs...)
 		env := setEnv(os.Environ(), "QUILTMESH_GOVERNOR_CONFIG", configPath)
+		// The daemon's sandbox can hide GPU tools (nvidia-smi is unreachable
+		// inside a Windows AppContainer), so pass on what this unsandboxed
+		// supervisor detects; the daemon uses it only when its own probe
+		// finds nothing.
+		if gpuName, vram := hardware.DetectGPU(); gpuName != "" {
+			for _, kv := range hardware.HostGPUEnv(gpuName, vram) {
+				k, v, _ := strings.Cut(kv, "=")
+				env = setEnv(env, k, v)
+			}
+		}
 		// The supervised daemon talks to this watchdog over loopback TCP, so
 		// Landlock must allow its listen port.
 		if tcpAddr != nil && tcpAddr.Port > 0 && tcpAddr.Port <= 65535 {

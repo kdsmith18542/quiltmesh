@@ -58,6 +58,7 @@ type wireMessage struct {
 	Path     string   `json:"path,omitempty"`
 	Args     []string `json:"args,omitempty"`
 	APIKey   string   `json:"apiKey,omitempty"`
+	GPU      bool     `json:"gpu,omitempty"` // load the GPU backend shipped beside the executor
 	PID      int      `json:"pid,omitempty"`
 	OK       bool     `json:"ok,omitempty"`
 	Error    string   `json:"error,omitempty"`
@@ -222,6 +223,10 @@ func (s *Server) handleSpawn(p *peer, msg wireMessage) {
 	if msg.APIKey != "" {
 		env = setEnv(env, "LLAMA_API_KEY", msg.APIKey)
 	}
+	// The backend path comes from the allowed executable's own folder, never
+	// from the daemon, so a sandboxed client cannot make the helper load an
+	// arbitrary library; an inherited value is dropped.
+	env = WithGPUBackend(env, s.allowed, msg.GPU)
 	cmd.Env = env
 	// Never leave stdio nil: Go's default opens NUL on Windows, which is
 	// denied inside an AppContainer. Pipes / os/exec targets work.
@@ -511,7 +516,18 @@ func (c *Client) request(msg wireMessage) (wireMessage, error) {
 
 // Spawn starts the allowed executor and returns its PID.
 func (c *Client) Spawn(path string, args []string, apiKey string) (int, error) {
-	resp, err := c.request(wireMessage{Type: "spawn", Path: path, Args: append([]string(nil), args...), APIKey: apiKey})
+	return c.SpawnWith(path, args, apiKey, SpawnOptions{})
+}
+
+// SpawnOptions are optional executor launch settings.
+type SpawnOptions struct {
+	// GPU loads the GPU backend library shipped beside the executor, if any.
+	GPU bool
+}
+
+// SpawnWith launches the allowed executor with options.
+func (c *Client) SpawnWith(path string, args []string, apiKey string, opts SpawnOptions) (int, error) {
+	resp, err := c.request(wireMessage{Type: "spawn", Path: path, Args: append([]string(nil), args...), APIKey: apiKey, GPU: opts.GPU})
 	if err != nil {
 		return 0, err
 	}

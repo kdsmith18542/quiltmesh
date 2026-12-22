@@ -20,9 +20,16 @@ export function getFit(model: Model, device?: FitDevice | null): { label: string
       return { label: 'Tight fit', note: `Uses most of this PC's ${Math.round(vramGb)} GB VRAM; lower context if needed`, tone: 'warn' };
     }
     if (ramGb > 0 && model.ramGb <= ramGb) {
+      if (vramGb >= 2) {
+        return {
+          label: 'Partly on GPU',
+          note: `Part of the model runs on this PC's ${Math.round(vramGb)} GB GPU and the rest on the CPU, so expect slower replies`,
+          tone: 'warn',
+        };
+      }
       return {
         label: 'CPU only',
-        note: `Fits in this PC's ${Math.round(ramGb)} GB RAM; GPU is too small, so expect CPU speeds`,
+        note: `Fits in this PC's ${Math.round(ramGb)} GB RAM; no usable GPU was found, so expect CPU speeds`,
         tone: 'warn',
       };
     }

@@ -118,7 +118,9 @@ func TestP7FreshInstallTelemetryAbsence(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		text := strings.ToLower(string(raw))
+		// The daemon log records state paths, and this test's own temp
+		// folder is named after the test; ignore that folder name.
+		text := strings.ReplaceAll(strings.ToLower(string(raw)), strings.ToLower(dir), "")
 		for _, term := range []string{"telemetry", "analytics", "qm-p7-install-id"} {
 			if strings.Contains(text, term) {
 				t.Errorf("state file %s contains telemetry marker %q", path, term)

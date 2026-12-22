@@ -111,6 +111,7 @@ func writeDaemonConfig(stateDir, url, pipe, token string) error {
 
 func main() {
 	stateDir := flag.String("state-dir", defaultStateDir(), "private state directory")
+	logFile := flag.String("log-file", "", "daemon log file (default <state-dir>/logs/daemon.log; \"off\" disables)")
 	addr := flag.String("addr", "127.0.0.1:8791", "loopback listen address")
 	apiPipe := flag.String("api-pipe", os.Getenv("QUILTMESH_API_PIPE"), "Windows named-pipe API name (set by the AppContainer supervisor; empty uses -addr TCP)")
 	llamaPath := flag.String("llama-server", "", "path to llama-server (default: QUILTMESH_LLAMA_SERVER or PATH)")
@@ -153,7 +154,7 @@ func main() {
 	downlinkMbit := flag.Float64("downlink-mbit", 20, "assumed/measured downlink capacity Mbit/s (P2P download cap = pct% of this)")
 	p2pPort := flag.Int("p2p-port", 41641, "stable UDP port for seeding (0 = random; keep one port open/mapped while sharing)")
 	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096 in this MVP)")
-	gpu := flag.Bool("gpu", false, "allow llama-server to use GPU offload (off by default for 8 GB safety)")
+	gpu := flag.Bool("gpu", false, "strict GPU mode: full offload for every executor, failing closed if the GPU does not take the model (developers)")
 	watchStdin := flag.Bool("watch-stdin", false, "exit when stdin closes (for the Tauri supervisor)")
 	var trackerURLs []string
 	flag.Func("tracker", "tracker base URL (repeatable)", func(v string) error {
@@ -189,6 +190,12 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
+	if closeLog := setupLogFile(*stateDir, *logFile); closeLog != nil {
+		defer closeLog()
+	}
+	if *localGPUFlag != "auto" && *localGPUFlag != "off" {
+		log.Fatalf("-local-gpu must be auto or off, got %q", *localGPUFlag)
+	}
 	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer); err != nil {
 		log.Fatal(err)
 	}
@@ -196,6 +203,8 @@ func main() {
 
 // mirrorBaseFlag is the project HTTPS mirror tried first for every model
 // file (by content hash) before the manifest's upstream sources.
+var localGPUFlag = flag.String("local-gpu", "auto", "Local inference GPU use: auto (as many layers as fit, CPU retry on failure) or off")
+
 var mirrorBaseFlag = flag.String("mirror", defaultMirrorBase(), "project model mirror tried first for downloads (https URL; empty disables)")
 
 func defaultMirrorBase() string {
@@ -899,6 +908,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		LlamaServerPath:       llamaPath,
 		ContextSize:           contextSize,
 		GPU:                   gpu,
+		GPUAuto:               *localGPUFlag == "auto",
 		LocalCgroupProcs:      os.Getenv("QUILTMESH_LOCAL_CGROUP_PROCS"),
 		LocalExecutorEndpoint: os.Getenv("QUILTMESH_LOCAL_EXECUTOR_ENDPOINT"),
 		Activity:              activityLog,
@@ -940,6 +950,8 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		defer sharedDonor.Close()
 	}
 	device := hardware.Detect(stateDir)
+	log.Printf("device: %s/%s, %d CPU cores, %.1f GiB RAM, GPU %q, %.1f GiB VRAM",
+		device.OS, device.Arch, device.CPUCores, float64(device.RAMTotalBytes)/(1<<30), device.GPU, device.VRAMGb)
 
 	token, err := randomToken()
 	if err != nil {

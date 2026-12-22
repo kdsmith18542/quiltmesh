@@ -53,7 +53,13 @@ only behind passed gates.
    users who want the speed (must be a CUDA 12.x build: CUDA 13 dropped
    Pascal/GTX 10-series). Evidence (S6 side result, GTX 1080, Qwen3-8B):
    Vulkan writes 41.9 tok/s vs 32.5 for an older CUDA build and 4.5 on
-   CPU; Vulkan reads prompts ~2.3× slower than CUDA. The ONNX stage executor is built in
+   CPU; Vulkan reads prompts ~2.3× slower than CUDA. Packaging: the CPU
+   llama-server plus the Vulkan backend library in `llama/gpu/`, loaded
+   only for GPU offload; Local inference offloads as many layers as fit
+   by default (`-local-gpu auto`) and retries on CPU, without the GPU
+   backend, if the GPU start fails. GPUs are detected from the Windows
+   display driver registry, `nvidia-smi`, or the unsandboxed governor.
+   The ONNX stage executor is built in
    Phase 3, not before. (The iroh sidecar is in v1 — see #6.)
    Stack note: with BitTorrent gone, Go's "only mature BTv2 library"
    advantage is gone too; Go stays for the daemon on provenance crypto

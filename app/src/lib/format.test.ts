@@ -83,6 +83,7 @@ describe('catalogue helpers', () => {
     expect(getFit(starter, laptop).label).toBe('Too large for this PC');
     expect(getFit(starter, { vramGb: 24, ramTotalBytes: 64 * 1024 ** 3 }).label).toBe('Tight fit');
     expect(getFit(starter, { vramGb: 0, ramTotalBytes: 32 * 1024 ** 3 }).label).toBe('CPU only');
+    expect(getFit({ ...starter, vramGb: 6, ramGb: 8 }, { vramGb: 4, ramTotalBytes: 16 * 1024 ** 3 }).label).toBe('Partly on GPU');
     expect(getStorageWarning(starter, laptop)).toContain('only 10.00 GB is free');
     expect(getStorageWarning(starter, { ...laptop, diskFreeBytes: 100_000_000_000 })).toBeNull();
     expect(filterCatalogue([...sampleModels, starter], '', 'starter', []).map((m) => m.id)).toEqual([

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
@@ -46,9 +47,17 @@ type Config struct {
 	StateDir        string
 	LlamaServerPath string
 	ContextSize     int
-	GPU             bool
-	ExtraArgs       []string
-	StartTimeout    time.Duration
+	// GPU requests full GPU offload for every executor and fails closed when
+	// the accelerator does not take the model (developer/strict mode).
+	GPU bool
+	// GPUAuto lets Local inference put as many layers on the GPU as fit
+	// (llama.cpp --fit) and loads the GPU backend shipped beside
+	// llama-server. If a GPU start fails, Local inference retries on CPU
+	// and stays on CPU until the daemon restarts. Shared execution never
+	// uses it: donated GPU time goes through the governor.
+	GPUAuto      bool
+	ExtraArgs    []string
+	StartTimeout time.Duration
 	// GPUVerify reports whether a process currently holds GPU compute
 	// resources. Used after startup when GPU is requested so a missing or
 	// broken accelerator runtime fails closed instead of silently running
@@ -157,6 +166,44 @@ type Manager struct {
 	active      *serverProc // Local inference slot
 	shared      *serverProc // Shared donor slot (never uses uncapped local scope)
 	localClient *localexec.Client
+	// gpuAutoFailed is set when an automatic GPU start failed; later Local
+	// starts go straight to CPU.
+	gpuAutoFailed bool
+}
+
+// offload is how many model layers an executor puts on the GPU.
+type offload int
+
+const (
+	offloadNone offload = iota // -ngl 0, no GPU backend loaded
+	offloadAuto                // -ngl auto: as many layers as fit
+	offloadAll                 // -ngl 99 and the GPU check (strict mode)
+)
+
+func (m *Manager) offloadFor(local bool) offload {
+	switch {
+	case m.cfg.GPU:
+		return offloadAll
+	case local && m.cfg.GPUAuto && !m.gpuAutoFailed:
+		return offloadAuto
+	}
+	return offloadNone
+}
+
+// GPUStatus reports the Local inference GPU mode for status and logs:
+// "strict", "auto", "cpu-fallback" (auto failed) or "off".
+func (m *Manager) GPUStatus() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case m.cfg.GPU:
+		return "strict"
+	case m.cfg.GPUAuto && m.gpuAutoFailed:
+		return "cpu-fallback"
+	case m.cfg.GPUAuto:
+		return "auto"
+	}
+	return "off"
 }
 
 func New(cfg Config) (*Manager, error) {
@@ -268,7 +315,7 @@ func defaultGPUVerify(ctx context.Context, pid int) bool {
 	return false
 }
 
-func (m *Manager) buildArgs(host, port, modelPath string, embedding bool) []string {
+func (m *Manager) buildArgs(host, port, modelPath string, embedding bool, mode offload) []string {
 	args := []string{
 		"--host", host,
 		"--no-webui",
@@ -283,11 +330,16 @@ func (m *Manager) buildArgs(host, port, modelPath string, embedding bool) []stri
 		// llama-server serves /embeddings only with --embedding (501 otherwise).
 		args = append(args, "--embedding")
 	}
-	if m.cfg.GPU {
+	switch mode {
+	case offloadAll:
 		// Request full GPU offload; the post-start check fails closed if the
 		// accelerator did not actually take the model.
 		args = append(args, "-ngl", "99")
-	} else {
+	case offloadAuto:
+		// llama.cpp fits as many layers as the GPU holds, keeping a margin
+		// free (--fit, on by default).
+		args = append(args, "-ngl", "auto")
+	default:
 		args = append(args, "-ngl", "0")
 	}
 	args = append(args, m.cfg.ExtraArgs...)
@@ -377,6 +429,32 @@ func (m *Manager) localExecutorClientLocked() (*localexec.Client, error) {
 }
 
 func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) (*serverProc, error) {
+	mode := m.offloadFor(local)
+	proc, err := m.startModeLocked(modelID, modelPath, local, embedding, mode)
+	if err != nil && mode == offloadAuto {
+		// A broken or sandbox-blocked GPU driver must not stop Local
+		// inference: retry once on CPU without loading the GPU backend.
+		m.gpuAutoFailed = true
+		log.Printf("infer: GPU start failed, Local inference continues on CPU: %s", firstLine(err.Error()))
+		return m.startModeLocked(modelID, modelPath, local, embedding, offloadNone)
+	}
+	if err == nil && mode == offloadAuto {
+		log.Printf("infer: Local inference started with GPU offload (auto)")
+	}
+	return proc, err
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
+}
+
+func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bool, mode offload) (*serverProc, error) {
 	llamaPath, err := m.llamaPath()
 	if err != nil {
 		return nil, err
@@ -421,7 +499,8 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 			_ = os.RemoveAll(socketDir)
 			return nil, err
 		}
-		pid, err := client.Spawn(llamaPath, m.buildArgs(hostArg, portArg, modelPath, embedding), key)
+		pid, err := client.SpawnWith(llamaPath, m.buildArgs(hostArg, portArg, modelPath, embedding, mode), key,
+			localexec.SpawnOptions{GPU: mode != offloadNone})
 		if err != nil {
 			_ = os.RemoveAll(socketDir)
 			return nil, fmt.Errorf("local executor helper spawn: %w", err)
@@ -435,8 +514,8 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 			close(proc.done)
 		}()
 	} else {
-		cmd := exec.Command(llamaPath, m.buildArgs(hostArg, portArg, modelPath, embedding)...)
-		cmd.Env = append(os.Environ(), "LLAMA_API_KEY="+key)
+		cmd := exec.Command(llamaPath, m.buildArgs(hostArg, portArg, modelPath, embedding, mode)...)
+		cmd.Env = append(localexec.WithGPUBackend(os.Environ(), llamaPath, mode != offloadNone), "LLAMA_API_KEY="+key)
 		cmd.Stdout = logBuf
 		cmd.Stderr = logBuf
 		setProcAttrs(cmd)
@@ -483,7 +562,7 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 				// GPU is requested: the executor must actually hold GPU
 				// compute resources. A missing/broken accelerator runtime
 				// fails closed rather than silently running on CPU.
-				if m.cfg.GPU {
+				if mode == offloadAll {
 					verify := m.cfg.GPUVerify
 					if verify == nil {
 						verify = defaultGPUVerify

@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 # Fetch the pinned official llama.cpp build for one platform, verify its
 # SHA-256 and copy llama-server with its libraries into app/src-tauri/llama/.
+# On Linux and Windows the Vulkan backend library from the same release goes
+# into llama/gpu/: it is loaded only when the daemon asks for GPU offload
+# (GGML_BACKEND_PATH), so a CPU retry after a GPU failure never loads it.
+# macOS builds include Metal in llama-server itself.
 # Usage: fetch-llama.sh linux|windows|macos
 set -euo pipefail
 TAG=b13559
 case "${1:?platform}" in
-  linux)   ASSET=llama-$TAG-bin-ubuntu-x64.tar.gz;  SHA=d631ae492143ce7c059d2625c33a729a91aa22a75b2c14392dee2ccea6b79ecb ;;
-  windows) ASSET=llama-$TAG-bin-win-cpu-x64.zip;    SHA=12006875947be52fd210d0b764162e86838ad7624d6e837f9978f5da8a8c8344 ;;
-  macos)   ASSET=llama-$TAG-bin-macos-arm64.tar.gz; SHA=59fdff6b7407771bbeb3cfe7122fcb908193905ff8b2046467a87391c9f19d44 ;;
+  linux)   ASSET=llama-$TAG-bin-ubuntu-x64.tar.gz;  SHA=d631ae492143ce7c059d2625c33a729a91aa22a75b2c14392dee2ccea6b79ecb
+           GPU_ASSET=llama-$TAG-bin-ubuntu-vulkan-x64.tar.gz; GPU_SHA=54c47b58beee834979eab8ea12c7aa6a79c899b93dce2e9dc19c5991dd9c5a6f
+           GPU_LIB=libggml-vulkan.so ;;
+  windows) ASSET=llama-$TAG-bin-win-cpu-x64.zip;    SHA=12006875947be52fd210d0b764162e86838ad7624d6e837f9978f5da8a8c8344
+           GPU_ASSET=llama-$TAG-bin-win-vulkan-x64.zip; GPU_SHA=4d21c498e36e6ae685ad5a42deffb3b1824957e4fce7b522069fa341ee137031
+           GPU_LIB=ggml-vulkan.dll ;;
+  macos)   ASSET=llama-$TAG-bin-macos-arm64.tar.gz; SHA=59fdff6b7407771bbeb3cfe7122fcb908193905ff8b2046467a87391c9f19d44
+           GPU_ASSET= ;;
   *) echo "unknown platform $1" >&2; exit 2 ;;
 esac
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -49,4 +58,19 @@ for f in "$SRC"/*; do
   esac
 done
 test -f "$OUT/llama-server" || test -f "$OUT/llama-server.exe"
-echo "llama.cpp $TAG ($1): $(ls "$OUT" | wc -l) files"
+if [ -n "$GPU_ASSET" ]; then
+  curl -fsSL --retry 3 -o "$WORK/$GPU_ASSET" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/$GPU_ASSET"
+  echo "$GPU_SHA  $WORK/$GPU_ASSET" | sha256sum -c -
+  mkdir -p "$WORK/g"
+  case "$GPU_ASSET" in
+    *.zip)
+      if command -v unzip >/dev/null; then (cd "$WORK/g" && unzip -q "../$GPU_ASSET")
+      else 7z x -y -bd -o"$WORK/g" "$WORK/$GPU_ASSET" >/dev/null; fi ;;
+    *)     tar xzf "$WORK/$GPU_ASSET" -C "$WORK/g" ;;
+  esac
+  LIB=$(find "$WORK/g" -name "$GPU_LIB" | head -1)
+  test -n "$LIB" || { echo "missing $GPU_LIB in $GPU_ASSET" >&2; exit 1; }
+  mkdir -p "$OUT/gpu"
+  cp -L "$LIB" "$OUT/gpu/$GPU_LIB"
+fi
+echo "llama.cpp $TAG ($1): $(find "$OUT" -type f | wc -l) files"
