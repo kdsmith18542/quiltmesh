@@ -306,7 +306,7 @@ func TestGovernorEnvelopePersistenceUIAndNativePaths(t *testing.T) {
 	}
 	// Invalid envelope rejected on both paths.
 	bad := reopened2.GovernorEnvelope()
-	bad.Resources.CPU.DutyPct = 11
+	bad.Resources.CPU.DutyPct = 101
 	if _, err := reopened2.UpdateGovernorEnvelopeNative(bad); err == nil {
 		t.Fatal("native accepted invalid envelope")
 	}
@@ -342,7 +342,7 @@ func TestStoreMigratesLegacyDonationToEnvelope(t *testing.T) {
 	if err := os.MkdirAll(badDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	badJSON := `{"version":1,"models":{},"donation":{"sharedMode":false,"uploadCapPct":10,"diskCapGb":50,"idleOnly":true},"governor":{"v":0,"sharedMode":false,"resources":{"cpu":{"enabled":false,"dutyPct":99,"windowMs":10000,"burstMs":250},"gpu":{"enabled":false,"dutyPct":10,"windowMs":10000,"burstMs":250,"vramBytes":1073741824},"ram":{"enabled":false,"maxBytes":2147483648},"disk":{"enabled":false,"maxBytes":53687091200,"maxFreePct":10},"network":{"enabled":false,"upPct":10,"downPct":10,"upKbpsOverride":null,"downKbpsOverride":null},"uploadBytesMonth":53687091200},"guards":{"idleOnly":true,"idleThresholdSec":300,"pauseOnBattery":true,"pauseOnMetered":true,"foregroundEvict":true},"leaseMs":2000}}`
+	badJSON := `{"version":1,"models":{},"donation":{"sharedMode":false,"uploadCapPct":10,"diskCapGb":50,"idleOnly":true},"governor":{"v":0,"sharedMode":false,"resources":{"cpu":{"enabled":false,"dutyPct":101,"windowMs":10000,"burstMs":250},"gpu":{"enabled":false,"dutyPct":10,"windowMs":10000,"burstMs":250,"vramBytes":1073741824},"ram":{"enabled":false,"maxBytes":2147483648},"disk":{"enabled":false,"maxBytes":53687091200,"maxFreePct":10},"network":{"enabled":false,"upPct":10,"downPct":10,"upKbpsOverride":null,"downKbpsOverride":null},"uploadBytesMonth":53687091200},"guards":{"idleOnly":true,"idleThresholdSec":300,"pauseOnBattery":true,"pauseOnMetered":true,"foregroundEvict":true},"leaseMs":2000}}`
 	if err := os.WriteFile(filepath.Join(badDir, "state.json"), []byte(badJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -390,5 +390,44 @@ func TestMonthlyUploadUsagePersistsAndResets(t *testing.T) {
 	}
 	if month, used := reopened.UploadUsage(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)); month != "2027-01" || used != 7 {
 		t.Fatalf("persisted usage = %q %d", month, used)
+	}
+}
+
+// The donation slider (06 #60) maps to the envelope share and CPU/GPU duty,
+// survives the round trip, and the settings API only lowers it.
+func TestDonationSharePctRoundTripAndLowerOnly(t *testing.T) {
+	d := DefaultDonation()
+	if d.SharePct != 0 {
+		t.Fatalf("default share = %d, want 0", d.SharePct)
+	}
+	d.SharedMode = true
+	d.CPU = true
+	d.GPU = true
+	d.SharePct = 40
+	env := EnvelopeFromDonation(d, 0)
+	if env.SharePct != 40 || env.Resources.CPU.DutyPct != 40 || env.Resources.GPU.DutyPct != 40 {
+		t.Fatalf("envelope share/duty = %g/%g/%g", env.SharePct, env.Resources.CPU.DutyPct, env.Resources.GPU.DutyPct)
+	}
+	if err := env.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := DonationFromEnvelope(env, false).SharePct; got != 40 {
+		t.Fatalf("projected share = %d", got)
+	}
+	lower := d
+	lower.SharePct = 15
+	out, err := EnvelopeForDonationUpdate(env, lower)
+	if err != nil || out.SharePct != 15 || out.Resources.GPU.DutyPct != 15 {
+		t.Fatalf("lower share = %+v err=%v", out.SharePct, err)
+	}
+	higher := d
+	higher.SharePct = 60
+	if _, err := EnvelopeForDonationUpdate(env, higher); !errors.Is(err, ErrCapRaise) {
+		t.Fatalf("raise share error = %v", err)
+	}
+	over := d
+	over.SharePct = 101
+	if _, err := EnvelopeForDonationUpdate(env, over); !errors.Is(err, ErrCapRaise) {
+		t.Fatalf("share over 100 error = %v", err)
 	}
 }

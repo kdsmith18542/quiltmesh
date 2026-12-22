@@ -67,7 +67,8 @@ only behind passed gates.
    supervision. If the Go↔iroh sidecar boundary proves painful in the
    Phase 0 spike, an all-Rust daemon is the fallback.
 4. **Hard cap definition** (defaults; user can only lower, except the
-   opt-in idle boost, #49):
+   opt-in idle boost, #49; the compute and memory caps below are
+   superseded by the 0-100% share, #60):
    - CPU: ≤10% of total CPU time across all cores, 10 s window.
    - GPU: ≤10% busy duty over 10 s, and only while nothing else is
      using the GPU.
@@ -585,7 +586,8 @@ only behind passed gates.
     *Why:* ratio alone punishes people who download a lot and rewards
     nothing in Shared mode compute; verified work covers both seeding
     and slices and resists farming.
-49. **Opt-in idle boost to 20%** (21 Dec 2026). The default share stays
+49. **Opt-in idle boost to 20%** (21 Dec 2026; the 20% limit is superseded
+    by #60, whether a boost stays is open). The default share stays
     at 10% (#4). A donor may turn on "Give more while idle", off by
     default, which raises the share to at most 20% only while the PC is
     idle.
@@ -678,11 +680,15 @@ only behind passed gates.
     - A donor whose share is too small to host any slice gets no
       assignments and is told so in plain words (for example "at this
       level your PC can't hold a model piece yet").
-    - Still to decide: one slider for all resources or one per resource;
-      whether bandwidth and the monthly data cap follow it; whether the
-      idle boost stays as "give more while idle" above the chosen share.
-    - The governor's fixed ceilings (`MaxDutyPct`, `MaxMemoryPct`) and the
-      docs that state 10%/20% are updated when this is built.
+    - Built (22 Dec 2026): one slider for CPU time, GPU time, RAM and
+      VRAM. The envelope carries `sharePct`; volunteer duty is the lower
+      of the duty setting and the share, and the memory ceiling is the
+      lower of the byte limit and the share of the machine. Operator
+      envelopes ignore it. Bandwidth (at most 10%) and the monthly data
+      cap keep their own limits.
+    - Still to decide: whether the idle boost stays as "give more while
+      idle" above the chosen share. The "share too small" message is not
+      built yet.
 
 ## Still open
 

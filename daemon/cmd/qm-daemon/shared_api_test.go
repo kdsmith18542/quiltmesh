@@ -137,6 +137,10 @@ func waitNativeEnabled(t *testing.T, client *http.Client, cfg daemonConfigFile, 
 	resp := daemonRequest(t, client, cfg, http.MethodGet, "/api/governor", "", nil)
 	decodeJSONToMap(t, resp, &env)
 	env["sharedMode"] = true
+	if enableCPU {
+		// A donor at the classic 10% share (06 #60).
+		env["sharePct"] = 10
+	}
 	resources, _ := env["resources"].(map[string]any)
 	if resources != nil {
 		if cpu, ok := resources["cpu"].(map[string]any); ok {

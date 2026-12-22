@@ -697,9 +697,10 @@ Fixed (starting values, revisable with evidence in 06):
 - Piece 1 MiB; stall limit 5 s; hole-punch wait 10 s (S1).
 - HTTPS: 8 parallel ranges, re-resolve hourly (06 #21).
 - Spot-check rate and tolerance as in §10.
-- Shared mode caps: sliding-window ~10% duty/bandwidth ceilings with
-  bounded bursts and preemption; memory ≤10% of the machine's own
-  RAM/VRAM; volunteer donors run pipeline slices only, never a whole
+- Shared mode caps: the donor's share, 0 to 100% (default 0), sets the
+  sliding-window CPU/GPU duty ceilings (bounded bursts and preemption)
+  and the memory ceiling on the machine's own RAM/VRAM; bandwidth stays
+  at most 10%; volunteer donors run pipeline slices only, never a whole
   model; whole-model routes only from certified maintainer nodes
   (CPU-only, 25% CPU/RAM) (06 #33/#34/#45).
 
@@ -713,7 +714,7 @@ Open:
 - Exact curated ONNX contrib-op list policy (the signed descriptor-bound
   `allowed_contrib_ops` validation mechanism is implemented; the project's
   curated op-name list remains a policy choice).
-- Shared mode throughput targets under default 10% caps; warm-route
+- Shared mode throughput targets across donor shares; warm-route
   scheduling under churn; DeepSeek-class MoE pipeline feasibility
   (start with distills/smaller MoE; full 671B-class likely needs
   co-located boost nodes first).

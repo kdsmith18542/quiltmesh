@@ -55,6 +55,7 @@ func newMonitorFixture(t *testing.T, sampler hardware.GPUSampler, mutate func(*E
 	t.Helper()
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	env := DefaultEnvelope()
+	env.SharePct = 10
 	env.SharedMode = true
 	env.Resources.GPU.Enabled = true
 	env.Resources.GPU.VRAMBytes = 1 << 30
@@ -486,6 +487,7 @@ func TestResourceMonitorTrackingValidationAndSamplingCycle(t *testing.T) {
 	calls := make(chan struct{}, 8)
 	var gov *Governor
 	env := DefaultEnvelope()
+	env.SharePct = 10
 	env.SharedMode = true
 	env.Resources.GPU.Enabled = true
 	gov, err := New(env, f.now)

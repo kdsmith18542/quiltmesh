@@ -31,6 +31,7 @@ const defaultSettings: ApiDonationSettings = {
   storageCache: false,
   cpu: false,
   gpu: false,
+  sharePct: 0,
   uploadCapPct: 10,
   downCapPct: 10,
   diskCapGb: 50,
@@ -295,7 +296,10 @@ export default function App() {
     try {
       if (requiresNativeApproval(settings, next)) {
         const currentEnvelope = await daemonApi.governor();
-        const desiredEnvelope = envelopeForSettings(currentEnvelope, next);
+        const device = status?.device;
+        const desiredEnvelope = envelopeForSettings(currentEnvelope, next, device
+          ? { ramBytes: device.ramTotalBytes, vramBytes: device.vramGb * 1024 ** 3 }
+          : undefined);
         await requestNativeGovernorApproval(desiredEnvelope);
         // Native approval updated the persisted envelope. Sync the legacy
         // settings view (e.g. local pause flag) and refresh the UI.

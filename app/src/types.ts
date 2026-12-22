@@ -63,6 +63,7 @@ export interface DonationSettings {
   storageCache: boolean;
   cpu: boolean;
   gpu: boolean;
+  sharePct: number;
   uploadCapPct: number;
   downCapPct: number;
   diskCapGb: number;

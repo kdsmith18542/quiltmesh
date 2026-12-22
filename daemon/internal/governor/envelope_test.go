@@ -14,6 +14,7 @@ func i64(v int64) *int64 { return &v }
 func enabledEnvelope() Envelope {
 	e := DefaultEnvelope()
 	e.SharedMode = true
+	e.SharePct = 10
 	e.Resources.CPU.Enabled = true
 	e.Resources.GPU.Enabled = true
 	e.Resources.RAM.Enabled = true
@@ -77,14 +78,17 @@ func TestEnvelopeValidationRejectsBadValues(t *testing.T) {
 		{"bad version", func(e *Envelope) { e.V = 1 }},
 		{"zero lease", func(e *Envelope) { e.LeaseMs = 0 }},
 		{"huge lease", func(e *Envelope) { e.LeaseMs = maxLeaseMs + 1 }},
-		{"cpu pct too high", func(e *Envelope) { e.Resources.CPU.DutyPct = 10.1 }},
+		{"cpu pct too high", func(e *Envelope) { e.Resources.CPU.DutyPct = 100.1 }},
+		{"share too high", func(e *Envelope) { e.SharePct = 100.1 }},
+		{"share negative", func(e *Envelope) { e.SharePct = -1 }},
+		{"share NaN", func(e *Envelope) { e.SharePct = math.NaN() }},
 		{"cpu pct negative", func(e *Envelope) { e.Resources.CPU.DutyPct = -1 }},
 		{"cpu pct NaN", func(e *Envelope) { e.Resources.CPU.DutyPct = math.NaN() }},
 		{"cpu window zero", func(e *Envelope) { e.Resources.CPU.WindowMs = 0 }},
 		{"cpu window overflow", func(e *Envelope) { e.Resources.CPU.WindowMs = maxDutyWindowMs + 1 }},
 		{"cpu burst negative", func(e *Envelope) { e.Resources.CPU.BurstMs = -1 }},
 		{"cpu burst overflow", func(e *Envelope) { e.Resources.CPU.BurstMs = maxDutyWindowMs + 1 }},
-		{"gpu pct too high", func(e *Envelope) { e.Resources.GPU.DutyPct = 11 }},
+		{"gpu pct too high", func(e *Envelope) { e.Resources.GPU.DutyPct = 101 }},
 		{"gpu window zero", func(e *Envelope) { e.Resources.GPU.WindowMs = 0 }},
 		{"gpu burst negative", func(e *Envelope) { e.Resources.GPU.BurstMs = -1 }},
 		{"gpu vram zero", func(e *Envelope) { e.Resources.GPU.VRAMBytes = 0 }},
@@ -277,7 +281,7 @@ func TestApplyNativeUpdateCanEnableAndRaiseWithinCeilings(t *testing.T) {
 	}
 	// Native path still enforces hard policy ceilings.
 	tooHigh := next
-	tooHigh.Resources.CPU.DutyPct = 11
+	tooHigh.Resources.CPU.DutyPct = 101
 	if _, err := ApplyNativeUpdate(cur, tooHigh); err == nil || errors.Is(err, ErrNativeApprovalRequired) {
 		t.Fatalf("over-ceiling native update error = %v", err)
 	}
@@ -328,12 +332,12 @@ func TestOperatorEnvelopeProfileCapsAndImmutability(t *testing.T) {
 	}
 	// Operator ceilings are finite and still validated.
 	for name, mutate := range map[string]func(*Envelope){
-		"cpu duty over 25": func(e *Envelope) { e.Resources.CPU.DutyPct = MaxOperatorCPUDutyPct + 0.1 },
-		"gpu duty over 10": func(e *Envelope) { e.Resources.GPU.DutyPct = MaxDutyPct + 0.1 },
-		"gpu enabled":      func(e *Envelope) { e.Resources.GPU.Enabled = true },
-		"network pct over": func(e *Envelope) { e.Resources.Network.UpPct = 100.1 },
-		"disk over":        func(e *Envelope) { e.Resources.Disk.MaxBytes = MaxOperatorDiskBytes + 1 },
-		"monthly over":     func(e *Envelope) { e.Resources.UploadBytesMonth = MaxOperatorMonthlyUploadBytes + 1 },
+		"cpu duty over 25":  func(e *Envelope) { e.Resources.CPU.DutyPct = MaxOperatorCPUDutyPct + 0.1 },
+		"gpu duty over 100": func(e *Envelope) { e.Resources.GPU.DutyPct = MaxSharePct + 0.1 },
+		"gpu enabled":       func(e *Envelope) { e.Resources.GPU.Enabled = true },
+		"network pct over":  func(e *Envelope) { e.Resources.Network.UpPct = 100.1 },
+		"disk over":         func(e *Envelope) { e.Resources.Disk.MaxBytes = MaxOperatorDiskBytes + 1 },
+		"monthly over":      func(e *Envelope) { e.Resources.UploadBytesMonth = MaxOperatorMonthlyUploadBytes + 1 },
 	} {
 		bad := op
 		mutate(&bad)
@@ -362,8 +366,8 @@ func TestOperatorEnvelopeProfileCapsAndImmutability(t *testing.T) {
 	if _, err := ApplyNativeUpdate(op, changed); err == nil {
 		t.Fatal("native update changed operator profile")
 	}
-	// Maintainer DutyBucket accepts the 25% CPU profile but not 100%, while
-	// volunteer buckets retain the 10% hard ceiling.
+	// Maintainer DutyBucket accepts the 25% CPU profile but not 100%; a
+	// volunteer bucket goes to 100% (the envelope caps it at the share).
 	now := time.Unix(1700000000, 0)
 	if _, err := NewDutyBucket(DutyLimit{DutyPct: MaxOperatorCPUDutyPct, WindowMs: 1000, BurstMs: 100, Operator: true}, now); err != nil {
 		t.Fatalf("operator duty bucket rejected: %v", err)
@@ -371,7 +375,76 @@ func TestOperatorEnvelopeProfileCapsAndImmutability(t *testing.T) {
 	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100, WindowMs: 1000, BurstMs: 100, Operator: true}, now); err == nil {
 		t.Fatal("operator duty bucket accepted 100%")
 	}
-	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100, WindowMs: 1000, BurstMs: 100}, now); err == nil {
-		t.Fatal("volunteer duty bucket accepted 100%")
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100, WindowMs: 1000, BurstMs: 100}, now); err != nil {
+		t.Fatalf("volunteer duty bucket rejected 100%%: %v", err)
+	}
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: 100.1, WindowMs: 1000, BurstMs: 100}, now); err == nil {
+		t.Fatal("volunteer duty bucket accepted 100.1%")
+	}
+}
+
+// The donation slider (06 #60): a volunteer's duty and memory follow the
+// chosen share, zero donates nothing, and only native approval raises it.
+func TestSharePctSetsVolunteerCeilings(t *testing.T) {
+	machine := MachineMemory{RAMBytes: 16 << 30, VRAMBytes: 8 << 30}
+	e := enabledEnvelope()
+	e.Resources.CPU.DutyPct = 100
+	e.Resources.GPU.DutyPct = 100
+	e.Resources.RAM.MaxBytes = 64 << 30
+	e.Resources.GPU.VRAMBytes = 64 << 30
+	for _, share := range []float64{0, 10, 50, 100} {
+		e.SharePct = share
+		if err := e.Validate(); err != nil {
+			t.Fatalf("share %g invalid: %v", share, err)
+		}
+		if got := e.CPUDutyLimit().DutyPct; got != share {
+			t.Fatalf("share %g: cpu duty %g", share, got)
+		}
+		if got := e.GPUDutyLimit().DutyPct; got != share {
+			t.Fatalf("share %g: gpu duty %g", share, got)
+		}
+		if got, want := MemoryCeiling(e, ResourceGPU, machine), uint64(float64(8<<30)*share/100); got != want {
+			t.Fatalf("share %g: vram ceiling %d, want %d", share, got, want)
+		}
+		if got, want := MemoryCeiling(e, ResourceCPU, machine), uint64(float64(16<<30)*share/100); got != want {
+			t.Fatalf("share %g: ram ceiling %d, want %d", share, got, want)
+		}
+	}
+	// A lower duty setting or byte limit still wins over the share.
+	e.SharePct = 50
+	e.Resources.GPU.DutyPct = 20
+	e.Resources.GPU.VRAMBytes = 1 << 30
+	if got := e.GPUDutyLimit().DutyPct; got != 20 {
+		t.Fatalf("gpu duty under share = %g", got)
+	}
+	if got := MemoryCeiling(e, ResourceGPU, machine); got != 1<<30 {
+		t.Fatalf("vram byte limit under share = %d", got)
+	}
+	// The UI may lower the share but not raise it.
+	cur := e
+	lower := e
+	lower.SharePct = 20
+	if _, err := ApplyUIUpdate(cur, lower); err != nil {
+		t.Fatalf("UI lower share: %v", err)
+	}
+	higher := e
+	higher.SharePct = 80
+	if _, err := ApplyUIUpdate(cur, higher); !errors.Is(err, ErrNativeApprovalRequired) {
+		t.Fatalf("UI raise share error = %v", err)
+	}
+	if out, err := ApplyNativeUpdate(cur, higher); err != nil || out.SharePct != 80 {
+		t.Fatalf("native raise share = %+v err=%v", out.SharePct, err)
+	}
+	// Operator envelopes keep their fixed caps whatever the share says.
+	op := e
+	op.Operator = true
+	op.SharePct = 0
+	op.Resources.GPU.Enabled = false
+	op.Resources.CPU.DutyPct = MaxOperatorCPUDutyPct
+	if got := op.CPUDutyLimit().DutyPct; got != MaxOperatorCPUDutyPct {
+		t.Fatalf("operator cpu duty = %g", got)
+	}
+	if got, want := MemoryCeiling(op, ResourceCPU, machine), uint64(float64(16<<30)*MaxOperatorMemoryPct/100); got > want {
+		t.Fatalf("operator ram ceiling %d above %d", got, want)
 	}
 }

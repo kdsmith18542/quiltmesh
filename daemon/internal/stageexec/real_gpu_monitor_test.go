@@ -56,6 +56,7 @@ func TestRealGPUStagesUnderResourceMonitor(t *testing.T) {
 	}
 
 	env := governor.DefaultEnvelope()
+	env.SharePct = 10
 	env.SharedMode = true
 	env.Resources.GPU.Enabled = true
 	gov, err := governor.New(env, time.Now())

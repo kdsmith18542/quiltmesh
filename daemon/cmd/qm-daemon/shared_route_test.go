@@ -41,6 +41,7 @@ func waitTrackerRoutes(t *testing.T, cli *tracker.Client, manifest, stage string
 func TestSharedRouteAnnouncerPublishesAndWithdraws(t *testing.T) {
 	now := time.Now().UTC()
 	env := governor.DefaultEnvelope()
+	env.SharePct = 10
 	env.SharedMode = true
 	env.Resources.CPU.Enabled = true
 	env.Resources.RAM.Enabled = true

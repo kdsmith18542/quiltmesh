@@ -1,7 +1,7 @@
 # Context, KV-state economics, and optional app-layer inference backlog
 
 Status: planning/backlog note (21 Dec 2026). It does not add a v1/v2 gate or
-relax any privacy, relay-only, 10%-cap, receipt or spot-check rule.
+relax any privacy, relay-only, donor-share cap, receipt or spot-check rule.
 
 ## Evidence and problem statement
 
@@ -20,7 +20,7 @@ That is ~32 KiB of KV state per layer stage per context slot; hidden
 activations are much smaller. The requester currently carries every stage's
 state in memory, sends it to stage donors each step, and zeroes it on return;
 no donor persists state. This keeps the trust model simple but limits
-long-context requests, especially on modest requesters and 10%-capped donors.
+long-context requests, especially on modest requesters and low-share donors.
 P3k also showed 2 MiB KV tensors exercising chunked stage framing.
 
 ## Worth using/trying sooner (tracked follow-ups after current Phase 3 gates)

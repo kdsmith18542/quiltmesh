@@ -10,8 +10,9 @@ models on ordinary home PCs and laptops. It has no token and no paywall.
   full speed. Nothing is shared or donated while Local mode is on.
 - **Shared mode** is opt-in. It has its own chat that runs on the network
   without a full download. Donors run small **slices** of a model, never
-  a whole model, within hard caps of at most 10% of their CPU, GPU, RAM,
-  VRAM and bandwidth. Capped, CPU-only maintainer nodes fill gaps while
+  a whole model, within a share of their CPU, GPU, RAM and VRAM that they
+  choose on a slider from 0 to 100%, and at most 10% of their bandwidth.
+  Capped, CPU-only maintainer nodes fill gaps while
   the network is small.
 - **Reciprocity credits** reward donors with priority instead of a
   cryptocurrency. A sponsor zone, ad-boost and premium servers fund the

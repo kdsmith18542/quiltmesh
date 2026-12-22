@@ -154,6 +154,7 @@ func TestGovernorConfigExplicitMissingFailsStartup(t *testing.T) {
 func testSharedEnvelope() governor.Envelope {
 	env := governor.DefaultEnvelope()
 	env.SharedMode = true
+	env.SharePct = 10
 	env.Resources.Network.Enabled = true
 	return env
 }

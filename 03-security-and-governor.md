@@ -273,13 +273,14 @@ work packages are specified in
   25% CPU and 25% of RAM.
 - **Every resource capped:** CPU time, GPU duty, VRAM, RAM, disk,
   up/down bandwidth, data/month, hours/day. No routing around.
-  Default Shared mode caps (06 #4/#34; user can only lower or turn
-  off): CPU ≤10% of total CPU time over 10 s; GPU ≤10% busy duty over
-  10 s and only when the GPU is otherwise idle; VRAM ≤10% of the
-  machine's measured VRAM (default max 1 GiB); RAM ≤10% of the machine's
-  measured RAM (default max 2 GiB) — the governor, the admission check,
-  the advertised route memory and the OS sandbox all apply the lower of
-  the byte limit and 10% of the machine; tile cache for others ≤10% of free disk (max
+  Shared mode caps (06 #4/#34/#60): the donor chooses a share from 0 to
+  100% (default 0, nothing shared). Lowering it is immediate; raising it
+  needs the native confirmation. The share caps CPU time over 10 s, GPU
+  busy duty over 10 s (only when the GPU is otherwise idle), VRAM and
+  RAM at that percentage of the machine's measured totals; the
+  governor, the admission check, the advertised route memory and the OS
+  sandbox all apply the lower of the byte limit and the share of the
+  machine; tile cache for others ≤10% of free disk (max
   50 GiB, only when storage/cache donation is opted in); bandwidth
   ≤10% of measured up/down with separate upload/download speed toggles
   (BitTorrent-style, user-lowerable); upload 50 GiB/month, 0 on
@@ -316,7 +317,7 @@ work packages are specified in
   a script-injection bug in the GUI (e.g. via text from an index)
   can't raise the cap. The GUI renders index text as plain text /
   sanitised markdown under a strict Content Security Policy, with no
-  remote scripts. Consumer-app ceiling ~10% background donation; user's own
+  remote scripts. Background donation is the share the user chose; user's own
   local inference unrestricted. Dedicated-node mode, if ever, is a
   separate explicit choice.
 - **Plain language:** meters, the Local inference / Shared mode switch,

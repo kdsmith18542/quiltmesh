@@ -19,6 +19,7 @@ import (
 func sharedEnvelope() governor.Envelope {
 	env := governor.DefaultEnvelope()
 	env.SharedMode = true
+	env.SharePct = 10
 	env.Resources.Network.Enabled = true
 	env.Resources.Network.UpPct = 10
 	return env
@@ -129,9 +130,21 @@ func TestEnvelopeStorePersistenceAndPermissions(t *testing.T) {
 
 func newTestGovernorServer(t *testing.T, guardTTL time.Duration) (*Server, *httptest.Server, *EnvelopeStore) {
 	t.Helper()
+	return newTestGovernorServerWith(t, guardTTL, nil)
+}
+
+// newTestGovernorServerWith starts the server from initial, so duty buckets
+// begin full at its share instead of refilling from a zero share.
+func newTestGovernorServerWith(t *testing.T, guardTTL time.Duration, initial *governor.Envelope) (*Server, *httptest.Server, *EnvelopeStore) {
+	t.Helper()
 	store, err := OpenEnvelopeStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if initial != nil {
+		if err := store.Save(*initial); err != nil {
+			t.Fatal(err)
+		}
 	}
 	srv, err := NewServer(ServerConfig{
 		Store:       store,
@@ -382,13 +395,10 @@ func TestConfigFilePermissionsAndContent(t *testing.T) {
 }
 
 func TestClientAdmissionDutyAndQuantumThroughWatchdog(t *testing.T) {
-	srv, ts, _ := newTestGovernorServer(t, time.Second)
 	env := sharedEnvelope()
 	env.Resources.CPU.Enabled = true
 	env.Resources.RAM.Enabled = true
-	if _, err := srv.applyEnvelope(env, true); err != nil {
-		t.Fatal(err)
-	}
+	_, ts, _ := newTestGovernorServerWith(t, time.Second, &env)
 	client, err := NewClient(ClientConfig{URL: ts.URL, Token: "api-secret"})
 	if err != nil {
 		t.Fatal(err)

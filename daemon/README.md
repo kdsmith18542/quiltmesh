@@ -303,8 +303,8 @@ Shared-mode paths through the separate `qm-governor` watchdog process
 (`internal/governor/watchdog`) and Linux OS supervisor
 (`internal/governor/supervisor`):
 
-- `Envelope`: versioned Shared-mode policy (defaults Local/off, 10% duty,
-  50 GiB monthly cap, 2 s leases, idle/battery/metered/foreground guards on),
+- `Envelope`: versioned Shared-mode policy (defaults Local/off, donation
+  share `sharePct` 0, which donates nothing (06 #60), 50 GiB monthly cap, 2 s leases, idle/battery/metered/foreground guards on),
   validation/hard ceilings, lower-only `ApplyUIUpdate` (raising caps, enabling
   Shared mode/resources or weakening guards returns `ErrNativeApprovalRequired`)
   and `ApplyNativeUpdate` for the native-dialog path.

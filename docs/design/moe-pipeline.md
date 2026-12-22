@@ -45,10 +45,10 @@ Assumptions, each to be measured in the work below:
 - Runtime overhead per helper: **400 MiB on CUDA** (measured in
   [P3p](../../spikes/results/P3p.md)); **150 MiB on CPU** (estimate).
 - Each layer also needs its 4k-token KV and about 32 MiB of activations.
-- Donor shares: GPU default 1 GiB, held to 10% of VRAM; RAM default
-  2 GiB, held to 10% of RAM. A donor may raise its share up to 10% through
-  the native approval dialog, and to 20% while idle with the opt-in boost
-  (06 #49), which roughly halves the donor counts below.
+- Donor shares: the table assumes the earlier 10% rule (GPU default 1 GiB,
+  held to 10% of VRAM; RAM default 2 GiB, held to 10% of RAM). Donors now
+  choose a share from 0 to 100% (06 #60); a 24 GB card at 50% holds about
+  five times the 10% row, so donor counts fall as shares rise.
 - Consecutive whole layers are packed per donor; embedding and head run on
   the requester (proposal below).
 
@@ -72,7 +72,7 @@ hold one copy, but every MoE layer costs two hops instead of one.
 
 Per-donor compute is small: one token through one layer reads about
 43 MiB of weights (attention, shared expert and 4 routed experts), a few
-milliseconds of work. The 10% duty cap is not the limit. Route length is.
+milliseconds of work. The duty cap is not the limit. Route length is.
 
 ## Latency is the constraint
 
@@ -82,8 +82,8 @@ about 0.96 s per stage hop ([P3n](../../spikes/results/P3n.md)), which
 would mean 10–45 s per token. Usable chat needs about 1 token/s, so the
 plan targets both the hop count and the tokens carried per pass:
 
-1. **Fewer, larger slices.** Prefer CPU donors and donors who raise their
-   share to 10%; place consecutive layers on one donor.
+1. **Fewer, larger slices.** Prefer CPU donors and donors with larger
+   shares; place consecutive layers on one donor.
 2. **Several tokens per pass.** Each pass verifies a batch of drafted
    tokens instead of one. Prompt-lookup drafting (copying likely
    continuations from the context) needs no extra model; a small draft

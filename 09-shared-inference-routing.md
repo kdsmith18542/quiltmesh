@@ -35,9 +35,9 @@ beyond 512 slots, and DeepSeek-class MoE placement.
   to maintainer nodes (06 #45):
   - **3b pipeline route (the swarm):** models are split into stages/expert
     slices stored on multiple donors; the requester coordinates the
-    pipeline. Each slice fits inside its donor's caps (at most 10% of the
-    machine's own RAM/VRAM and 10% CPU/GPU time; up to 20% while idle with
-    the opt-in boost, 06 #49). This is the only route a
+    pipeline. Each slice fits inside its donor's chosen share of the
+    machine's own CPU/GPU time and RAM/VRAM (0 to 100%, 06 #60). This is
+    the only route a
     volunteer donor serves: a volunteer never loads a whole model, even one
     it downloaded for Local use.
   - **3a maintainer fallback:** a certified maintainer node (CPU-only, 25%
@@ -60,8 +60,8 @@ beyond 512 slots, and DeepSeek-class MoE placement.
 - Maintainer and (after launch) premium nodes are labelled project servers
   using unique per-node role certificates (12 §2.1), follow the same signed
   manifests, receipts and audit rules, and never gain special
-  ranking/control powers; their capacity envelopes are not the volunteer 10%
-  caps (maintainers: CPU-only, 25% CPU/RAM).
+  ranking/control powers; their capacity envelopes are not the volunteer
+  share (maintainers: CPU-only, 25% CPU/RAM).
 
 ## 2. Model variants for Shared mode
 

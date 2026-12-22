@@ -43,6 +43,9 @@ type DonationSettings struct {
 	StorageCache bool `json:"storageCache"`
 	CPU          bool `json:"cpu"`
 	GPU          bool `json:"gpu"`
+	// SharePct is the donation slider: the share (0-100) of CPU time, GPU
+	// time, RAM and VRAM this PC gives in Shared mode (06 #60).
+	SharePct     int  `json:"sharePct"`
 	UploadCapPct int  `json:"uploadCapPct"`
 	DownCapPct   int  `json:"downCapPct"`
 	DiskCapGb    int  `json:"diskCapGb"`
@@ -203,6 +206,7 @@ func EnvelopeFromDonation(settings DonationSettings, uploadCapBytes uint64) gove
 	env.Resources.GPU.Enabled = settings.SharedMode && settings.GPU
 	env.Resources.RAM.Enabled = settings.SharedMode && (settings.CPU || settings.GPU)
 	env.Resources.Disk.Enabled = settings.SharedMode && settings.StorageCache
+	applyShare(&env, settings.SharePct)
 	if settings.DiskCapGb > 0 {
 		gb := uint64(settings.DiskCapGb)
 		if gb > governor.MaxDiskBytes>>30 {
@@ -214,6 +218,20 @@ func EnvelopeFromDonation(settings DonationSettings, uploadCapBytes uint64) gove
 		env.Resources.UploadBytesMonth = uploadCapBytes
 	}
 	return env.Normalized()
+}
+
+// applyShare sets the donation slider value and the CPU/GPU duty that
+// follows it, clamped to 0-100.
+func applyShare(env *governor.Envelope, pct int) {
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > int(governor.MaxSharePct) {
+		pct = int(governor.MaxSharePct)
+	}
+	env.SharePct = float64(pct)
+	env.Resources.CPU.DutyPct = float64(pct)
+	env.Resources.GPU.DutyPct = float64(pct)
 }
 
 // DonationFromEnvelope projects the authoritative envelope into the legacy
@@ -258,6 +276,7 @@ func DonationFromEnvelope(env governor.Envelope, paused bool) DonationSettings {
 		StorageCache: storage,
 		CPU:          cpu,
 		GPU:          gpu,
+		SharePct:     int(math.Floor(env.SharePct)),
 		UploadCapPct: pct,
 		DownCapPct:   downPct,
 		DiskCapGb:    diskGb,
@@ -450,7 +469,8 @@ var ErrCapRaise = errors.New("caps can only be lowered through this API")
 // embedded store path and the external watchdog-backed API path share the
 // exact same limits/validation.
 func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) (governor.Envelope, error) {
-	if next.UploadCapPct < 0 || next.UploadCapPct > 10 || next.DownCapPct < 0 || next.DownCapPct > 10 || next.DiskCapGb < 0 || next.DiskCapGb > 50 {
+	if next.UploadCapPct < 0 || next.UploadCapPct > 10 || next.DownCapPct < 0 || next.DownCapPct > 10 || next.DiskCapGb < 0 || next.DiskCapGb > 50 ||
+		next.SharePct < 0 || next.SharePct > int(governor.MaxSharePct) {
 		return governor.Envelope{}, ErrCapRaise
 	}
 	req := curEnv.Clone()
@@ -468,6 +488,9 @@ func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) 
 	req.Resources.CPU.Enabled = next.SharedMode && next.CPU
 	req.Resources.GPU.Enabled = next.SharedMode && next.GPU
 	req.Resources.RAM.Enabled = next.SharedMode && (next.CPU || next.GPU)
+	if !curEnv.Operator {
+		applyShare(&req, next.SharePct)
+	}
 	req.Guards.IdleOnly = next.IdleOnly
 	out, err := governor.ApplyUIUpdate(curEnv, req)
 	if err != nil {

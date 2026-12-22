@@ -9,7 +9,7 @@ import (
 )
 
 // MachineMemory is the machine's own total RAM and VRAM. Shared work may
-// only use a fixed share of it (MaxMemoryPct for volunteers,
+// only use a share of it (the chosen share for volunteers,
 // MaxOperatorMemoryPct for maintainer nodes), whatever the envelope's byte
 // limits say. Zero means the total could not be measured, and Shared work on
 // that resource fails closed.
@@ -73,9 +73,10 @@ func pctOf(total uint64, pct float64) uint64 {
 }
 
 // MemoryCeiling is the most memory Shared work on resource may use: the
-// envelope's byte limit, but never more than the machine share (10% for
-// volunteers, 25% for maintainer nodes). It returns 0 when the resource is
-// unusable (unknown resource, maintainer GPU, or unmeasured machine total).
+// envelope's byte limit, but never more than the machine share (the chosen
+// share for volunteers, 06 #60; 25% for maintainer nodes). It returns 0 when
+// the resource is unusable (unknown resource, maintainer GPU, zero share, or
+// unmeasured machine total).
 func MemoryCeiling(env Envelope, resource ResourceKind, machine MachineMemory) uint64 {
 	var envLimit, total uint64
 	switch resource {
@@ -89,7 +90,7 @@ func MemoryCeiling(env Envelope, resource ResourceKind, machine MachineMemory) u
 	default:
 		return 0
 	}
-	share := pctOf(total, maxMemoryPctFor(env.Operator))
+	share := pctOf(total, env.memoryPct())
 	if share < envLimit {
 		return share
 	}

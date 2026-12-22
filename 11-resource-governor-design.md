@@ -51,10 +51,12 @@ sandboxed executors (03). It enforces **Shared mode contribution only**:
   RAM ≤25% of the machine; network up/down 0–100% with explicit overrides;
   storage/monthly settings (durable `uploadBytesMonth: 0` means no monthly
   upload cap for operators); and separate public role certificate/labels.
-  Volunteer envelopes retain the hard 10%/50 GiB caps.
+  Volunteer envelopes keep the 10% network and 50 GiB disk/monthly caps;
+  their compute and memory follow the share (06 #60).
 - **Memory is a share of the machine, not only a byte limit** (06 #45). The
   effective RAM/VRAM ceiling is the lower of the envelope byte limit and
-  10% of the machine's measured total (25% RAM for maintainers). Admission,
+  the donor's share of the machine's measured total (06 #60; 25% RAM for
+  maintainers). Admission,
   the advertised route memory and the OS sandbox memory limit all use it;
   an unmeasured total fails closed. A volunteer donor only runs model
   slices that fit this ceiling and never loads a whole model.

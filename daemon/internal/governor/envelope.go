@@ -18,8 +18,12 @@ import (
 const (
 	EnvelopeVersion = 0
 
-	// MaxDutyPct is the hard 10% volunteer duty ceiling (06 #4/#33/#34).
+	// MaxDutyPct is the hard 10% volunteer network ceiling (06 #4/#33/#34).
+	// CPU and GPU time follow the donor's chosen share instead (06 #60).
 	MaxDutyPct = 10.0
+	// MaxSharePct bounds the donor's chosen share of CPU time, GPU time,
+	// RAM and VRAM (the donation slider, 06 #60).
+	MaxSharePct = 100.0
 	// MaxOperatorDutyPct is the maintainer (operator) node network ceiling.
 	// Maintainer nodes are project-run bootstrap capacity (seeding, relay,
 	// tracker) whose bandwidth is theirs to give; it still has a finite
@@ -28,10 +32,6 @@ const (
 	// MaxOperatorCPUDutyPct caps maintainer CPU inference so a maintainer
 	// node stays a fallback/gap-filler, never a primary inference server.
 	MaxOperatorCPUDutyPct = 25.0
-	// MaxMemoryPct is the volunteer memory ceiling: a donor never uses more
-	// than 10% of the machine's own RAM (CPU work) or VRAM (GPU work), so a
-	// donor only ever loads slices of a model, never a whole large model.
-	MaxMemoryPct = 10.0
 	// MaxOperatorMemoryPct is the maintainer node memory ceiling.
 	MaxOperatorMemoryPct = 25.0
 	// MaxMonthlyUploadBytes is the 50 GiB volunteer monthly upload ceiling.
@@ -62,7 +62,14 @@ type Envelope struct {
 	// explicit caps rather than the volunteer 10%/50 GiB profile. The profile
 	// is set in the governor-owned state file at startup and cannot be changed
 	// through UI or native updates.
-	Operator  bool      `json:"operator,omitempty"`
+	Operator bool `json:"operator,omitempty"`
+	// SharePct is the volunteer's chosen share (0-100) of the machine's CPU
+	// time, GPU time, RAM and VRAM (the donation slider, 06 #60). Zero
+	// donates nothing. CPU and GPU duty never exceed it, and memory
+	// ceilings are this share of the measured machine. Operator envelopes
+	// use their fixed caps and ignore it. Network and disk have their own
+	// limits.
+	SharePct  float64   `json:"sharePct"`
 	Resources Resources `json:"resources"`
 	Guards    Guards    `json:"guards"`
 	LeaseMs   int64     `json:"leaseMs"`
@@ -190,22 +197,47 @@ func maxDutyPctFor(operator bool) float64 {
 	return MaxDutyPct
 }
 
-// maxCPUDutyPctFor is the CPU duty ceiling: 10% for volunteers, 25% for
-// maintainer nodes.
+// maxCPUDutyPctFor is the CPU duty setting's upper bound: 25% for
+// maintainer nodes; for volunteers the setting may go to 100% but the
+// effective duty never exceeds the chosen share (cpuDutyPct).
 func maxCPUDutyPctFor(operator bool) float64 {
 	if operator {
 		return MaxOperatorCPUDutyPct
 	}
-	return MaxDutyPct
+	return MaxSharePct
 }
 
-// maxMemoryPctFor is the share of the machine's own RAM/VRAM Shared work may
-// use: 10% for volunteers, 25% for maintainer nodes.
-func maxMemoryPctFor(operator bool) float64 {
-	if operator {
+// memoryPct is the share of the machine's own RAM/VRAM Shared work may use:
+// the chosen share for volunteers, 25% for maintainer nodes.
+func (e Envelope) memoryPct() float64 {
+	if e.Operator {
 		return MaxOperatorMemoryPct
 	}
-	return MaxMemoryPct
+	return e.SharePct
+}
+
+// shareCapped limits a volunteer duty setting to the chosen share.
+func (e Envelope) shareCapped(pct float64) float64 {
+	if !e.Operator && pct > e.SharePct {
+		return e.SharePct
+	}
+	return pct
+}
+
+// CPUDutyLimit is the effective CPU duty-bucket limit: the CPU setting,
+// never above the volunteer's share.
+func (e Envelope) CPUDutyLimit() DutyLimit {
+	l := e.Resources.CPU.DutyLimitFor(e.Operator)
+	l.DutyPct = e.shareCapped(l.DutyPct)
+	return l
+}
+
+// GPUDutyLimit is the effective GPU duty-bucket limit: the GPU setting,
+// never above the volunteer's share.
+func (e Envelope) GPUDutyLimit() DutyLimit {
+	l := e.Resources.GPU.DutyLimitFor(e.Operator)
+	l.DutyPct = e.shareCapped(l.DutyPct)
+	return l
 }
 
 func validateDuty(name string, pct float64, windowMs, burstMs int64, maxPct float64) error {
@@ -231,12 +263,15 @@ func (e Envelope) Validate() error {
 	if e.LeaseMs <= 0 || e.LeaseMs > maxLeaseMs {
 		return fmt.Errorf("leaseMs must be between 1 and %d", maxLeaseMs)
 	}
+	if err := finiteInRange("sharePct", e.SharePct, 0, MaxSharePct); err != nil {
+		return err
+	}
 	if err := validateDuty("cpu", e.Resources.CPU.DutyPct, e.Resources.CPU.WindowMs, e.Resources.CPU.BurstMs, maxCPUDutyPctFor(e.Operator)); err != nil {
 		return err
 	}
-	// GPU donation is volunteer-only and always under the 10% ceiling;
-	// maintainer nodes are CPU-only.
-	if err := validateDuty("gpu", e.Resources.GPU.DutyPct, e.Resources.GPU.WindowMs, e.Resources.GPU.BurstMs, MaxDutyPct); err != nil {
+	// GPU donation is volunteer-only, under the chosen share; maintainer
+	// nodes are CPU-only.
+	if err := validateDuty("gpu", e.Resources.GPU.DutyPct, e.Resources.GPU.WindowMs, e.Resources.GPU.BurstMs, MaxSharePct); err != nil {
 		return err
 	}
 	if e.Operator && e.Resources.GPU.Enabled {
@@ -328,6 +363,9 @@ func ApplyUIUpdate(cur, next Envelope) (Envelope, error) {
 		return Envelope{}, fmt.Errorf("%w: enabling Shared mode requires native confirmation", ErrNativeApprovalRequired)
 	}
 
+	if err := requireNoIncreaseFloat("sharePct", cur.SharePct, next.SharePct); err != nil {
+		return Envelope{}, err
+	}
 	// Resources: UI may switch a resource off, never on.
 	for name, pair := range map[string][2]bool{
 		"cpu":     {cur.Resources.CPU.Enabled, next.Resources.CPU.Enabled},
@@ -454,8 +492,8 @@ func (r GPUResource) DutyLimit() DutyLimit {
 }
 
 // DutyLimitFor returns the DutyBucket limit for the GPU resource profile.
-// GPU work is never on the maintainer profile, so the volunteer 10% ceiling
-// always applies.
+// GPU work is never on the maintainer profile. Envelope.GPUDutyLimit applies
+// the volunteer's share.
 func (r GPUResource) DutyLimitFor(operator bool) DutyLimit {
 	_ = operator
 	return DutyLimit{DutyPct: r.DutyPct, WindowMs: r.WindowMs, BurstMs: r.BurstMs}

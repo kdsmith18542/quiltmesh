@@ -513,12 +513,29 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
     let gpu = json_bool_at(env, &["resources", "gpu", "enabled"])?;
     let gpu_pct = json_number_at(env, &["resources", "gpu", "dutyPct"])?;
     let ram_bytes = json_number_at(env, &["resources", "ram", "maxBytes"])?;
+    let vram_bytes = json_number_at(env, &["resources", "gpu", "vramBytes"])?;
+    let operator = json_at(env, &["operator"])
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    // Donation slider (06 #60). Absent in older envelopes, where it means 0.
+    let share_pct = match json_at(env, &["sharePct"]) {
+        None | Some(serde_json::Value::Null) => 0.0,
+        Some(_) => json_number_at(env, &["sharePct"])?,
+    };
+    let share_line = if operator {
+        String::new()
+    } else {
+        format!(
+            "Share of this PC: {share_pct:.0}% of CPU and GPU time, memory and graphics memory\n"
+        )
+    };
     let disk_bytes = json_number_at(env, &["resources", "disk", "maxBytes"])?;
     let lease_ms = json_number_at(env, &["leaseMs"])?;
     let gib = 1024.0 * 1024.0 * 1024.0;
     Ok(format!(
-        "Shared mode: {}\n\nNetwork seeding donation: {} (up to {:.1}% of upload)\nCPU donation: {} (up to {:.1}% duty)\nGPU donation: {} (up to {:.1}% duty)\nRAM allowance: {:.1} GiB\nDisk cache allowance: {:.1} GiB\nLease: {:.0} ms\n\nShared mode can run work on other people's machines and lets donors read the prompts and answers they compute; a malicious host can inspect its machine. Local inference remains private. You can lower limits, disable resources or leave Shared mode at any time.",
+        "Shared mode: {}\n\n{}Network seeding donation: {} (up to {:.1}% of upload)\nCPU donation: {} (up to {:.1}% duty)\nGPU donation: {} (up to {:.1}% duty)\nRAM allowance: {:.1} GiB\nGraphics memory allowance: {:.1} GiB\nDisk cache allowance: {:.1} GiB\nLease: {:.0} ms\n\nShared mode can run work on other people's machines and lets donors read the prompts and answers they compute; a malicious host can inspect its machine. Local inference remains private. You can lower limits, disable resources or leave Shared mode at any time.",
         on_off(shared),
+        share_line,
         on_off(net),
         up_pct,
         on_off(cpu),
@@ -526,6 +543,7 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
         on_off(gpu),
         gpu_pct,
         ram_bytes / gib,
+        vram_bytes / gib,
         disk_bytes / gib,
         lease_ms
     ))
@@ -926,6 +944,19 @@ mod tests {
         assert!(summary.contains("Shared mode: ON"));
         assert!(summary.contains("Network seeding donation: ON"));
         assert!(summary.contains("donors read the prompts"));
+        // An envelope without a share shows 0%.
+        assert!(summary.contains("Share of this PC: 0%"));
+        let mut shared = sample_envelope();
+        shared["sharePct"] = json!(50);
+        let summary = governor_confirmation_text(&shared).unwrap();
+        assert!(summary.contains("Share of this PC: 50%"));
+        assert!(summary.contains("Graphics memory allowance: 1.0 GiB"));
+        shared["sharePct"] = json!("lots");
+        assert!(governor_confirmation_text(&shared).is_err());
+        shared["sharePct"] = json!(50);
+        shared["operator"] = json!(true);
+        let operator_summary = governor_confirmation_text(&shared).unwrap();
+        assert!(!operator_summary.contains("Share of this PC"));
         assert!(governor_confirmation_text(&json!({"sharedMode": true})).is_err());
         assert!(governor_confirmation_text(&json!([])).is_err());
     }

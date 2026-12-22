@@ -284,6 +284,8 @@ export interface ApiDonationSettings {
   storageCache: boolean;
   cpu: boolean;
   gpu: boolean;
+  /** Donation slider (06 #60): share 0-100 of CPU/GPU time, RAM and VRAM. */
+  sharePct: number;
   uploadCapPct: number;
   downCapPct: number;
   diskCapGb: number;
@@ -302,6 +304,8 @@ export interface ApiGovernorEnvelope {
   v: number;
   sharedMode: boolean;
   operator?: boolean;
+  /** Volunteer share 0-100 (06 #60); absent in older envelopes means 0. */
+  sharePct?: number;
   resources: {
     cpu: ApiGovernorDutyResource;
     gpu: ApiGovernorDutyResource & { vramBytes: number };

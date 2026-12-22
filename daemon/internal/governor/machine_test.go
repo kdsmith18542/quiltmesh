@@ -17,6 +17,7 @@ func TestMain(m *testing.M) {
 
 func TestMemoryCeilingIsTenPercentOfMachine(t *testing.T) {
 	env := DefaultEnvelope()
+	env.SharePct = 10
 	env.SharedMode = true
 	env.Resources.RAM.MaxBytes = 32 << 30
 	env.Resources.GPU.VRAMBytes = 8 << 30
@@ -56,6 +57,7 @@ func TestAdmitDeniesWorkAboveTenPercentOfMachine(t *testing.T) {
 	defer restore()
 	now := time.Now()
 	env := DefaultEnvelope()
+	env.SharePct = 10
 	env.SharedMode = true
 	env.Resources.CPU.Enabled = true
 	env.Resources.RAM.Enabled = true

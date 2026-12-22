@@ -49,9 +49,9 @@ them (06 #28, #33).
    Storage is spread across opted-in caches, and inference runs as a
    requester-coordinated pipeline of stage/expert **slices** across donors —
    models are cut into pieces, like torrents, so no donor ever loads a
-   whole model. Each slice is sized so a donor stays inside its caps: at
-   most 10% of its own RAM/VRAM and 10% of its CPU/GPU time (up to 20%
-   while idle with the opt-in boost, 06 #49). A donor may
+   whole model. Each slice is sized so a donor stays inside the share of
+   its own CPU/GPU time and RAM/VRAM that it chose, from 0 to 100%
+   (06 #60). A donor may
    have the full model file on disk because they downloaded it for Local
    use, but in Shared mode it only ever loads slices. Maintainer nodes
    (project-run bootstrap capacity, CPU-only and capped at 25% CPU) fill
@@ -74,10 +74,10 @@ them (06 #28, #33).
    CPU/bursty GPU inside your envelope; earn non-transferable, decaying
    priority. No token, no emissions, no speculation, no mercenary supply.
 7. **Resource governor as social contract.** Donation exists only in
-   Shared mode and is opt-in per resource; sliding-window duty caps
-   (~10% with bounded bursts and preemption) and a memory cap of 10% of
-   the machine's own RAM/VRAM, user can only lower them (except the
-   opt-in idle boost to 20%, 06 #49),
+   Shared mode and is opt-in; the donor picks a share from 0 to 100%
+   (06 #60) that sets sliding-window duty caps (with bounded bursts and
+   preemption) and a memory cap on the machine's own RAM/VRAM; lowering
+   is immediate and raising needs the native confirmation,
    enforced outside the daemon, visible meters, pause/kill anytime.
    Local inference is never donation.
 8. **Anti-hijack by construction.** No arbitrary code or workloads,

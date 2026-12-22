@@ -80,9 +80,8 @@ visible). Governor is a separate process above the daemon/executors
    it is never donation. Shared mode runs requester-coordinated
    pipelines of **slices**: ONNX Runtime raw sessions, one signed
    subgraph per stage, explicit hidden-state + KV tensors, with each
-   stage/expert slice sized to fit inside a donor's caps (at most 10% of
-   its own RAM/VRAM and 10% CPU/GPU time; up to 20% while idle with the
-   opt-in boost, 06 #49). A volunteer donor never loads
+   stage/expert slice sized to fit inside a donor's chosen share of its
+   own CPU/GPU time and RAM/VRAM (0 to 100%, 06 #60). A volunteer donor never loads
    a whole model, even one it has downloaded for Local use (06 #45).
    Maintainer nodes — project-run, CPU-only, capped at 25% CPU — fill
    missing slices while the swarm is small and may run a small model

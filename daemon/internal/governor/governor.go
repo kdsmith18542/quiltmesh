@@ -53,11 +53,11 @@ func New(env Envelope, now time.Time) (*Governor, error) {
 		return nil, err
 	}
 	env = env.Normalized()
-	cpu, err := NewDutyBucket(env.Resources.CPU.DutyLimitFor(env.Operator), now)
+	cpu, err := NewDutyBucket(env.CPUDutyLimit(), now)
 	if err != nil {
 		return nil, err
 	}
-	gpu, err := NewDutyBucket(env.Resources.GPU.DutyLimitFor(env.Operator), now)
+	gpu, err := NewDutyBucket(env.GPUDutyLimit(), now)
 	if err != nil {
 		return nil, err
 	}
@@ -92,10 +92,10 @@ func (g *Governor) SyncEnvelope(env Envelope, now time.Time) error {
 func (g *Governor) ReportGuards(GuardState) error { return nil }
 
 func (g *Governor) applyLocked(next Envelope, now time.Time) error {
-	if err := g.cpu.UpdateLimit(next.Resources.CPU.DutyLimitFor(next.Operator), now); err != nil {
+	if err := g.cpu.UpdateLimit(next.CPUDutyLimit(), now); err != nil {
 		return err
 	}
-	if err := g.gpu.UpdateLimit(next.Resources.GPU.DutyLimitFor(next.Operator), now); err != nil {
+	if err := g.gpu.UpdateLimit(next.GPUDutyLimit(), now); err != nil {
 		return err
 	}
 	leaseTTL := time.Duration(next.LeaseMs) * time.Millisecond
@@ -272,9 +272,9 @@ func (g *Governor) Admit(req AdmissionRequest, limits AdmissionLimits, guards Gu
 	if req.Resource == ResourceGPU {
 		bucket = g.gpu
 	}
-	// The memory ceiling is the envelope limit, never more than 10% of the
-	// machine's own RAM/VRAM (25% on maintainer nodes): a donor only loads a
-	// slice that fits, never a whole model that does not.
+	// The memory ceiling is the envelope limit, never more than the chosen
+	// share of the machine's own RAM/VRAM (25% on maintainer nodes): a donor
+	// only loads a slice that fits, never a whole model.
 	memoryLimit := MemoryCeiling(g.env, req.Resource, CurrentMachineMemory())
 	if memoryLimit == 0 || est.PeakBytes > memoryLimit {
 		return denyDecision(DenyMemoryExceeded, est)

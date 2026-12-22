@@ -7,6 +7,7 @@ export function requiresNativeApproval(current: ApiDonationSettings, next: ApiDo
   if (next.storageCache && !current.storageCache) return true;
   if (next.cpu && !current.cpu) return true;
   if (next.gpu && !current.gpu) return true;
+  if ((next.sharePct ?? 0) > (current.sharePct ?? 0)) return true;
   if (next.uploadCapPct > current.uploadCapPct) return true;
   if (next.downCapPct > current.downCapPct) return true;
   if (next.diskCapGb > current.diskCapGb) return true;
@@ -14,8 +15,18 @@ export function requiresNativeApproval(current: ApiDonationSettings, next: ApiDo
   return false;
 }
 
+/** Measured machine totals, so the share is not held back by old byte limits. */
+export interface MachineTotals {
+  ramBytes?: number;
+  vramBytes?: number;
+}
+
 /** Build the full governor envelope corresponding to a legacy settings view. */
-export function envelopeForSettings(env: ApiGovernorEnvelope, next: ApiDonationSettings): ApiGovernorEnvelope {
+export function envelopeForSettings(
+  env: ApiGovernorEnvelope,
+  next: ApiDonationSettings,
+  machine?: MachineTotals,
+): ApiGovernorEnvelope {
   const out = JSON.parse(JSON.stringify(env)) as ApiGovernorEnvelope;
   out.v = 0;
   out.sharedMode = next.sharedMode;
@@ -27,6 +38,19 @@ export function envelopeForSettings(env: ApiGovernorEnvelope, next: ApiDonationS
   out.resources.cpu.enabled = next.sharedMode && next.cpu;
   out.resources.gpu.enabled = next.sharedMode && next.gpu;
   out.resources.ram.enabled = next.sharedMode && (next.cpu || next.gpu);
+  if (!out.operator) {
+    // The donation slider (06 #60): CPU/GPU duty follow the share, and the
+    // byte limits rise to the share of the measured machine so the share,
+    // not a leftover default, decides. The governor applies the lower of the two.
+    const share = Math.max(0, Math.min(100, Math.round(next.sharePct ?? 0)));
+    out.sharePct = share;
+    out.resources.cpu.dutyPct = share;
+    out.resources.gpu.dutyPct = share;
+    const ram = Math.floor(((machine?.ramBytes ?? 0) * share) / 100);
+    const vram = Math.floor(((machine?.vramBytes ?? 0) * share) / 100);
+    if (ram > out.resources.ram.maxBytes) out.resources.ram.maxBytes = ram;
+    if (vram > out.resources.gpu.vramBytes) out.resources.gpu.vramBytes = vram;
+  }
   out.guards.idleOnly = next.idleOnly;
   return out;
 }

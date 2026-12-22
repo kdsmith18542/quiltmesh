@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   ApiActivityEvent,
   ApiCacheStats,
@@ -109,6 +109,14 @@ export function ShareDonate({
   onChange,
 }: ShareDonateProps) {
   const [redeemingPortable, setRedeemingPortable] = useState(false);
+  // The slider moves freely; the change is sent when it is released, so a
+  // raise opens one confirmation dialog rather than one per step.
+  const savedShare = settings.sharePct ?? 0;
+  const [shareDraft, setShareDraft] = useState(savedShare);
+  useEffect(() => setShareDraft(savedShare), [savedShare]);
+  const commitShare = () => {
+    if (shareDraft !== savedShare) update({ sharePct: shareDraft, cpu: shareDraft > 0, gpu: shareDraft > 0 });
+  };
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const seedView = describeSeedStatus(seedStatus);
   const stateLabel = !settings.sharedMode
@@ -126,8 +134,14 @@ export function ShareDonate({
     ? Math.min(100, Math.round((upload.bytes / upload.capBytes) * 100))
     : 0;
   const holdReason = waitingReason(settings, idle, power);
-  const cpuCapPct = governor?.envelope.resources.cpu.dutyPct ?? 10;
-  const gpuCapPct = governor?.envelope.resources.gpu.dutyPct ?? 10;
+  // Volunteer duty never exceeds the chosen share (06 #60). A daemon that
+  // predates the share sends none; its duty setting is then the cap.
+  const envSharePct = governor?.envelope.operator ? undefined : governor?.envelope.sharePct;
+  const envShare = envSharePct ?? savedShare;
+  const cpuDuty = governor?.envelope.resources.cpu.dutyPct ?? 0;
+  const gpuDuty = governor?.envelope.resources.gpu.dutyPct ?? 0;
+  const cpuCapPct = Math.min(cpuDuty, envSharePct ?? cpuDuty);
+  const gpuCapPct = Math.min(gpuDuty, envSharePct ?? gpuDuty);
   const cpuUsedPct = dutyWindowPercent(governor?.cpu);
   const gpuUsedPct = dutyWindowPercent(governor?.gpu);
   const resources = governor?.resources;
@@ -142,10 +156,11 @@ export function ShareDonate({
   const ramAvailable = Math.min(ramTotal, device?.ramAvailableBytes ?? 0);
   const ramUsed = Math.max(0, ramTotal - ramAvailable);
   const ramUsedPct = ramTotal > 0 ? Math.min(100, (ramUsed / ramTotal) * 100) : 0;
-  // The effective donation cap is the envelope limit, never more than 10% of
-  // this machine's RAM (25% on maintainer nodes), matching the governor.
+  // The effective donation cap is the envelope limit, never more than the
+  // chosen share of this machine's RAM (25% on maintainer nodes), matching
+  // the governor.
   const envRamCap = governor?.envelope.resources.ram.maxBytes;
-  const ramShare = governor?.envelope.operator ? 0.25 : 0.1;
+  const ramShare = governor?.envelope.operator ? 0.25 : (envSharePct ?? 10) / 100;
   const ramCap = envRamCap !== undefined && ramTotal > 0
     ? Math.min(envRamCap, Math.floor(ramTotal * ramShare))
     : envRamCap;
@@ -330,26 +345,45 @@ export function ShareDonate({
               />
             </div>
 
-            <div className="toggle-card is-later">
-              <Toggle
-                checked={settings.sharedMode && settings.cpu}
-                onChange={(next) => update({ cpu: next })}
-                label="Donate spare CPU time"
-                description="Shared mode: small pipeline stages, draft, embedding and spot-check work during idle time, inside the 10% ceiling."
-                badge="Phase 3"
-                disabled
-              />
-            </div>
-
-            <div className="toggle-card is-later">
-              <Toggle
-                checked={settings.sharedMode && settings.gpu}
-                onChange={(next) => update({ gpu: next })}
-                label="Donate spare GPU time"
-                description="Shared mode: opt-in model requests, embedding forwards or pipeline stages only when the GPU is otherwise idle, within the 10% ceiling. Prompts and embedding inputs may be readable by the donor in Shared mode."
-                badge="Phase 3"
-                disabled
-              />
+            <div className={`toggle-card${settings.sharedMode ? '' : ' is-later'}`}>
+              <div className={`toggle-row${settings.sharedMode ? '' : ' is-disabled'}`}>
+                <div className="toggle-copy">
+                  <div className="toggle-label-line">
+                    <span className="toggle-label">Share this PC's computing power</span>
+                    <span className="pill pill-quiet">Phase 3</span>
+                  </div>
+                  <p className="toggle-description">
+                    {settings.sharedMode
+                      ? 'Choose how much of your CPU time, GPU time, memory and graphics memory Shared mode may use while your PC is idle. Your PC only ever holds pieces of a model. People whose requests run on your PC may be readable by you, and yours by them.'
+                      : 'Available in Shared mode. Local inference shares nothing.'}
+                  </p>
+                </div>
+              </div>
+              <div className="cap-control">
+                <label htmlFor="share-pct">Share of this PC</label>
+                <div className="range-row">
+                  <input
+                    id="share-pct"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={shareDraft}
+                    disabled={!settings.sharedMode}
+                    aria-valuetext={`${shareDraft}%`}
+                    onChange={(event) => setShareDraft(Number(event.target.value))}
+                    onPointerUp={commitShare}
+                    onKeyUp={commitShare}
+                    onBlur={commitShare}
+                  />
+                  <span className="range-value">{shareDraft}%</span>
+                </div>
+                <p className="fine-print">
+                  {shareDraft === 0
+                    ? 'Nothing is shared.'
+                    : `Up to ${shareDraft}% of CPU and GPU time, memory and graphics memory. Raising it asks you to confirm; lowering takes effect at once. Computing work starts in Phase 3; this setting is kept until then.`}
+                </p>
+              </div>
             </div>
           </div>
         </section>
@@ -361,8 +395,8 @@ export function ShareDonate({
               These are ceilings, not usage targets. You can lower them or pause sharing; nothing remote can raise them.
             </p>
             <ul className="cap-list">
-              <li><span><Icon name="cpu" size={15} /> CPU</span><strong>≤ 10%</strong></li>
-              <li><span><Icon name="zap" size={15} /> GPU</span><strong>≤ 10% idle only</strong></li>
+              <li><span><Icon name="cpu" size={15} /> CPU</span><strong>≤ {envShare}% (your choice)</strong></li>
+              <li><span><Icon name="zap" size={15} /> GPU</span><strong>≤ {envShare}% idle only</strong></li>
               <li><span><Icon name="drive" size={15} /> Disk cache</span><strong>≤ 10% · max 50 GB</strong></li>
               <li><span><Icon name="wifi" size={15} /> Bandwidth</span><strong>≤ 10% up/down · 50 GiB/month upload</strong></li>
               <li><span><Icon name="clock" size={15} /> Hours</span><strong>Idle only</strong></li>

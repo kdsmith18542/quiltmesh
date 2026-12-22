@@ -12,7 +12,7 @@ with the evidence. Detailed evidence lives in
 - **v1 = Phases 0–2:** download, Local inference, opt-in Shared mode
   seeding.
 - **v2 = Phase 3:** Shared mode inference. Volunteer donors run only
-  pipeline slices within their 10% caps, with capped CPU-only maintainer
+  pipeline slices within their chosen share (06 #60), with capped CPU-only maintainer
   nodes as a fallback; DeepSeek-class MoE is the long-term target (06 #45).
 
 Released: [v0.1.0-alpha.1](https://github.com/kdsmith18542/quiltmesh/releases/tag/v0.1.0-alpha.1)

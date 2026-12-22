@@ -46,8 +46,8 @@ func TestDutyBucketBurstFormulaAndDefaults(t *testing.T) {
 	if _, ok := b0.EarliestFundTime(now, time.Millisecond); ok {
 		t.Fatal("zero-duty bucket reported a fund time")
 	}
-	if _, err := NewDutyBucket(DutyLimit{DutyPct: 11, WindowMs: 1000, BurstMs: 1}, now); err == nil {
-		t.Fatal("accepted pct > 10")
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: 101, WindowMs: 1000, BurstMs: 1}, now); err == nil {
+		t.Fatal("accepted pct > 100")
 	}
 	if _, err := NewDutyBucket(DutyLimit{DutyPct: 10, WindowMs: 0, BurstMs: 1}, now); err == nil {
 		t.Fatal("accepted zero window")
@@ -204,7 +204,7 @@ func TestDutyBucketUpdateLimitLowerAndRaise(t *testing.T) {
 	if b2.Burst() != 100*time.Millisecond || b2.Snapshot(now).Tokens != 100*time.Millisecond {
 		t.Fatalf("clamped burst = %v tokens=%v", b2.Burst(), b2.Snapshot(now).Tokens)
 	}
-	if err := b2.UpdateLimit(DutyLimit{DutyPct: 11, WindowMs: 10000, BurstMs: 100}, now); err == nil {
+	if err := b2.UpdateLimit(DutyLimit{DutyPct: 101, WindowMs: 10000, BurstMs: 100}, now); err == nil {
 		t.Fatal("UpdateLimit accepted invalid limit")
 	}
 }
@@ -268,13 +268,14 @@ func TestDutyBucketDebitIntervalNormalizedCPU(t *testing.T) {
 	}
 }
 
-// Maintainer CPU duty is capped at 25% and volunteer duty at 10%.
+// Maintainer CPU duty is capped at 25%; a volunteer bucket at 100% (the
+// envelope caps it further at the donor's share).
 func TestDutyBucketCeilings(t *testing.T) {
 	now := time.Now()
 	if _, err := NewDutyBucket(DutyLimit{DutyPct: MaxOperatorCPUDutyPct + 0.1, WindowMs: 10000, BurstMs: 250, Operator: true}, now); err == nil {
 		t.Fatal("maintainer bucket accepted duty above 25%")
 	}
-	if _, err := NewDutyBucket(DutyLimit{DutyPct: MaxDutyPct + 0.1, WindowMs: 10000, BurstMs: 250}, now); err == nil {
-		t.Fatal("volunteer bucket accepted duty above 10%")
+	if _, err := NewDutyBucket(DutyLimit{DutyPct: MaxSharePct + 0.1, WindowMs: 10000, BurstMs: 250}, now); err == nil {
+		t.Fatal("volunteer bucket accepted duty above 100%")
 	}
 }

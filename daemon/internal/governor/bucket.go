@@ -14,12 +14,12 @@ type DutyLimit struct {
 	WindowMs int64
 	BurstMs  int64
 	// Operator selects the maintainer CPU ceiling (25%) instead of the
-	// volunteer 10% envelope ceiling.
+	// volunteer bound (the share, at most 100%, 06 #60).
 	Operator bool
 }
 
 func validateDutyLimit(limit DutyLimit) error {
-	maxPct := MaxDutyPct
+	maxPct := MaxSharePct
 	if limit.Operator {
 		maxPct = MaxOperatorCPUDutyPct
 	}

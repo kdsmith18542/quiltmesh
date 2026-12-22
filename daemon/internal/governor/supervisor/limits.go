@@ -6,13 +6,15 @@ import (
 
 // LimitsFromEnvelope derives the daemon/background cgroup limits from the
 // authoritative Shared-mode envelope. CPU.DutyPct is the S5 percent across
-// all CPUs; RAM.MaxBytes, clamped to 10% of the machine's RAM, is the hard
+// all CPUs; RAM.MaxBytes, clamped to the memory share, is the hard
 // memory allowance. A small floor keeps
 // the control/sidecar process able to serve IPC even if a UI lowers a cap to
 // an unusable value; the Local-inference executor runs in a separate uncapped
 // cgroup and is not bounded by these donation caps.
 func LimitsFromEnvelope(env governor.Envelope, fallback Limits) Limits {
 	out := fallback
+	// The daemon's own cgroup also carries seeding and IPC, so it follows
+	// the CPU duty setting rather than the compute share.
 	if env.Resources.CPU.DutyPct > 0 {
 		out.CPUPct = env.Resources.CPU.DutyPct
 	}
@@ -20,7 +22,7 @@ func LimitsFromEnvelope(env governor.Envelope, fallback Limits) Limits {
 		out.MemoryBytes = env.Resources.RAM.MaxBytes
 	}
 	// The OS backstop follows the same rule as admission: never more than
-	// 10% of the machine's own RAM (25% on maintainer nodes).
+	// the chosen share of the machine's own RAM (25% on maintainer nodes).
 	if ceiling := governor.MemoryCeiling(env, governor.ResourceCPU, governor.CurrentMachineMemory()); ceiling > 0 && ceiling < out.MemoryBytes {
 		out.MemoryBytes = ceiling
 	}

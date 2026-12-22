@@ -22,6 +22,7 @@ const baseSettings: ApiDonationSettings = {
   storageCache: false,
   cpu: false,
   gpu: false,
+  sharePct: 0,
   uploadCapPct: 10,
   downCapPct: 10,
   diskCapGb: 50,
@@ -36,10 +37,10 @@ function defaultEnvelope(): ApiGovernorEnvelope {
     resources: {
       cpu: { enabled: false, dutyPct: 10, windowMs: 10000, burstMs: 250 },
       gpu: { enabled: false, dutyPct: 10, windowMs: 10000, burstMs: 250, vramBytes: 1 << 30 },
-      ram: { enabled: false, maxBytes: 2 << 30 },
-      disk: { enabled: false, maxBytes: 50 << 30, maxFreePct: 10 },
+      ram: { enabled: false, maxBytes: 2 * 1024 ** 3 },
+      disk: { enabled: false, maxBytes: 50 * 1024 ** 3, maxFreePct: 10 },
       network: { enabled: false, upPct: 10, downPct: 10, upKbpsOverride: null, downKbpsOverride: null },
-      uploadBytesMonth: 50 << 30,
+      uploadBytesMonth: 50 * 1024 ** 3,
     },
     guards: { idleOnly: true, idleThresholdSec: 300, pauseOnBattery: true, pauseOnMetered: true, foregroundEvict: true },
     leaseMs: 2000,
@@ -57,6 +58,7 @@ function settingsFromEnvelope(env: ApiGovernorEnvelope, previousPaused: boolean)
     storageCache,
     cpu,
     gpu,
+    sharePct: Math.floor(env.sharePct ?? 0),
     uploadCapPct: Math.floor(env.resources.network.upPct),
     downCapPct: Math.floor(env.resources.network.downPct),
     diskCapGb: Math.floor(env.resources.disk.maxBytes / 1024 ** 3),
@@ -366,6 +368,62 @@ describe('Quiltmesh app with daemon API', () => {
     expect(approvalCalls.length).toBe(2);
     expect((approvalCalls[0][1] as { envelope: ApiGovernorEnvelope }).envelope.sharedMode).toBe(true);
     expect((approvalCalls[1][1] as { envelope: ApiGovernorEnvelope }).envelope.resources.network.enabled).toBe(true);
+  });
+
+  it('donation share slider starts at zero, raises only through native approval and lowers directly', async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+
+    const slider = screen.getByLabelText('Share of this PC') as HTMLInputElement;
+    expect(slider.value).toBe('0');
+    expect(slider.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    await waitFor(() => expect(settings.sharedMode).toBe(true));
+    await waitFor(() => expect((screen.getByLabelText('Share of this PC') as HTMLInputElement).disabled).toBe(false));
+    expect(screen.getByText('Nothing is shared.')).toBeTruthy();
+
+    // Raising opens the native dialog once, on release.
+    const before = tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope').length;
+    const raise = screen.getByLabelText('Share of this PC');
+    fireEvent.change(raise, { target: { value: '50' } });
+    fireEvent.pointerUp(raise);
+    await waitFor(() => expect(settings.sharePct).toBe(50));
+    const approvals = tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope');
+    expect(approvals.length).toBe(before + 1);
+    const approved = (approvals[approvals.length - 1][1] as { envelope: ApiGovernorEnvelope }).envelope;
+    expect(approved.sharePct).toBe(50);
+    expect(approved.resources.cpu.dutyPct).toBe(50);
+    expect(approved.resources.gpu.dutyPct).toBe(50);
+    expect(approved.resources.cpu.enabled && approved.resources.gpu.enabled).toBe(true);
+
+    // Lowering takes effect without another dialog.
+    const lower = screen.getByLabelText('Share of this PC');
+    fireEvent.change(lower, { target: { value: '20' } });
+    fireEvent.pointerUp(lower);
+    await waitFor(() => expect(settings.sharePct).toBe(20));
+    expect(envelope.sharePct).toBe(20);
+    expect(tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope').length).toBe(before + 1);
+  });
+
+  it('envelopeForSettings raises byte limits to the share of the machine, never lowering them', () => {
+    const env = defaultEnvelope();
+    const out = envelopeForSettings(env, { ...baseSettings, sharedMode: true, cpu: true, gpu: true, sharePct: 50 }, {
+      ramBytes: 16 * 1024 ** 3,
+      vramBytes: 8 * 1024 ** 3,
+    });
+    expect(out.sharePct).toBe(50);
+    expect(out.resources.ram.maxBytes).toBe(8 * 1024 ** 3);
+    expect(out.resources.gpu.vramBytes).toBe(4 * 1024 ** 3);
+    const small = envelopeForSettings(env, { ...baseSettings, sharedMode: true, cpu: true, sharePct: 5 }, {
+      ramBytes: 16 * 1024 ** 3,
+    });
+    expect(small.resources.ram.maxBytes).toBe(env.resources.ram.maxBytes);
+    expect(requiresNativeApproval({ ...baseSettings, sharePct: 10 }, { ...baseSettings, sharePct: 11 })).toBe(true);
+    expect(requiresNativeApproval({ ...baseSettings, sharePct: 10 }, { ...baseSettings, sharePct: 0 })).toBe(false);
   });
 
   it('cancelling the native dialog leaves Shared mode off and unchanged', async () => {

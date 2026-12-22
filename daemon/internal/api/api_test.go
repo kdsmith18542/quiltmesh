@@ -641,7 +641,7 @@ func TestGovernorEndpointValidationDisabledAndCORS(t *testing.T) {
 		`{bad`,
 		`{"v":0,"unknown":true}`,
 		`{"v":0,"sharedMode":false,"resources":{},"guards":{},"leaseMs":0}`,
-		`{"v":0,"sharedMode":false,"resources":{"cpu":{"enabled":false,"dutyPct":99,"windowMs":10000,"burstMs":250},"gpu":{"enabled":false,"dutyPct":10,"windowMs":10000,"burstMs":250,"vramBytes":1073741824},"ram":{"enabled":false,"maxBytes":2147483648},"disk":{"enabled":false,"maxBytes":53687091200,"maxFreePct":10},"network":{"enabled":false,"upPct":10,"downPct":10},"uploadBytesMonth":53687091200},"guards":{"idleOnly":true,"idleThresholdSec":300,"pauseOnBattery":true,"pauseOnMetered":true,"foregroundEvict":true},"leaseMs":2000}`,
+		`{"v":0,"sharedMode":false,"resources":{"cpu":{"enabled":false,"dutyPct":101,"windowMs":10000,"burstMs":250},"gpu":{"enabled":false,"dutyPct":10,"windowMs":10000,"burstMs":250,"vramBytes":1073741824},"ram":{"enabled":false,"maxBytes":2147483648},"disk":{"enabled":false,"maxBytes":53687091200,"maxFreePct":10},"network":{"enabled":false,"upPct":10,"downPct":10},"uploadBytesMonth":53687091200},"guards":{"idleOnly":true,"idleThresholdSec":300,"pauseOnBattery":true,"pauseOnMetered":true,"foregroundEvict":true},"leaseMs":2000}`,
 	} {
 		if w := request(h, http.MethodPut, "/api/governor", bad); w.Code != http.StatusBadRequest {
 			t.Fatalf("bad envelope %q = %d %s", bad, w.Code, w.Body)

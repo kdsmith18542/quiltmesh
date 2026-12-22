@@ -140,7 +140,7 @@ tasks; estimates are not measured.
 | B4 | **Overlapping passes.** Send the next draft before the previous verification returns (PipeInfer-style), rolling back on mismatch | Donors stay busy; network time is hidden behind other passes |
 | B5 | **Ring loop.** With S3, the last donor samples and sends the token straight to the first donor; the requester only receives the stream | One fewer leg per token |
 | B6 | **Direct donor-to-donor links** over the existing iroh transport instead of the relay | One leg of about 10–30 ms within a region instead of two; **needs a decision**: neighbouring donors see each other's IP address |
-| B7 | **Bigger slices:** maintainer nodes hosting long runs of layers; 3-bit quantisation; the opt-in idle boost to 20% (06 #49) | Fewer donors per route; about half the hops with boosted donors |
+| B7 | **Bigger slices:** maintainer nodes hosting long runs of layers; 3-bit quantisation; donors choosing larger shares (06 #60) | Fewer donors per route; fewer hops as shares rise |
 | B8 | **Regional cells.** The tracker groups donors into city- or region-sized cells, each holding complete copies of popular models, like a CDN; routes stay in one cell | Every hop is short; backups are close |
 | B9 | **Prefill while typing (opt-in).** Open the route and process the prompt as it is typed | Near-instant first token; text leaves the PC before send, so explicit opt-in |
 | B10 | **Instant local draft reply (opt-in).** A small local model answers at once, labelled as a draft; verified swarm text replaces it as it arrives | Feels near-local even when the swarm is slow; builds on draft-first downloads |

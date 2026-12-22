@@ -54,6 +54,7 @@ func newSharedFixture(t *testing.T, delayMS string, mutate func(*governor.Envelo
 	}
 	now := time.Now()
 	env := governor.DefaultEnvelope()
+	env.SharePct = 10
 	env.SharedMode = true
 	env.Resources.GPU.Enabled = true
 	env.LeaseMs = 10000

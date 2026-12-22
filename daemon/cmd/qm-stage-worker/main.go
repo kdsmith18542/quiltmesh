@@ -8,7 +8,7 @@
 // interval. Experimental spike tool; normal builds exclude it.
 //
 //	qm-stage-worker -state DIR -bind-port 9701 -connect-port 9700 -gpu \
-//	    -memory-mib 3072 -vram-mib 4096 -- skippy serve --config stage-1.json ...
+//	    -memory-mib 3072 -share 50 -- skippy serve --config stage-1.json ...
 package main
 
 import (
@@ -54,8 +54,8 @@ func main() {
 		memoryMiB = flag.Uint64("memory-mib", 0, "cgroup memory cap in MiB (0: none)")
 		cpuPct    = flag.Float64("cpu-pct", 0, "CPU quota as a percentage of all cores (0: none)")
 		tasksMax  = flag.Int("tasks", 0, "cgroup task cap (0: none)")
-		vramMiB   = flag.Uint64("vram-mib", 1024, "governor VRAM cap for the worker in MiB")
-		gpuDuty   = flag.Float64("gpu-duty", 10, "governor GPU duty cycle in percent")
+		share     = flag.Float64("share", 10, "donation share in percent (06 #60): GPU duty and VRAM limit")
+		vramMiB   = flag.Uint64("vram-mib", 0, "optional VRAM byte limit in MiB below the share (0: share only)")
 		interval  = flag.Duration("interval", time.Second, "metering interval")
 		match     = flag.String("match", "", "substring of the worker's command line used to find its PID (default: the whole command line)")
 	)
@@ -83,8 +83,12 @@ func main() {
 	env := governor.DefaultEnvelope()
 	env.SharedMode = true
 	env.Resources.GPU.Enabled = *gpu
-	env.Resources.GPU.DutyPct = *gpuDuty
-	env.Resources.GPU.VRAMBytes = *vramMiB << 20
+	env.SharePct = *share
+	env.Resources.GPU.DutyPct = *share
+	env.Resources.GPU.VRAMBytes = 1 << 50 // the share decides
+	if *vramMiB > 0 {
+		env.Resources.GPU.VRAMBytes = *vramMiB << 20
+	}
 	now := time.Now()
 	gov, err := governor.New(env, now)
 	if err != nil {

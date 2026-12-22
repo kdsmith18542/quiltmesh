@@ -430,7 +430,7 @@ func TestGovernorNativeUpdateAndLeaseTTLReset(t *testing.T) {
 	}
 	// Invalid envelope update rejected.
 	bad := gov.Envelope()
-	bad.Resources.CPU.DutyPct = 11
+	bad.Resources.CPU.DutyPct = 101
 	if _, err := gov.ApplyNativeUpdate(bad, now); err == nil {
 		t.Fatal("accepted over-ceiling native envelope")
 	}
