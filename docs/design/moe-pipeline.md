@@ -87,9 +87,10 @@ plan targets both the hop count and the tokens carried per pass:
    tokens instead of one. Prompt-lookup drafting (copying likely
    continuations from the context) needs no extra model; a small draft
    with GLM's tokenizer can follow if one is published.
-3. **Faster hops.** Measure where the 0.96 s goes (relay legs, helper
-   overhead, the 250 ms burst window) and set a per-hop target, starting
-   at 150 ms.
+3. **Faster hops.** Most of the 0.96 s is protocol overhead: a new relay
+   session and four round trips per stage per step, all through the
+   requester. Fixes and targets are in
+   [speed-and-capacity](speed-and-capacity.md).
 4. **Prefill in one pass.** The prompt goes through each slice as one
    batch.
 

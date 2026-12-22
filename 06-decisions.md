@@ -30,7 +30,7 @@ only behind passed gates.
 
 1. **What v1 is.** v1 = Phases 0–2: verified download + one-click
    Local inference + progressive acquisition + opt-in Shared mode
-   seeding. Shared mode inference (Phase 3: warm whole-model routes
+   seeding (superseded by #46: Shared mode donates slices). Shared mode inference (Phase 3: warm whole-model routes
    where they fit, then pipelines including DeepSeek-class MoE;
    #30/#33) is v2. v1 must be worth installing on its
    own — "the easiest way to get and run open models, downloads get
@@ -239,8 +239,8 @@ only behind passed gates.
 29. **Donation scope** (18 Dec 2026; refined by #33/#34): donation
     exists only in Shared mode; Local inference never donates. The
     ≤10% caps are windowed ceilings, not usage targets; users can
-    lower or disable any resource type. v1 donation is seeding
-    (+ spot-check CPU later), with no donor-served inference. Phase 3
+    lower or disable any resource type. (Superseded by #46: donation is
+    assigned slices, not seeding the user's models.) Phase 3
     opted-in CPU/GPU donation serves eligible Shared mode inference
     (whole-model requests where they fit or pipeline stage/expert
     slices, #30/#33/#34) within caps, for curated models requested by
@@ -511,6 +511,21 @@ only behind passed gates.
     *Consequence:* Shared embeddings and small models need slice support
     (or the maintainer fallback) until embedding/small-model pipelines
     exist.
+46. **Shared mode donates slices, not model files** (21 Dec 2026;
+    supersedes the "v1 donation is seeding" clauses of #1 and #29).
+    Turning on Shared mode makes the machine a slice donor: the network
+    assigns it slices that fit its caps, it fetches and verifies them,
+    serves inference on them and seeds those slice files to other
+    donors. It does not seed the whole models in the user's library, and
+    what it donates does not depend on which models the user downloaded
+    for Local use. Distributing whole model files is the job of the
+    mirror and the project seeders.
+    *Why:* donation means compute for the Shared mode network; a donor
+    holding nothing assignable should not appear to donate.
+    *Consequence:* the app needs automatic slice assignment
+    ([speed-and-capacity](docs/design/speed-and-capacity.md) C2) before
+    Shared mode donates anything; until then it must not report
+    "donating". The alpha still seeds downloaded models in Shared mode.
 
 ## Still open
 
@@ -538,6 +553,9 @@ list keeps the open decisions and work.
   Phase 3 inference donation (06 #29).
 - **Operations:** hosted bootstrap index publishing, production key
   custody and transparency-log deployment; legal review before Phase 3.
+- **Relay forwarding chain** ([speed-and-capacity](docs/design/speed-and-capacity.md)):
+  the relay passes encrypted stage outputs donor to donor on a
+  requester-signed route instead of through the requester.
 - **MoE slices** ([moe-pipeline](docs/design/moe-pipeline.md#proposals-needing-a-decision-06)):
   requester-local embedding and head (a ~420 MiB kit), 4-bit weights in
   slices (`MatMulNBits` contrib op or load-time dequant), `TopK` in the

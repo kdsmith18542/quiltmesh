@@ -76,7 +76,8 @@ Watchdog, OS caps, fail-closed leases, GPU duty cycle, meters and the
 mode switch ([11](11-resource-governor-design.md),
 [12](12-identity-reciprocity-credits.md)). Local inference never
 donates; Shared mode is an explicit opt-in with sliding-window caps.
-Donation in v1 is tile seeding; no donor-served inference in v1.
+Shared mode donates assigned slices, not the user's model files (06 #46);
+the alpha still seeds downloaded models and serves no inference.
 
 - Foreground degradation <5% and zero VRAM-pressure events on a gaming
   PC, a budget laptop and a MacBook. One PC profiled
@@ -144,7 +145,8 @@ each execution: measured busy time counts against the GPU duty cap and
 the helper is killed over the VRAM cap; real Qwen3 CUDA slices pass under
 the monitor on a GTX 1080 ([P3p](spikes/results/P3p.md)). Open: real
 DeepSeek-class partition measurements, long-context state beyond 512 slots, volunteer
-diversity. Non-gating follow-ups:
+diversity, automatic slice assignment and a capacity map
+([speed-and-capacity](docs/design/speed-and-capacity.md)). Non-gating follow-ups:
 [context-state-economics](docs/design/context-state-economics.md).
 
 ## Phase 4 — Sustainability

@@ -589,6 +589,9 @@ the session with a content-free error and not count receipts.
   per-donor memory caps; no stage spills over the cap. Hops per token equal
   the slices in the route, so route length, not duty, bounds MoE speed
   ([moe-pipeline](docs/design/moe-pipeline.md#latency-is-the-constraint)).
+  Per-hop overheads in the current protocol (a new session per stage per
+  step, requester-hub routing) and the planned fixes are reviewed in
+  [speed-and-capacity](docs/design/speed-and-capacity.md).
 - **Relay cost:** Shared mode relay-only inference traffic (08 §5) adds relay
   bandwidth/latency and requires relay capacity separate from tile relays;
   cap per-request tokens/rate and measure cost per 1k tokens. Operator relays
