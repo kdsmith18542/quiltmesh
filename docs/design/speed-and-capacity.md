@@ -3,7 +3,8 @@
 Status: review and plan, 21 Dec 2026. Covers the pipeline (3b) path in
 [09](../../09-shared-inference-routing.md), the relay transport, the donor
 executor and discovery. MoE specifics are in [moe-pipeline](moe-pipeline.md);
-longer-running research is in [rnd-tracks](rnd-tracks.md).
+longer-running research is in [rnd-tracks](rnd-tracks.md); open
+decisions are in [design-gaps](design-gaps.md).
 
 ## Where a pipeline hop's time goes today
 
@@ -24,6 +25,10 @@ The code path explains most of it:
 - **Per-execution governor calls.** The donor admits, checks the duty
   budget, renews, debits and revokes a lease through the watchdog for every
   execution, and re-checks its slice files.
+- **Requester-carried state.** The requester sends each stage's KV state
+  in and out on every decode step; at 512 slots that is about 32 MiB per
+  4-layer stage each way per token
+  ([design-gaps](design-gaps.md#a2-where-conversation-state-lives)).
 - **Compute and duty waits.** The lab slices were f32 dense layers taking
   hundreds of milliseconds of CPU, beyond the 250 ms duty burst, so donors
   also waited for their budget to refill.
@@ -45,6 +50,7 @@ A per-hop timing breakdown has not been recorded; S0 below adds it.
 | S8 | **Latency-aware routes.** Route hints already carry `rtt_ms`; order routes so neighbouring slices sit near the same relay | Shorter relay legs |
 | S9 | **Chunked prefill sized to the duty burst** | Long prompts do not stall on the 250 ms burst |
 | S10 | **Batch across requesters at each donor** | More tokens per second per donor (throughput, not single-user latency) |
+| S11 | **Donor-resident state.** Each donor keeps its layers' KV for the session in memory; the requester stops carrying it ([design-gaps](design-gaps.md#a2-where-conversation-state-lives) A2) | Removes state transfer that grows with context on every token |
 
 Rough target after S1–S5, not measured: about 30–60 ms per hop (one donor
 round trip to the relay plus a few milliseconds of compute for a GLM
@@ -204,7 +210,7 @@ seeder), no inference route hints.
 
 ## Order of work
 
-1. S0 timing, then S1 and S5 (small, local changes; re-run P3n to measure),
+1. S0 timing, then S1, S11 and S5 (re-run P3n to measure),
    then S7 with prompt-lookup drafts, since it multiplies every later gain.
 2. Local mode L1–L3.
 3. C2 automatic slice assignment with the app's Shared mode switch

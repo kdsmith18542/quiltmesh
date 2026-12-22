@@ -24,7 +24,8 @@
 Two user-facing modes enforce the boundary. **Local inference** is the
 private default: verified HTTPS/mirror downloads, local execution at
 the user's chosen rate/settings, and no donation, tracker announce,
-listener, port mapping or swarm traffic. **Shared mode** is explicit
+listener, port mapping or swarm traffic unless the user turns on
+"Share my downloads" (06 #47). **Shared mode** is explicit
 opt-in and unlocks shared inference without a local model, peer
 transfer, seeding/caching and warm routes under caps. Switching back to
 Local inference stops all Shared work, leases, listeners and mappings.
@@ -70,7 +71,8 @@ visible). Governor is a separate process above the daemon/executors
    exchange. Compiler drives tile priorities (draft first, needed
    experts before rare tiles), tempering rarest-first. Bulk tiles never
    go through relays. Local inference downloads via verified HTTPS/
-   mirror only and shares nothing; Shared mode enables peer transfer,
+   mirror only and shares nothing unless "Share my downloads" is on
+   (06 #47); Shared mode enables peer transfer,
    seeding and port mapping within caps.
 4. **Inference engine — two executors, not one** (stack verification
    17 Dec 2026). Local inference runs the whole model in a sandboxed
@@ -79,7 +81,8 @@ visible). Governor is a separate process above the daemon/executors
    pipelines of **slices**: ONNX Runtime raw sessions, one signed
    subgraph per stage, explicit hidden-state + KV tensors, with each
    stage/expert slice sized to fit inside a donor's caps (at most 10% of
-   its own RAM/VRAM and 10% CPU/GPU time). A volunteer donor never loads
+   its own RAM/VRAM and 10% CPU/GPU time; up to 20% while idle with the
+   opt-in boost, 06 #49). A volunteer donor never loads
    a whole model, even one it has downloaded for Local use (06 #45).
    Maintainer nodes — project-run, CPU-only, capped at 25% CPU — fill
    missing slices while the swarm is small and may run a small model

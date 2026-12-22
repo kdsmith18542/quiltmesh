@@ -630,6 +630,11 @@ list keeps the open decisions and work.
   Phase 3 inference donation (06 #29).
 - **Operations:** hosted bootstrap index publishing, production key
   custody and transparency-log deployment; legal review before Phase 3.
+- **Design gap review** ([design-gaps](docs/design/design-gaps.md)):
+  slice runtime (ONNX or ggml), donor-resident conversation state, the
+  tracker as advisory planner, lossless speculation, padding with
+  multi-token passes, hedging exposure, availability prediction, the
+  requester kit and project-made model artifacts.
 - **Relay forwarding chain** ([speed-and-capacity](docs/design/speed-and-capacity.md)):
   the relay passes encrypted stage outputs donor to donor on a
   requester-signed route instead of through the requester.

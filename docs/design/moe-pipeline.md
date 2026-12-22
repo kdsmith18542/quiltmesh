@@ -47,7 +47,8 @@ Assumptions, each to be measured in the work below:
 - Each layer also needs its 4k-token KV and about 32 MiB of activations.
 - Donor shares: GPU default 1 GiB, held to 10% of VRAM; RAM default
   2 GiB, held to 10% of RAM. A donor may raise its share up to 10% through
-  the native approval dialog.
+  the native approval dialog, and to 20% while idle with the opt-in boost
+  (06 #49), which roughly halves the donor counts below.
 - Consecutive whole layers are packed per donor; embedding and head run on
   the requester (proposal below).
 

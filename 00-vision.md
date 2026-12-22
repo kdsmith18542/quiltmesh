@@ -9,7 +9,8 @@ capacity back. A machine starts in Local inference: nothing is shared
 or donated. Shared mode is a separate, explicit opt-in; within it each
 user chooses which resources to contribute (seeding, a bounded tile
 cache for others, CPU/GPU inference stages) within hard caps the user
-sets and can only lower. Models are stored locally only when the user
+sets and can only lower (except an opt-in idle boost to 20%, 06 #49).
+Models are stored locally only when the user
 chooses to download or run them, or explicitly opts in to cache/share
 them (06 #28, #33).
 
@@ -29,7 +30,8 @@ them (06 #28, #33).
    protocol, which some ISPs block or throttle. Home LAN first, internet
    peers second, plain HTTPS from the upstream host or mirror always
    available as the fallback. Verify every chunk on arrival. Local
-   inference uses the verified HTTPS/mirror path and shares nothing;
+   inference uses the verified HTTPS/mirror path and shares nothing
+   unless the user turns on "Share my downloads" (06 #47);
    Shared mode adds peer transfer, seeding and warm stage caches within
    caps.
 3. **A budget compiler as the brain.** Per request it decides: run Local
@@ -48,7 +50,8 @@ them (06 #28, #33).
    requester-coordinated pipeline of stage/expert **slices** across donors —
    models are cut into pieces, like torrents, so no donor ever loads a
    whole model. Each slice is sized so a donor stays inside its caps: at
-   most 10% of its own RAM/VRAM and 10% of its CPU/GPU time. A donor may
+   most 10% of its own RAM/VRAM and 10% of its CPU/GPU time (up to 20%
+   while idle with the opt-in boost, 06 #49). A donor may
    have the full model file on disk because they downloaded it for Local
    use, but in Shared mode it only ever loads slices. Maintainer nodes
    (project-run bootstrap capacity, CPU-only and capped at 25% CPU) fill
@@ -73,7 +76,8 @@ them (06 #28, #33).
 7. **Resource governor as social contract.** Donation exists only in
    Shared mode and is opt-in per resource; sliding-window duty caps
    (~10% with bounded bursts and preemption) and a memory cap of 10% of
-   the machine's own RAM/VRAM, user can only lower them,
+   the machine's own RAM/VRAM, user can only lower them (except the
+   opt-in idle boost to 20%, 06 #49),
    enforced outside the daemon, visible meters, pause/kill anytime.
    Local inference is never donation.
 8. **Anti-hijack by construction.** No arbitrary code or workloads,
