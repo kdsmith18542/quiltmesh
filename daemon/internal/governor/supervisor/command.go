@@ -30,8 +30,13 @@ type Config struct {
 	// ExecDirs are the directories whose binaries the daemon may execute
 	// (the daemon, llama-server and relief sidecar). macOS Seatbelt allows
 	// process-exec only from these directories.
-	ExecDirs            []string
-	GPU                 bool
+	ExecDirs []string
+	GPU      bool
+	// StreamSocketsOnly limits the process to Unix sockets and TCP (which
+	// Landlock confines to BindPort/ConnectPorts): no UDP, raw, netlink or
+	// MPTCP sockets and no io_uring. For Shared-mode workers; the daemon
+	// itself needs UDP for DNS.
+	StreamSocketsOnly   bool
 	CPUPct              float64
 	MemoryMiB           uint64
 	MemoryBytes         uint64

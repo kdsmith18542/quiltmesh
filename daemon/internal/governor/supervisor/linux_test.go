@@ -42,6 +42,11 @@ type helperResult struct {
 	SecretReadErr     string `json:"secretReadErr"`
 	StateWriteOK      bool   `json:"stateWriteOk"`
 	MPTCPErrno        int    `json:"mptcpErrno"`
+	UDPErrno          int    `json:"udpErrno"`
+	NetlinkErrno      int    `json:"netlinkErrno"`
+	UnixErrno         int    `json:"unixErrno"`
+	TCP6Errno         int    `json:"tcp6Errno"`
+	IOUringErrno      int    `json:"ioUringErrno"`
 	AllowedConnectOK  bool   `json:"allowedConnectOk"`
 	AllowedConnectErr string `json:"allowedConnectErr"`
 	ForbiddenErr      string `json:"forbiddenConnectErr"`
@@ -97,6 +102,22 @@ func runSandboxHelper() int {
 		res.MPTCPErrno = int(errno)
 	} else {
 		_ = syscall.Close(int(fd))
+	}
+	sockErrno := func(domain, typ, proto int) int {
+		fd, _, errno := syscall.RawSyscall(syscall.SYS_SOCKET, uintptr(domain), uintptr(typ), uintptr(proto))
+		if errno != 0 {
+			return int(errno)
+		}
+		_ = syscall.Close(int(fd))
+		return 0
+	}
+	res.UDPErrno = sockErrno(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	res.NetlinkErrno = sockErrno(syscall.AF_NETLINK, syscall.SOCK_RAW, 0)
+	res.UnixErrno = sockErrno(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	res.TCP6Errno = sockErrno(syscall.AF_INET6, syscall.SOCK_STREAM|syscall.SOCK_NONBLOCK, syscall.IPPROTO_TCP)
+	// io_uring_setup(1, NULL): EFAULT when allowed, EPERM when filtered.
+	if _, _, errno := syscall.RawSyscall(425, 1, 0, 0); errno != 0 {
+		res.IOUringErrno = int(errno)
 	}
 	if p := os.Getenv("QM_HELPER_ALLOWED_PORT"); p != "" {
 		c, err := net.DialTimeout("tcp", "127.0.0.1:"+p, time.Second)
@@ -324,6 +345,9 @@ func TestLinuxSandboxIntegration(t *testing.T) {
 	if layer, ok := rep.LayerStatusOf("seccomp"); ok && layer.Status == StatusEnforced {
 		if res.MPTCPErrno != int(syscall.EPROTONOSUPPORT) {
 			t.Errorf("seccomp enforced but MPTCP socket errno=%d, want EPROTONOSUPPORT", res.MPTCPErrno)
+		}
+		if res.UDPErrno != 0 {
+			t.Errorf("daemon sandbox refused UDP (errno %d); the daemon needs it for DNS", res.UDPErrno)
 		}
 	} else if !ok || layer.Reason == "" {
 		t.Errorf("seccomp layer not reported with reason: %+v", rep.Layers)
@@ -565,5 +589,77 @@ func TestResolverConfigDirsFollowsSymlinksOutsideAllowed(t *testing.T) {
 	}
 	if got := resolverConfigDirsFor([]string{link}, []string{filepath.Join(root, "run")}); len(got) != 0 {
 		t.Fatalf("already covered dir added again: %v", got)
+	}
+}
+
+func TestLinuxSandboxStreamSocketsOnly(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	secret := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secret, []byte("do-not-read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allowedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer allowedLn.Close()
+	go func() {
+		for {
+			c, err := allowedLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	bindPort, err := allocateLoopbackPort("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowedPort := allowedLn.Addr().(*net.TCPAddr).Port
+	cfg := helperConfigForTest(t, stateDir, bindPort, allowedPort, secret, "1", strconv.Itoa(allowedPort))
+	cfg.LookPath = func(string) (string, error) { return "", errors.New("no systemd in test") }
+	cfg.StreamSocketsOnly = true
+	var stdout, stderr strings.Builder
+	cfg.Stdout = &stdout
+	cfg.Stderr = &stderr
+	h, err := Start(cfg)
+	if err != nil {
+		t.Fatalf("Start: %v stderr=%s", err, stderr.String())
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(15 * time.Second):
+		h.Stop(2 * time.Second)
+		t.Fatal("helper timed out")
+	}
+	if err := h.Err(); err != nil {
+		t.Fatalf("helper err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	rep := h.Report()
+	if layer, _ := rep.LayerStatusOf("seccomp"); layer.Status != StatusEnforced {
+		t.Skipf("seccomp not enforced here: %s", rep.Summary())
+	}
+	res := parseHelperResult(t, stdout.String())
+	checks := []struct {
+		name      string
+		got, want int
+	}{
+		{"UDP socket", res.UDPErrno, int(syscall.EPERM)},
+		{"netlink socket", res.NetlinkErrno, int(syscall.EAFNOSUPPORT)},
+		{"MPTCP socket", res.MPTCPErrno, int(syscall.EPROTONOSUPPORT)},
+		{"io_uring_setup", res.IOUringErrno, int(syscall.EPERM)},
+		{"Unix socket", res.UnixErrno, 0},
+		{"TCP over IPv6 socket", res.TCP6Errno, 0},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("%s errno = %d, want %d", c.name, c.got, c.want)
+		}
+	}
+	if layer, _ := rep.LayerStatusOf("landlock"); layer.Status == StatusEnforced {
+		if !res.AllowedConnectOK || !res.BindOK {
+			t.Errorf("TCP on the allowed ports failed under stream-only: %+v", res)
+		}
 	}
 }

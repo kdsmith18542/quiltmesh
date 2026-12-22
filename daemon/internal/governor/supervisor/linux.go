@@ -38,6 +38,7 @@ type innerConfig struct {
 	ExtraROFiles        []string `json:"extraROFiles"`
 	ExtraRWFiles        []string `json:"extraRWFiles"`
 	GPU                 bool     `json:"gpu"`
+	StreamSocketsOnly   bool     `json:"streamSocketsOnly"`
 	CPUPct              float64  `json:"cpuPct"`
 	MemoryBytes         uint64   `json:"memoryBytes"`
 	TasksMax            int      `json:"tasksMax"`
@@ -353,6 +354,7 @@ func (s *linuxSupervisor) startOne(cfg Config, useSystemd bool, systemdRunPath, 
 		ExtraROFiles:        append([]string(nil), cfg.ExtraROFiles...),
 		ExtraRWFiles:        append([]string(nil), cfg.ExtraRWFiles...),
 		GPU:                 cfg.GPU,
+		StreamSocketsOnly:   cfg.StreamSocketsOnly,
 		CPUPct:              cfg.CPUPct,
 		MemoryBytes:         cfg.MemoryBytes,
 		TasksMax:            cfg.TasksMax,
@@ -866,8 +868,13 @@ func ExecInner(args []string) int {
 		}
 	}
 
-	// seccomp: refuse IPPROTO_MPTCP so Landlock TCP rules cannot be bypassed.
-	if err := denyMPTCP(); err != nil {
+	// seccomp: refuse IPPROTO_MPTCP so Landlock TCP rules cannot be bypassed;
+	// a worker is further limited to Unix sockets and TCP.
+	filter := denyMPTCP
+	if cfg.StreamSocketsOnly {
+		filter = restrictWorkerSockets
+	}
+	if err := filter(); err != nil {
 		layers = append(layers, Layer{Name: "seccomp", Status: StatusUnavailable, Reason: err.Error()})
 	} else {
 		layers = append(layers, Layer{Name: "seccomp", Status: StatusEnforced})

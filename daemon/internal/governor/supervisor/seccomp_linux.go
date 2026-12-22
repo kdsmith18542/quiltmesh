@@ -86,6 +86,69 @@ func denyMPTCP() error {
 	return installSeccompFilter(prog)
 }
 
+const (
+	bpfAndK         = 0x54 // BPF_ALU|BPF_AND|BPF_K
+	sysIOUringSetup = 425  // same number on amd64 and arm64
+	afUnix, afInet  = 1, 2
+	afInet6         = 10
+	sockStream      = 1
+	ipprotoTCP      = 6
+	seccompArg0Low  = 16 // seccomp_data.args[0], low 32 bits (little endian)
+	seccompArg1Low  = 24
+	seccompArg2Low  = 32
+	socketTypeMask  = 0xf // strips SOCK_NONBLOCK/SOCK_CLOEXEC
+)
+
+// workerSocketProgram builds the filter for Shared-mode workers. socket() is
+// allowed only for AF_UNIX and for TCP over AF_INET/AF_INET6, which Landlock
+// confines to the worker's ports; UDP, raw, netlink and MPTCP sockets are
+// refused (MPTCP with EPROTONOSUPPORT, so runtimes fall back to plain TCP).
+// io_uring_setup is refused too: io_uring can open sockets without calling
+// socket(), which the filter would never see.
+func workerSocketProgram(arch, sysSocket uint32) []bpfIns {
+	return []bpfIns{
+		{bpfLdW, 0, 0, 4},                // 0: arch
+		{bpfJeqK, 1, 0, arch},            // 1: native -> 3
+		{bpfRetK, 0, 0, bpfKill},         // 2
+		{bpfLdW, 0, 0, 0},                // 3: nr
+		{bpfJeqK, 0, 1, sysIOUringSetup}, // 4: io_uring_setup? -> 5 else 6
+		{bpfRetK, 0, 0, seccompErrno(syscall.EPERM)},
+		{bpfJeqK, 1, 0, sysSocket}, // 6: socket? -> 8
+		{bpfRetK, 0, 0, bpfAllow},  // 7: any other syscall
+		{bpfLdW, 0, 0, seccompArg0Low},
+		{bpfJeqK, 0, 1, afUnix}, // 9: AF_UNIX -> 10 else 11
+		{bpfRetK, 0, 0, bpfAllow},
+		{bpfJeqK, 2, 0, afInet},  // 11: AF_INET -> 14
+		{bpfJeqK, 1, 0, afInet6}, // 12: AF_INET6 -> 14
+		{bpfRetK, 0, 0, seccompErrno(syscall.EAFNOSUPPORT)},
+		{bpfLdW, 0, 0, seccompArg1Low}, // 14: type
+		{bpfAndK, 0, 0, socketTypeMask},
+		{bpfJeqK, 1, 0, sockStream}, // 16: stream -> 18
+		{bpfRetK, 0, 0, seccompErrno(syscall.EPERM)},
+		{bpfLdW, 0, 0, seccompArg2Low}, // 18: protocol
+		{bpfJeqK, 2, 0, 0},             // 19: default -> 22
+		{bpfJeqK, 1, 0, ipprotoTCP},    // 20: TCP -> 22
+		{bpfRetK, 0, 0, seccompErrno(syscall.EPROTONOSUPPORT)},
+		{bpfRetK, 0, 0, bpfAllow},
+	}
+}
+
+// restrictWorkerSockets installs workerSocketProgram.
+func restrictWorkerSockets() error {
+	arch, err := nativeAuditArch()
+	if err != nil {
+		return err
+	}
+	var sysSocket uint32
+	switch runtime.GOARCH {
+	case "amd64":
+		sysSocket = 41
+	case "arm64":
+		sysSocket = 198
+	}
+	return installSeccompFilter(workerSocketProgram(arch, sysSocket))
+}
+
 // stageHelperSyscallNumbers lists syscalls denied in qm-stage-exec after its
 // Landlock filesystem restriction is active: all sockets/networking, process
 // execution, ptrace/process-memory access, namespace/mount/chroot changes,
