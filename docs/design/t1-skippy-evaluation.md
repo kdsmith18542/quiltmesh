@@ -109,6 +109,8 @@ Uses models already on hand (Qwen3 0.6B and 8B GGUF); GLM-4.7-Flash
    conversation.
 5. Record results in `spikes/results/` and decide 3b's executor.
 
-Results for steps 1–2: [T1-S1](../../spikes/results/T1-S1.md). Splits
-match llama-server and cost one round trip per token; n-gram speculation
-on a split is not yet lossless. Steps 3–4 remain.
+Results for steps 1–3: [T1-S1](../../spikes/results/T1-S1.md). Splits
+match llama-server and cost one round trip per token; over the relay they
+still match, with about 1 ms per token of relay overhead and twice the
+minimum relay latency. N-gram speculation on a split is not yet lossless.
+Step 4 remains.
