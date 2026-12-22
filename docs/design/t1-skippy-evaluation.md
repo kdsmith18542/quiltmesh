@@ -117,6 +117,6 @@ ran at 1.4–2.9 tok/s against a 3.2 tok/s floor before pipelining, and at
 3.99 tok/s then 1.4–2.0 with it; the later slowdown is not explained.
 Outputs differ only at near-ties. A Vulkan worker confined like the daemon
 gives the same text, survives replacement mid-conversation and is killed by
-the governor when it exceeds its VRAM share; UDP is not yet blocked, CUDA
-does not yet start inside the sandbox, and a CPU donor's share must set its
-thread count.
+the governor when it exceeds its VRAM share; CUDA runs confined once the
+worker may name its own threads. UDP is not yet blocked, and a CPU donor's
+share must set its thread count.

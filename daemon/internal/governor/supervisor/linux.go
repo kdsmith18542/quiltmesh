@@ -694,6 +694,11 @@ func buildRules(cfg innerConfig, daemonPath, selfPath string) ([]landlock.Rule, 
 		pathRules = append(pathRules,
 			landlock.RWDirs("/dev/dri", "/dev/nvidia-caps").WithIoctlDev().IgnoreIfMissing(),
 			landlock.RODirs("/usr/share/vulkan", "/etc/vulkan").IgnoreIfMissing(),
+			// CUDA names its threads through /proc/self/task/*/comm and
+			// fails to initialise when that write is refused. The worker is
+			// exec'd in place, so /proc/self here is the worker itself; no
+			// other process's entries become writable.
+			landlock.PathAccess(llsyscall.AccessFSWriteFile|llsyscall.AccessFSTruncate, "/proc/self/task").IgnoreIfMissing(),
 		)
 		if nodes, _ := filepath.Glob("/dev/nvidia*"); len(nodes) > 0 {
 			var files []string
