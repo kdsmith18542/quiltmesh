@@ -288,8 +288,10 @@ func VerifyStageConfinement() error {
 	if err := windows.GetTokenInformation(tok, tokenIsAppContainer, (*byte)(unsafe.Pointer(&isAC)), uint32(unsafe.Sizeof(isAC)), &n); err != nil || isAC == 0 {
 		return fmt.Errorf("%w: helper is not in an AppContainer", ErrStageSandboxUnavailable)
 	}
-	buf := make([]byte, 4096)
-	if err := windows.GetTokenInformation(tok, tokenCapabilities, &buf[0], uint32(len(buf)), &n); err != nil {
+	// TOKEN_GROUPS holds pointers: the buffer must be pointer-aligned or
+	// the call fails with ERROR_NOACCESS.
+	buf := make([]uint64, 512)
+	if err := windows.GetTokenInformation(tok, tokenCapabilities, (*byte)(unsafe.Pointer(&buf[0])), uint32(len(buf)*8), &n); err != nil {
 		return fmt.Errorf("%w: token capabilities: %v", ErrStageSandboxUnavailable, err)
 	}
 	groups := (*windows.Tokengroups)(unsafe.Pointer(&buf[0]))
