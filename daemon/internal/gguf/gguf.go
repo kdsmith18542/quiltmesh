@@ -53,9 +53,11 @@ var fixedSize = map[uint32]uint64{
 }
 
 // ggmlType is (block size in elements, bytes per block), copied from
-// llama.cpp gguf-py GGML_QUANT_SIZES at commit b80ec40 (29 Nov 2026).
-// Unknown types are rejected: when llama.cpp adds a type, this table
-// must be updated deliberately.
+// llama.cpp gguf-py GGML_QUANT_SIZES at commit b80ec40 (29 Nov 2026), plus
+// PTQ1_0 from llama.cpp master (22 Dec 2026; cross-checked against
+// block_ptq1_0 in ggml-common.h). Unknown types are rejected: when llama.cpp
+// adds a type, this table must be updated deliberately. The ggml-types CI
+// workflow (TestGGMLTypeTableMatchesGGUFPy) reports drift weekly.
 type ggmlType struct {
 	Name      string
 	BlockSize uint64
@@ -101,6 +103,8 @@ var ggmlTypes = map[uint32]ggmlType{
 	41: {"Q1_0", 128, 2 + 16},
 	42: {"Q2_0", 64, 2 + 16},
 	43: {"F8_E4M3", 1, 1},
+	// Ternary, one scale per 128 weights: qs (128-8)/5 + qh 128/64 + f16 d.
+	143: {"PTQ1_0", 128, (128-4*128/64)/5 + 128/64 + 2},
 }
 
 // Tensor is one validated tensor-info entry.

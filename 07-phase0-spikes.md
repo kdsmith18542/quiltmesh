@@ -320,7 +320,7 @@ are the original specs; where a result changed a choice, 06 records it.
 | S5 sandboxed daemon | pass on Linux: escapes blocked, caps hold, iroh/LAN/GPU work; MPTCP bypass of Landlock found and fixed with seccomp; UDP/listen-address gaps recorded. Windows: escapes blocked, caps hold (memory-limit watchdog needed), sandboxed seeding to another machine works, API must use a named pipe, consumer Windows 10/11 probe and caps pass, GPU in AppContainer still open (Vulkan crashes inside the container). macOS: escapes blocked, watchdog holds CPU share and kills at the memory limit in ≤18 ms, seeding to another machine works (about half speed under the sandbox on CI); idle and battery checks fail closed (governor reports idle time and power), lease needed |
 | S6 llama-server lock-down | pass on Linux; same-user boundary closed on Linux by S5; Windows path, other browsers, lifecycle handling open |
 | S7 Rekor | pass on the Ed25519-in-log path: Rekor accepts a DSSE entry with a PEM PKIX Ed25519 verifier and returns a ~2.5 KB inclusion proof; hybrid Ed25519+ML-DSA-65 is submitted with the Ed25519 signature only (ML-DSA stays local, 06 #12). Local RFC 6962 fallback (`transparency.LocalLog`) still verifies. Volume/limits and monitor survey open ([results](spikes/results/S7.md)) |
-| S8 tiler + validator | pass with carry-overs: 24h fuzz, wider real-file sample (MoE/split), per-model expert group-size tuning (grouping implemented in tiler 0.3.0), hostile files in S5 sandbox |
+| S8 tiler + validator | pass with carry-overs: 24h fuzz, wider real-file sample (MoE/split), per-model expert group-size tuning (grouping implemented in tiler 0.3.0); hostile files in the sandbox closed 22 Dec (37/37 rejected) |
 
 ## Order and calendar
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/bits"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -372,7 +374,10 @@ func checkCover(t *testing.T, tiles []Tile, size uint64) {
 
 func u64p(v uint64) *uint64 { return &v }
 
-func TestHostile(t *testing.T) {
+// hostileCases is the S8 hostile GGUF set: every entry must be rejected
+// as ErrInvalid. TestExportHostileSet writes it out for the sandboxed
+// llama-server check (supervisor TestLinuxSandboxHostileGGUFs).
+func hostileCases() map[string][]byte {
 	base := llamaLike
 	mod := func(f func(*spec)) []byte { s := base(); f(&s); return build(s) }
 	patch := func(b []byte, at int, v []byte) []byte { c := append([]byte(nil), b...); copy(c[at:], v); return c }
@@ -426,7 +431,11 @@ func TestHostile(t *testing.T) {
 		"gap between tensors": mod(func(s *spec) { o := pad(tensorBytes(s.tensors[0]), 32) + 64; s.tensors[1].offset = u64p(o) }),
 		"data start shifted":  mod(func(s *spec) { s.headerPadBug = 8 }),
 	}
-	for name, b := range cases {
+	return cases
+}
+
+func TestHostile(t *testing.T) {
+	for name, b := range hostileCases() {
 		t.Run(name, func(t *testing.T) {
 			_, err := parseBytes(b)
 			if err == nil {
@@ -628,4 +637,24 @@ func TestBuildManifestRejectsBadOptions(t *testing.T) {
 	if len(m.ContentLabels) != 1 || m.ContentLabels[0] != "general" {
 		t.Fatalf("default content labels = %v", m.ContentLabels)
 	}
+}
+
+// TestExportHostileSet writes the hostile set to QM_HOSTILE_OUT (one
+// <name>.gguf per case) so it can be fed to a real llama-server inside the
+// governor sandbox. Skipped unless the variable is set.
+func TestExportHostileSet(t *testing.T) {
+	dir := os.Getenv("QM_HOSTILE_OUT")
+	if dir == "" {
+		t.Skip("QM_HOSTILE_OUT not set")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range hostileCases() {
+		fn := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".gguf")
+		if err := os.WriteFile(fn, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("wrote %d hostile files to %s", len(hostileCases()), dir)
 }

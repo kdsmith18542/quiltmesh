@@ -56,8 +56,9 @@ Full spike specs, test lab and calendar: [07-phase0-spikes.md](07-phase0-spikes.
   [results](spikes/results/S7.md)).
 - Spike: tiler cuts real GGUF files deterministically; strict GGUF
   validator survives fuzzing. **S8: pass with carry-overs** (24h fuzz,
-  wider real-file sample incl. MoE/split, expert grouping, hostile files
-  in the S5 sandbox) ([results](spikes/results/S8.md)); 8 real starter-line
+  real split files, per-model expert group size; hostile files in the
+  sandbox closed 22 Dec: 37/37 rejected by sandboxed `llama-server`)
+  ([results](spikes/results/S8.md)); 8 real starter-line
   MoE GGUFs tiled and all 8 load/generation smokes recorded ([details](spikes/results/S8.md#starter-line-loadgeneration-smoke-21-dec-2026)).
 - Gate: each spike passes or the named fallback is adopted.
 

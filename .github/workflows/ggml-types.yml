@@ -1,0 +1,40 @@
+name: ggml type table
+
+# Compares the GGUF validator's ggml type table with llama.cpp gguf-py on
+# master. A failure means llama.cpp added or changed a type: update
+# daemon/internal/gguf ggmlTypes deliberately (cross-check ggml-common.h).
+# constants.py is parsed with ast, never executed.
+
+on:
+  push:
+    paths:
+      - "daemon/internal/gguf/**"
+      - "infra/ci/ggml_types_from_gguf_py.py"
+      - ".github/workflows/ggml-types.yml"
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Fetch gguf-py constants (llama.cpp master)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ggufpy"
+          curl -fsSL -o "$RUNNER_TEMP/ggufpy/constants.py" \
+            https://raw.githubusercontent.com/ggml-org/llama.cpp/master/gguf-py/gguf/constants.py
+      - name: Extract upstream type table
+        run: python3 -I infra/ci/ggml_types_from_gguf_py.py "$RUNNER_TEMP/ggufpy/constants.py" > "$RUNNER_TEMP/ggufpy/types.json"
+      - name: Compare with validator table
+        working-directory: daemon
+        env:
+          QM_GGUF_PY_TYPES: ${{ runner.temp }}/ggufpy/types.json
+        run: go test -count=1 -v ./internal/gguf -run TestGGMLTypeTableMatchesGGUFPy
