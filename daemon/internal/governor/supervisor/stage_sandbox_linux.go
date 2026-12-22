@@ -46,42 +46,6 @@ func stageGPUDevicePaths() []string {
 	return out
 }
 
-func validateStageSandboxPaths(dirs, files []string) ([]string, []string, error) {
-	cleanDirs := make([]string, 0, len(dirs))
-	seenDir := map[string]bool{}
-	for _, raw := range dirs {
-		raw = filepath.Clean(raw)
-		if raw == "" || raw == "." || !filepath.IsAbs(raw) {
-			return nil, nil, fmt.Errorf("stage sandbox read-only dir must be absolute")
-		}
-		info, err := os.Stat(raw)
-		if err != nil || !info.IsDir() {
-			return nil, nil, fmt.Errorf("stage sandbox read-only dir unavailable")
-		}
-		if !seenDir[raw] {
-			seenDir[raw] = true
-			cleanDirs = append(cleanDirs, raw)
-		}
-	}
-	cleanFiles := make([]string, 0, len(files))
-	seenFile := map[string]bool{}
-	for _, raw := range files {
-		raw = filepath.Clean(raw)
-		if raw == "" || raw == "." || !filepath.IsAbs(raw) {
-			return nil, nil, fmt.Errorf("stage sandbox read-only file must be absolute")
-		}
-		info, err := os.Stat(raw)
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, nil, fmt.Errorf("stage sandbox read-only file unavailable")
-		}
-		if !seenFile[raw] {
-			seenFile[raw] = true
-			cleanFiles = append(cleanFiles, raw)
-		}
-	}
-	return cleanDirs, cleanFiles, nil
-}
-
 // ApplyStageSandbox restricts the calling qm-stage-exec process with a
 // dedicated Linux Landlock filesystem allowlist plus a seccomp syscall filter.
 // Unlike the daemon's supervisor domain, it grants no writable state

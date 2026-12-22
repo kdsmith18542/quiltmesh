@@ -12,24 +12,41 @@ import (
 // stageProc is one warm persistent qm-stage-exec helper process for a Stage.
 // The helper keeps its ONNX Runtime environment and loaded sessions alive
 // between requests while the daemon re-validates signed files/policies before
-// every execution.
+// every execution. launchHelper (per OS) decides how it is confined: Linux
+// helpers self-sandbox; Windows/macOS helpers are confined from outside,
+// either directly or by the governor's stage broker.
 type stageProc struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	reader  *bufio.Reader
-	done    chan struct{}
-	waitErr error
+	stdin  io.WriteCloser
+	reader *bufio.Reader
+	pid    int
+	done   <-chan struct{}
+	killFn func()
+	cpu    func() (time.Duration, bool)
+}
+
+// launchedHelper is what a per-OS launcher returns.
+type launchedHelper struct {
+	stdin  io.WriteCloser
+	stdout io.Reader
+	pid    int
+	done   <-chan struct{}
+	kill   func()
+	// cpu, when set, samples helper CPU through the launcher's process
+	// handle; otherwise the PID is queried.
+	cpu func() (time.Duration, bool)
 }
 
 func (s *Stage) startProc() (*stageProc, error) {
-	sandboxArgs, err := s.helperSandboxArgs()
+	l, err := s.launchHelper()
 	if err != nil {
-		return nil, ErrInvalidConfig
+		return nil, err
 	}
-	args := append([]string(nil), sandboxArgs...)
-	if s.cfg.OnnxRuntimePath != "" {
-		args = append(args, "-onnxruntime", s.cfg.OnnxRuntimePath)
-	}
+	return &stageProc{stdin: l.stdin, reader: bufio.NewReader(l.stdout), pid: l.pid, done: l.done, killFn: l.kill, cpu: l.cpu}, nil
+}
+
+// startExecHelper starts the helper as a plain child with the given args
+// (Linux: the helper applies its own sandbox from those args).
+func (s *Stage) startExecHelper(args []string) (*launchedHelper, error) {
 	cmd := exec.Command(s.cfg.ExecutorPath, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -47,12 +64,18 @@ func (s *Stage) startProc() (*stageProc, error) {
 		}
 		return nil, ErrExecutor
 	}
-	p := &stageProc{cmd: cmd, stdin: stdin, reader: bufio.NewReader(stdout), done: make(chan struct{})}
+	done := make(chan struct{})
 	go func() {
-		p.waitErr = cmd.Wait()
-		close(p.done)
+		_ = cmd.Wait()
+		close(done)
 	}()
-	return p, nil
+	return &launchedHelper{
+		stdin: stdin, stdout: stdout, pid: cmd.Process.Pid, done: done,
+		kill: func() {
+			_ = stdin.Close()
+			_ = cmd.Process.Kill()
+		},
+	}, nil
 }
 
 func (p *stageProc) kill() {
@@ -60,8 +83,8 @@ func (p *stageProc) kill() {
 		return
 	}
 	_ = p.stdin.Close()
-	if p.cmd != nil && p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
+	if p.killFn != nil {
+		p.killFn()
 	}
 }
 

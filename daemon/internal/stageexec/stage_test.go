@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -45,13 +43,6 @@ func runFakeStageExec() {
 		if _, err := io.ReadFull(reader, data); err != nil {
 			_ = WriteHeader(os.Stdout, HelperResponse{Schema: ProtocolSchema, OK: false, ErrorCode: HelperErrInputInvalid})
 			os.Exit(2)
-		}
-		if pidPath := os.Getenv("QM_FAKE_STAGE_PIDFILE"); pidPath != "" {
-			f, err := os.OpenFile(pidPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-			if err == nil {
-				_, _ = f.WriteString(strconv.Itoa(os.Getpid()) + "\n")
-				_ = f.Close()
-			}
 		}
 		switch os.Getenv("QM_FAKE_STAGE_MODE") {
 		case "error":
@@ -490,36 +481,35 @@ func TestStageExecuteMultiTensorInputsAndOutputs(t *testing.T) {
 }
 
 func TestStageWarmHelperProcessReuseAndClose(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pids")
-	t.Setenv("QM_FAKE_STAGE_PIDFILE", pidFile)
+	// The helper PID comes from the launcher rather than a pid file the
+	// helper writes: on Windows/macOS the confined helper cannot write files.
 	stage, _ := testStage(t)
 	in, data := testInput()
+	helperPID := func() int {
+		stage.execMu.Lock()
+		defer stage.execMu.Unlock()
+		return stage.helperPIDLocked()
+	}
+	var pids []int
 	for i := 0; i < 2; i++ {
 		if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-warm1", in, data); err != nil {
 			t.Fatalf("warm execute %d: %v", i, err)
 		}
+		pids = append(pids, helperPID())
 	}
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
+	if pids[0] == 0 || pids[0] != pids[1] {
+		t.Fatalf("warm helper pids = %v, want same process for both requests", pids)
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 2 || lines[0] != lines[1] || lines[0] == "" {
-		t.Fatalf("warm helper pids = %q, want same process for both requests", raw)
-	}
-	firstPID := lines[0]
 	stage.Close()
+	if helperPID() != 0 {
+		t.Fatal("helper still tracked after Close")
+	}
 	// After Close the next execution starts a fresh helper process.
 	if _, _, err := stage.ExecuteStage(context.Background(), "lease-stage-warm2", in, data); err != nil {
 		t.Fatalf("post-close execute: %v", err)
 	}
-	raw, err = os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines = strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 3 || lines[2] == firstPID {
-		t.Fatalf("post-close helper pids = %q (first %s)", raw, firstPID)
+	if p := helperPID(); p == 0 || p == pids[0] {
+		t.Fatalf("post-close helper pid = %d (first %d)", p, pids[0])
 	}
 }
 

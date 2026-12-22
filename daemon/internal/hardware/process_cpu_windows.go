@@ -23,9 +23,17 @@ func ProcessCPUTime(pid int) (time.Duration, bool) {
 	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil {
 		return 0, false
 	}
-	ns := kernel.Nanoseconds() + user.Nanoseconds()
-	if ns < 0 {
-		return 0, false
+	return FiletimeDuration(kernel) + FiletimeDuration(user), true
+}
+
+// FiletimeDuration converts a FILETIME holding a duration (100 ns ticks,
+// as GetProcessTimes reports kernel/user time) to a time.Duration.
+// windows.Filetime.Nanoseconds is for time points: it subtracts the
+// 1601->1970 epoch offset and would make every duration negative.
+func FiletimeDuration(ft windows.Filetime) time.Duration {
+	ticks := int64(ft.HighDateTime)<<32 | int64(ft.LowDateTime)
+	if ticks < 0 {
+		return 0
 	}
-	return time.Duration(ns), true
+	return time.Duration(ticks) * 100
 }

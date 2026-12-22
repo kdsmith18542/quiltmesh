@@ -83,9 +83,9 @@ go test ./cmd/qm-stage-exec -run TestStageSandboxEscapeProbes -v
 
 ## Limits / still open
 
-- The tighter self-sandbox is Linux-only; Windows/macOS stage helpers inherit
-  the daemon's AppContainer/Seatbelt confinement but do not yet have a
-  separate helper-only policy tested in this spike.
+- The self-sandbox is Linux-only. Windows/macOS stage helpers are confined
+  from outside instead (stage AppContainer + Job / stage Seatbelt profile,
+  launched by the governor's stage broker); see [P3o](P3o.md).
 - The seccomp filter is a focused deny list (network/exec/ptrace/admin
   surfaces), not a full allowlist of every syscall used by CPU ONNX Runtime;
   real-model CPU stage execution passed under it.

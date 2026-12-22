@@ -251,6 +251,14 @@ private-network stages run only on attested confidential hardware.
   (Landlock read-only allowlist +
   seccomp denying sockets, writes, child exec, ptrace and admin syscalls)
   passed escape probes and real Qwen3 stage execution (`spikes/results/P3d.md`).
+  Windows and macOS stage helpers are confined from outside: a
+  zero-capability stage AppContainer plus a one-process Job on Windows, and a
+  no-network, no-write, no-fork Seatbelt stage profile on macOS. Under
+  `qm-governor` the unconfined governor launches them through a stage
+  broker, because Seatbelt cannot nest and an AppContainer cannot start a
+  tighter one. Any failure refuses the stage, and the helper verifies its own
+  confinement. Escape probes and a real ONNX stage pass inside the sandbox
+  on Windows and macOS CI runners (`spikes/results/P3o.md`).
   **Multi-donor lab status (21 Dec 2026):** 11 real donor processes across
   two Linux hosts under default 10% CPU/RAM volunteer envelopes served
   tracker-discovered stateful 4-step Qwen3 0.6B decode requests (9 distinct
@@ -263,7 +271,7 @@ private-network stages run only on attested confidential hardware.
   (two Linux, one home-LAN Windows desktop, two Azure cloud Windows spot VMs) under
   default 10% envelopes: **0.116 tokens/s** for 4-step decode and **6.859 s**
   churn resume on the remote backup head (`spikes/results/P3n.md`). Long-context/large-model state decode beyond
-  the 512-slot calibration, non-Linux helper-only stage sandbox, real-GPU
+  the 512-slot calibration, real-GPU
   measurements for TensorRT/CoreML/OpenVINO and governed GPU-duty/VRAM
   caps (DirectML was measured on real Windows consumer GPU hardware in
   `spikes/results/P3l.md`; CUDA was measured on a real Linux RTX 3090 in

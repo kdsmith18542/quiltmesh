@@ -47,6 +47,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stagebroker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tokenizer"
@@ -491,6 +492,11 @@ func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHe
 func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue, sharedSpotChecks bool, sharedPriorityIssuers, portableIssuer string) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
+	}
+	// Take ownership of the governor's stage broker endpoint (Windows/macOS)
+	// before starting any child, so the inherited channel is not passed on.
+	if _, ok, err := stagebroker.FromEnv(); ok && err != nil {
+		log.Printf("stage broker unavailable: stage helpers will be refused")
 	}
 	idle := hardware.NewIdleTracker(assumeIdle)
 	power := hardware.NewPowerTracker()

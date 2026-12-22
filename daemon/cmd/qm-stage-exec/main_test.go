@@ -20,10 +20,30 @@ import (
 func TestMain(m *testing.M) {
 	if os.Getenv("QM_STAGE_HELPER_TEST") == "1" {
 		lib := ""
+		sandbox, gpu := false, false
+		var dirs, files []string
 		for i, arg := range os.Args {
-			if arg == "-onnxruntime" && i+1 < len(os.Args) {
-				lib = os.Args[i+1]
+			next := ""
+			if i+1 < len(os.Args) {
+				next = os.Args[i+1]
 			}
+			switch arg {
+			case "-onnxruntime":
+				lib = next
+			case "-sandbox":
+				sandbox = true
+			case "-sandbox-gpu":
+				gpu = true
+			case "-sandbox-ro-dir":
+				dirs = append(dirs, next)
+			case "-sandbox-ro-file":
+				files = append(files, next)
+			}
+		}
+		// Same order as main: confine (or verify confinement) before
+		// loading ONNX Runtime or reading any request.
+		if err := applyStageHelperSandbox(sandbox, gpu, dirs, files); err != nil {
+			os.Exit(2)
 		}
 		os.Exit(runStageHelper(os.Stdin, os.Stdout, lib))
 	}

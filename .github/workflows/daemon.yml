@@ -72,8 +72,34 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: daemon/go.mod
-      - run: go vet ./internal/governor/supervisor
+      - run: go vet ./internal/governor/supervisor ./internal/stagebroker ./internal/stageexec ./cmd/qm-stage-exec
+      # Includes the stage-helper escape probes (TestStageHelperEscapeProbes,
+      # TestStageHelperUnconfinedRefuses, TestStageBrokerLaunchesConfinedHelper):
+      # AppContainer + Job on Windows, Seatbelt on macOS.
       - run: go test -p 8 -count=1 -v ./internal/governor/supervisor
+      - name: Stage broker and confined stage executor
+        run: go test -p 8 -count=1 -v ./internal/stagebroker ./internal/stageexec
+      - name: ONNX Runtime for the confined real-stage test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install onnxruntime
+          echo "QUILTMESH_TEST_ONNXRUNTIME=$(brew --prefix)/lib/libonnxruntime.dylib" >> "$GITHUB_ENV"
+      - name: ONNX Runtime for the confined real-stage test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "ort.zip"
+          Invoke-WebRequest -Uri https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-win-x64-1.22.0.zip -OutFile $zip
+          # Pinned from the first CI download of the v1.22.0 release asset.
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($hash -ne "174C616EFC0271194488642A72F1A514E01487DA4DFE84C49296D66E40EBE0DA") { throw "onnxruntime zip hash mismatch: $hash" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          "QUILTMESH_TEST_ONNXRUNTIME=$(Join-Path $env:RUNNER_TEMP 'onnxruntime-win-x64-1.22.0\lib\onnxruntime.dll')" >> $env:GITHUB_ENV
+          gcc --version
+      - name: Real ONNX stage inside the stage sandbox
+        env:
+          CGO_ENABLED: "1"
+        run: go test -p 8 -count=1 -v ./cmd/qm-stage-exec -run 'TestConfinedStageRealOnnxRuntime'
       - if: runner.os == 'Windows'
         run: go test -p 8 -count=1 -v ./cmd/qm-daemon -run TestWindowsDaemonNamedPipeAPIWhenConfigured
       - if: runner.os == 'Windows'

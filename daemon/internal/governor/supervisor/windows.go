@@ -19,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stagebroker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/winpipe"
 	"golang.org/x/sys/windows"
 )
@@ -491,7 +492,34 @@ func Start(cfg Config) (*Handle, error) {
 			cfg.LocalExecutorActive = false
 			cfg.LocalExecutorReason = localReason
 		}
-		h, err := launchWindowsProcess(cfg, job, port, watchDone, command, env, sid, "", localHelper)
+		// An AppContainer process cannot start its stage helper in the
+		// tighter zero-capability stage container, so this unconfined
+		// process launches helpers for it through the stage broker.
+		daemonCfg := cfg
+		daemonEnv := env
+		var stagePipes *stagebroker.BrokerPipes
+		var stageCfg stagebroker.ServerConfig
+		if scfg, ok := stageBrokerConfig(cfg); ok {
+			if p, perr := stagebroker.NewPipes(); perr == nil {
+				stagePipes, stageCfg = p, scfg
+				daemonEnv = envValueWith(env, stagebroker.EnvVar, p.Endpoint())
+				daemonCfg.inheritFiles = []*os.File{p.DaemonRead, p.DaemonWrite}
+			}
+		}
+		h, err := launchWindowsProcess(daemonCfg, job, port, watchDone, command, daemonEnv, sid, "", localHelper)
+		if stagePipes != nil {
+			_ = stagePipes.DaemonRead.Close()
+			_ = stagePipes.DaemonWrite.Close()
+			if err == nil {
+				// Helper jobs nest under the daemon job, so the donation
+				// CPU/memory envelope still covers stage execution.
+				stageCfg.ParentJob = uintptr(job)
+				go func() { _ = stagebroker.Serve(stagePipes, h.processHandle, stageCfg) }()
+			} else {
+				_ = stagePipes.BrokerRead.Close()
+				_ = stagePipes.BrokerWrite.Close()
+			}
+		}
 		if err == nil {
 			return h, nil
 		}
@@ -563,7 +591,7 @@ func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan s
 		_ = stdoutR.Close()
 		_ = stderrR.Close()
 	}
-	for _, f := range []*os.File{stdinR, stdoutW, stderrW} {
+	for _, f := range append([]*os.File{stdinR, stdoutW, stderrW}, cfg.inheritFiles...) {
 		if err := makeInheritable(f); err != nil {
 			closeAll()
 			return nil, fmt.Errorf("inheritable pipe handle: %w", err)
@@ -587,6 +615,9 @@ func launchWindowsProcess(cfg Config, job, port windows.Handle, watchDone chan s
 		windows.Handle(stdinR.Fd()),
 		windows.Handle(stdoutW.Fd()),
 		windows.Handle(stderrW.Fd()),
+	}
+	for _, f := range cfg.inheritFiles {
+		handles = append(handles, windows.Handle(f.Fd()))
 	}
 	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0])); err != nil {
 		closeAll()
@@ -790,6 +821,14 @@ func (h *Handle) teardownJob() {
 		// KILL_ON_JOB_CLOSE reaps any sidecar/executor still in the job.
 		_ = windows.CloseHandle(job)
 	}
+}
+
+// processHandle returns the live daemon process handle (0 after exit) for
+// the stage broker's DuplicateHandle hand-over.
+func (h *Handle) processHandle() windows.Handle {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.process
 }
 
 func (h *Handle) Report() Report {
