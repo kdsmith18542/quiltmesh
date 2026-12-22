@@ -2,7 +2,7 @@
 //
 // Serves upstream model files stored as <sha256> from one read-only
 // directory: GET/HEAD /m/<sha256>, with byte ranges. It binds to loopback;
-// Caddy terminates TLS in front of it. Nothing is written, nothing about
+// A reverse proxy terminates TLS in front of it. Nothing is written, nothing about
 // clients is logged (no IPs; only hourly totals).
 //
 // Limits (so the mirror can never crowd out the other services on the

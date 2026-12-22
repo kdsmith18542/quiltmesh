@@ -155,20 +155,14 @@ only behind passed gates.
     emergency releases skip the wait only with all 3 signatures.
     Written succession note. Rotation and rollback protection via TUF
     root metadata (go-tuf).
-14. **Monetization launch order:** static sponsor zone at launch; premium
-    servers 1–3 months after launch, starting small and only when early
-    sponsor revenue and paid demand justify server cost; ad-boost last
-    and only after the Phase 4 farming gate passes. Premium servers are
-    maintainer-hosted GPU-backed nodes and funded separately, never from
-    donated resources. Starting premium price: about US$8/month (revise
-    with real server costs); reward pool 10% of revenue; credit→premium
-    conversion off until the farming gate passes. Revenue beyond fixed
-    costs, reserve and reward pool funds free network boost (#31).
-15. **Business shape:** sole maintainer to start; take payments
-    through a merchant-of-record payment provider so it handles
-    global sales tax/VAT; GitHub Sponsors/Open Collective for
-    donations. Form a company only once revenue justifies it.
-16. **Governance:** monetization charter (04) lives in the repo;
+14. **Paid features:** optional and introduced gradually after launch.
+    Premium servers are maintainer-hosted and never use donated
+    resources; no tracking ads; anything that could be farmed stays off
+    until the Phase 4 farming gate passes. Surplus funds free network
+    boost (#31).
+15. **Business shape:** sole maintainer to start; donations through
+    GitHub Sponsors or Open Collective.
+16. **Governance:** the funding charter ([README](README.md#charter)) lives in the repo;
     protocol changes go through public numbered proposals in the repo
     with a comment period; maintainer decides until there are other
     regular contributors; forks are explicitly welcome (AGPL-3.0-or-later).
@@ -292,7 +286,7 @@ only behind passed gates.
     boost. Boost nodes are ordinary peers in the Shared mode queue and
     rules, labelled as project servers; the free Shared mode must work
     with all of them off; boost never serves premium and is never sold.
-    Details in 04. *Why:* revenue should make the free network faster
+    *Why:* revenue should make the free network faster
     for everyone, as the charter promises ("surplus expands free
     capacity"), without making it depend on the maintainer or turning
     free speed into a paid product.
@@ -457,7 +451,7 @@ only behind passed gates.
     unlinkability; capacity/egress cost/SLOs; deploy/config/update/
     certificate/incident/decommission runbooks; third-party relay
     onboarding and acceptance checklist. Maintainer relays are fixed
-    public-good infrastructure funded under 04/06 #12/#31.
+    public-good infrastructure funded under 06 #12/#31.
 43. **Operator node identity and trust labels** (19 Dec 2026). Project and
     third-party boost, premium and relay nodes use unique per-node,
     role-scoped short-lived certificates signed by offline/threshold
@@ -520,337 +514,35 @@ only behind passed gates.
 
 ## Still open
 
-Blocking before Phase 0 development starts:
+Status per spike and gate is in [05](05-roadmap-kill-gates.md); this
+list keeps the open decisions and work.
 
-- **S4 signed install** and **S7 Rekor acceptance** are not started.
-  **S5 sandboxed daemon** passes on Linux; on Windows isolation and caps
-  pass, including seeding to peers on other machines; on macOS it passes
-  with caps enforced by the governor's watchdog. S7 requires maintainer approval because
-  entries are public and permanent. Code-signing certificates have lead
-  time and should be ordered before S4.
-- **S1:** symmetric/double NAT and the direct-path rate (a seeder
-  behind carrier-grade NAT now works once fetches use the stable port;
-  S5 real-internet run); volunteer
+- **S4 signed install:** not started; code-signing certificates have
+  lead time. Release installers are unsigned until then.
+- **S1:** symmetric/double NAT and the direct-path rate; volunteer
   connections; Windows/macOS runs; N6 with a reorder-free jitter model
-  and real Wi-Fi (BBRv3 still fails loss+jitter in the netem lab);
-  fixed-port/router-mapping and relay-migration behavior in the product
-  path; capped multi-seeder behavior beyond N1.
+  and real Wi-Fi; router-mapping and relay-migration behaviour in the
+  product path; capped multi-seeder behaviour beyond N1.
 - **S2:** week-long CDN allowlist re-check; N1–N3 and volunteer
-  connections; reply on Hugging Face's anonymous egress allowance;
-  public hostname/TLS exposure and a Caddy validation pass for the
-  mirror.
-- **S6:** Windows socket/loopback path and lifecycle; a browser pass
-  beyond Chromium. (Same-user boundary: closed on Linux by S5.)
-- **S5:** the desktop app/governor must report idle time
-  (`PUT /api/idle`) and the power source (`PUT /api/power`) once the
-  daemon runs sandboxed; UPnP mapping must be
-  done by the governor or allowed through (S5 finding 3); Windows: daemon API over a named pipe when sandboxed,
-  job memory-limit watchdog in the governor, an installer firewall rule
-  for the container SID (unsolicited inbound is untested), GPU inside
-  the AppContainer; macOS: the 2 s lease (a crashed governor leaves the daemon
-  running), sandboxed seeding throughput and Metal on real hardware,
-  App Sandbox entitlements on a signed build (S4); a tighter executor-only sandbox; UDP port limits on
-  Landlock ABI 10 kernels; distributions without user cgroup
+  connections; Hugging Face's anonymous egress allowance.
+- **S5:** installer firewall rule for the Windows container SID
+  (unsolicited inbound untested); GPU inside the AppContainer; macOS
+  lease behaviour when the governor crashes, sandboxed seeding speed and
+  Metal on real hardware, entitlements on a signed build; UDP port
+  limits on newer Landlock ABIs; distributions without user cgroup
   delegation.
+- **S6:** Windows socket path and lifecycle; browsers beyond Chromium.
+- **S8:** 24 CPU-hour fuzz run; split GGUF files; per-model expert
+  group-size tuning.
 - **Donation policy:** whether donors get per-model allowlists for
-  Phase 3 inference donation (beyond content-category opt-ins) is
-  undecided (06 #29).
-- **S8:** 24 CPU-hour fuzz run; wider real-file sample including MoE and
-  split GGUF; per-model expert group-size tuning (`experts/<i>/<g>`
-  grouping is implemented in tiler 0.3.0); hostile files fed to
-  `llama-server` inside the S5 sandbox; ggml type-table comparison on each
-  llama.cpp bump.
-- **Protocol/product open items:** hosted bootstrap index publishing and
-  production key custody / public Rekor acceptance and log deployment (S7), public tracker deployment with
-  TLS, and legal review before Phase 3. Signed manifests/tiler
-  lists/tombstones, signed tracker announces, multi-file manifests, the resume
-  journal, parallel peer+HTTPS scheduling, battery/idle-only/metered pausing
-  (metered where OS/tooling reports it), automatic UPnP/NAT-PMP/PCP mapping for
-  the stable peer port, tracker health/stats probes and the live monthly
-  upload meter are implemented in the MVP. Transparency inclusion-proof
-  verification, hybrid-signed checkpoints and optional signed-catalogue proof
-  enforcement (`internal/transparency`, `qm-sign verify-inclusion`,
-  `qm-daemon -transparency-roots`) are implemented locally; the public Rekor
-  SPIKE, production log and key custody remain open. The Local inference / Shared mode
-  master switch (default Local; Shared gated and warning-confirmed; leaving
-  stops seeds/sidecar and clears contribution flags) is implemented in the
-  daemon/store/API and UI. The metadata-only model request/vote backend
-  (`qm-requests`), v1 pairwise receipt/local reciprocity ledger primitives
-  (`internal/reciprocity`, now used by the transfer scheduler for peer
-  weighting and upload-slot tit-for-tat) and Phase 2 governor primitives
-  (`internal/governor`) are implemented with tests; the separate `qm-governor`
-  watchdog owns the persisted Shared-mode envelope and native approval token
-  outside daemon state, authorizes short-lived leases over authenticated
-  loopback IPC with fresh guard reports, daemon/transfer/executor paths fail
-  closed when it is absent or dies, and an offline lower-only kill switch
-  queues/reconciles leave-Shared updates; it launches the daemon through OS
-  supervisor adapters with live envelope-linked limits and honest per-layer
-  degraded reporting: Linux cgroup v2 CPU/memory/tasks + Landlock + seccomp
-  with a separate uncapped Local-inference executor cgroup, Windows Job
-  Object CPU/memory + memory-limit watchdog + AppContainer with named-pipe
-  daemon API/watchdog IPC, Tauri loopback-to-pipe bridge and a separate
-  uncapped local-executor helper Job, and macOS Seatbelt + QoS + libproc/cgo
-  watchdog with a watchdog-excluded local-executor helper over an inherited
-  socketpair fd; governor envelope/lease/guards/duty/
-  admission are evaluated by the watchdog IPC and wired into seeding transfer,
-  `ChatShared` donor execution and `/api/status`; the watchdog GPU/VRAM
-  resource monitor samples `nvidia-smi` busy/VRAM (injectable sampler in
-  tests), debits measured donor GPU-busy time into the GPU duty bucket, kills
-  tracked donors largest-first above the VRAM cap (revoking leases), fails
-  closed when metering/attribution is unavailable for active GPU donation, and
-  never charges or kills untracked/Local GPU processes; separate upload and
-  download network caps (`upPct`/`downPct`/Kbit/s overrides) are enforced by
-  the sidecar's shared token buckets and restored on restart, and HTTPS
-  fallback tile/shared-piece reads are paced by the same envelope down cap
-  with a 250 ms burst (Local/unlimited mode unthrottled); operator
-  role-certificate/revocation/possession primitives and daemon route labels
-  are implemented in `internal/rolecert`, `qm-sign` and `qm-daemon` (hybrid
-  roots, bounded fields/TTL, fail-closed revocation, node possession proofs,
-  fail-closed per-request route labels in `/api/status` and chat SSE; Shared
-  warm-route handshake/routing and seeding tracker-announce role
-  certificate/possession verification implemented); the donor cache manager
-  (`internal/cache`) enforces envelope `disk.maxBytes`/`maxFreePct` quotas with
-  verified copies, strict 0600 metadata, LRU eviction and free-space reserve
-  behind `/api/cache`, `/api/status` and Share & donate cache meters; verified
-  donor slice population from successful Shared executor runs and partial
-  cache-slice seeding are implemented; transparency inclusion
-  proofs (`internal/transparency`) verify RFC 6962 paths against
-  hybrid-signed pinned-log checkpoints, with `qm-sign verify-inclusion` and
-  optional `-transparency-roots` signed-catalogue proof enforcement (public
-  Rekor S7 spike/log deployment pending); Phase 3 protocol/state/relay-session
-  primitives (`internal/cbor`, `internal/sharedproto`, `internal/sharedflow`,
-  `internal/relaywire`) and audit/spot-check primitives (`internal/audit`) are
-  implemented with tests, and threshold update verification with 48 h
-  delay/rollback protection (`internal/update`, `qm-sign release`/
-  `verify-update`/`denylist`/`verify-denylist`) is implemented (separate-host
-  Shared executor evidence/iroh relay deployment/P4-P5 end-to-end evidence and
-  update installer/key custody remain pending); production TLS HTTPS relay
-  transport
-  (`internal/sharednet` + `qm-relay`), separate requester/donor protocol
-  drivers (`internal/sharednode`), `infer.ChatSharedTokens` and optional
-  daemon single-session donor wiring (`-shared-donor-config`), daemon
-  requester API (`POST /api/shared/chat`) with warmroute selection and
-  over-wire signed receipt proposal/countersign exchange, ephemeral
-  conversation-key ledger credit (`ApplyAsRequester`) and denylist lease
-  voiding integration are implemented with loopback TLS P4/P5 tests (including
-  a real two-daemon TLS relay acceptance test); warm-route/pipeline/shared-session/relay-config
-  primitives (`internal/warmroute`, `internal/pipeline`,
-  `internal/sharedsession`, `internal/sharedrun`, `internal/relayconfig`) plus
-  local transparency log proof publication (`transparency.LocalLog`, `qm-sign
-  log-append`/`log-proof`), verified catalogue publishing/index policy
-  (`catalog.PublishSignedDir`, `catalog.IndexPolicy`), maintainer requests CLI
-  + tombstone automation (`qm-requests-admin`, `/v0/admin/tombstone`) and the
-  embedded `qm-requests /admin` maintainer console (same-origin CSP assets,
-  token only in page memory) and metadata-only reciprocity meter
-  (`/api/reciprocity` + Share & donate UI) are implemented with tests;
-  in-process encrypted whole-model/pipeline protocol harness
-  (`internal/sharedrun`), signed manifest tokenizer assets/local
-  tokenize-detokenize and bounded chat-template rendering (`internal/tokenizer`,
-  `/api/models/{id}/shared-chat`), sequential pipeline-stage requester
-  tokenization/chat-template path with per-stage receipts, and the app Shared
-  requester chat UI with placeholder protect/restore are implemented with
-  tests; loopback TLS network P4/P5 tests cover
-  `internal/sharednet`/`sharednode`
-  and the governed llama-server `ChatSharedTokens` path; `POST /api/shared/chat`
-  exposes over-wire signed receipt exchange and inbound ledger/denylist
-  integration; signed tracker warm-route discovery is wired into donor
-  announcing and requester selection, and manifests with validated optional
-  pipeline descriptors drive a sequential token-ID pipeline-stage requester
-  over relay-only `stage_*` sessions (separate-host packet capture, iroh
-  relay/rendezvous deployment, advanced route/operator requester UI, and
-  real GPU provider execution (non-CPU provider requests fail closed) and
-  real-model MoE scale remain pending; resumable chunked stage streaming up to
-  256 MiB per side is implemented);
-  cache-backed seeding (StorageCache consent required, immediate stop, and
-  verified donor-slice subsets seeded from populated slice entries) +
-  automatic donor-slice cache population after successful Shared whole-model
-  or pipeline-stage execution under the Disk opt-in + `qm-cache` CLI
-  (including `prune` retention),
-  recipient receipt collection at `POST /api/reciprocity/receipts`, pinned-
-  auditor daemon denylist store (`-auditor-keys`/`-denylist-state`,
-  `GET/POST /api/denylist`) with startup reconciliation + `OnRevoke` lease
-  voiding in the ledger, `-activity-retention` metadata pruning, update
-  lifecycle CLI/daemon `/api/update` state API, app SSE trust-label
-  consumption, local sensitive-content warning + explicit chat export (plain
-  warning/download; no Web Storage), AMD sysfs GPU fallback sampler,
-  warm-route churn re-planning (`warmroute.Replan`/`Cache.Replan`) +
-  `qm-route` CLI, private-network attestation policy/image-record primitives
-  (`internal/attest`, `qm-sign image-record`/`verify-image-policy`), the
-  `internal/attested` nonce-bound HTTPS attestation endpoint/client runtime
-  with pluggable report issuer/`ReportVerifier`, attested X25519 key pinning
-  in `sharednet` and whole/stage protocol sessions inside attested channels
-  (vendor quote parsers and private-route daemon/UI wiring remain pending)
-  and `qm-sign verify-relay-config` are implemented, with daemon `-relay-config`
-  request-time relay certificate/revocation route filtering; P2/P8/P10
-  privacy acceptance
-  tests are wired into daemon/app CI; the daemon
-  persists a bounded metadata-only 0600 activity log (fixed validated fields,
-  no free text) merged with the watchdog's own bounded 0600 activity log
-  (envelope updates, guard transitions, monitor kills without PIDs) in
-  `/api/activity` and `/api/status`, with local fallback if the watchdog is
-  unreachable; the app shows live CPU/GPU duty/VRAM meters, live RAM/disk and
-  session peer-download meters, independent lower-only upload/download sliders
-  and recent activity on Share & donate; the Tauri shell spawns the
-  watchdog, shows an OS-native
-  confirmation dialog, and the app Model requests page is wired through a
-  daemon proxy to `qm-requests`. Hosted request-board deployment, manual
-  cross-OS dialog validation and remaining protocol/UI wiring remain Phase 1–3
-  work. The embedded maintainer console is served by `qm-requests /admin` when
-  an admin token is configured.
-  Warm-route whole-model/pipeline executor runtime (including DeepSeek-class
-  MoE; protocol in `09`), production vendor-parser/route-deployed private
-  network mode, and hosted third-party curated index workflow are not yet in
-  the MVP. The remaining
-  privacy requirements and tests in `08-privacy-and-data-protection.md`
-  (cross-OS network capture P1, relay-only Shared inference transport,
-  vendor attestation quote parsers/daemon private-route deployment,
-  swap/runtime-wipe tests and full OS memory-wipe tests) are likewise not yet implemented
-  or passing, except where noted in that document; local sensitive-content
-  warning, explicit opt-in chat export and metadata/cache retention pruning
-  are implemented.
-- **ONNX stage executor runtime boundary (19 Dec 2026):** implemented
-  `internal/onnx` strict bounded ONNX graph validation (op allowlist equality,
-  control-flow/subgraph/function/training/sparse rejection, dtype/shape bounds,
-  embedded tensor caps, external-data refs restricted to signed stage weight
-  names), `internal/stageexec` verified stage file/tensor binding and strict
-  bounded helper-process stdio framing with timeouts/buffer zeroization, and
-  `cmd/qm-stage-exec` a separate CPU ONNX Runtime helper (dynamic output
-  tensor, content-free errors, discarded stderr). `qm-daemon
-  -shared-donor-config` accepts an optional `stage` field with
-  `-stage-executor`/`-stage-onnxruntime`, verifies the signed stage
-  graph/weights and descriptor binding at startup, announces tracker hints for
-  that stage id, and serves `ServeStageDonor` with descriptor-pattern input
-  validation, dynamic output spec, governor admission/duty/lease renewal and
-  receipts. `sharednode.StageDonor` supports lease-aware dynamic executors.
-  Tests cover hostile/oversize ONNX graphs, forged/mismatched ops and
-  external-data paths, stage file tamper, helper protocol/timeout/output
-  bounds, real ONNX Runtime Add execution, stage config validation and real
-  daemon TLS-relay stage execution with receipt verification and tensor
-  canary scans of logs/activity/state. Multi-tensor and chunked stage framing
-  are now implemented: `tensor_index`/`tensor_count` name up to 64 inputs/
-  outputs per step and `stage_input_chunk`/`stage_output_chunk` split/
-  reassemble tensors up to 256 MiB total per side over ≤1 MiB wire frames with
-  per-chunk hashes, sequence checks and full-tensor validation; preempted
-  outputs resume on an alternate donor from optional `resume_tensor`/
-  `resume_offset` offer boundaries while receipt validation binds the merged
-  full output, and relay 429 back-pressure retries without dropping frames. A warm
-  persistent `qm-stage-exec` process keeps up to 4 ONNX Runtime sessions
-  cached per stage policy and restarts on error/timeout/daemon close while
-  still re-validating signed files before each request. Descriptor-
-  driven branching DAG orchestration (single prompt root, single token sink,
-  multi-output stages, fan-in joins) is implemented with relay tests and a
-  real-daemon multi-input ONNX join stage in a branching pipeline.
-  Descriptor-driven MoE expert-group execution is implemented: optional
-  `routing_tensor`/`top_k` metadata on `experts`, router-output integer
-  selection (fail closed on out-of-range/duplicate/invalid routing), selected
-  expert-slice fan-out to distinct donors, zero-fill synthesis for unselected
-  slices, combine-stage aggregation and per-executed-stage receipts, covered
-  by a TLS relay MoE routing test. Runtime donor queue/priority control is
-  also implemented: bounded `queue_join`/`queue_pos`/`queue_leave` handshakes
-  in `sharednode`, per-donor/per-session caps, active/ready reservations,
-  optional priority verifier with fair round-robin, sliding-window rate
-  limits, `Queue` wiring in whole/stage donors and daemon donor config,
-  daemon requester `-shared-request-queue`, and TLS relay/unit tests;
-  `internal/blindtoken` now also implements RFC 9474 blind-token issuance/
-  redemption (device-authenticated TLS endpoint, pluggable `IssueAuthorizer`,
-  per-device caps, pinned-key/epoch/denomination/expiry verification, bounded
-  local spent set, <=512-byte proofs and queue `PriorityVerifier` adapter),
-  and daemon `-shared-priority-issuers FILE` wires pinned token verifiers
-  into donor `queue_join`; optional strict private 0600 `StatePath`
-  persistence keeps issuer caps and verifier spent digests across restarts
-  with atomic rollback, while public issuer service deployment/governance and
-  multi-instance/HA state remain pending. Runtime whole-model
-  spot checks are also implemented: whole-model donor top-k logprobs from
-  llama-server (`ChatSharedTokensLogprobs`, bounded frames, fail-closed to
-  tokens-only if mapping is not exact), bounded in-memory scheduling/replay
-  loop with withheld data wiped after use, alternate-donor replay with a fresh
-  ephemeral key and non-double-counted receipt, bounded top-k divergence
-  comparison, metadata-only results, `Ledger.VoidLease` on mismatch,
-  `-shared-spot-checks` daemon wiring, `GET /api/spot-checks` and a real
-  two-donor TLS relay test; pipeline stage hidden-state/logit spot checks are
-  implemented with bounded in-memory alternate-donor replay, cosine/exact
-  comparison, lease voiding and transient tensor wipe. Real-model tolerance
-  calibration and signed denylist publication remain pending. Remaining: real-model
-  accuracy vs llama.cpp, real-model hidden/KV state behavior and tolerance
-  (metadata checkpoint refs, stage retry/recompute on churn and fixed-shape
-  hidden/KV `states` bindings with requester-driven multi-step decode are
-  implemented), real GPU/accelerator execution-provider support (allowlisted
-  `cuda`/`tensorrt`/`coreml`/`dml`/`openvino`; unknown names and missing ORT
-  EPs fail closed with no silent CPU fallback; real-GPU measurements open) and real
-  DeepSeek-class MoE
-  scale/placement measurements
-  (Phase 3 gates in 05 still unpassed). Warm `qm-stage-exec` process/session
-  reuse (bounded LRU of 4 CPU sessions, revalidation per request) is
-  implemented and tested.
-- **Shared mode inference measurements:** set Phase 3 throughput targets
-  from spikes under default 10% duty caps; measure full DeepSeek-class MoE
-  home-swarm bandwidth/latency (start co-located/boost, then volunteers);
-  resolve `09-shared-inference-routing.md` §9 (arbitrary tokenizer formats,
-  formal pipeline manifest version/full DAG and MoE scale fields,
-  KV/checkpoint rules, warm-route ticket format, relay cost/performance,
-  blind-token credits, DeepSeek partition sizes, relayed streaming framing).
-- **Catalogue/request operations:** the metadata-only request-board service
-  (`qm-requests`) is implemented, but hosted deployment, app page and
-  maintainer moderation UI are not built; final request/vote anti-abuse
-  tuning, moderation SLA/runbook and whether optional third-party curated
-  indexes are offered in-app remain operational decisions (`10` §6–8).
-- **Brand/legal:** done: trademark search found no conflict and
-  quiltmesh.com is in use (06 #19).
-
-Non-blocking for development: credit-ledger format, compiler cost-model
-calibration and real-model/MoE scale ONNX pipeline runtime remain scheduled
-for Phase 1/3 per 05; the baseline compiler cost model and plan generator
-exist in `internal/compiler` / `qm-plan`, and the multi-tensor/branching/MoE
-CPU ONNX Runtime helper boundary exists in `internal/onnx`,
-`internal/stageexec`, `cmd/qm-stage-exec` and `internal/sharedrequester`.
-
-## Name research
-
-Research record (17–18 Dec 2026; search results not re-verified since):
-- Taken/crowded: Seedloom, TileLoom, MeshLoom, ShardLoom, Peerloom,
-  SwarmMesh, OpenMesh, Seedvault, Hearthloom, Patchloom; Seedcommons
-  (Seed Commons loan-fund network), Hearthseed (household app + RPG),
-  Hyphamesh (HyphaMESH networking products).
-- Survivors: Quiltmesh (no exact-name product found), Tessmesh (no
-  exact name, but "Tessera" crowded in AI inference), Weightcommons
-  (no collision notes recorded — check).
-- "Open Weights Network" / "Open Weights Layer" (OWL), checked 17 Dec
-  2026: no exact-name product found, but "open weights" is a generic
-  industry term (OSI, Microsoft, NVIDIA, OpenAI use it; OSS Capital
-  runs an Open-Weights Definition project) — descriptive, hard to
-  protect or rank for. Fine as a tagline. "OWL" as the product name is
-  crowded: W3C Web Ontology Language; CAMEL-AI's OWL open-source agent
-  framework; several 2026 US AI-software trademark filings (OWL, OWL.I,
-  OWLLO — the last covers software for running ML models); Owlto
-  Finance's OWL crypto token (clashes with token-free positioning).
-  OK as an internal codename only. Also: OpenWeight (openweight.com,
-  checked 17 Dec 2026) is an active decentralized open-weight-model
-  network — anything "Open Weight(s)…" now risks direct confusion.
-- Plain-English batch, checked 18 Dec 2026 (web search only):
-  - **PitchIn** — "everyone pitches in"; no exact-name product found.
-    Near names: Pitchit (AI sales), PitchIntel. Best plain-English option.
-  - **Stone Soup** — folk tale of everyone adding an ingredient; perfect
-    metaphor, but taken by the UK Dstl open-source tracking framework and
-    the game Dungeon Crawl Stone Soup; tale not known everywhere.
-  - **Commonpot** — no exact name; "Our Pot" shared-expense app nearby;
-    "pot" reads as cannabis in the US. Weak.
-  - Rejected: Potluck (crowded, incl. a local-AI knowledge platform and an
-    AI recipe app); Barnraiser (food crowdfunding site; BarRaiser AI
-    hiring); Hearthshare/Kinshare (no exact hits, but Hearth*/Kin*
-    family-care apps crowd them); Allotment (UK-only meaning, generic);
-    ChipIn (reads as hardware amid AI-chip companies).
-  - Quiltmesh re-check: still no exact name, but "Quilt" is busy in AI
-    and one Quilt product does container mesh networking.
-- AMAN ("Agent Mesh All Network"), checked 18 Dec 2026: rejected.
-  Aman Group (Aman Resorts) holds AMAN marks across many classes and
-  has enforced them against unrelated businesses; several AI/software
-  products already use the name (legal AI, a compliance platform, an AI
-  sales assistant); common given name, so weak search ranking. "Agent
-  mesh" also misdescribes the product (we don't run agents) and is a
-  crowded term (Solace Agent Mesh, Google Agent Mesh, several AgentMesh
-  projects).
-- Retro names (SoulInfer, NapsTensor, KaZaaM, LimeInfer, NapstAI,
-  OpenGnutella, …): rejected — piracy-era names read as risk to
-  ordinary users, app stores and code-signing reviewers. Ultrapeer
-  kept as internal role term. Generic Swarm*/Peer*/Node* names: weak
-  ownability, crowded.
+  Phase 3 inference donation (06 #29).
+- **Operations:** hosted bootstrap index publishing, production key
+  custody and transparency-log deployment; legal review before Phase 3.
+- **Shared mode inference:** set Phase 3 throughput targets from
+  measurements under default caps; measure DeepSeek-class MoE bandwidth
+  and latency (co-located first, then volunteers); governed GPU
+  duty/VRAM caps for stage donors; resolve
+  [09](09-shared-inference-routing.md) §9.
+- **Catalogue and requests:** app page and maintainer moderation UI for
+  the request board; anti-abuse tuning and moderation runbook
+  ([10](10-model-catalogue-and-requests.md) §6–8).

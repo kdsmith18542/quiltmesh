@@ -95,7 +95,6 @@ preview models.
 - [01-architecture.md](01-architecture.md): daemon, compiler, tile store, transfer, inference, roles
 - [02-stack-decision.md](02-stack-decision.md): software stack and rationale
 - [03-security-and-governor.md](03-security-and-governor.md): threat model, donation caps, governor
-- [04-monetization.md](04-monetization.md): sponsor zone, ad-boost, premium, rewards, charter
 - [05-roadmap-kill-gates.md](05-roadmap-kill-gates.md): phases and pass/fail gates
 - [06-decisions.md](06-decisions.md): accepted decisions and open items
 - [07-phase0-spikes.md](07-phase0-spikes.md): Phase 0 spikes and test plan
@@ -127,6 +126,13 @@ Torrent mirroring of models and relay-based inference each exist
 elsewhere. Quiltmesh combines discovery, tile swarm, a budget compiler,
 tiered inference, reciprocity and a hard-capped governor in one app for
 home users.
+
+## Charter
+
+The core stays free. No tracking ads. Local inference is never
+paywalled. Paid features never intentionally degrade the free Shared
+mode. Changes to how the project is funded are announced with their
+reasons.
 
 ## License
 

@@ -31,6 +31,7 @@ leaves the work directory and is not a production key.
   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /tmp/qm-p4-bin/$c ./cmd/$c; done)
 python3 infra/p4/p4_crosshost.py \
   --donor-ssh <donor> --relay-ssh <relay-host> \
+  --relay-log-units '<relay unit> <TLS proxy unit>' \
   --relay-url https://relay1.quiltmesh.com --tracker-url https://tracker.quiltmesh.com \
   --relay-host-tracker <tracker address as seen from the relay host> \
   --donor-llama <donor llama-server> --donor-model <donor GGUF path> \

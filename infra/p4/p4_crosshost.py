@@ -27,6 +27,7 @@ import base64
 import json
 import os
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -328,6 +329,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--donor-ssh", required=True, help="SSH destination of the donor host")
     ap.add_argument("--relay-ssh", required=True, help="SSH destination of the relay host (log sweep, tracker tunnel)")
+    ap.add_argument("--relay-log-units", default="",
+                    help="space-separated systemd units on the relay host whose journal is swept for content (required)")
     ap.add_argument("--relay-url", required=True)
     ap.add_argument("--tracker-url", required=True)
     ap.add_argument("--relay-host-tracker", required=True, help="tracker address on the relay host for the fail-closed tunnel")
@@ -485,14 +488,17 @@ sudo systemd-run --quiet --unit qm-p4-donor --uid quiltmesh --gid quiltmesh -p P
         checks["donor_never_sees_requester_ip"] = len(non_mgmt) == 0
         checks["donor_traffic_via_relay_host"] = relay_pkts > 0
 
+        if not a.relay_log_units.split():
+            raise SystemExit("--relay-log-units is required for the relay log sweep")
+        relay_units = " ".join("-u " + shlex.quote(u) for u in a.relay_log_units.split())
         needles = [canary, ",".join(map(str, canary_tokens)), ", ".join(map(str, canary_tokens)), req_node] + reply_texts
         grep_args = " ".join("-e " + json.dumps(n) for n in needles if n)
         donor_hits = ssh(a.donor_ssh, f"""
 sudo grep -rIlaF {grep_args} {REMOTE_ROOT} /tmp /var/tmp 2>/dev/null | wc -l
 sudo journalctl -u qm-p4-donor -u qm-p4-gov --no-pager -o cat 2>/dev/null | grep -caF {grep_args} || true""").split()
         relay_hits = ssh(a.relay_ssh, f"""
-sudo journalctl -u quiltmesh-relay -u caddy --since @{started_epoch} --no-pager -o cat 2>/dev/null | grep -caF {grep_args} || true
-sudo journalctl -u quiltmesh-relay -u caddy --since @{started_epoch} --no-pager -o cat 2>/dev/null | grep -caF {json.dumps(requester_ip)} || true""").split()
+sudo journalctl {relay_units} --since @{started_epoch} --no-pager -o cat 2>/dev/null | grep -caF {grep_args} || true
+sudo journalctl {relay_units} --since @{started_epoch} --no-pager -o cat 2>/dev/null | grep -caF {json.dumps(requester_ip)} || true""").split()
         report["sweep"] = {"donor_files_with_needles": int(donor_hits[0]), "donor_journal_lines": int(donor_hits[1]),
                            "relay_journal_lines_with_needles": int(relay_hits[0]),
                            "relay_journal_lines_with_requester_ip": int(relay_hits[1])}

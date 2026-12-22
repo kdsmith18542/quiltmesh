@@ -1,7 +1,7 @@
 // qm-requests serves the metadata-only Model requests/vote API from
 // 10-model-catalogue-and-requests.md. It accepts no model weights or file
 // uploads, stores no voter identity/IP/bucket, and is meant to run behind
-// HTTPS (Caddy) or on loopback for development.
+// an HTTPS reverse proxy or on loopback for development.
 package main
 
 import (

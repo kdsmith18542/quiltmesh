@@ -306,38 +306,11 @@ cutting to fixed-size ranges aligned to tensor boundaries (compiler
 loses per-layer prefetch but transfer still works).
 **Timebox:** 6 working days.
 
-## Status (18 Dec 2026)
+## Status
 
-Results live in [spikes/results](spikes/results/). The spike texts above
-are the original specs; where a result changed a choice, 06 records it.
-
-| Spike | Status |
-|---|---|
-| S1 transfer | partial pass: own protocol (06 #23), BBRv3 (#24), 1 MiB pieces (#25); N6 loss+jitter still needs reorder-free/real-Wi-Fi retest; symmetric/double NAT, volunteers, Windows/macOS, fixed-port mapping and product-path relay monitoring open |
-| S2 HTTPS fallback | pass on one connection; week-long host check, N1–N3 and volunteer connections, Hugging Face egress question, public mirror hostname/TLS open |
-| S3 daemon ↔ sidecar | pass on Linux, macOS, Windows; IPC = stdin/stdout, not a socket; resume-durability rule (SPEC §7) is implemented in the product downloader (model-file sync before `.have` journal append for HTTPS/shared/external sidecar tiles, and completed-tile journal resume) |
-| S4 signed install | not started (order code-signing certificates first) |
-| S5 sandboxed daemon | pass on Linux: escapes blocked, caps hold, iroh/LAN/GPU work; MPTCP bypass of Landlock found and fixed with seccomp; UDP/listen-address gaps recorded. Windows: escapes blocked, caps hold (memory-limit watchdog needed), sandboxed seeding to another machine works, API must use a named pipe, consumer Windows 10/11 probe and caps pass, GPU in AppContainer still open (Vulkan crashes inside the container). macOS: escapes blocked, watchdog holds CPU share and kills at the memory limit in ≤18 ms, seeding to another machine works (about half speed under the sandbox on CI); idle and battery checks fail closed (governor reports idle time and power), lease needed |
-| S6 llama-server lock-down | pass on Linux; same-user boundary closed on Linux by S5; Windows path, other browsers, lifecycle handling open |
-| S7 Rekor | pass on the Ed25519-in-log path: Rekor accepts a DSSE entry with a PEM PKIX Ed25519 verifier and returns a ~2.5 KB inclusion proof; hybrid Ed25519+ML-DSA-65 is submitted with the Ed25519 signature only (ML-DSA stays local, 06 #12). Local RFC 6962 fallback (`transparency.LocalLog`) still verifies. Volume/limits and monitor survey open ([results](spikes/results/S7.md)) |
-| S8 tiler + validator | pass with carry-overs: 24h fuzz, wider real-file sample (MoE/split), per-model expert group-size tuning (grouping implemented in tiler 0.3.0); hostile files in the sandbox closed 22 Dec (37/37 rejected) |
-
-## Order and calendar
-
-Dependencies: S1 → S3 → S4; S8 and S2 need nothing; S5 needs S3's
-binaries; S6 and S7 are independent.
-
-| Week | Work |
-|---|---|
-| 1 | S8 tiler + validator; S2 HTTPS fallback; order code-signing cert |
-| 2–3 | S1 iroh transfer (lab + volunteers); S7 Rekor in parallel |
-| 3–4 | S3 daemon ↔ sidecar; S6 llama-server lock-down |
-| 4–5 | S5 sandboxed daemon |
-| 5–6 | S4 signed install; buffer for one re-run |
-
-About 6 weeks for one person, part-time spikes stretching it. After
-all reports are in: update 02, 03, SPEC and 06 with the results, then
-start the Phase 0 prototype.
+Status and open items per spike: [05 Pre-Phase 0](05-roadmap-kill-gates.md#pre-phase-0--stack-spikes).
+Results: [spikes/results](spikes/results/). The specs above are the
+originals; where a result changed a choice, 06 records it.
 
 ## Phase 0 prototype test plan
 

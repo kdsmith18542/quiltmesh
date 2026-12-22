@@ -1,5 +1,5 @@
 // qm-tracker is the Phase 0 MVP peer tracker (SPEC §6 /v0/announce plus a
-// read-only /v0/peers lookup). Run behind HTTPS/Caddy in production; loopback
+// read-only /v0/peers lookup). Run behind an HTTPS reverse proxy in production; loopback
 // HTTP is fine for local/development tests.
 package main
 

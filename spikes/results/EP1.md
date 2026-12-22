@@ -70,6 +70,7 @@ content-free metadata.
 # donor host needs the embedding GGUF at the --donor-model path
 python3 infra/embed/embed_crosshost.py \
   --donor-ssh <donor> --relay-ssh <relay-host> \
+  --relay-log-units '<relay unit> <TLS proxy unit>' \
   --relay-url https://relay1.quiltmesh.com --tracker-url https://tracker.quiltmesh.com \
   --bin-dir /tmp/qm-p4-bin --llama <local llama-server> --model <local embedding GGUF> \
   --work /tmp/qm-embed-p-run

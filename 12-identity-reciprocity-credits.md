@@ -4,7 +4,7 @@ Status: design specification, 18 Dec 2026; v1 pairwise receipts, local
 reciprocity ledger, portable receipt bundle/issuer primitives and operator
 role-certificate/revocation verification implemented (§10). Companion to
 [01-architecture.md](01-architecture.md), [03-security-and-governor.md](03-security-and-governor.md),
-[04-monetization.md](04-monetization.md), [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
+[08-privacy-and-data-protection.md](08-privacy-and-data-protection.md),
 [09-shared-inference-routing.md](09-shared-inference-routing.md),
 [11-resource-governor-design.md](11-resource-governor-design.md) and decisions
 06 #7, #8, #29, #32–#34, #41.
@@ -118,7 +118,7 @@ identity layers; none is a user identity or a per-request stable ID:
      runtime node privilege, and node role certificates MUST NOT grant admin
      or control-plane powers;
    - premium entitlement is a signed capability token from a small billing
-     service outside the protocol (04), not a node role certificate; it never
+     service outside the protocol (06 #14), not a node role certificate; it never
      elevates trust or attests privacy. Do not put account/billing IDs in
      conversation keys, receipts or public discovery. If the same operator
      handles billing, relay and compute, that potential linkage MUST be
@@ -329,7 +329,7 @@ Priority tokens MUST satisfy:
   tokens.
 - **Premium conversion:** separate from queue tokens; off until Phase 4
   farming gate passes; capped, diminishing, per-identity/device, funded from
-  the published reward pool (04); conversion terms approved before enabling.
+  the published reward pool; conversion terms approved before enabling.
 
 ### 4.3 Issuer governance
 

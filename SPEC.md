@@ -472,7 +472,7 @@ transport, donor/relay duties and acceptance tests) are in
 - The image keeps no prompts or answers beyond the session (no disk
   writes, logs without content); this is checkable because the image
   is published and its measurement is attested.
-- Served by revenue-funded boost nodes (free queue, 04) and premium
+- Served by revenue-funded boost nodes (free queue, 06 #31) and premium
   servers (paid); donors with such hardware may join under the same
   rules. It is not the default for Shared mode. Messages are the
   `gen_*`/`stage_*` messages below inside the attested session.
@@ -736,270 +736,22 @@ Open:
   tracker and the combined peer+HTTPS scheduler exist in the Phase 0
   MVP.
 
-### 12.1 Where the Phase 0 MVP differs from this spec
+### 12.1 Where the implementation differs from this spec
 
-Checked against the code on 19 Dec 2026. Each line is either a gap to
-close or a value to re-decide in 06 with evidence.
+What is built, with flags and APIs, is in
+[daemon/README.md](daemon/README.md); measurements are in
+[spikes/results/](spikes/results/). Known differences and open items:
 
-- **Piece size:** the daemon asks the sidecar for 256 KiB pieces
-  (`internal/transfer/service.go`, sidecar default `piece_kib` 256),
-  not 1 MiB (06 #25). 256 KiB was set for the 16 MiB loopback
-  five-seeder lab, where 1 MiB left too few pieces; re-measure on the
-  7–8B test model before fixing either value.
-- **Compiler planning:** the baseline hardware/cost-model compiler
-  (`internal/compiler`, `qm-plan`) selects a fitting variant/draft, estimates
-  TPOT/first-token time and emits plan priorities (`internal/plan`,
-  `-tile-plan`, sidecar `tile_priorities`: header, draft, needed, rest,
-  then rarest-first from peer `have` maps). Draft-first progressive execution
-  is wired: the daemon downloads the compiler's draft first, answers chat on
-  it (labelled via an `answeredBy` SSE event) until the full model is local,
-  and resumes pending plans after a restart. The Phase 1 TPOT-prediction gate
-  on heterogeneous machines remains pending. Reciprocity/tit-for-tat weights peer and upload scheduling from the
-  local ledger.
-- **GPU/VRAM resource monitor:** the watchdog runs a Phase 2
-  `internal/governor.ResourceMonitor` with an injectable `GPUSampler`; the
-  default `internal/hardware` NVIDIA sampler reads `nvidia-smi` utilization/
-  memory and compute-app PID/VRAM. While registered Shared donor PIDs are
-  active, measured GPU-busy time is debited to the GPU duty bucket (so
-  `CanStartQuantum` stops over-budget work); above `gpu.vramBytes` the
-  largest tracked donors are killed until under cap and their leases revoked.
-  Untracked/Local GPU processes are never charged or killed; unavailable/
-  unattributed metering while GPU donation is active fails closed by killing
-  tracked donors. `infer.ChatShared` registers the executor PID before
-  streaming and fails closed if registration fails. AMD/Intel/Metal samplers,
-  real-device overshoot measurements and the Phase 2 GPU gate remain pending.
-- **Activity log and live UI meters:** `internal/activity` stores a bounded,
-  metadata-only 0600 local event log (fixed token/ID/count/duration fields,
-  no free-text/content field); download, seed, peer-fetch and Shared
-  inference paths append events, the watchdog persists its own bounded 0600
-  log of envelope updates, guard transitions and monitor kills (no PIDs), and
-  `qm-daemon` merges both newest-first for `GET /api/activity` and
-  `/api/status` (falling back to local events if the watchdog is unreachable).
-  `-activity-retention` (default 720h, `0` disables) prunes old metadata-only
-  events at startup. The app shows live CPU/GPU duty-vs-cap, VRAM/kill/
-  unavailable, RAM used/total, disk free/total and session peer-download
-  meters plus the recent metadata-only activity list on Share & donate, a
-  non-blocking local sensitive-content warning (fixed category labels only,
-  never transmitted/stored), the Shared requester chat UI (signed manifest
-  tokenizer assets tokenize/detokenize locally, with in-memory placeholder
-  swapping/restoration and clearing on New chat/unmount/leaving Shared) and
-  explicit per-conversation export to a
-  browser-downloaded file after a plain warning (still memory-only in the app).
-  The donor cache manager
-  (`internal/cache`) enforces the envelope `disk.maxBytes`/`maxFreePct` quota
-  inside `<state-dir>/cache` only: SHA256-verified copies, a strict 0600 index
-  that fails closed if malformed/insecure, LRU eviction and an unmeetable
-  free-space reserve rejected before commit; user local model files are never
-  eviction candidates. `GET /api/cache` lists entries/stats,
-  `DELETE /api/cache/{id}` removes one entry, envelope updates push limits and
-  evict excess, `/api/status` carries cache stats and Share & donate shows
-  cached bytes. Explicit verified cache population is available through the
-  `qm-cache` CLI (`add`/`list`/`stats`/`remove`/`enforce`/`prune`);
-  `cache.Manager.PruneOlderThan` and `/api/status`/CLI retention support
-  remove entries unused beyond a chosen age without touching local model
-  files.
-  `transfer` resolves verified cached entries (`cache.Manager.Resolve`)
-  matching redistributable signed catalog manifests — full manifests or
-  verified file subsets for a donor stage slice — and seeds them only when
-  Shared mode + seeding + storage-cache opt-ins are enabled, stopping cache
-  seeds immediately when StorageCache is turned off. On successful Shared
-  executor completion (`ChatShared`/`ChatSharedTokens`) and successful
-  pipeline-stage execution, the daemon populates the opted-in donor cache with
-  verified manifest files (or that stage's graph/weight subset through
-  `cache.Manager.PopulateSlice`) only while Shared mode and the
-  Disk/StorageCache resource are enabled; quota/free-space/verification
-  failures are recorded as metadata-only cache activity events and never
-  affect inference results.
-- **Separate upload/download network caps:** the envelope's independent
-  `network.upPct`/`downPct` (or lower `upKbpsOverride`/`downKbpsOverride`
-  Kbit/s overrides) are pushed to the sidecar `set_rate` using
-  `-uplink-mbit`/`-downlink-mbit` (default 20 Mbit/s assumptions). The
-  sidecar applies a shared upload token bucket to seed streams and a separate
-  shared download token bucket to peer-fetch stream reads before bao
-  verification/writes; Local mode stops the sidecar and clears caps. Legacy
-  settings/API/UI expose lower-only `uploadCapPct` and `downCapPct`; tests
-  cover independent lowering, override precedence, sidecar command payloads,
-  Rust limiter/reader tests and app slider updates. HTTPS fallback tile and
-  shared-piece range downloads are paced by a context-aware 250 ms-burst
-  limiter derived from the same Shared-mode envelope down cap
-  (`-downlink-mbit`/`downPct`/lower Kbit/s override); Local mode and disabled
-  network donation remain unlimited (`internal/download` tests cover pacing,
-  unlimited mode and cancellation, and `qm-daemon` tests resolve the envelope
-  cap).
-- **Operator role certificates:** `internal/rolecert` and `qm-sign`
-  (`role-cert`, `role-revoke`, `verify-role-cert`, `keygen -operator-roots`)
-  implement hybrid-signed boost/premium/relay role certificates with pinned
-  roots, strict canonical JSON, privacy-class/role constraints, bounded coarse
-  capabilities, short TTLs, exact boundary expiry checks, signed revocation
-  snapshots/unions, fail-closed revoked/unknown-root handling and domain-
-  separated node-key possession proofs. Daemon route labels are derived from
-  the verified route rather than UI/index text: `rolecert.RouteVerifier` /
-  `RouteLabeler` re-verify pinned-root certificates and signed revocations on
-  each request and fail closed (ordinary-donor labels) on unknown, expired,
-  revoked or tampered certificates; `qm-daemon -operator-roots -operator-cert
-  -operator-revocation` configures the route, `GET /api/status` exposes the
-  three independent labels, and Local chat SSE streams begin with daemon-
-  derived Local labels. Shared donors can attach their role certificate and
-  a canonical session-bound node-key possession proof (`RoutePossessionContext`
-  over manifest/stage/donor/relay/session) to signed tracker route hints;
-  requesters verify the certificate against pinned roots and revocation lists
-  plus `VerifyRouteOperator` possession, reject relay-role credentials for
-  compute routes, and expose daemon-derived route labels in Shared API
-  responses/app chat. Unknown/expired/revoked/tampered or unpinned operator
-  credentials fall back to ordinary-donor labels. Seeding tracker announces
-  bind an optional role certificate with an announce-scoped possession proof
-  over manifest/relay/have/timestamp and canonical ticket/certificate
-  digests; daemons attach only locally verified certificates matching their
-  node key, pinned `qm-tracker -operator-roots/-operator-revocation`
-  verifies them, and peer records echo the signed announce for independent
-  client verification.
-- **Transparency-log inclusion proofs:** `internal/transparency` implements
-  RFC 6962 leaf/internal hashing, Merkle inclusion-proof verification,
-  hybrid-signed canonical checkpoints with pinned log roots, bounded TTLs and
-  strict expiry, and strict proof bundles containing the checkpoint,
-  `man:<hex>` leaf record and bounded sibling hashes. `qm-sign keygen
-  -transparency-roots` writes pinned log roots and `qm-sign verify-inclusion
-  -proof FILE -log-roots FILE [-manifest man:<hex>]` verifies bundles. Signed
-  catalogues can require proofs with `catalog.LoadSignedDirWithProofs` and
-  `qm-daemon -transparency-roots` (`manifests/<name>.json` needs a strict
-  `manifests/<name>.json.proof.json`; missing/invalid/expired proofs reject the
-  whole catalogue). The public Sigstore Rekor acceptance SPIKE (S7), production
-  log/key custody and proof publication tooling remain pending; preview
-  manifests stay honestly labelled preview. `internal/attest` verifies
-  threshold-signed image records/proofs and `qm-sign verify-image-policy`
-  checks them at a chosen time.
-- **Phase 3 protocol/session/audit/update primitives:** `internal/cbor` +
-  `internal/sharedproto` provide strict deterministic CBOR framing and bounded
-  validation for all Phase 3 `gen_*`/`stage_*`/`queue_*`/`have` messages;
-  `internal/sharedflow` implements requester/donor whole-model and pipeline
-  state machines plus prompt/output/wire padding buckets and fixed-cadence
-  token batching; `internal/relaywire` implements fresh X25519 conversation
-  handshakes, HKDF-SHA256 directional AES-256-GCM frames with sequence
-  anti-replay/padded buckets and fail-closed relay-only path enforcement;
-  `internal/audit` implements signed deterministic-CBOR denylist records with
-  pinned auditor verification, a bounded 0600 store/`OnRevoke` hook, spot-check
-  sampling (2%/first-20 leases), strict audit-request CBOR, cosine comparison
-  (>=0.999) and a bounded runtime scheduler/replay/auditor loop (whole-model
-  top-k logprob capture/frames, alternate-donor replay with fresh conversation
-  key and non-double-counted receipts, in-memory withheld replay data wiped
-  after use, metadata-only results, lease voiding on mismatch and
-  `GET /api/spot-checks`). `internal/update` + `qm-sign release`/`verify-update`/
-  `denylist`/`verify-denylist`/`denylist-bundle`/`verify-denylist-bundle`
-  implement hybrid 2-of-3 threshold release
-  verification (all pinned keys for emergency), canonical payload binding,
-  48 h first-seen delay and monotonic per-channel rollback protection with
-  strict 0600 state. Warm-route planning/cache (`internal/warmroute`, with
-  `Replan`/`Cache.Replan` churn exclusion and `qm-route` CLI),
-  stage/MoE/non-control-flow ONNX descriptor validation (`internal/pipeline`),
-  composed encrypted protocol sessions (`internal/sharedsession`), a production
-  HTTPS relay-only transport (`internal/sharednet`: bounded in-memory opaque
-  frame mailboxes, TLS-only client/relay handler, relaywire introduce
-  handshake over the relay; `qm-relay` reference TLS relay command) with
-  separate requester/donor protocol drivers (`internal/sharednode`), an
-  in-process two-party encrypted whole-model/pipeline harness
-  (`internal/sharedrun` over a simulated opaque relay with padded-frame/
-  ciphertext checks, fail-closed cases, receipts/ledger/spot-check wiring),
-  `infer.Manager.ChatSharedTokens`/`ChatSharedTokensLogprobs` (detokenize →
-  governed ChatShared stream → tokenize via llama-server, with admission/
-  lease/duty/PID tracking and optional bounded top-k logprob capture for
-  spot-check replay, plus optional daemon `-shared-donor-config` single-session
-  donor wiring that
-  reports guards, grants/renews/revokes watchdog leases and executes through
-  `sharednode`; optional `stage` config runs a signed pipeline stage through
-  `internal/stageexec` + `qm-stage-exec` over a separate CPU ONNX Runtime
-  process with strict ONNX graph validation (`internal/onnx`), governed
-  admission/duty/lease renewal and metadata-only errors), signed manifest tokenizer assets (`internal/tokenizer`:
-  `hf-tokenizer-json-bpe/0` tokenizer.json/tokenizer_config.json hashes,
-  template hash verification, bounded chat-template rendering with Qwen3
-  fixture coverage, cached HTTPS fetch under the source allowlist, local BPE
-  encode/detokenize) with `POST /api/models/{id}/shared-chat`, the app Shared
-  requester chat path and a sequential pipeline-stage requester
-  (manifest `pipeline` descriptor -> token-ID input tensor -> relay-only
-  `stage_*` sessions -> integer token or float-logits sampled output tensor ->
-  local detokenize, with per-stage receipts/credit), relay config/role-cert/split-trust
-  validation (`internal/relayconfig`, `qm-sign verify-relay-config`, and
-  daemon `-relay-config` request-time relay certificate/revocation pinning
-  that excludes unlisted/expired/revoked relay routes fail-closed) and
-  best-effort key/buffer wipe
-  (`internal/privacy.Zero*`, relaywire Close) are implemented with tests.
-  Loopback TLS network P4/P5 tests cover whole-model and pipeline sessions over
-  real loopback sockets with relay ciphertext/canary checks and
-  tamper/plain-HTTP/oversize fail-closed behavior.
-  Private-network attestation policy verification (`internal/attest`,
-  `qm-sign image-record`/`verify-image-policy`) verifies fresh client-nonce
-  reports via a pluggable vendor `ReportVerifier`, session-key binding,
-  2-of-3 threshold signed and transparency-logged image records, expiry/
-  revocation and rollback epochs, failing closed with no Shared fallback.
-  `internal/attested` provides the runtime HTTPS attestation endpoint/client
-  handshake with bounded expiring pending X25519 session keys, pluggable
-  report issuer/verifier, redirect/TLS/replay refusal, and attested-peer key
-  pinning in `sharednet` (`OwnKey`/`ExpectedPeerKey`) so `gen_*`/`stage_*`
-  messages execute only inside the verified encrypted session.
-  Linux AMD amdgpu sysfs busy/VRAM sampling with NVIDIA-then-AMD fallback
-  (`FallbackGPUSampler`; no per-process attribution, so active donation fails
-  closed) is implemented; daemon update verification state endpoints
-  (`/api/update` observe/install with `-update-state`/`-update-keys`, no
-  installer execution), app consumption of daemon-decided SSE route labels,
-  and bounded `reciprocity.Ledger.VoidLease` rejection of denylisted lease
-  receipts are wired. The daemon optionally opens a pinned-auditor denylist
-  (`-auditor-keys`/`-denylist-state`, `GET/POST /api/denylist`, atomic
-  canonical publication bundles at `POST /api/denylist/bundle`), reconciles
-  persisted leased voids at startup and calls `Ledger.VoidLease` on revoke;
-  `POST /api/reciprocity/receipts` accepts dual-signed receipts into the local
-  ledger with replay/party/lease-void checks. Production transport/executor
-  wiring exists for a configured single-session donor
-  (`internal/sharednet` TLS relay transport + `internal/sharednode` drivers +
-  `infer.ChatSharedTokens` + `qm-daemon -shared-donor-config` with
-  guard/lease renew/revoke; `qm-relay` reference TLS relay; `POST
-  /api/shared/chat` route selection + over-wire signed receipt exchange +
-  ledger/denylist integration; `TypeReceipt` exchange), verified by loopback
-  TLS network P4/P5 tests and a real two-daemon acceptance test.
-  `qm-tracker` also exposes signed metadata-only warm-route hints
-  (`/v0/routes/announce`, `/v0/routes/withdraw`, `/v0/routes`) published and
-  withdrawn by configured Shared donors and consumed by requester discovery.
-  Separate-host packet-capture P4/P5 evidence, iroh relay/rendezvous
-  integration/deployment, advanced route/operator requester UI, MoE
-  expert-group routing, real ONNX GPU-provider execution (CPU-only provider
-  policy is enforced fail-closed; resumable stage tensor streaming up to
-  256 MiB per side is implemented), real vendor quote parsers/private-network daemon
-  route wiring and attested image deployment, public blind-token issuer
-  deployment/multi-instance issuer state and installer/production key
-  custody remain pending (optional private 0600 persistence across restarts
-  is implemented).
-- **Publication/operations tooling:** `internal/transparency.LocalLog` +
-  `qm-sign log-append`/`log-proof` produce append-only local log checkpoints
-  and inclusion-proof bundles verifiable by `verify-inclusion` (public Rekor
-  S7/log deployment still pending); `catalog.PublishSignedDir` verifies a
-  staged signed/proofed catalogue and atomically publishes it; signed local
-  index policy (`catalog.IndexPolicy`) models default project vs explicitly
-  acknowledged third-party roots, independent Shared keys, root removal,
-  per-manifest donor share opt-in and the third-party warning label;
-  `qm-requests-admin` provides maintainer `reports`/`patch`/`tombstone` CLI
-  operations plus `POST /v0/admin/tombstone` request-status automation;
-  `qm-requests` with an admin token serves an embedded same-origin `/admin`
-  maintainer console (strict CSP, static same-origin assets, plain-text
-  rendering, token only in page memory);
-  `GET /api/reciprocity` and `/api/status` expose metadata-only pairwise
-  ledger meters rendered on Share & donate; `qm-sign catalog-publish` and
-  `verify-index-policy` expose verified catalogue publication/index policy
-  checks, `qm-sign update-roots`/`update-observe`/`update-install`/
-  `update-status` expose the threshold update lifecycle state,
-  `qm-sign verify-relay-config`/`image-record`/`verify-image-policy` cover
-  relay split-trust and attested-image policy tooling, `qm-route` builds and
-  re-plans warm-route hints from metadata-only JSON, and `qm-cache`
-  manages/prunes explicit verified donor cache entries. Hosted index
-  deployment, production key custody and C8 usability testing remain pending.
-- **Privacy acceptance P2/P8/P10:** a real daemon process test sends unique
-  Local chat canaries, exits gracefully, restarts and hard-kills the process,
-  then scans state/temp/crash/work dirs and logs (no canary persists or
-  reappears); the app P2 test scans localStorage/sessionStorage/cookies/
-  IndexedDB/console across send, New chat clear and remount; P8 API and app
-  tests cover account-free metadata requests/votes with no voter/device/bucket
-  identity, cookie linkage or persistence; P10 regression tests cover API
-  token/Host/Origin/preflight/no-store/native-header defenses, llama-server
-  private-socket/per-session-key isolation, hybrid-signature/trust-list
-  tampering, and strict Tauri CSP/no-remote-script/unsafe-sink checks. The app
-  also runs a local-only sensitive-content warning test (fixed categories, no
-  matched text stored/transmitted) and explicit export test (download only
-  after confirm + plain warning, no Web Storage write). The daemon and app CI
-  workflows run these P2/P8/P10 steps alongside the existing S5 sandbox tests.
+- **Piece size:** the daemon asks the sidecar for 256 KiB pieces, not
+  1 MiB (06 #25). 256 KiB suited the small loopback lab; re-measure on
+  the 7–8B test model before fixing either value.
+- **Transparency log:** public Rekor accepts our entries on the Ed25519
+  path (S7) and local inclusion proofs verify; production log, key
+  custody and proof publication are not set up.
+- **Index and keys:** hosted index deployment and production key custody
+  are pending; preview manifests stay labelled preview.
+- **GPU governance:** NVIDIA and AMD (aggregate) samplers exist; Intel
+  and Metal samplers, real-device overshoot measurements and governed
+  GPU duty/VRAM caps for stage donors are open.
+- **Evidence still to collect:** Phase 2 red-team and network-capture
+  runs on every OS, and the usability tests in 05.

@@ -2,7 +2,6 @@
 
 Status: operational design/runbook, 18 Dec 2026. Companion to
 [03-security-and-governor.md](03-security-and-governor.md),
-[04-monetization.md](04-monetization.md),
 [06-decisions.md](06-decisions.md) #6, #12, #26, #31, #42,
 [08-privacy-and-data-protection.md](08-privacy-and-data-protection.md) §5,
 [09-shared-inference-routing.md](09-shared-inference-routing.md) and
@@ -36,7 +35,7 @@ hostnames, IPs, credentials or private keys.
   the client's configured relay list and the request uses relay-only E2E
   transport; no silent direct-path fallback.
 - Maintainer relays are part of fixed public-good infrastructure funded under
-  04/06 #12/#31; they do not serve premium exclusively, do not rank/prioritise
+  06 #12/#31; they do not serve premium exclusively, do not rank/prioritise
   paid users and do not hold user data.
 - Each relay node has its own short-lived role certificate (`role: relay`,
   `privacy_class: relay-only`, coarse capabilities, expiry/revocation; 12
@@ -77,7 +76,7 @@ Recommended starting topology (06 #12: two relays, more regional later):
   control message sizes as supported by the relay version. Reserve headroom
   for connection setup even when inference relay bandwidth is saturated.
 - **Cost:** track egress/ingress bytes and peak concurrency separately for
-  connection setup vs Shared mode inference. Budget against 04 fixed costs
+  connection setup vs Shared mode inference. Budget against fixed costs
   and boost/reserve rules; publish aggregate capacity/usage reports without
   per-user tracking. Scale horizontally (more relays) before raising
   per-connection quotas; a single overloaded relay must not silently degrade

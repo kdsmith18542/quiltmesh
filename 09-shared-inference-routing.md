@@ -8,223 +8,21 @@ decisions 06 #30, #32–#34, #38.
 
 Key words MUST, SHOULD, MAY are used as in RFC 2119. This document specifies
 how a **Shared mode** request is planned, routed, metered and verified without
-requiring the requester to download or run the model locally. Phase 3
-protocol, state/padding, relay-session, warm-route and audit primitives plus
-loopback-tested whole-model transport/requester/donor drivers and the governed
-llama-server token executor are implemented in `internal/sharedproto`,
-`internal/sharedflow`, `internal/relaywire`, `internal/warmroute` (with
-`qm-route`), `internal/audit`, `internal/sharednet`, `internal/sharednode`,
-`internal/sharedrequester`, `internal/infer` and `qm-daemon`; private-network
-attestation policy/image verification primitives are in `internal/attest`, the
-runtime nonce/session-key attestation handshake and pinned attested relay peer
-are in `internal/attested` + `internal/sharednet`, and
-operator role-certificate/revocation/possession primitives plus daemon-derived
-route labels are implemented in `internal/rolecert`, `qm-sign` and
-`qm-daemon`. Signed metadata-only tracker warm-route discovery is wired into
-donor announcing and requester route selection. Signed manifest tokenizer
-assets (`tokenizer` field, format `hf-tokenizer-json-bpe/0`) are parsed and
-cached by `internal/tokenizer` for local requester tokenization and
-detokenization; the requester renders the pinned chat template with a bounded
-data-only Jinja subset (Qwen3/ChatML coverage), and `POST /api/models/{id}/shared-chat`
-plus the app Shared requester chat (with local in-memory placeholder
-protect/restore) are wired. Manifest `pipeline` descriptors drive a sequential
-pipeline-stage requester path (prompt token IDs -> i64 input tensor -> chained
-relay-only stage sessions -> integer output token IDs -> local detokenize)
-with per-stage receipts/credit. Shared warm-route hints carry optional donor
-role-certificate envelopes and session-bound node-key possession proofs
-verified against pinned operator roots/revocations; requester labels are
-returned by Shared APIs/app. Seeding tracker announces carry the same optional
-role certificate with an announce-bound possession proof, verified by pinned
-`qm-tracker` roots/revocations. The pipeline-stage donor runtime boundary is
-implemented: `internal/onnx` + `internal/stageexec` + `cmd/qm-stage-exec`
-validate signed stage graph/weight slices (multi-input/multi-output) and run
-them through CPU ONNX Runtime in a separate process under governor
-admission/duty/leases, with `qm-daemon -shared-donor-config` optional `stage`
-config, tracker stage hints and real-daemon relay tests. The requester
-orchestrates descriptor-driven branching DAGs (single prompt-token root,
-single token-output sink, multi-output stages and fan-in joins) over
-relay-only stage sessions with per-stage receipts/credit; named tensors use
-`tensor_index`/`tensor_count` and chunked frames up to 256 MiB total per side
-(including >16 MiB real-daemon and >64 MiB resumable relay payloads).
-Per-tensor wire compression uses descriptor-allowlisted `zstd` or `lz4`
-frames when smaller and falls back to raw frames otherwise; decompression is
-bounded to the exact declared tensor size and receipts always bind raw
-uncompressed tensor digests.
-Descriptor `experts` groups execute MoE routing: the router stage's signed
-integer `routing_tensor` (`top_k` IDs per token) selects covering expert-slice
-stages, only selected slices fan out to their distinct donors, unselected
-slices are zero-filled for the multi-input combine stage, and malformed/
-out-of-range routing fails closed. Stage descriptors may also declare
-explicit fixed-shape hidden/KV `states` bindings; the requester carries
-those state tensors across `DecodeSteps` (default 1, max 8), zero-initializes
-step 1, verifies outputs and wipes state buffers on return. Float f16/bf16/f32
-logits sink outputs are decoded requester-side with deterministic temperature/
-top-k/top-p/seed sampling (zero temperature = argmax). Real relay/iroh
-rendezvous deployment,
-advanced route/operator requester UI, real GPU-provider execution (CPU-only
-provider policy is enforced fail-closed), long-context/large-model KV-cache
-state decode calibration and real DeepSeek-class MoE scale/placement remain
-pending. Real Qwen3 0.6B ONNX stage slices with hidden inputs and per-layer
-post-RoPE KV outputs were validated against the S9 reference and across a
-multi-host relay pipeline ([P3b](spikes/results/P3b.md)); fixed-shape
-KV-cache/position state bindings completed 4 greedy decode steps matching the
-S9 reference ([P3c](spikes/results/P3c.md)). Under default 10% volunteer
-envelopes, an 11-donor-process two-host lab pipeline measured 0.107 tokens/s
-for 4-step stateful decode and 6.206 s churn resume
-([P3e](spikes/results/P3e.md)). That topology was then widened to five
-administered hosts (two Linux, one home-LAN Windows, two Azure cloud Windows spot VMs;
-nine distinct primaries plus a backup head) under the same default 10%
-envelopes: 0.116 tokens/s for 4-step decode and 6.859 s churn resume on the
-remote backup head ([P3n](spikes/results/P3n.md)). Scaling the stateful cache to 64 slots with a
-20-token prompt and 4 decode steps matched the S9 reference tokens
-`[9, 9707, 198, 9]` across 9 relay donors, with zero unwritten cache tail
-([P3h](spikes/results/P3h.md)). A 128-slot cache filled completely by a
-125-token prompt plus 4 decode steps also matched S9 `[9, 9707, 198, 9]`
-across 9 relay donors ([P3i](spikes/results/P3i.md)). A fully-filled
-256-slot cache (254-token prompt + 3 decode steps) matched S9
-`[9, 9707, 198]` across 9 relay donors with chunked 1 MiB KV state tensors
-([P3j](spikes/results/P3j.md)). A 512-slot cache with a 256-token prompt + 3
-decode steps crossed the 256-token boundary and matched S9
-`[198, 9, 9707]` across 9 relay donors with chunked 2 MiB KV states
-([P3k](spikes/results/P3k.md)). On a Windows 10 host with an NVIDIA GTX
-1050 Ti, the ONNX Runtime DirectML provider ran the real 9-stage stateful
-pipeline and matched `[9707, 9, 2303, 9707]`, though slower than CPU on the
-tiny model, and missing CUDA failed closed
-([P3l](spikes/results/P3l.md)). On a Linux RTX 3090 host, ONNX Runtime CUDA
-execution passed the same stateful calibration and 4-step relay decode
-(tokens `[9707, 9, 2303, 9707]`), also slower than CPU on the tiny stages;
-the Landlock stage sandbox currently blocks GPU device initialization, so
-the measured CUDA run used the sandbox-free helper path
-([P3m](spikes/results/P3m.md)). On Linux the helper
-self-confines
-with Landlock + seccomp before ONNX Runtime loads (read-only stage/runtime
-paths only, no network/writes/child exec/ptrace; [P3d](spikes/results/P3d.md)).
+requiring the requester to download or run the model locally.
 
-**Implemented Phase 3 primitives (19 Dec 2026, not the Phase 3 gates):**
-- `internal/cbor` + `internal/sharedproto`: strict canonical CBOR framing
-  (`{v:0,t:<type>,...}`) for all §5 `gen_*`/`stage_*`/`queue_*`/`have` messages,
-  bounded control 64 KiB / data 1 MiB frames, fixed-field validation, tensor
-  shape/dtype/hash checks, allowlisted numeric `detail_meta`, fixed error codes
-  and rejection of unknown/content-smuggling fields without echoing values.
-- `internal/sharedflow`: requester/donor whole-model and pipeline state
-  machines (direction/mode/lease/expiry/step/chunk sequencing, cancel/terminal
-  fail-closed errors, metadata-only snapshots) plus prompt/output/wire padding
-  buckets and fixed-cadence token batching (P5 primitives).
-- `internal/relaywire`: fresh per-conversation X25519 introduces (canonical
-  CBOR, timestamp skew bound), HKDF-SHA256 directional AES-256-GCM frames,
-  sequence anti-replay, padded wire buckets, expiry/close handling and
-  fail-closed relay-only path policy (direct inference path refused; P4
-  transport primitives).
-- `internal/audit`: deterministic-CBOR signed denylist records verified
-  against pinned auditor keys, bounded 0600 local store with reload
-  verification/OnRevoke hook, spot-check scheduling (2% of steps, first 20
-  leases full; bounded/compressed ranges), strict CBOR audit requests,
-  hidden-state cosine comparison (>=0.999) and a bounded in-memory
-  scheduling/replay/auditor loop with metadata-only results and top-k logprob
-  divergence checks. Whole-model donor `topk` logprobs are emitted over the
-  wire when the executor provides them (`infer.ChatSharedTokensLogprobs` uses
-  llama-server logprobs and fails closed to tokens-only when token mapping is
-  not exact). Replay runs on a different donor through a fresh conversation
-  key/relay session without double-counting ledger credit; failed comparisons
-  void that lease locally and errors do not. The daemon enables the loop by
-  default (`-shared-spot-checks`, env `QUILTMESH_SHARED_SPOT_CHECKS=0` to
-  disable) and exposes counts/results via `GET /api/spot-checks` and
-  `/api/status.spotChecks`; pipeline stages with float hidden-state/logit
-  outputs are also scheduled for alternate-donor recomputation and cosine
-  comparison with transient tensors wiped after replay (`/api/spot-checks`
-  `stageStats`/`stageResults`, `/api/status.stageSpotChecks`).
-- `internal/update` + `qm-sign release`/`verify-update`: hybrid-signed
-  2-of-3 pinned-key releases (all pinned keys for emergency), canonical-payload
-  binding, 48 h first-seen delay, per-channel monotonic sequence rollback
-  protection and strict 0600 state (never enables Shared mode/caps).
-- `internal/warmroute`: whole-model/pipeline route selection (relay-only path,
-  fit/TTL/lease checks, distinct/adjacent-donor constraints, bounded warm cache
-  with recheck/sweep/drop-on-error, and churn re-planning via `Replan`/
-  `Cache.Replan` that excludes failed donors and previous donors of failed
-  stages); `qm-route` exposes `plan`/`replan` over strict metadata-only JSON;
-  `internal/pipeline`: ONNX stage DAG,
-  op-allowlist (including signed descriptor-bound `allowed_contrib_ops`
-  covered by the manifest digest), compression, tensor compatibility and MoE
-  expert-slice validation; `internal/sharedsession`: composition of state machine + strict
-  CBOR messages + encrypted padded relay-only frames; `internal/sharednet`:
-  production TLS-only HTTPS opaque-frame relay transport (bounded in-memory
-  mailboxes, introduce exchange through the relay, client/relay handlers, plus
-  `qm-relay` reference TLS command) and `internal/sharednode`: separate
-  requester/donor whole-model and pipeline-stage protocol drivers over that
-  link (stage donors support a lease-aware dynamic output tensor executor and
-  descriptor-pattern input validation); `internal/onnx`: strict bounded ONNX
-  ModelProto/GraphProto validation (known fields only, standard/contrib op
-  allowlist equality, forbidden control-flow/subgraph/function/training ops,
-  tensor dtype/rank/dim bounds, embedded tensor-size caps, external-data
-  references restricted to signed stage weight names and disjoint from
-  embedded data); `internal/stageexec`: verified stage file/tensor binding,
-  strict stdio helper framing, timeout/output bounds and buffer zeroization;
-  `cmd/qm-stage-exec`: separate CPU ONNX Runtime helper with dynamic output
-  tensor support and content-free error codes; `internal/sharedrun`:
-  in-process two-party harness wiring `warmroute` routes to encrypted
-  whole-model and pipeline-stage sessions, padding-bucket/ciphertext checks,
-  dual-signed receipt production and ledger application (harness, not a
-  network transport); `internal/relayconfig`:
-  relay role-cert/revocation validation, retention/privacy metadata and
-  relay-vs-compute split-trust/unlinkability checks (`qm-sign
-  verify-relay-config`) with runtime daemon relay-URL pinning
-  (`-relay-config`); `internal/attest`: client-side private-network image
-  policy (threshold update-key signed + transparency-logged image records,
-  freshness, expiry/revocation, rollback epochs and session-key/nonce binding
-  with a pluggable vendor `ReportVerifier`; `qm-sign image-record`/
-  `verify-image-policy`); `internal/attested`: HTTPS nonce-bound attestation
-  endpoint with pluggable report issuer, bounded/expiring pending server
-  session keys, client policy verification, replay/TLS/redirect refusal and
-  `Dial` returning a relay peer only after binding the attested X25519 key
-  (`sharednet.PeerConfig.OwnKey`/`ExpectedPeerKey` pinning) so `gen_*`/
-  `stage_*` messages run inside the attested encrypted session with no Shared
-  fallback; `internal/privacy` wipe helpers + relaywire key zeroization on
-  Close.
-
-Daemon-side audit/receipt wiring is implemented: `POST /api/reciprocity/receipts`
-collects dual-signed metadata-only receipts into the local ledger,
-`POST /api/reciprocity/receipts` plus the donor receipt wallet
-(`GET /api/reciprocity/portable`, `POST /api/reciprocity/portable/redeem`,
-optional `-portable-issuer`) support earned portable receipt collection and
-redemption, and `-auditor-keys`/`-denylist-state` open a pinned-auditor
-denylist store with `GET/POST /api/denylist`, atomic bundle import
-`POST /api/denylist/bundle`, startup reconciliation and `OnRevoke` lease
-voiding so later receipts fail closed.
-
-Remaining: real relay/network deployment (iroh relay/rendezvous integration
-and separate-host P4 packet capture/P5 end-to-end acceptance evidence),
-advanced route/operator requester UI, private-network vendor quote
-parsers/daemon route wiring/attested image deployment, long-context/large-model
-KV-cache state decode calibration, real GPU-provider stage runtime,
-real-model DeepSeek-class MoE scale/placement and the
-Phase 3 spikes/gates. Real Qwen3 0.6B ONNX stage hidden/KV output validation
-and tolerance calibration passed ([P3b](spikes/results/P3b.md)), and
-stateful KV-cache multi-step decode passed ([P3c](spikes/results/P3c.md)). The
-multi-tensor/branching-DAG/MoE-expert-group CPU ONNX stage boundary
-(`internal/onnx`, `internal/stageexec`, `cmd/qm-stage-exec`, `sharednode`,
-`sharedrequester` and governed `-shared-donor-config` stage mode) is
-implemented and relay/loopback-tested with synthetic MoE routing and
-real-daemon branch-stage execution.
-Production transport/executor/requester wiring now exists at the
-loopback-tested level: `internal/sharednet` TLS relay transport,
-`internal/sharednode` requester/donor drivers with over-wire signed receipt
-exchange, `infer.ChatSharedTokens` (llama-server detokenize/governed
-chat/tokenize), `qm-daemon -shared-donor-config` single-session donor wiring
-with guard/lease handling, and `POST /api/shared/chat` daemon requester API
-with warmroute selection, denylist exclusion, receipt ledger credit and
-denylist lease-void checking. In-process P4/P5 primitive tests and loopback TLS network tests are
-wired into CI: `internal/sharedrun` drives full encrypted whole-model and
-multi-stage pipeline flows over a simulated opaque relay with padded buckets,
-decline/error/expiry/direct-path fail-closed cases, ciphertext canary checks,
-receipts/ledger application and spot-check assignment; `internal/sharednet` /
-`internal/sharednode` drive real loopback TLS sockets with relay ciphertext
-canaries and tamper/plain-HTTP/oversize fail-closed behavior;
-`infer.sharednetwork_test.go` exercises the full governor + fake llama +
-TLS-relay network session, a real two-daemon loopback TLS test exercises
-`/api/shared/chat` through donor `-shared-donor-config`, receipt credit and
-denylist voiding, and `reciprocity.Ledger.VoidLease` rejects voided-lease
-receipts. Linux AMD sysfs aggregate GPU sampling is fallback-only
-(no per-process attribution -> fail closed for active donation).
+**Implementation status.** The wire protocol, relay sessions, warm routes,
+receipts, spot checks, denylist, role certificates and attestation checks are
+implemented in the daemon and tested on loopback and in the lab; what each
+package does is listed in [daemon/README.md](daemon/README.md). Pipeline
+stages run as signed ONNX slices in a separate CPU ONNX Runtime process under
+governor admission, duty and leases, including branching DAGs, MoE expert
+groups and fixed-shape KV state across decode steps. Lab measurements (real
+Qwen3 0.6B, default 10% envelopes) are in
+[P3b](spikes/results/P3b.md)–[P3o](spikes/results/P3o.md) and summarised in
+[05 Phase 3](05-roadmap-kill-gates.md#phase-3--shared-mode-inference-v2).
+Not yet built or measured: public relay/rendezvous deployment, route and
+operator UI, GPU-provider execution at real model scale, long-context state
+beyond 512 slots, and DeepSeek-class MoE placement.
 
 ## 1. Scope and invariants
 
@@ -790,7 +588,7 @@ the session with a content-free error and not count receipts.
 - **Relay cost:** Shared mode relay-only inference traffic (08 §5) adds relay
   bandwidth/latency and requires relay capacity separate from tile relays;
   cap per-request tokens/rate and measure cost per 1k tokens. Operator relays
-  may be funded by boost/premium revenue (04/06 #31).
+  may be funded by boost/premium revenue (06 #31).
 
 ## 8. Failure, abuse and privacy requirements
 
@@ -909,77 +707,35 @@ specs:
    implemented (including a real-daemon >16 MiB stage tensor and a >64 MiB
    preempted/resumed TLS relay tensor); prefetch tuning remains open.
 
-## 10. Implementation plan and evidence to collect
+## 10. Evidence to collect
 
-Before Phase 3 claims Shared mode inference:
+Before Phase 3 claims Shared mode inference (status per gate in
+[05](05-roadmap-kill-gates.md#phase-3--shared-mode-inference-v2)):
 
-1. **Phase 3 spike — stage executor (partially implemented 19 Dec 2026):**
-   `qm-stage-exec` runs signed ONNX subgraphs (including multi-input/
-   multi-output graphs) through CPU ONNX Runtime under a governed lease;
-   strict graph policy and hostile/oversize tensor/graph tests pass, and real
-   daemon tests execute ONNX stages (including >1 MiB chunked tensors and a
-   branching DAG with a real daemon multi-input join stage) through the TLS
-   relay with receipts and privacy canaries, and fixed-shape hidden/KV
-   state bindings are carried across requester decode steps with state
-   wipe tests. Real-model evidence ([P3b](spikes/results/P3b.md)): 9 exported
-   Qwen3 0.6B ONNX stage slices ran through the real helper and 9 distinct
-   relay donors (including across two hosts), with final hidden cosine
-   0.988480, per-layer K/V min cosine 0.999133 and matching top-1/top-15
-   tokens against the S9 reference. Stateful KV-cache/position bindings then
-   passed 4 greedy decode steps across 9 relay donors matching the S9
-   reference tokens `[9707, 9, 2303, 9707]` ([P3c](spikes/results/P3c.md)).
-   The same stateful path with `state_len=64`/`max_seq=64`, a 20-token prompt
-   and 4 decode steps matched S9 `[9, 9707, 198, 9]`, with prefill KV min
-   cosine 0.999326 and zero unwritten cache tail ([P3h](spikes/results/P3h.md)).
-   Filling a 128-slot cache completely (125-token prompt + 4 decode steps)
-   matched S9 `[9, 9707, 198, 9]` across 9 relay donors with prefill KV min
-   cosine 0.999243 ([P3i](spikes/results/P3i.md)). Filling a 256-slot cache
-   completely (254-token prompt + 3 decode steps) matched S9 `[9, 9707, 198]`
-   across 9 relay donors with chunked 1 MiB KV states
-   ([P3j](spikes/results/P3j.md)). A 512-slot cache crossing the 256-token
-   boundary with a 256-token prompt + 3 decode steps matched S9
-   `[198, 9, 9707]` across 9 relay donors with chunked 2 MiB KV states
-   ([P3k](spikes/results/P3k.md)). Real Windows DirectML provider execution
-   on a consumer NVIDIA GPU passed the real stateful Qwen3 0.6B calibration
-   and 4-step relay decode (tokens `[9707, 9, 2303, 9707]`; DirectML slower
-   than CPU on the tiny stages) ([P3l](spikes/results/P3l.md)); real Linux
-   CUDA execution on an RTX 3090 passed both with exact tokens and was also
-   slower than CPU; Linux Landlock GPU device-node access is provided through
-   the provider-gated `-sandbox-gpu` allowlist and was revalidated under the
-   sandbox on a GTX 1080 ([P3m](spikes/results/P3m.md)).
-   Linux helper confinement ([P3d](spikes/results/P3d.md)): a tighter
-   Landlock read-only allowlist + seccomp filter blocks network, writes,
-   child execution, ptrace and administrative syscalls; escape probes and all
-   real stage tests pass through the sandboxed helper. Still required:
-   longer-context/large-model state decode calibration beyond 512 slots,
-   non-Linux helper-only sandbox wrappers, real TensorRT/CoreML/OpenVINO
-   provider measurements and governed GPU-duty/VRAM caps (DirectML measured
-   in P3l, CUDA in P3m) and hostile real-model/oversize tensor gates.
-2. **Phase 3 spike — relay-only transport:** Shared mode request path over relay-only E2E session;
-   packet capture confirms donor sees relay, relay sees no plaintext; direct
-   path/failure refuses or queues; padding/cadence test; privacy tests P4/P5
-   in 08.
-3. **Phase 3 spike — duty scheduler:** duty-window scheduler on Linux/Windows/macOS for
-   preemptible inference chunks: verify burst bounds, preemption/lease loss,
-   foreground eviction and no cap violations; test 06 #34 semantics.
-4. **Phase 3 spike — pipeline:** small multi-stage model or synthetic stage DAG
-   across ≥4 home donors under default caps; throughput measured and pass
-   line set by spike (not full-GPU assumption); churn/resume and receipts.
-   **Lab evidence (21 Dec 2026):** 11 donor processes across two lab Linux
-   hosts under default 10% caps served repeated stateful Qwen3 0.6B 4-step
-   decodes at 0.107 tokens/s (9 distinct donor IDs/request, receipts, exact
-   reference tokens) and resumed from a step-2 `SIGKILL` in 6.206 s on an
-   alternate donor ([P3e](spikes/results/P3e.md)); ≥4 distinct home networks
-   in one region remain open.
-5. **Phase 3 spike — DeepSeek MoE (routing runtime partially implemented):**
-   descriptor-driven top-k expert-slice selection, distinct-donor fan-out,
-   zero-filled unselected slices, combine aggregation and executed-stage
-   receipts pass synthetic TLS relay tests. Still required: real DeepSeek
-   distill/small-MoE model graphs, stage placement within caps, then full
-   671B-class MoE evaluation on co-located boost nodes with documented
-   measured limits before any home-swarm claim.
-6. **Gate wiring:** Phase 3 gates in 05 link directly to these spikes and
-   privacy tests in 08; no UI/trust label claims a guarantee before they pass.
+1. **Stage executor:** real Qwen3 0.6B stage slices match the reference
+   up to a 512-slot cache across relay donors
+   ([P3b](spikes/results/P3b.md)–[P3k](spikes/results/P3k.md)); DirectML
+   and CUDA providers pass but are slower than CPU on tiny stages
+   ([P3l](spikes/results/P3l.md), [P3m](spikes/results/P3m.md)); helpers
+   are confined on all three OSes ([P3d](spikes/results/P3d.md),
+   [P3o](spikes/results/P3o.md)). Still required: state beyond 512 slots,
+   TensorRT/CoreML/OpenVINO measurements, governed GPU duty/VRAM caps,
+   hostile real-model tensor gates.
+2. **Relay-only transport:** packet capture shows the donor sees only the
+   relay and the relay sees no plaintext; direct-path failure refuses or
+   queues; padding and cadence; privacy tests P4/P5 in 08.
+3. **Duty scheduler:** preemptible inference chunks on every OS stay within
+   burst bounds, lose work cleanly on lease loss and yield to the
+   foreground (06 #34).
+4. **Pipeline:** ≥4 home donors in one region under default caps;
+   throughput, churn resume and receipts. Lab only so far
+   ([P3e](spikes/results/P3e.md), [P3n](spikes/results/P3n.md)).
+5. **DeepSeek-class MoE:** expert routing passes synthetic relay tests.
+   Still required: real distill and small-MoE graphs, placement within
+   caps, then full-size evaluation on co-located nodes before any
+   home-swarm claim.
+6. **Gate wiring:** no UI or trust label claims a guarantee before these
+   pass.
 
 ## 11. Backlog: context/state economics and app-layer follow-ups
 

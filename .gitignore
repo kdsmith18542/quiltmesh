@@ -17,3 +17,6 @@ __pycache__/
 /infra/server/*
 !/infra/server/index.html
 !/infra/server/privacy.html
+
+# Internal-only docs (monetization, working notes); never published.
+/internal/
