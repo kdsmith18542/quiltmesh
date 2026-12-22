@@ -1030,7 +1030,7 @@ log the active provider. Under default
 0.107 tokens/s for 4-step stateful decode and resumed from a mid-decode
 step-2 donor `SIGKILL` in 6.206 s on an alternate donor (P3e;
 `spikes/results/P3e.md`). A five-host run mixing Linux, a home-LAN Windows
-host and two cloud Windows spots with nine distinct primaries plus a remote
+host and two Azure cloud Windows spot VMs with nine distinct primaries plus a remote
 backup head measured 0.116 tokens/s and a 6.859 s churn resume (P3n;
 `spikes/results/P3n.md`). Stage spot audits also caught injected garbage
 `embed` outputs from a second-host alternate relay donor on all four sampled

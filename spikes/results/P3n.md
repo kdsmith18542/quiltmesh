@@ -11,7 +11,7 @@ default 10% volunteer envelopes.
 
 **Result: lab pass across five hosts / nine distinct primaries + one backup.**
 Nine real `qm-daemon` stage donors distributed over five hosts (two Linux,
-one home-LAN Windows, two cloud Windows spots) served tracker-discovered
+one home-LAN Windows, two Azure cloud Windows spot VMs) served tracker-discovered
 stateful 4-step Qwen3 0.6B decode requests through the project TLS relay:
 warmup 41.641 s, measured request **34.466 s** for 4 tokens (**0.116
 tokens/s**, 8616.5 ms/token), 36 stage executions with leases and
@@ -38,8 +38,8 @@ and session id.
 | Local Linux workstation | Linux, 6 vCPU, 22 GiB | `embed`, `head` (primary) | 2.2 GiB |
 | Remote Linux VPS | Linux, 4 vCPU, 7.6 GiB | `layers-00-03`, `layers-04-07`, `head` (backup) | 0.76 GiB |
 | Home-LAN Windows desktop | Windows, 4 vCPU, 16 GiB | `layers-08-11`, `layers-12-15` | 1.6 GiB |
-| Cloud Windows spot A | Windows Server, 2 vCPU, 8 GiB | `layers-16-19`, `layers-20-23` | 0.8 GiB |
-| Cloud Windows spot B | Windows Server, 2 vCPU, 4 GiB | `layers-24-27` | 0.4 GiB |
+| Azure Windows spot VM A | Windows Server, 2 vCPU, 8 GiB | `layers-16-19`, `layers-20-23` | 0.8 GiB |
+| Azure Windows spot VM B | Windows Server, 2 vCPU, 4 GiB | `layers-24-27` | 0.4 GiB |
 
 The dedicated server ran only the existing public TLS relay (`qm-relay`) and
 metadata tracker; no inference donor or smoke ran there. The requester was a
@@ -101,7 +101,7 @@ requester only for the gate's completion-line check):
 
 - These are administered lab hosts, not ≥4 independent home volunteer
   networks; target-audience network/NAT diversity remains open.
-- The two cloud spots are 2-vCPU Windows Server VMs with "spot" cost/lifetime
+- The two Azure spot VMs are 2-vCPU Windows Server VMs with "spot" cost/lifetime
   behaviour, not representative home GPUs; no accelerator was used.
 - Only Qwen3 0.6B `state_len=16`, CPU F32 ONNX slices and 4 decode steps;
   large/DeepSeek-class MoE placement, long-context decode and governed

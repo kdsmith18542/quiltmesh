@@ -72,7 +72,7 @@ S9 reference ([P3c](spikes/results/P3c.md)). Under default 10% volunteer
 envelopes, an 11-donor-process two-host lab pipeline measured 0.107 tokens/s
 for 4-step stateful decode and 6.206 s churn resume
 ([P3e](spikes/results/P3e.md)). That topology was then widened to five
-administered hosts (two Linux, one home-LAN Windows, two cloud Windows spots;
+administered hosts (two Linux, one home-LAN Windows, two Azure cloud Windows spot VMs;
 nine distinct primaries plus a backup head) under the same default 10%
 envelopes: 0.116 tokens/s for 4-step decode and 6.859 s churn resume on the
 remote backup head ([P3n](spikes/results/P3n.md)). Scaling the stateful cache to 64 slots with a

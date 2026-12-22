@@ -259,7 +259,7 @@ private-network stages run only on attested confidential hardware.
   **6.206 s** (<10 s) with later steps staying on the alternate
   (`spikes/results/P3e.md`). The topology was widened to nine distinct
   stage-donor primaries plus a backup head across five administered hosts
-  (two Linux, one home-LAN Windows desktop, two cloud Windows spots) under
+  (two Linux, one home-LAN Windows desktop, two Azure cloud Windows spot VMs) under
   default 10% envelopes: **0.116 tokens/s** for 4-step decode and **6.859 s**
   churn resume on the remote backup head (`spikes/results/P3n.md`). Long-context/large-model state decode beyond
   the 512-slot calibration, non-Linux helper-only stage sandbox, real-GPU
