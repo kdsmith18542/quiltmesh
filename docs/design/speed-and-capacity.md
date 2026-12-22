@@ -50,6 +50,54 @@ round trip to the relay plus a few milliseconds of compute for a GLM
 layer). A 10–46-hop route is then roughly 0.5–3 s per token, and S7 brings
 it toward 1 token/s or better.
 
+## The floor: hops × hop time
+
+One token passes through every slice of its route in order, so time per
+pass is the number of hops times the time per hop. Protocol fixes (S1–S5)
+shrink hop time toward the network round trip; they cannot remove hops.
+Activations are a few KB per token per hop, so bandwidth is not the limit,
+and splitting single layers across machines (tensor parallelism) needs
+datacenter links.
+
+More donors raise throughput, not single-user speed. A large network helps
+speed through **choice**: routes built from a few large donors close to
+each other. Estimates, not measured: GLM-4.7-Flash on 4 nearby hops of
+about 15 ms is roughly 10 tokens/s, and 20–30 tokens/s with 2–3 accepted
+tokens per pass. A DeepSeek-V3-size model (about 380 GB at 4-bit) needs
+60+ slices even on large donors, about 1 s per pass before multi-token
+passes.
+
+## Speed beyond the basics
+
+Structural changes that cut hops or accept more tokens per pass. Larger
+tasks; estimates are not measured.
+
+| # | Change | Effect |
+|---|---|---|
+| B1 | **Tree verification.** Draft a tree of likely continuations locally (Medusa/EAGLE-style) and verify the whole tree in one pass; a pass costs about the same network time for 1 or 32 positions | 3–5 accepted tokens per pass instead of 2–3 (S7) |
+| B2 | **Part-local routes (opt-in).** The requester's own PC runs the first run of layers that fits; the swarm runs the rest. Needs part of the model on the requester, so it stays optional (09 promises Shared mode without a download) | A 16 GB PC holding about half of GLM cuts hops by half or more |
+| B3 | **Self-speculation.** With B2, an exit head on the local layers drafts tokens from the same model (LayerSkip-style) | Better drafts than a separate small model; no tokenizer mismatch |
+| B4 | **Overlapping passes.** Send the next draft before the previous verification returns (PipeInfer-style), rolling back on mismatch | Donors stay busy; network time is hidden behind other passes |
+| B5 | **Ring loop.** With S3, the last donor samples and sends the token straight to the first donor; the requester only receives the stream | One fewer leg per token |
+| B6 | **Direct donor-to-donor links** over the existing iroh transport instead of the relay | One leg of about 10–30 ms within a region instead of two; **needs a decision**: neighbouring donors see each other's IP address |
+| B7 | **Bigger slices:** maintainer nodes hosting long runs of layers; 3-bit quantisation; an opt-in idle boost (a larger share while the PC is idle) | Fewer donors per route; the idle boost **needs a decision** because Shared mode promises 10% caps (06 #45) |
+| B8 | **Regional cells.** The tracker groups donors into city- or region-sized cells, each holding complete copies of popular models, like a CDN; routes stay in one cell | Every hop is short; backups are close |
+| B9 | **Prefill while typing (opt-in).** Open the route and process the prompt as it is typed | Near-instant first token; text leaves the PC before send, so explicit opt-in |
+| B10 | **Instant local draft reply (opt-in).** A small local model answers at once, labelled as a draft; verified swarm text replaces it as it arrives | Feels near-local even when the swarm is slow; builds on draft-first downloads |
+| B11 | **Swarm-suited models.** Prefer shallower models (layer pruning, ShortGPT-style, about 25% of layers) and models that emit several tokens per pass (multi-token heads, diffusion language models) | Fewer hops per model and more tokens per pass |
+
+## Local mode speed
+
+Most people run models locally, so local wins reach the most users.
+
+| # | Change | Effect |
+|---|---|---|
+| L1 | **MoE experts in RAM, attention on the GPU** (llama.cpp `--n-cpu-moe`); check whether `--fit` already places experts this way | Large MoE models usable on 4–8 GB cards; on a 4 GB card with 16 GB RAM, gpt-oss-20b at roughly 10–20 tokens/s against a few on CPU |
+| L2 | **Local speculative decoding** with a small draft model from the catalog | 1.5–2.5× faster replies on the same hardware |
+| L3 | **Flash attention and a quantised KV cache** | More context in VRAM, so more layers stay on the GPU |
+
+Automatic GPU offload with a CPU fallback shipped first (06 #3).
+
 ## How the network knows its capacity
 
 Today:
@@ -100,12 +148,22 @@ seeder), no inference route hints.
 
 ## Order of work
 
-1. S0 timing, then S1 and S5 (small, local changes; re-run P3n to measure).
-2. S4 and S2, then S3 (relay and protocol changes; 09 and 08 updates).
+1. S0 timing, then S1 and S5 (small, local changes; re-run P3n to measure),
+   then S7 with prompt-lookup drafts, since it multiplies every later gain.
+2. Local mode L1–L3.
 3. C2 automatic slice assignment with the app's Shared mode switch
    (06 #46), then the C1 capacity map.
-4. C7: the "Share my downloads" switch in both modes, share ratio and
-   contribution score in the app; Shared queue priority tokens after.
-5. MoE work packages from [moe-pipeline](moe-pipeline.md) in parallel,
-   measured with the emulated lab.
-6. S7 multi-token passes once a real MoE route runs.
+4. S4 and S2, then S3 with the B5 ring loop (relay and protocol changes;
+   09 and 08 updates); decide B6.
+5. B1 tree verification and B4 overlapping passes; then B2 part-local
+   routes with B3 self-speculation.
+6. As the network grows: S8 and B8 regional cells; B7 bigger slices
+   (the idle boost after a decision).
+7. C7 "Share my downloads" with share ratio and contribution score; B9 and
+   B10 as opt-in app features; B11 when choosing Shared mode models.
+8. MoE work packages from [moe-pipeline](moe-pipeline.md) in parallel,
+   measured with the emulated lab (W7 follows S7 and B1).
+
+Decisions needed before building: B6 (donors see neighbours' IP addresses),
+the B7 idle boost (shares above 10%), B2 (optional partial download in
+Shared mode) and B9 (text leaves before send).

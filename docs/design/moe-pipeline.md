@@ -121,7 +121,7 @@ plan targets both the hop count and the tokens carried per pass:
 | W4 | Full GLM export: dense layer 0, 46 MoE layers, shared expert, whole-layer stages, requester kit | descriptor validates; all 47 slices fit their target donor sizes |
 | W5 | End-to-end reference check | next-token match and top-15 logprob tolerances as in P3m |
 | W6 | Cut GPU runtime overhead (arena, cuDNN not loaded for MatMul-only graphs, lazy module loading) | a whole GLM layer runs within an 8 GB card's default share |
-| W7 | Multi-token passes over the pipeline | accepted tokens per pass measured on chat prompts |
+| W7 | Multi-token passes over the pipeline (S7, then tree verification B1 in [speed-and-capacity](speed-and-capacity.md#speed-beyond-the-basics)) | accepted tokens per pass measured on chat prompts |
 | W8 | Signed pipeline variant manifest for GLM; slice files on the mirror (about 17 GiB) | catalog lists Local GGUF and Shared slices for one model |
 | W9 | Lab run with 12 CPU donors at defaults, then volunteers | tokens/s, per-hop latency, churn resume <10 s |
 | W10 | Expert-group split with per-layer fan-out on real GLM layers | measured cost of two hops per layer; needed for 8 GB cards and DeepSeek-V3-size layers |
