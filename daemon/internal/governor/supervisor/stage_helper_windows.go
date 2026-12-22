@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/winpipe"
 	"golang.org/x/sys/windows"
 )
@@ -263,11 +264,7 @@ func createStageProcess(spec StageHelperSpec, sid *windows.SID, job windows.Hand
 		if err := windows.GetProcessTimes(proc, &creation, &exit, &kernel, &user); err != nil {
 			return 0, false
 		}
-		ns := kernel.Nanoseconds() + user.Nanoseconds()
-		if ns < 0 {
-			return 0, false
-		}
-		return time.Duration(ns), true
+		return hardware.FiletimeDuration(kernel) + hardware.FiletimeDuration(user), true
 	}
 	go func() {
 		_, _ = windows.WaitForSingleObject(proc, windows.INFINITE)
