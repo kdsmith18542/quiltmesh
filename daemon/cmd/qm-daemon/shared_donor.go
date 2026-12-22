@@ -132,6 +132,15 @@ func (p *sharedDonorPlan) Close() {
 	}
 }
 
+// capsClass is the coarse capability class a donor advertises in route
+// hints and grants.
+func (p *sharedDonorPlan) capsClass() string {
+	if p != nil && p.Resource == governor.ResourceGPU {
+		return "gpu-small"
+	}
+	return "cpu-small"
+}
+
 func (p *sharedDonorPlan) routeStage() string {
 	if p != nil && p.Stage != "" {
 		return p.Stage
@@ -257,6 +266,11 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	if cfg.Stage != "" {
 		if stageexec.IsAcceleratorProvider(provider) && resource != governor.ResourceGPU {
 			return nil, errors.New("shared stage donor with accelerator provider requires gpu resource")
+		}
+		// GPU stages must be metered by the governor's GPU/VRAM monitor
+		// (busy time against the GPU duty cap, kill over the VRAM cap).
+		if stageexec.IsAcceleratorProvider(provider) && stageCfg.Tracker == nil {
+			return nil, errors.New("shared GPU stage donor requires the governor resource monitor")
 		}
 		if !stageexec.IsAcceleratorProvider(provider) && resource != governor.ResourceCPU {
 			return nil, errors.New("shared stage donor currently requires CPU resource")

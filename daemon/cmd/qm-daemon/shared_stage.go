@@ -29,6 +29,14 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	}
 	parentCtx, cancelSession := context.WithCancel(ctx)
 	defer cancelSession()
+	// When donating stops (Shared mode or the resource turned off, or the cap
+	// lowered below this slice), stop the warm helper too so it does not keep
+	// RAM or GPU memory between sessions.
+	defer func() {
+		if !sharedDonorActive(gov.Envelope(), plan) {
+			plan.StageRunner.Close()
+		}
+	}()
 	// Cancel the stage peer immediately if Shared mode/resource is disabled
 	// while waiting for a request.
 	go func() {
@@ -88,7 +96,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			return &sharednode.DonorGrant{
 				LeaseID: lease.ID, ContextLen: offer.ContextLen,
 				Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
-				DonorCapsClass: "cpu-small", ExpiresMs: sharedGrantExpiresMs(),
+				DonorCapsClass: plan.capsClass(), ExpiresMs: sharedGrantExpiresMs(),
 			}, ""
 		},
 		ExecuteTensors: sharednode.MultiStageExecutorFunc(func(execCtx context.Context, lease string, inputs []sharednode.StageTensor) ([]sharednode.StageTensor, error) {

@@ -138,8 +138,11 @@ stage helpers on all three OSes ([P3d](spikes/results/P3d.md),
 - Stretch: a DeepSeek-class MoE runs through a warm pipeline, starting
   with distills and smaller MoE.
 
-Open: governed GPU duty/VRAM caps for stage donors, real DeepSeek-class
-partition measurements, long-context state beyond 512 slots, volunteer
+GPU stage helpers are registered with the governor's GPU monitor for
+each execution: measured busy time counts against the GPU duty cap and
+the helper is killed over the VRAM cap (checked with a real CUDA process
+on a GTX 1080). Open: an ONNX CUDA stage run under that monitor, real
+DeepSeek-class partition measurements, long-context state beyond 512 slots, volunteer
 diversity. Non-gating follow-ups:
 [context-state-economics](docs/design/context-state-economics.md).
 

@@ -4,16 +4,16 @@ import "testing"
 
 func TestNormalizeExecutionProvider(t *testing.T) {
 	for in, want := range map[string]string{
-		"":          ProviderCPU,
-		"cpu":       ProviderCPU,
-		"CPU":       ProviderCPU,
-		"  cpu  ":   ProviderCPU,
-		"cuda":      ProviderCUDA,
-		"CUDA":      ProviderCUDA,
-		"tensorrt":  ProviderTensorRT,
-		"coreml":    ProviderCoreML,
-		"dml":       ProviderDirectML,
-		"openvino":  ProviderOpenVINO,
+		"":         ProviderCPU,
+		"cpu":      ProviderCPU,
+		"CPU":      ProviderCPU,
+		"  cpu  ":  ProviderCPU,
+		"cuda":     ProviderCUDA,
+		"CUDA":     ProviderCUDA,
+		"tensorrt": ProviderTensorRT,
+		"coreml":   ProviderCoreML,
+		"dml":      ProviderDirectML,
+		"openvino": ProviderOpenVINO,
 	} {
 		got, ok := NormalizeExecutionProvider(in)
 		if !ok || got != want {

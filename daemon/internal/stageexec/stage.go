@@ -59,7 +59,25 @@ type Config struct {
 	// provider.go). Empty or "cpu" is accepted; GPU/accelerator providers
 	// must be on the explicit allowlist. Unknown names are rejected.
 	ExecutionProvider string
+	// Tracker, when set, registers the helper process with the governor's
+	// GPU/VRAM resource monitor for the duration of each accelerator-provider
+	// execution, so measured GPU busy time is charged to the GPU duty cap and
+	// the monitor can kill the helper over the VRAM cap. Registration failure
+	// refuses the execution (fail closed). CPU-provider stages are never
+	// registered: the monitor only meters GPU work.
+	Tracker ProcessTracker
 }
+
+// ProcessTracker is implemented by the governor watchdog client (and the
+// in-process governor).
+type ProcessTracker interface {
+	TrackProcess(leaseID string, pid int) error
+	UntrackProcess(pid int)
+}
+
+// ErrMonitorUnavailable is returned when an accelerator stage cannot be
+// registered with the resource monitor.
+var ErrMonitorUnavailable = errors.New("stageexec: resource monitor tracking failed")
 
 // File is one verified manifest file backing a stage graph or weight file.
 type File struct {
@@ -564,11 +582,19 @@ func (s *Stage) ExecuteStageTensorsMeasured(ctx context.Context, leaseID string,
 		defer zeroBytes(payloadData)
 	}
 	s.execMu.Lock()
+	trackedPID, terr := s.trackHelperLocked(leaseID)
+	if terr != nil {
+		s.execMu.Unlock()
+		return nil, 0, false, terr
+	}
 	var beforeCPU, afterCPU time.Duration
 	beforeOK, afterOK := false, false
 	beforeCPU, beforeOK = s.helperCPULocked()
 	resp, rawData, err := s.executeHelperLocked(ctx, header.Bytes(), payloadData)
 	afterCPU, afterOK = s.helperCPULocked()
+	if trackedPID > 0 {
+		s.cfg.Tracker.UntrackProcess(trackedPID)
+	}
 	s.execMu.Unlock()
 	cpuUsed := time.Duration(0)
 	cpuSampled := afterOK && afterCPU >= 0
@@ -654,6 +680,30 @@ func (s *Stage) ExecuteStageTensorsMeasured(ctx context.Context, leaseID string,
 		ordered[i] = byName[pattern.Name]
 	}
 	return ordered, cpuUsed, cpuSampled, nil
+}
+
+// trackHelperLocked starts the warm helper if needed and registers it with
+// the resource monitor under leaseID for an accelerator-provider stage. It
+// returns the tracked PID (0 when nothing was registered). On failure the
+// helper is stopped so no unmetered process keeps GPU memory. Caller must
+// hold s.execMu.
+func (s *Stage) trackHelperLocked(leaseID string) (int, error) {
+	if s.cfg.Tracker == nil || !IsAcceleratorProvider(s.cfg.ExecutionProvider) {
+		return 0, nil
+	}
+	if err := s.ensureProcLocked(); err != nil {
+		return 0, err
+	}
+	pid := s.helperPIDLocked()
+	if pid <= 0 {
+		s.dropProc()
+		return 0, ErrExecutor
+	}
+	if err := s.cfg.Tracker.TrackProcess(leaseID, pid); err != nil {
+		s.dropProc()
+		return 0, ErrMonitorUnavailable
+	}
+	return pid, nil
 }
 
 // helperCPULocked samples the warm helper's CPU time. Caller must hold

@@ -7,10 +7,10 @@ import "strings"
 // and remains available everywhere; the rest require the corresponding ONNX
 // Runtime build (CUDA / TensorRT / CoreML / DirectML / OpenVINO).
 const (
-	ProviderCPU     = "cpu"
-	ProviderCUDA    = "cuda"
+	ProviderCPU      = "cpu"
+	ProviderCUDA     = "cuda"
 	ProviderTensorRT = "tensorrt"
-	ProviderCoreML  = "coreml"
+	ProviderCoreML   = "coreml"
 	ProviderDirectML = "dml"
 	ProviderOpenVINO = "openvino"
 )

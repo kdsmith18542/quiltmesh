@@ -719,8 +719,10 @@ Before Phase 3 claims Shared mode inference (status per gate in
    ([P3l](spikes/results/P3l.md), [P3m](spikes/results/P3m.md)); helpers
    are confined on all three OSes ([P3d](spikes/results/P3d.md),
    [P3o](spikes/results/P3o.md)). Still required: state beyond 512 slots,
-   TensorRT/CoreML/OpenVINO measurements, governed GPU duty/VRAM caps,
-   hostile real-model tensor gates.
+   TensorRT/CoreML/OpenVINO measurements, an ONNX GPU stage run under the
+   governor's GPU monitor (wired: GPU helpers are tracked per execution,
+   charged measured busy time and killed over the VRAM cap), hostile
+   real-model tensor gates.
 2. **Relay-only transport:** packet capture shows the donor sees only the
    relay and the relay sees no plaintext; direct-path failure refuses or
    queues; padding and cadence; privacy tests P4/P5 in 08.

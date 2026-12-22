@@ -126,18 +126,28 @@ func (s *Stage) Close() {
 	s.execMu.Unlock()
 }
 
+// ensureProcLocked starts a warm helper unless a live one exists. Caller must
+// hold s.execMu.
+func (s *Stage) ensureProcLocked() error {
+	if s.proc != nil && !s.proc.exited() {
+		return nil
+	}
+	s.dropProc()
+	p, err := s.startProc()
+	if err != nil {
+		return err
+	}
+	s.proc = p
+	return nil
+}
+
 // executeHelper sends one framed request to the warm helper (starting it if
 // needed) and reads one bounded response. On protocol/helper errors the
 // process is dropped so the next call starts cleanly. The caller must hold
 // s.execMu.
 func (s *Stage) executeHelperLocked(ctx context.Context, header, payload []byte) (HelperResponse, []byte, error) {
-	if s.proc == nil || s.proc.exited() {
-		s.dropProc()
-		p, err := s.startProc()
-		if err != nil {
-			return HelperResponse{}, nil, err
-		}
-		s.proc = p
+	if err := s.ensureProcLocked(); err != nil {
+		return HelperResponse{}, nil, err
 	}
 	proc := s.proc
 	reqCtx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)

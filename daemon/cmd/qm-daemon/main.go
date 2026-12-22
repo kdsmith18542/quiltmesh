@@ -924,9 +924,11 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	}
 	var sharedDonor *sharedDonorPlan
 	if strings.TrimSpace(sharedDonorConfig) != "" {
-		sharedDonor, err = loadSharedDonorConfig(sharedDonorConfig, entries, st, stageexec.Config{
-			ExecutorPath: stageExecutor, OnnxRuntimePath: onnxRuntime,
-		}, priorityVerifier)
+		stageCfg := stageexec.Config{ExecutorPath: stageExecutor, OnnxRuntimePath: onnxRuntime}
+		if tracker, ok := govController.(stageexec.ProcessTracker); ok {
+			stageCfg.Tracker = tracker
+		}
+		sharedDonor, err = loadSharedDonorConfig(sharedDonorConfig, entries, st, stageCfg, priorityVerifier)
 		if err != nil {
 			return fmt.Errorf("shared donor config: %w", err)
 		}

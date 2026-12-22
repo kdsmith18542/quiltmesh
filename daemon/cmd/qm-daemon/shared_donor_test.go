@@ -319,7 +319,21 @@ func TestLoadSharedStageDonorConfigBindsSignedStageGraph(t *testing.T) {
 	gpu["execution_provider"] = "cuda"
 	gpu["resource"] = "gpu"
 	writeSharedDonorTestConfig(t, cfgPath, gpu)
-	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]}, nil); err != nil {
+	// ...and are refused without the governor's GPU/VRAM monitor.
+	if _, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0]}, nil); err == nil {
+		t.Fatal("accepted a GPU stage donor with no resource monitor")
+	}
+	gpuPlan, err := loadSharedDonorConfig(cfgPath, entries, st, stageexec.Config{ExecutorPath: os.Args[0], Tracker: nopStageTracker{}}, nil)
+	if err != nil {
 		t.Fatalf("valid cuda stage donor rejected: %v", err)
 	}
+	defer gpuPlan.Close()
+	if gpuPlan.capsClass() != "gpu-small" || plan.capsClass() != "cpu-small" {
+		t.Fatalf("caps classes = %q / %q", gpuPlan.capsClass(), plan.capsClass())
+	}
 }
+
+type nopStageTracker struct{}
+
+func (nopStageTracker) TrackProcess(string, int) error { return nil }
+func (nopStageTracker) UntrackProcess(int)             {}

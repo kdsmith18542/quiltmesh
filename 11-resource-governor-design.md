@@ -338,10 +338,16 @@ pieces connect, with flags and paths, is in
   Job Object + AppContainer + memory watchdog; macOS Seatbelt + QoS +
   watchdog. Stage helpers are confined on all three
   ([P3d](spikes/results/P3d.md), [P3o](spikes/results/P3o.md)).
+- **GPU monitor (§4):** NVIDIA per-process VRAM and busy sampling (AMD
+  aggregate only, which fails closed). Shared donor processes, including
+  GPU stage helpers, are registered per execution; measured busy time is
+  charged to the GPU duty cap and the largest tracked process is killed
+  over the VRAM cap. GPU stage donors refuse to start without the
+  monitor. Checked on a GTX 1080 by
+  `TestRealGPUMonitorMetersAndKillsTrackedProcess` (opt-in).
 - **Disk cache and HTTPS pacing:** a private capped cache tree; HTTPS
   fallback shares the download rate limit.
 
-Not yet: Intel/Metal GPU samplers and real-device GPU overshoot
-measurements, governed GPU duty/VRAM caps for stage donors, and the
-Phase 2 red-team, load and network-capture evidence. No Phase 2 gate is
+Not yet: Intel/Metal GPU samplers, overshoot measurements beyond
+NVIDIA, and the Phase 2 red-team, load and network-capture evidence. No Phase 2 gate is
 claimed.

@@ -540,8 +540,7 @@ list keeps the open decisions and work.
   custody and transparency-log deployment; legal review before Phase 3.
 - **Shared mode inference:** set Phase 3 throughput targets from
   measurements under default caps; measure DeepSeek-class MoE bandwidth
-  and latency (co-located first, then volunteers); governed GPU
-  duty/VRAM caps for stage donors; resolve
+  and latency (co-located first, then volunteers); resolve
   [09](09-shared-inference-routing.md) §9.
 - **Catalogue and requests:** app page and maintainer moderation UI for
   the request board; anti-abuse tuning and moderation runbook

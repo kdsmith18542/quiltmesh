@@ -750,8 +750,8 @@ What is built, with flags and APIs, is in
   custody and proof publication are not set up.
 - **Index and keys:** hosted index deployment and production key custody
   are pending; preview manifests stay labelled preview.
-- **GPU governance:** NVIDIA and AMD (aggregate) samplers exist; Intel
-  and Metal samplers, real-device overshoot measurements and governed
-  GPU duty/VRAM caps for stage donors are open.
+- **GPU governance:** NVIDIA and AMD (aggregate) samplers exist and GPU
+  stage helpers are metered per execution; Intel and Metal samplers and
+  overshoot measurements beyond NVIDIA are open.
 - **Evidence still to collect:** Phase 2 red-team and network-capture
   runs on every OS, and the usability tests in 05.

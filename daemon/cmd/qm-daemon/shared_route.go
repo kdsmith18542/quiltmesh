@@ -128,10 +128,7 @@ func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (
 	if !ok || a.plan.MaxContextTokens == 0 || a.plan.MaxBatchTokens == 0 {
 		return tracker.RouteHint{}, false
 	}
-	capsClass := "cpu-small"
-	if a.plan.Resource == governor.ResourceGPU {
-		capsClass = "gpu-small"
-	}
+	capsClass := a.plan.capsClass()
 	ctxMax := a.plan.MaxContextTokens
 	if ctxMax > math.MaxUint32 {
 		ctxMax = math.MaxUint32
