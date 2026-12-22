@@ -537,3 +537,33 @@ func TestLinuxSandboxDegradedWhenSystemdProbeFails(t *testing.T) {
 		t.Fatalf("probe-failed report claimed enforced: %s", rep.Summary())
 	}
 }
+
+func TestResolverConfigDirsFollowsSymlinksOutsideAllowed(t *testing.T) {
+	root := t.TempDir()
+	run := filepath.Join(root, "run", "resolve")
+	etc := filepath.Join(root, "etc")
+	for _, d := range []string{run, etc} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub := filepath.Join(run, "stub-resolv.conf")
+	if err := os.WriteFile(stub, []byte("nameserver 127.0.0.53\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(etc, "resolv.conf")
+	if err := os.Symlink(stub, link); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(etc, "hosts")
+	if err := os.WriteFile(plain, []byte("127.0.0.1 localhost\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := resolverConfigDirsFor([]string{link, plain, filepath.Join(etc, "missing")}, []string{etc})
+	if len(got) != 1 || got[0] != run {
+		t.Fatalf("dirs = %v, want [%s]", got, run)
+	}
+	if got := resolverConfigDirsFor([]string{link}, []string{filepath.Join(root, "run")}); len(got) != 0 {
+		t.Fatalf("already covered dir added again: %v", got)
+	}
+}

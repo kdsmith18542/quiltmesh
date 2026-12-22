@@ -70,9 +70,9 @@ jobs:
           mkdir -p out
           B=app/src-tauri/target/release/bundle
           case "${{ matrix.label }}" in
-            windows) find $B -type f \( -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} out/ \; ;;
-            macos)   find $B -type f -name '*.dmg' -exec cp {} out/ \; ;;
-            linux)   find $B -type f \( -name '*.AppImage' -o -name '*.deb' \) -exec cp {} out/ \; ;;
+            windows) find $B -type f -name 'Quiltmesh*' \( -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} out/ \; ;;
+            macos)   find $B -type f -name 'Quiltmesh*.dmg' -exec cp {} out/ \; ;;
+            linux)   find $B -type f -name 'Quiltmesh*' \( -name '*.AppImage' -o -name '*.deb' \) -exec cp {} out/ \; ;;
           esac
           ls -la out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

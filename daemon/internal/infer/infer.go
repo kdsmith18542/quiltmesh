@@ -231,6 +231,10 @@ func randomKey() (string, error) {
 func llamaEndpoint(socketDir string) (hostArg, portArg, network, addr string, err error) {
 	if runtime.GOOS != "windows" {
 		sock := filepath.Join(socketDir, "llama.sock")
+		// sun_path holds at most 107 bytes plus NUL (103 on macOS).
+		if len(sock) > 103 {
+			return "", "", "", "", fmt.Errorf("executor socket path is too long (%d bytes, max 103): %s; use a shorter state directory", len(sock), sock)
+		}
 		return sock, "", "unix", sock, nil
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

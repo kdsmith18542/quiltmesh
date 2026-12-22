@@ -634,8 +634,43 @@ func (h *Handle) Stop(timeout time.Duration) {
 	})
 }
 
+// resolverConfigFiles are read by the Go resolver. On systemd-resolved and
+// NetworkManager systems /etc/resolv.conf is a symlink into /run, which the
+// sandbox does not otherwise expose: without it every DNS lookup fails.
+var resolverConfigFiles = []string{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"}
+
+// resolverConfigDirs returns the directories holding the real targets of the
+// resolver config files when they lie outside allowed. Whole directories are
+// allowed because resolv.conf is replaced by rename when the network changes.
+func resolverConfigDirs(allowed []string) []string {
+	return resolverConfigDirsFor(resolverConfigFiles, allowed)
+}
+
+func resolverConfigDirsFor(files, allowed []string) []string {
+	var out []string
+	for _, f := range files {
+		target, err := filepath.EvalSymlinks(f)
+		if err != nil || target == f {
+			continue
+		}
+		dir := filepath.Dir(target)
+		covered := false
+		for _, a := range append(allowed, out...) {
+			if dir == a || strings.HasPrefix(dir, strings.TrimRight(a, "/")+"/") {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, dir)
+		}
+	}
+	return out
+}
+
 func buildRules(cfg innerConfig, daemonPath, selfPath string) ([]landlock.Rule, []landlock.Rule, error) {
 	roDirs := []string{"/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc", "/sys"}
+	roDirs = append(roDirs, resolverConfigDirs(roDirs)...)
 	roDirs = append(roDirs, cfg.ExtraReadOnly...)
 	if d := filepath.Dir(daemonPath); d != "" {
 		roDirs = append(roDirs, d)

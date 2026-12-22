@@ -17,7 +17,9 @@ curl -fsSL --retry 3 -o "$WORK/$ASSET" "https://github.com/ggml-org/llama.cpp/re
 echo "$SHA  $WORK/$ASSET" | sha256sum -c -
 mkdir -p "$WORK/x"
 case "$ASSET" in
-  *.zip) (cd "$WORK/x" && unzip -q "../$ASSET") ;;
+  *.zip)
+    if command -v unzip >/dev/null; then (cd "$WORK/x" && unzip -q "../$ASSET")
+    else 7z x -y -bd -o"$WORK/x" "$WORK/$ASSET" >/dev/null; fi ;;
   *)     tar xzf "$WORK/$ASSET" -C "$WORK/x" ;;
 esac
 SRC=$(dirname "$(find "$WORK/x" -type f \( -name llama-server -o -name llama-server.exe \) | head -1)")
