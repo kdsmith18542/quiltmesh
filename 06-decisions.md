@@ -557,7 +557,12 @@ only behind passed gates.
       gate or a priority input.
     - **Contribution score:** verified work only (12 §3.2): receipted
       tile bytes uploaded, receipted slice steps, audits; weighted for
-      rare models, decayed, capped per device per day.
+      rare models, decayed, capped per device per day. Slice compute and
+      seeding of models with few seeders weigh more than seeding popular
+      models, which the mirror already serves well.
+    - **Impact stats** in the app from day one, from the local ledger:
+      people helped to download, bytes shared, tokens computed for
+      others this week. Recognition only, nothing to redeem.
     - **Rewards, in order:** download priority from peers (local
       tit-for-tat); Shared mode queue priority; then, once premium
       servers exist and the Phase 4 farming gate passes, a contributor
@@ -567,6 +572,8 @@ only behind passed gates.
       pseudonymous.
     - Free Shared mode inference stays available to everyone at fair
       use; contribution improves position, never access.
+    - The app does not advertise a reward until it exists and its gate
+      has passed; the premium lane is not promised before then.
     *Why:* ratio alone punishes people who download a lot and rewards
     nothing in Shared mode compute; verified work covers both seeding
     and slices and resists farming.

@@ -217,12 +217,17 @@ Shown in the app (06 #47, #48):
   nothing rewards uploading junk.
 - **Contribution score:** the decayed, capped sum of verified work from
   §3.2: tile bytes uploaded that the receiving peer receipted and
-  verified, slice steps that passed spot checks, audits. Rare models
-  weigh more; self-dealing (the same few peers, own devices) earns
+  verified, slice steps that passed spot checks, audits. Slice compute
+  and seeding of models with few seeders weigh more than seeding popular
+  models, which the mirror already serves well; self-dealing (the same few peers, own devices) earns
   little because of the distinct-peer limits in §6.
 - **Tiers:** the score maps to a small number of tiers with published
   thresholds per epoch. There is no global ranking; the app shows the
   user's own tier. An opt-in pseudonymous leaderboard may come later.
+- **Impact stats:** people helped to download, bytes shared and tokens
+  computed for others, from the local ledger. Recognition only, with
+  nothing to redeem, so nothing to farm.
+- The app shows a reward only once it exists and its gate has passed.
 
 Rewards, each gated as listed:
 
