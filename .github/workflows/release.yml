@@ -1,0 +1,107 @@
+name: Release
+
+# Desktop installers with everything the app needs to run models locally:
+# the app, qm-daemon, qm-governor, the qm-transfer sidecar and a pinned
+# official llama.cpp llama-server. A tag push (v*) builds them and opens a
+# draft pre-release for review; a manual run only builds them.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows
+          - os: ubuntu-22.04
+            label: linux
+          - os: macos-latest
+            label: macos
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Linux build dependencies
+        if: matrix.label == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Build daemon, governor and transfer sidecar
+        run: |
+          TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+          EXT=""
+          [ "${{ matrix.label }}" = "windows" ] && EXT=".exe"
+          mkdir -p app/src-tauri/binaries
+          (cd daemon && go build -trimpath -ldflags "-s -w" -o "../app/src-tauri/binaries/qm-daemon-$TRIPLE$EXT" ./cmd/qm-daemon)
+          (cd daemon && go build -trimpath -ldflags "-s -w" -o "../app/src-tauri/binaries/qm-governor-$TRIPLE$EXT" ./cmd/qm-governor)
+          (cd sidecar && cargo build --locked --release)
+          cp "sidecar/target/release/qm-transfer$EXT" "app/src-tauri/binaries/qm-transfer-$TRIPLE$EXT"
+          ls -la app/src-tauri/binaries
+      - name: Fetch pinned llama-server
+        run: infra/release/fetch-llama.sh ${{ matrix.label }}
+      - name: Install frontend deps
+        working-directory: app
+        run: npm ci
+      - name: Bundle
+        working-directory: app
+        run: npx tauri build --config src-tauri/tauri.release.conf.json
+      - name: Collect installers
+        run: |
+          mkdir -p out
+          B=app/src-tauri/target/release/bundle
+          case "${{ matrix.label }}" in
+            windows) find $B -type f \( -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} out/ \; ;;
+            macos)   find $B -type f -name '*.dmg' -exec cp {} out/ \; ;;
+            linux)   find $B -type f \( -name '*.AppImage' -o -name '*.deb' \) -exec cp {} out/ \; ;;
+          esac
+          ls -la out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ matrix.label }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Draft pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft --prerelease \
+            --title "Quiltmesh $GITHUB_REF_NAME" \
+            --notes-file infra/release/alpha-notes.md

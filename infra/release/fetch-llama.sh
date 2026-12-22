@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Fetch the pinned official llama.cpp build for one platform, verify its
+# SHA-256 and copy llama-server with its libraries into app/src-tauri/llama/.
+# Usage: fetch-llama.sh linux|windows|macos
+set -euo pipefail
+TAG=b13559
+case "${1:?platform}" in
+  linux)   ASSET=llama-$TAG-bin-ubuntu-x64.tar.gz;  SHA=d631ae492143ce7c059d2625c33a729a91aa22a75b2c14392dee2ccea6b79ecb ;;
+  windows) ASSET=llama-$TAG-bin-win-cpu-x64.zip;    SHA=12006875947be52fd210d0b764162e86838ad7624d6e837f9978f5da8a8c8344 ;;
+  macos)   ASSET=llama-$TAG-bin-macos-arm64.tar.gz; SHA=59fdff6b7407771bbeb3cfe7122fcb908193905ff8b2046467a87391c9f19d44 ;;
+  *) echo "unknown platform $1" >&2; exit 2 ;;
+esac
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+curl -fsSL --retry 3 -o "$WORK/$ASSET" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/$ASSET"
+echo "$SHA  $WORK/$ASSET" | sha256sum -c -
+mkdir -p "$WORK/x"
+case "$ASSET" in
+  *.zip) (cd "$WORK/x" && unzip -q "../$ASSET") ;;
+  *)     tar xzf "$WORK/$ASSET" -C "$WORK/x" ;;
+esac
+SRC=$(dirname "$(find "$WORK/x" -type f \( -name llama-server -o -name llama-server.exe \) | head -1)")
+OUT="$ROOT/app/src-tauri/llama"
+rm -rf "$OUT" && mkdir -p "$OUT"
+# llama-server, the shared libraries it loads, and the licences. Libraries
+# are kept once, under the name the loader asks for: version symlinks
+# (libfoo.so.1, libfoo.1.dylib) are copied as files, while development
+# symlinks (libfoo.so) and fully versioned files (libfoo.so.1.2.0) are
+# skipped. Libraries of the other llama.cpp tools are left out.
+for f in "$SRC"/*; do
+  b=$(basename "$f")
+  case "$b" in
+    *llama-server-impl*) ;;
+    *llama-*-impl*) continue ;;
+  esac
+  case "$b" in
+    llama-server|llama-server.exe|LICENSE*|*.dll) cp "$f" "$OUT/$b" ;;
+    *.so|*.so.*|*.dylib)
+      if [ -L "$f" ]; then
+        case "$b" in *.so|lib*[!0-9].dylib) continue ;; esac
+        cp -L "$f" "$OUT/$b"
+      else
+        if echo "$b" | grep -Eq '\.so\.[0-9]+\.[0-9]+|\.[0-9]+\.[0-9]+\.[0-9]+\.dylib$'; then continue; fi
+        cp "$f" "$OUT/$b"
+      fi ;;
+  esac
+done
+test -f "$OUT/llama-server" || test -f "$OUT/llama-server.exe"
+echo "llama.cpp $TAG ($1): $(ls "$OUT" | wc -l) files"

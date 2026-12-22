@@ -157,6 +157,26 @@ fn stop_child(child: &mut Child, grace: Duration) {
     let _ = child.wait();
 }
 
+/// Release bundles ship llama-server (with its libraries) under
+/// `<resources>/llama/`. Point the governor and daemon at it through the
+/// environment they inherit, unless the user already chose one.
+fn use_bundled_llama_server(app: &tauri::App) {
+    if std::env::var_os("QUILTMESH_LLAMA_SERVER").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let Ok(dir) = app.path().resource_dir() else {
+        return;
+    };
+    let exe = dir.join("llama").join(if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    });
+    if exe.is_file() {
+        std::env::set_var("QUILTMESH_LLAMA_SERVER", exe);
+    }
+}
+
 fn spawn_daemon_if_needed() -> Option<Child> {
     if let Some(path) = daemon_config_path() {
         if path.exists() {
@@ -793,6 +813,7 @@ pub fn run() {
             approve_governor_envelope
         ])
         .setup(|app| {
+            use_bundled_llama_server(app);
             let governor = spawn_governor_if_needed();
             let spawned_governor = governor.is_some();
             if let Some(child) = governor {

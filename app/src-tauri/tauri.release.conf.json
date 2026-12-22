@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/qm-daemon", "binaries/qm-governor", "binaries/qm-transfer"],
+    "resources": { "llama/": "llama/" }
+  }
+}
