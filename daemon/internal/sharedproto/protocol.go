@@ -47,18 +47,18 @@ const (
 type Type string
 
 const (
-	TypeGenOffer         Type = "gen_offer"
-	TypeGenAccept        Type = "gen_accept"
-	TypeGenDecline       Type = "gen_decline"
-	TypeGenInput         Type = "gen_input"
-	TypeGenInputChunk    Type = "gen_input_chunk"
-	TypeGenOutput        Type = "gen_output"
-	TypeGenCancel        Type = "gen_cancel"
-	TypeGenError         Type = "gen_error"
+	TypeGenOffer      Type = "gen_offer"
+	TypeGenAccept     Type = "gen_accept"
+	TypeGenDecline    Type = "gen_decline"
+	TypeGenInput      Type = "gen_input"
+	TypeGenInputChunk Type = "gen_input_chunk"
+	TypeGenOutput     Type = "gen_output"
+	TypeGenCancel     Type = "gen_cancel"
+	TypeGenError      Type = "gen_error"
 	// Embedding class (SPEC §10.4, 06 #44). One forward, no sampling.
-	TypeEmbedOffer  Type = "embed_offer"
-	TypeEmbedInput  Type = "embed_input"
-	TypeEmbedOutput Type = "embed_output"
+	TypeEmbedOffer       Type = "embed_offer"
+	TypeEmbedInput       Type = "embed_input"
+	TypeEmbedOutput      Type = "embed_output"
 	TypeStageOffer       Type = "stage_offer"
 	TypeStageAccept      Type = "stage_accept"
 	TypeStageDecline     Type = "stage_decline"
@@ -145,6 +145,7 @@ var validTypes = map[Type]bool{
 	TypeStageOutputChunk: true, TypeStageCancel: true, TypeStageError: true,
 	TypeQueueJoin: true, TypeQueuePos: true, TypeQueueLeave: true,
 	TypeHave: true, TypeStageHave: true, TypeReceipt: true,
+	TypeChainLink: true, TypeChainReady: true, TypeChainClose: true, TypeChainClosed: true,
 }
 
 // Sampling carries fixed sampling parameters in integer milli/fixed units.
@@ -262,6 +263,17 @@ type Message struct {
 	Position      uint64
 	ETAMs         uint64
 	PriorityProof []byte
+
+	// Chain names a stage chain; the fields below it apply only to one.
+	Chain                  string
+	StageIndex, StageCount uint64 // stage_offer
+	LayerStart, LayerEnd   uint64 // stage_offer, half open
+	// ChainSplits is the first layer of every stage after the first, so each
+	// donor can plan the same split (stage_offer).
+	ChainSplits  []uint64
+	LinkKeys     []ChainKey // stage_accept
+	Links        []ChainEnd // chain_link
+	OutputDigest string     // chain_closed, with InputDigest
 
 	Stages []string
 	Tiles  []string
@@ -609,11 +621,15 @@ func Validate(m *Message) error {
 			(m.ResumeOffset > 0 && m.ResumeOffset%MaxStageChunkBytes != 0) {
 			return errors.New("invalid stage_offer resume boundary")
 		}
+		return validateChainOffer(m)
 	case TypeStageAccept:
 		if !leaseRE.MatchString(m.Lease) || !stageRE.MatchString(m.Stage) || m.MaxBatch == 0 || m.MaxBatch > 4096 ||
 			m.DeadlineMs == 0 || m.DeadlineMs > MaxDeadlineMs || !validBudget(m.Budget) ||
 			m.ExpiresMs == 0 || m.ExpiresMs > MaxDeadlineMs {
 			return errors.New("invalid stage_accept fields")
+		}
+		if err := validateLinkKeys(m.LinkKeys); err != nil {
+			return err
 		}
 		if _, err := validateTensorSpec(m.Tensor, false); err != nil {
 			return err
@@ -657,6 +673,8 @@ func Validate(m *Message) error {
 				return err
 			}
 		}
+	case TypeChainLink, TypeChainReady, TypeChainClose, TypeChainClosed:
+		return validateChain(m)
 	case TypeReceipt:
 		if len(m.Data) == 0 || len(m.Data) > MaxReceiptMessageBytes {
 			return errors.New("invalid receipt message payload")
@@ -865,11 +883,28 @@ func (m *Message) toMap() map[string]any {
 		if m.Compression != "" {
 			out["compression"] = m.Compression
 		}
+		if m.Chain != "" {
+			out["chain"], out["stage_index"], out["stage_count"] = m.Chain, m.StageIndex, m.StageCount
+			out["layer_start"], out["layer_end"] = m.LayerStart, m.LayerEnd
+			out["sampling"] = samplingMap(m.Sampling)
+			out["splits"] = uintArray(m.ChainSplits)
+		}
+	case TypeChainLink, TypeChainReady, TypeChainClose, TypeChainClosed:
+		out["lease"], out["chain"] = m.Lease, m.Chain
+		if m.Type == TypeChainLink {
+			out["links"] = linkArray(m.Links)
+		}
+		if m.Type == TypeChainClosed {
+			out["in_digest"], out["out_digest"] = m.InputDigest, m.OutputDigest
+		}
 	case TypeStageAccept:
 		out["lease"], out["stage"], out["max_batch"] = m.Lease, m.Stage, m.MaxBatch
 		out["deadline"], out["budget"] = m.DeadlineMs, budgetMap(m.Budget)
 		out["tensor_spec_echo"] = tensorMap(m.Tensor)
 		out["expires_ms"] = m.ExpiresMs
+		if len(m.LinkKeys) > 0 {
+			out["link_keys"] = linkKeyArray(m.LinkKeys)
+		}
 	case TypeStageInput, TypeStageInputChunk, TypeStageOutput, TypeStageOutputChunk:
 		out["lease"], out["step"] = m.Lease, m.Step
 		out["tensor_spec"] = tensorMap(m.Tensor)
@@ -1501,7 +1536,10 @@ func Decode(raw []byte) (*Message, error) {
 			}
 		}
 	case TypeStageOffer:
-		if err := checkKeys(top, "man", "stage", "req", "max_steps", "deadline", "input_spec_digest", "output_spec_digest", "context_len", "batch", "session", "relay_ticket", "checkpoint_ref", "resume_tensor", "resume_offset", "compression"); err != nil {
+		if err := checkKeys(top, "man", "stage", "req", "max_steps", "deadline", "input_spec_digest", "output_spec_digest", "context_len", "batch", "session", "relay_ticket", "checkpoint_ref", "resume_tensor", "resume_offset", "compression", "chain", "stage_index", "stage_count", "layer_start", "layer_end", "sampling", "splits"); err != nil {
+			return fail()
+		}
+		if err = decodeChainOffer(top, m); err != nil {
 			return fail()
 		}
 		if m.Man, err = getText(top, "man", false); err != nil {
@@ -1550,8 +1588,13 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 	case TypeStageAccept:
-		if err := checkKeys(top, "lease", "stage", "max_batch", "deadline", "budget", "tensor_spec_echo", "expires_ms"); err != nil {
+		if err := checkKeys(top, "lease", "stage", "max_batch", "deadline", "budget", "tensor_spec_echo", "expires_ms", "link_keys"); err != nil {
 			return fail()
+		}
+		if v, ok := top["link_keys"]; ok {
+			if m.LinkKeys, err = decodeLinkKeys(v); err != nil {
+				return fail()
+			}
 		}
 		if m.Lease, err = getText(top, "lease", false); err != nil {
 			return fail()
@@ -1671,6 +1714,10 @@ func Decode(raw []byte) (*Message, error) {
 			return fail()
 		}
 		if m.Data, err = getBytes(top, "data", false); err != nil {
+			return fail()
+		}
+	case TypeChainLink, TypeChainReady, TypeChainClose, TypeChainClosed:
+		if err := decodeChain(top, m); err != nil {
 			return fail()
 		}
 	case TypeQueueLeave:

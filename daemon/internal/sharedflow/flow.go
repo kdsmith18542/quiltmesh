@@ -28,6 +28,7 @@ const (
 	PhaseQueued    Phase = "queued"
 	PhaseOffered   Phase = "offered"
 	PhaseAccepted  Phase = "accepted"
+	PhaseLinking   Phase = "linking" // a chain donor opening links and loading
 	PhaseInput     Phase = "input"
 	PhaseStreaming Phase = "streaming"
 	PhaseCompleted Phase = "completed"
@@ -106,7 +107,15 @@ type Machine struct {
 	queuePos       uint64
 	queueETAMs     uint64
 	receiptMsgs    int
+
+	chain    string
+	linked   bool
+	chainTTL uint64 // accepted expires_ms, restarted at chain_ready
 }
+
+// chainSetupTTL covers opening a chain's links and loading its model, which
+// outlasts an ordinary lease.
+const chainSetupTTL = 3 * time.Minute
 
 // New validates cfg and returns an idle session machine.
 func New(cfg Config) (*Machine, error) {
@@ -143,7 +152,7 @@ func (m *Machine) terminal() bool {
 }
 
 func (m *Machine) activeLease() bool {
-	return m.phase == PhaseAccepted || m.phase == PhaseInput || m.phase == PhaseStreaming
+	return m.phase == PhaseAccepted || m.phase == PhaseLinking || m.phase == PhaseInput || m.phase == PhaseStreaming
 }
 
 func (m *Machine) checkLease(msg *sharedproto.Message) error {
@@ -169,6 +178,9 @@ func (m *Machine) checkOfferMatch(msg *sharedproto.Message) error {
 		return ErrOfferMismatch
 	}
 	if msg.Stage != "" && m.stage != "" && msg.Stage != m.stage {
+		return ErrOfferMismatch
+	}
+	if msg.Chain != "" && msg.Chain != m.chain {
 		return ErrOfferMismatch
 	}
 	return nil
@@ -210,6 +222,13 @@ func isDonorSend(t sharedproto.Type) bool {
 }
 
 func (m *Machine) typeAllowed(t sharedproto.Type) error {
+	switch t {
+	case sharedproto.TypeChainLink, sharedproto.TypeChainReady, sharedproto.TypeChainClose, sharedproto.TypeChainClosed:
+		if m.mode != ModePipeline {
+			return ErrWrongMode
+		}
+		return nil
+	}
 	if m.role == RoleRequester {
 		if isRequesterSend(t) {
 			if m.mode == ModeWhole && (t == sharedproto.TypeStageOffer || t == sharedproto.TypeStageInput ||
@@ -335,7 +354,7 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 			return ErrInvalidState
 		}
 		m.phase, m.man, m.req = PhaseOffered, msg.Man, msg.Req
-		m.stage = msg.Stage
+		m.stage, m.chain, m.linked = msg.Stage, msg.Chain, false
 		return nil
 	case sharedproto.TypeGenAccept, sharedproto.TypeStageAccept:
 		if m.phase != PhaseOffered {
@@ -345,7 +364,7 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 			return ErrOfferMismatch
 		}
 		m.phase, m.lease = PhaseAccepted, msg.Lease
-		m.leaseExpires = m.leaseDeadline(msg.ExpiresMs)
+		m.leaseExpires, m.chainTTL = m.leaseDeadline(msg.ExpiresMs), msg.ExpiresMs
 		m.nextInStep, m.nextOutStep, m.inChunk, m.outChunk = 0, 0, 0, 0
 		m.inTensor, m.inTensorCount, m.outTensor, m.outTensorCount = 0, 0, 0, 0
 		return nil
@@ -362,6 +381,32 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 			return nil
 		}
 		return ErrInvalidState
+	case sharedproto.TypeChainLink:
+		if m.phase != PhaseAccepted || m.chain == "" || m.linked {
+			return ErrInvalidState
+		}
+		m.phase, m.leaseExpires = PhaseLinking, m.now().Add(chainSetupTTL)
+		return nil
+	case sharedproto.TypeChainReady:
+		if m.phase != PhaseLinking {
+			return ErrInvalidState
+		}
+		// A chain lease covers a whole reply, so MaxLeaseTTL does not cap it;
+		// the message codec bounds it at MaxDeadlineMs.
+		m.phase, m.linked = PhaseAccepted, true
+		m.leaseExpires = m.now().Add(time.Duration(m.chainTTL) * time.Millisecond)
+		return nil
+	case sharedproto.TypeChainClose:
+		if !m.linked || !m.activeLease() {
+			return ErrInvalidState
+		}
+		return nil
+	case sharedproto.TypeChainClosed:
+		if !m.linked || !m.activeLease() {
+			return ErrInvalidState
+		}
+		m.phase, m.lease = PhaseCompleted, ""
+		return nil
 	case sharedproto.TypeGenInput:
 		if m.phase != PhaseAccepted && m.phase != PhaseInput {
 			return ErrInvalidState
@@ -392,7 +437,7 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 		m.inputTokens += uint64(len(msg.Tokens))
 		return nil
 	case sharedproto.TypeStageInput, sharedproto.TypeStageInputChunk:
-		if m.phase != PhaseAccepted && m.phase != PhaseInput {
+		if (m.phase != PhaseAccepted && m.phase != PhaseInput) || (m.chain != "" && !m.linked) {
 			return ErrInvalidState
 		}
 		if msg.Step != m.nextInStep {

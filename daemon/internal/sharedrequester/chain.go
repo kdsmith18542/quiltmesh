@@ -1,0 +1,461 @@
+package sharedrequester
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chain"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
+)
+
+var (
+	// ErrChainFailed reports a chain that a donor could not finish. The caller
+	// builds a new one and sends the conversation again.
+	ErrChainFailed = errors.New("sharedrequester: chain failed")
+	// ErrLinkDigest reports neighbours that disagree on what a link carried.
+	ErrLinkDigest = errors.New("sharedrequester: link digests differ")
+)
+
+const (
+	defaultChainStall = 10 * time.Second
+	// The first token also waits for the whole prompt to be evaluated.
+	chainFirstTokenStalls = 6
+	// chainStepGrace lets the other donors finish a setup step after one
+	// fails: only a donor that has answered can be told to stop.
+	chainStepGrace = 2 * time.Second
+)
+
+// ChainRequest runs one reply on a chain of Skippy stages
+// (docs/design/skippy-chain.md).
+type ChainRequest struct {
+	Manifest, TemplateHash string
+	PromptTokens           []uint64
+	LayerCount             uint64
+	// Ranges are the half-open layer ranges, contiguous from 0 to LayerCount.
+	// Routes[i] names the donor that runs Ranges[i]; all use one relay.
+	Ranges                            [][2]uint64
+	Routes                            []warmroute.RouteEntry
+	MaxContext, MaxTokens, DeadlineMs uint64
+	Sampling                          Sampling
+	// StallTimeoutMs fails a reply that stops arriving; 0 uses 10 s.
+	StallTimeoutMs uint64
+	// OnTokens receives the reply as it is generated.
+	OnTokens func([]uint64)
+}
+
+// RequestChainShared builds a chain, runs the prompt on it and applies each
+// donor's receipt. No donor receives the prompt unless every donor's link keys
+// verify.
+func (s *Service) RequestChainShared(ctx context.Context, req ChainRequest) (*PipelineResponse, error) {
+	start := time.Now()
+	resp, err := s.requestChain(ctx, req)
+	if s != nil && s.Activity != nil {
+		event := activity.Event{Kind: "shared_request", DurationMs: time.Since(start).Milliseconds()}
+		if manifestRE.MatchString(req.Manifest) {
+			event.Manifest = req.Manifest
+		}
+		if err == nil {
+			event.Outcome, event.Tokens = "completed", uint64(len(resp.OutputTokens))
+			event.Lease = resp.Stages[0].LeaseID
+		} else {
+			event.Outcome, event.Reason = sharedFailureActivity(err)
+		}
+		_ = s.Activity.Add(event)
+	}
+	return resp, err
+}
+
+func (s *Service) checkChain(req ChainRequest) error {
+	n := len(req.Ranges)
+	if s == nil || s.Ledger == nil || !manifestRE.MatchString(req.Manifest) || !templateHashRE.MatchString(req.TemplateHash) ||
+		n < 2 || n > sharedproto.MaxChainStages || len(req.Routes) != n ||
+		len(req.PromptTokens) == 0 || len(req.PromptTokens) > sharedproto.MaxTokensPerFrame ||
+		req.MaxContext == 0 || req.MaxContext > 1<<24 || uint64(len(req.PromptTokens)) > req.MaxContext ||
+		req.MaxTokens > 1<<20 || req.DeadlineMs > sharedproto.MaxDeadlineMs {
+		return ErrInvalidRequest
+	}
+	for _, tok := range req.PromptTokens {
+		if tok > math.MaxUint32 {
+			return ErrInvalidRequest
+		}
+	}
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
+	}
+	next := uint64(0)
+	donors := map[string]bool{}
+	for i, r := range req.Ranges {
+		route := req.Routes[i]
+		if r[0] != next || r[1] <= r[0] || donors[route.DonorID] || route.Direct ||
+			route.RelayURL != req.Routes[0].RelayURL ||
+			(s.Denied != nil && s.Denied(route.DonorID)) ||
+			(s.RelayAllowed != nil && !s.RelayAllowed(route.RelayURL, now().UTC())) {
+			return ErrInvalidRequest
+		}
+		next, donors[route.DonorID] = r[1], true
+	}
+	if next != req.LayerCount {
+		return ErrInvalidRequest
+	}
+	return nil
+}
+
+type chainDonorState struct {
+	route   warmroute.RouteEntry
+	peer    *sharednet.Peer
+	session string
+	lease   string
+	keys    map[string]sharedproto.ChainKey
+	closed  *sharedproto.Message
+}
+
+// recv returns the donor's next message, which must be of type want.
+func (d *chainDonorState) recv(ctx context.Context, want sharedproto.Type) (*sharedproto.Message, error) {
+	msg, err := d.peer.RecvMessage(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: waiting for %s: %w", ErrChainFailed, want, err)
+	}
+	switch msg.Type {
+	case want:
+		return msg, nil
+	case sharedproto.TypeStageDecline:
+		return nil, fmt.Errorf("%w: %s", sharednode.ErrDeclined, msg.Reason)
+	case sharedproto.TypeStageError:
+		return nil, fmt.Errorf("%w: donor reported %s", ErrChainFailed, msg.Code)
+	}
+	return nil, fmt.Errorf("%w: got %s, want %s", ErrChainFailed, msg.Type, want)
+}
+
+// each runs f for every donor at once and returns the first failure, after
+// which the others have chainStepGrace to finish.
+func each(ctx context.Context, donors []*chainDonorState, f func(context.Context, int, *chainDonorState) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	var once sync.Once
+	var first error
+	var grace *time.Timer
+	for i, d := range donors {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := f(ctx, i, d); err != nil {
+				once.Do(func() { first, grace = err, time.AfterFunc(chainStepGrace, cancel) })
+			}
+		}()
+	}
+	wg.Wait()
+	if grace != nil {
+		grace.Stop()
+	}
+	return first
+}
+
+func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *PipelineResponse, err error) {
+	if err := s.checkChain(req); err != nil {
+		return nil, err
+	}
+	now := s.Now
+	if now == nil {
+		now = time.Now
+	}
+	deadline := req.DeadlineMs
+	if deadline == 0 {
+		deadline = sharedproto.MaxDeadlineMs
+	}
+	maxTokens := req.MaxTokens
+	if maxTokens == 0 {
+		maxTokens = sharednode.DefaultMaxTokens
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(deadline)*time.Millisecond)
+	defer cancel()
+	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	requester := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
+	ids := make([]string, 2)
+	for i := range ids {
+		if ids[i], err = randomSessionID(); err != nil {
+			return nil, err
+		}
+	}
+	chainID, requestID := "chain-"+ids[0][len("session-"):], "request-"+ids[1][len("session-"):]
+
+	donors := make([]*chainDonorState, len(req.Ranges))
+	for i, route := range req.Routes {
+		donors[i] = &chainDonorState{route: route, session: route.SessionID}
+		if donors[i].session == "" {
+			if donors[i].session, err = randomSessionID(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	defer func() {
+		if err != nil {
+			cancelChain(ctx, donors)
+		}
+		for _, d := range donors {
+			if d.peer != nil {
+				d.peer.Close()
+			}
+		}
+	}()
+
+	// Offer every stage and check each donor's link keys.
+	count := uint64(len(donors))
+	splits := make([]uint64, 0, count-1)
+	for _, r := range req.Ranges[1:] {
+		splits = append(splits, r[0])
+	}
+	digest := sharedproto.HashBytes([]byte("chain tokens i64"))
+	err = each(ctx, donors, func(ctx context.Context, i int, d *chainDonorState) error {
+		peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+			RelayURL: d.route.RelayURL, RelayTicket: d.route.RelayTicket, SessionID: d.session,
+			Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: now,
+		})
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrChainFailed, err)
+		}
+		d.peer = peer
+		if err := peer.SendMessage(ctx, &sharedproto.Message{
+			Type: sharedproto.TypeStageOffer, Man: req.Manifest, Stage: sharednode.ChainStage, Req: requestID,
+			MaxSteps: maxTokens, DeadlineMs: deadline, InputSpecDigest: digest, OutputSpecDigest: digest,
+			ContextLen: req.MaxContext, Batch: 1, Session: d.session, RelayTicket: d.route.RelayTicket,
+			Chain: chainID, StageIndex: uint64(i), StageCount: count,
+			LayerStart: req.Ranges[i][0], LayerEnd: req.Ranges[i][1], ChainSplits: splits,
+			Sampling: sharedproto.Sampling{
+				TemperatureMilli: req.Sampling.TemperatureMilli, TopPMilli: req.Sampling.TopPMilli,
+				TopK: req.Sampling.TopK, Seed: req.Sampling.Seed,
+			},
+		}); err != nil {
+			return fmt.Errorf("%w: offer: %w", ErrChainFailed, err)
+		}
+		accept, err := d.recv(ctx, sharedproto.TypeStageAccept)
+		if err != nil {
+			return err
+		}
+		d.lease, d.keys = accept.Lease, map[string]sharedproto.ChainKey{}
+		send, receive := sharednode.ChainLinkNames(uint64(i), count)
+		for _, k := range accept.LinkKeys {
+			if (k.Link != send || !k.Send) && (k.Link != receive || k.Send) {
+				return fmt.Errorf("%w: unexpected link %s", ErrChainFailed, k.Link)
+			}
+			if err := chain.VerifyLinkKey(d.route.DonorID, chain.LinkKey{
+				Manifest: req.Manifest, Chain: chainID, Link: k.Link, Stage: uint32(i), Send: k.Send, PublicKey: k.PublicKey,
+			}, k.Signature); err != nil {
+				return fmt.Errorf("%w: donor %d: %w", ErrChainFailed, i, err)
+			}
+			d.keys[k.Link] = k
+		}
+		if len(d.keys) != 2 {
+			return fmt.Errorf("%w: donor %d offered %d link keys", ErrChainFailed, i, len(d.keys))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Give each donor its two links, each with a fresh session and ticket.
+	type meeting struct{ session, ticket string }
+	meetings := map[string]meeting{}
+	for i := range donors {
+		send, _ := sharednode.ChainLinkNames(uint64(i), count)
+		session, err := randomSessionID()
+		if err != nil {
+			return nil, err
+		}
+		var ticket [16]byte
+		if _, err := rand.Read(ticket[:]); err != nil {
+			return nil, err
+		}
+		meetings[send] = meeting{session, "chain-" + hex.EncodeToString(ticket[:])}
+	}
+	err = each(ctx, donors, func(ctx context.Context, i int, d *chainDonorState) error {
+		msg := &sharedproto.Message{Type: sharedproto.TypeChainLink, Lease: d.lease, Chain: chainID}
+		send, receive := sharednode.ChainLinkNames(uint64(i), count)
+		for _, link := range []string{send, receive} {
+			peer := donors[(uint64(i)+count-1)%count]
+			if link == send {
+				peer = donors[(uint64(i)+1)%count]
+			}
+			key := peer.keys[link]
+			msg.Links = append(msg.Links, sharedproto.ChainEnd{
+				Link: link, Session: meetings[link].session, RelayTicket: meetings[link].ticket,
+				PeerID: peer.route.DonorID, PeerKey: key.PublicKey, PeerSignature: key.Signature,
+			})
+		}
+		if err := d.peer.SendMessage(ctx, msg); err != nil {
+			return fmt.Errorf("%w: chain_link: %w", ErrChainFailed, err)
+		}
+		_, err := d.recv(ctx, sharedproto.TypeChainReady)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	start := now()
+	out, err := s.runChain(ctx, req, chainID, maxTokens, donors)
+	if err != nil {
+		return nil, err
+	}
+	for i, d := range donors {
+		if next := donors[(i+1)%len(donors)]; d.closed.OutputDigest != next.closed.InputDigest {
+			return nil, fmt.Errorf("%w: from donor %d", ErrLinkDigest, i)
+		}
+	}
+
+	resp = &PipelineResponse{Manifest: req.Manifest, OutputTokens: out}
+	for i, d := range donors {
+		steps := [2]uint64{0, 1}
+		signed, err := sharednode.ExchangeChainReceipt(ctx, d.peer, reciprocity.Receipt{
+			Kind: reciprocity.KindStageSteps, Manifest: req.Manifest, Stage: sharednode.ChainStage, Lease: d.lease,
+			Donor: d.route.DonorID, Requester: requester, Units: 1, Steps: &steps,
+			InHash: d.closed.InputDigest, OutHash: d.closed.OutputDigest,
+			Start: start.UnixMilli(), End: now().UnixMilli(),
+		}, reqKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: donor %d: %w", ErrReceiptRejected, i, err)
+		}
+		applied, err := s.Ledger.ApplyAsRequester(*signed, requester, now())
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
+		}
+		resp.Stages = append(resp.Stages, PipelineStageResult{
+			Stage: sharednode.ChainStage, SessionID: d.session, RequestID: requestID, LeaseID: d.lease,
+			DonorID: d.route.DonorID, ReceiptID: applied.ReceiptID, Attempts: 1, Receipt: &applied,
+		})
+	}
+	return resp, nil
+}
+
+// runChain sends the prompt to the first donor, collects the reply and closes
+// every stage. Any donor speaking up during the reply ends it.
+func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string, maxTokens uint64,
+	donors []*chainDonorState) ([]uint64, error) {
+	ctx, fail := context.WithCancelCause(ctx)
+	var readers sync.WaitGroup
+	defer readers.Wait()
+	defer fail(nil)
+	// Later donors say nothing until they close, unless something went wrong.
+	for _, d := range donors[1:] {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			msg, err := d.recv(ctx, sharedproto.TypeChainClosed)
+			if err != nil {
+				fail(err)
+				return
+			}
+			d.closed = msg
+		}()
+	}
+	failure := func(err error) error {
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		return err
+	}
+
+	first := donors[0]
+	spec, data := sharednode.ChainTokens(req.PromptTokens)
+	if err := first.peer.SendMessage(ctx, &sharedproto.Message{
+		Type: sharedproto.TypeStageInput, Lease: first.lease, Tensor: spec, Data: data, SHA256: sharedproto.HashBytes(data),
+	}); err != nil {
+		return nil, failure(fmt.Errorf("%w: send prompt: %w", ErrChainFailed, err))
+	}
+	stall := time.Duration(req.StallTimeoutMs) * time.Millisecond
+	if stall == 0 {
+		stall = defaultChainStall
+	}
+	var out []uint64
+	for wait := chainFirstTokenStalls * stall; ; wait = stall {
+		rctx, cancel := context.WithTimeout(ctx, wait)
+		msg, err := first.peer.RecvMessage(rctx)
+		stalled := rctx.Err() == context.DeadlineExceeded
+		cancel()
+		switch {
+		case err != nil && context.Cause(ctx) != nil:
+			return nil, context.Cause(ctx)
+		case err != nil && stalled:
+			return nil, fmt.Errorf("%w: the reply stopped arriving", ErrTimeout)
+		case err != nil:
+			return nil, fmt.Errorf("%w: %w", ErrChainFailed, err)
+		case msg.Type == sharedproto.TypeChainClosed:
+			first.closed = msg
+		case msg.Type == sharedproto.TypeStageOutput:
+			tokens, err := sharednode.TokensFromChain(msg.Tensor, msg.Data)
+			if err != nil || uint64(len(out)+len(tokens)) > maxTokens {
+				return nil, fmt.Errorf("%w: bad output", ErrChainFailed)
+			}
+			out = append(out, tokens...)
+			if req.OnTokens != nil {
+				req.OnTokens(tokens)
+			}
+			continue
+		case msg.Type == sharedproto.TypeStageError:
+			return nil, fmt.Errorf("%w: donor reported %s", ErrChainFailed, msg.Code)
+		default:
+			return nil, fmt.Errorf("%w: unexpected %s", ErrChainFailed, msg.Type)
+		}
+		break
+	}
+	for _, d := range donors[1:] {
+		if err := d.peer.SendMessage(ctx, &sharedproto.Message{
+			Type: sharedproto.TypeChainClose, Lease: d.lease, Chain: chainID,
+		}); err != nil {
+			return nil, failure(fmt.Errorf("%w: chain_close: %w", ErrChainFailed, err))
+		}
+	}
+	closing, cancel := context.WithTimeout(context.Background(), stall)
+	defer cancel()
+	defer context.AfterFunc(closing, func() {
+		if closing.Err() == context.DeadlineExceeded {
+			fail(fmt.Errorf("%w: a donor did not close", ErrTimeout))
+		}
+	})()
+	readers.Wait()
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, cause
+	}
+	return out, nil
+}
+
+// cancelChain tells every donor that accepted to stop, even after ctx ended.
+func cancelChain(ctx context.Context, donors []*chainDonorState) {
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer stop()
+	var wg sync.WaitGroup
+	for _, d := range donors {
+		if d.peer == nil || d.lease == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Fails harmlessly for a donor whose session already ended.
+			_ = d.peer.SendMessage(ctx, &sharedproto.Message{
+				Type: sharedproto.TypeStageCancel, Lease: d.lease, Reason: "relay_lost",
+			})
+		}()
+	}
+	wg.Wait()
+}

@@ -1,0 +1,505 @@
+package sharednode
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chain"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+)
+
+// ChainStage is the stage name of a chain offer; the layer range, not the
+// name, says what to run.
+const ChainStage = "chain"
+
+const (
+	// chainSetupTimeout covers opening the links and loading the layers.
+	chainSetupTimeout = 3 * time.Minute
+	// chainWorkerReady bounds each link's wait for the worker to listen.
+	chainWorkerReady = 2 * time.Minute
+	// chainReceiptWait bounds how long a finished donor holds its slot for a
+	// receipt.
+	chainReceiptWait = 30 * time.Second
+)
+
+// ChainLinkNames returns the links stage sends and receives on in a chain of
+// count stages. The last stage's send link returns tokens to stage 0.
+func ChainLinkNames(stage, count uint64) (send, receive string) {
+	return fmt.Sprintf("%d-%d", stage, (stage+1)%count),
+		fmt.Sprintf("%d-%d", (stage+count-1)%count, stage)
+}
+
+// ChainTokens encodes token IDs as the tensor that carries them on a control
+// session.
+func ChainTokens(tokens []uint64) (sharedproto.TensorSpec, []byte) {
+	data := make([]byte, 8*len(tokens))
+	for i, t := range tokens {
+		binary.LittleEndian.PutUint64(data[8*i:], t)
+	}
+	return sharedproto.TensorSpec{Name: "tokens", DType: "i64", Shape: []uint64{uint64(len(tokens))}}, data
+}
+
+// TokensFromChain decodes a tensor made by ChainTokens.
+func TokensFromChain(spec sharedproto.TensorSpec, data []byte) ([]uint64, error) {
+	if spec.Name != "tokens" || spec.DType != "i64" || len(spec.Shape) != 1 ||
+		len(data) == 0 || len(data)%8 != 0 || spec.Shape[0] != uint64(len(data)/8) {
+		return nil, fmt.Errorf("%w: not a token tensor", ErrProtocol)
+	}
+	out := make([]uint64, len(data)/8)
+	for i := range out {
+		out[i] = binary.LittleEndian.Uint64(data[8*i:])
+	}
+	return out, nil
+}
+
+// ChainWorker is one running Skippy stage. It reaches its neighbours only
+// through loopback ports that the donor bridges to the links.
+type ChainWorker interface {
+	// SendListener is where the worker connects to send on link.
+	SendListener(link string) net.Listener
+	// ReceiveAddr is where the worker listens for what arrives on link.
+	ReceiveAddr(link string) string
+	// Ready returns once the stage has loaded.
+	Ready(ctx context.Context) error
+	// Run generates a reply to tokens. Only stage 0 is asked to.
+	Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error
+	Close()
+}
+
+// ChainDonor configures the donor side of one chain stage.
+type ChainDonor struct {
+	Manifest   string
+	LayerCount uint64
+	// DonorKey signs the link keys and receipts.
+	DonorKey ed25519.PrivateKey
+	RelayURL string
+	HTTP     *http.Client
+	// LinkWait is the links' relay long-poll; 0 uses the default.
+	LinkWait time.Duration
+	// ReceiptWait bounds the wait for the receipt; 0 uses 30 s.
+	ReceiptWait time.Duration
+	// Slot bounds the chains a donor serves at once; it may be shared by
+	// sessions. Nil means no bound here.
+	Slot      chan struct{}
+	Admit     func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode)
+	Start     func(ctx context.Context, offer *sharedproto.Message) (ChainWorker, error)
+	OnReceipt func(reciprocity.SignedReceipt)
+}
+
+var errChainCancelled = fmt.Errorf("%w: chain cancelled by requester", ErrProtocol)
+
+type chainRecv struct {
+	msg *sharedproto.Message
+	err error
+}
+
+// chainControl reads the control session in the background, so a cancel is
+// seen while links open and the worker runs.
+type chainControl struct {
+	Link
+	in chan chainRecv
+}
+
+func (c *chainControl) read(ctx context.Context) {
+	for {
+		msg, err := c.Link.RecvMessage(ctx)
+		select {
+		case c.in <- chainRecv{msg, err}:
+		case <-ctx.Done():
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (c *chainControl) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
+	select {
+	case r := <-c.in:
+		return r.msg, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// next returns the next control message, which must be of type want. It fails
+// early on a cancel or a broken link.
+func (c *chainControl) next(ctx context.Context, broken <-chan error, want sharedproto.Type) (*sharedproto.Message, error) {
+	select {
+	case r := <-c.in:
+		switch {
+		case r.err != nil:
+			return nil, fmt.Errorf("%w: control session: %v", ErrProtocol, r.err)
+		case r.msg.Type == sharedproto.TypeStageCancel:
+			return nil, errChainCancelled
+		case r.msg.Type != want:
+			return nil, fmt.Errorf("%w: expected %s, got %s", ErrProtocol, want, r.msg.Type)
+		}
+		return r.msg, nil
+	case err := <-broken:
+		return nil, fmt.Errorf("%w: link: %v", ErrProtocol, err)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// during runs work, cancelling it if a control message or a broken link
+// arrives first. It returns only after work has.
+func (c *chainControl) during(ctx context.Context, broken <-chan error, work func(context.Context) error) error {
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- work(wctx) }()
+	var stop error
+	select {
+	case err := <-done:
+		return err
+	case r := <-c.in:
+		switch {
+		case r.err != nil:
+			stop = fmt.Errorf("%w: control session: %v", ErrProtocol, r.err)
+		case r.msg.Type == sharedproto.TypeStageCancel:
+			stop = errChainCancelled
+		default:
+			stop = fmt.Errorf("%w: unexpected %s", ErrProtocol, r.msg.Type)
+		}
+	case err := <-broken:
+		stop = fmt.Errorf("%w: link: %v", ErrProtocol, err)
+	case <-ctx.Done():
+		stop = ctx.Err()
+	}
+	cancel()
+	<-done
+	return stop
+}
+
+type chainLinkEnd struct {
+	name     string
+	send     bool
+	own      *relaywire.KeyPair
+	end      sharedproto.ChainEnd
+	endpoint *sharednet.Endpoint
+	session  *relaywire.Session
+	digest   chain.Digest
+}
+
+// ServeChainDonor runs one stage of a chain for the requester on control,
+// from its stage_offer to its receipt. The worker and links are closed before
+// it returns. Ending ctx (sharing turned off, lease revoked) ends the chain.
+func ServeChainDonor(ctx context.Context, control Link, cfg ChainDonor) error {
+	if control == nil || !manRE.MatchString(cfg.Manifest) || cfg.LayerCount == 0 || cfg.Start == nil ||
+		len(cfg.DonorKey) != ed25519.PrivateKeySize {
+		return ErrInvalidConfig
+	}
+	offer, err := control.RecvMessage(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: receive stage_offer: %v", ErrProtocol, err)
+	}
+	if offer.Type != sharedproto.TypeStageOffer {
+		return fmt.Errorf("%w: expected stage_offer, got %s", ErrProtocol, offer.Type)
+	}
+	decline := func(code sharedproto.ErrorCode) error {
+		sendBestEffort(ctx, control, &sharedproto.Message{Type: sharedproto.TypeStageDecline, Reason: string(code)})
+		return fmt.Errorf("%w: %s", ErrDeclined, code)
+	}
+	switch {
+	case offer.Man != cfg.Manifest:
+		return decline(sharedproto.ErrCodeUnsupportedModel)
+	case offer.Chain == "" || offer.Stage != ChainStage || offer.LayerEnd > cfg.LayerCount ||
+		(offer.Compression != "" && offer.Compression != "none"):
+		return decline(sharedproto.ErrCodeUnsupportedOp)
+	}
+	if cfg.Slot != nil {
+		select {
+		case cfg.Slot <- struct{}{}:
+			defer func() { <-cfg.Slot }()
+		default:
+			return decline(sharedproto.ErrCodeBusy)
+		}
+	}
+	grant := &DonorGrant{}
+	if cfg.Admit != nil {
+		var code sharedproto.ErrorCode
+		if grant, code = cfg.Admit(offer); grant == nil {
+			if code == "" {
+				code = sharedproto.ErrCodeBusy
+			}
+			return decline(code)
+		}
+	}
+	if grant.LeaseID == "" {
+		if grant.LeaseID, err = randomID("lease-"); err != nil {
+			return err
+		}
+	}
+	if grant.Budget.WindowMs == 0 {
+		grant.Budget = sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250}
+	}
+	// The lease covers a whole reply.
+	if grant.ExpiresMs == 0 {
+		grant.ExpiresMs = sharedproto.MaxDeadlineMs
+	}
+
+	sendName, receiveName := ChainLinkNames(offer.StageIndex, offer.StageCount)
+	links := [2]*chainLinkEnd{{name: sendName, send: true}, {name: receiveName}}
+	keys := make([]sharedproto.ChainKey, len(links))
+	for i, l := range links {
+		if l.own, err = relaywire.GenerateKey(); err != nil {
+			return err
+		}
+		keys[i] = sharedproto.ChainKey{Link: l.name, Send: l.send, PublicKey: l.own.PublicKey()}
+		keys[i].Signature = chain.SignLinkKey(cfg.DonorKey, chain.LinkKey{
+			Manifest: cfg.Manifest, Chain: offer.Chain, Link: l.name, Stage: uint32(offer.StageIndex),
+			Send: l.send, PublicKey: keys[i].PublicKey,
+		})
+	}
+	if err := control.SendMessage(ctx, &sharedproto.Message{
+		Type: sharedproto.TypeStageAccept, Lease: grant.LeaseID, Stage: ChainStage, MaxBatch: 1,
+		DeadlineMs: offer.DeadlineMs, Budget: grant.Budget, ExpiresMs: grant.ExpiresMs, LinkKeys: keys,
+		Tensor: sharedproto.TensorSpec{Name: "tokens", DType: "i64", Shape: []uint64{1}},
+	}); err != nil {
+		return fmt.Errorf("%w: send stage_accept: %v", ErrProtocol, err)
+	}
+
+	cctx, stopControl := context.WithCancel(ctx)
+	defer stopControl()
+	c := &chainControl{Link: control, in: make(chan chainRecv)}
+	go c.read(cctx)
+	s := &chainSession{cfg: cfg, offer: offer, lease: grant.LeaseID, control: c, links: links,
+		broken: make(chan error, len(links))}
+	lctx, stopLinks := context.WithCancel(ctx)
+	defer s.close(stopLinks)
+
+	err = s.run(ctx, lctx, time.Duration(grant.ExpiresMs)*time.Millisecond)
+	if err != nil && !errors.Is(err, errChainCancelled) {
+		code := defaultErrorCode(err)
+		switch {
+		case ctx.Err() != nil:
+			code = sharedproto.ErrCodeCancelled
+		case errors.Is(err, chain.ErrLinkKey):
+			code = sharedproto.ErrCodeBadProof
+		}
+		sendBestEffort(ctx, control, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
+	}
+	return err
+}
+
+type chainSession struct {
+	cfg     ChainDonor
+	offer   *sharedproto.Message
+	lease   string
+	control *chainControl
+	links   [2]*chainLinkEnd // send, receive
+	broken  chan error
+	worker  ChainWorker
+	bridges sync.WaitGroup
+}
+
+func (s *chainSession) close(stopLinks context.CancelFunc) {
+	stopLinks()
+	if s.worker != nil {
+		s.worker.Close()
+	}
+	s.bridges.Wait()
+	for _, l := range s.links {
+		if l.session != nil {
+			l.session.Close()
+		}
+	}
+}
+
+func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error {
+	setup, cancelSetup := context.WithTimeout(ctx, chainSetupTimeout)
+	defer cancelSetup()
+	msg, err := s.control.next(setup, nil, sharedproto.TypeChainLink)
+	if err != nil {
+		return err
+	}
+	if err := s.verify(msg); err != nil {
+		return err
+	}
+	if s.worker, err = s.cfg.Start(lctx, s.offer); err != nil {
+		return fmt.Errorf("%w: start worker: %v", ErrProtocol, err)
+	}
+	err = s.control.during(setup, s.broken, func(wctx context.Context) error {
+		if err := s.open(wctx); err != nil {
+			return err
+		}
+		s.bridge(lctx)
+		return s.worker.Ready(wctx)
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.control.SendMessage(ctx, &sharedproto.Message{
+		Type: sharedproto.TypeChainReady, Lease: s.lease, Chain: s.offer.Chain,
+	}); err != nil {
+		return fmt.Errorf("%w: send chain_ready: %v", ErrProtocol, err)
+	}
+
+	start := time.Now()
+	leased, cancelLease := context.WithTimeout(ctx, lease)
+	defer cancelLease()
+	if s.offer.StageIndex == 0 {
+		if err := s.generate(leased); err != nil {
+			return err
+		}
+	} else if _, err := s.control.next(leased, s.broken, sharedproto.TypeChainClose); err != nil {
+		return err
+	}
+	inHash, _ := s.links[1].digest.Sum()
+	outHash, _ := s.links[0].digest.Sum()
+	if err := s.control.SendMessage(leased, &sharedproto.Message{
+		Type: sharedproto.TypeChainClosed, Lease: s.lease, Chain: s.offer.Chain,
+		InputDigest: inHash, OutputDigest: outHash,
+	}); err != nil {
+		return fmt.Errorf("%w: send chain_closed: %v", ErrProtocol, err)
+	}
+	wait := s.cfg.ReceiptWait
+	if wait <= 0 {
+		wait = chainReceiptWait
+	}
+	signing, cancelSigning := context.WithTimeout(leased, wait)
+	defer cancelSigning()
+	donorID := identity.NodeID(s.cfg.DonorKey.Public().(ed25519.PublicKey))
+	_, err = donorReceiveAndCountersign(signing, s.control, s.cfg.DonorKey, func(r reciprocity.Receipt) error {
+		steps := [2]uint64{0, 1}
+		if r.Start < start.Add(-5*time.Minute).UnixMilli() {
+			return errors.New("receipt starts before the chain")
+		}
+		return validateReceiptFields(r, reciprocity.KindStageSteps, s.cfg.Manifest, ChainStage, s.lease,
+			donorID, 1, &steps, inHash, outHash, time.Now().UTC())
+	}, s.cfg.OnReceipt)
+	return err
+}
+
+// verify checks that chain_link names this stage's two links and that each
+// neighbour signed the key given for it. Nothing is opened before both pass.
+func (s *chainSession) verify(msg *sharedproto.Message) error {
+	if msg.Chain != s.offer.Chain || msg.Lease != s.lease {
+		return fmt.Errorf("%w: chain_link for another chain", ErrProtocol)
+	}
+	count := s.offer.StageCount
+	for _, l := range s.links {
+		peer := (s.offer.StageIndex + count - 1) % count
+		if l.send {
+			peer = (s.offer.StageIndex + 1) % count
+		}
+		found := false
+		for _, e := range msg.Links {
+			if e.Link != l.name {
+				continue
+			}
+			if err := chain.VerifyLinkKey(e.PeerID, chain.LinkKey{
+				Manifest: s.cfg.Manifest, Chain: s.offer.Chain, Link: l.name, Stage: uint32(peer),
+				Send: !l.send, PublicKey: e.PeerKey,
+			}, e.PeerSignature); err != nil {
+				return err
+			}
+			l.end, found = e, true
+		}
+		if !found {
+			return fmt.Errorf("%w: chain_link is missing link %s", ErrProtocol, l.name)
+		}
+	}
+	return nil
+}
+
+// open opens both links at once: every donor waits for two neighbours, and
+// opening them in turn could leave the whole ring waiting.
+func (s *chainSession) open(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // one link failing ends the wait for the other
+	errs := make(chan error, len(s.links))
+	for _, l := range s.links {
+		role := relaywire.RoleDonor
+		if l.send {
+			role = relaywire.RoleRequester
+		}
+		go func() {
+			var err error
+			l.endpoint, l.session, err = chain.OpenLink(ctx, sharednet.EndpointConfig{
+				RelayURL: s.cfg.RelayURL, RelayTicket: l.end.RelayTicket, SessionID: l.end.Session,
+				Role: role, HTTP: s.cfg.HTTP, Wait: s.cfg.LinkWait,
+			}, l.own, l.end.PeerKey)
+			errs <- err
+		}()
+	}
+	var first error
+	for range s.links {
+		if err := <-errs; err != nil && first == nil {
+			first = fmt.Errorf("%w: open link: %v", ErrProtocol, err)
+			cancel()
+		}
+	}
+	return first
+}
+
+func (s *chainSession) bridge(ctx context.Context) {
+	send, receive := s.links[0], s.links[1]
+	report := func(err error) {
+		// A nil error is the neighbour closing the link; the control session
+		// says whether that was the end of the reply.
+		if err != nil && ctx.Err() == nil {
+			s.broken <- err
+		}
+	}
+	ln, addr := s.worker.SendListener(send.name), s.worker.ReceiveAddr(receive.name)
+	s.bridges.Add(2)
+	go func() {
+		defer s.bridges.Done()
+		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest))
+	}()
+	go func() {
+		defer s.bridges.Done()
+		report(chain.ServeReceive(ctx, addr, chainWorkerReady, receive.endpoint, receive.session, &receive.digest))
+	}()
+}
+
+// generate takes the prompt and streams the worker's tokens back.
+func (s *chainSession) generate(ctx context.Context) error {
+	msg, err := s.control.next(ctx, s.broken, sharedproto.TypeStageInput)
+	if err != nil {
+		return err
+	}
+	tokens, err := TokensFromChain(msg.Tensor, msg.Data)
+	if err != nil {
+		return err
+	}
+	if msg.Lease != s.lease || uint64(len(tokens)) > s.offer.ContextLen {
+		return fmt.Errorf("%w: prompt does not fit the offer", ErrProtocol)
+	}
+	return s.control.during(ctx, s.broken, func(wctx context.Context) error {
+		step, total := uint64(0), uint64(0)
+		return s.worker.Run(wctx, tokens, func(out []uint64) error {
+			if total += uint64(len(out)); len(out) == 0 || total > s.offer.MaxSteps {
+				return fmt.Errorf("%w: worker exceeded the offered tokens", ErrProtocol)
+			}
+			spec, data := ChainTokens(out)
+			err := s.control.SendMessage(wctx, &sharedproto.Message{
+				Type: sharedproto.TypeStageOutput, Lease: s.lease, Step: step,
+				Tensor: spec, Data: data, SHA256: sharedproto.HashBytes(data),
+			})
+			step++
+			return err
+		})
+	})
+}
+
+// ExchangeChainReceipt sends the requester's signed proposal for one chain
+// stage and returns the receipt the donor countersigned.
+func ExchangeChainReceipt(ctx context.Context, link Link, r reciprocity.Receipt, requester ed25519.PrivateKey) (*reciprocity.SignedReceipt, error) {
+	return exchangeRequesterReceipt(ctx, link, r, requester)
+}
