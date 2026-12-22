@@ -262,6 +262,20 @@ export interface ApiStatus {
   labels?: ApiTrustLabels | null;
   reciprocity?: ApiReciprocitySummary | null;
   portable?: ApiPortableStatus | null;
+  seedStatus?: ApiSeedStatus | null;
+}
+
+/** What the daemon is really seeding (not just the settings). */
+export interface ApiSeedStatus {
+  state: 'off' | 'waiting' | 'starting' | 'seeding';
+  reason?: string;
+  seeding: number;
+  starting: number;
+  trackers: number;
+  lastAnnounce?: string;
+  announceOk: boolean;
+  announceError?: string;
+  lastError?: string;
 }
 
 export interface ApiDonationSettings {

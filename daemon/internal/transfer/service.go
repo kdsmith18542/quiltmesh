@@ -132,6 +132,9 @@ type Service struct {
 	stopWatch         chan struct{}
 	stopWatchOnce     sync.Once
 	downloadBytes     atomic.Uint64
+	lastAnnounceAt    time.Time
+	lastAnnounceErr   string
+	lastSeedErr       string
 }
 
 func findSidecar(explicit string) string {
@@ -799,13 +802,7 @@ func (s *Service) startMissingSeeds() {
 		if !localModelExists(lm) {
 			continue
 		}
-		// Pipeline stage donors keep only their own slice files locally; a
-		// partial file set cannot be seeded as the full model.
-		if len(lm.Files) > 0 {
-			if len(lm.Files) != len(e.Manifest.Files) {
-				continue
-			}
-		} else if len(e.Manifest.Files) != 1 {
+		if !fullFileSet(e, lm) {
 			continue
 		}
 		s.mu.Lock()
@@ -967,6 +964,16 @@ func localModelPaths(lm store.LocalModel) []string {
 	return nil
 }
 
+// fullFileSet reports whether a local model holds the manifest's whole file
+// set. Pipeline stage donors keep only their own slice files locally; a
+// partial file set cannot be seeded as the full model.
+func fullFileSet(e catalog.Entry, lm store.LocalModel) bool {
+	if len(lm.Files) > 0 {
+		return len(lm.Files) == len(e.Manifest.Files)
+	}
+	return len(e.Manifest.Files) == 1
+}
+
 func localModelExists(lm store.LocalModel) bool {
 	paths := localModelPaths(lm)
 	if len(paths) == 0 {
@@ -1120,6 +1127,9 @@ func (s *Service) runSeed(e catalog.Entry, modelID, digest string, filesToSeed [
 			stopStarted()
 			s.dropSeed(modelID, st)
 			s.logf("transfer: seed %s failed: %v", modelID, err)
+			s.mu.Lock()
+			s.lastSeedErr = statusError(err)
+			s.mu.Unlock()
 			return
 		}
 		if len(ticket) == 0 {
@@ -1140,6 +1150,7 @@ func (s *Service) runSeed(e catalog.Entry, modelID, digest string, filesToSeed [
 	st.ticket = append(json.RawMessage(nil), ticket...)
 	st.digest = digest
 	s.reseedAttempt = 0
+	s.lastSeedErr = ""
 	s.mu.Unlock()
 
 	s.announceSeed(modelID, st)
@@ -1215,6 +1226,7 @@ func (s *Service) announceSeed(modelID string, st *seedState) {
 			s.logf("transfer: %v", err)
 		}
 		s.mu.Lock()
+		s.recordAnnounceLocked(err)
 		if cur, ok := s.seeds[modelID]; ok && cur == st && !cur.pending {
 			if cur.nextAnnounce == nil {
 				cur.nextAnnounce = map[int]time.Time{}
@@ -1276,6 +1288,7 @@ func (s *Service) reannounceDue() {
 			s.logf("transfer: %v", err)
 		}
 		s.mu.Lock()
+		s.recordAnnounceLocked(err)
 		if cur, ok := s.seeds[item.modelID]; ok && cur == item.state && !cur.pending {
 			if cur.nextAnnounce == nil {
 				cur.nextAnnounce = map[int]time.Time{}

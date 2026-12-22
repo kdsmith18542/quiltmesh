@@ -9,10 +9,12 @@ import type {
   ApiPowerState,
   ApiReciprocitySummary,
   ApiSandboxReport,
+  ApiSeedStatus,
   DeviceProfile,
 } from '../lib/daemon';
 import type { DonationSettings } from '../types';
 import { formatBytes } from '../lib/format';
+import { describeSeedStatus } from '../lib/seedStatus';
 import { Icon } from './Icons';
 import { Toggle } from './Toggle';
 
@@ -35,6 +37,7 @@ interface ShareDonateProps {
   cache?: ApiCacheStats | null;
   reciprocity?: ApiReciprocitySummary | null;
   portable?: ApiPortableStatus | null;
+  seedStatus?: ApiSeedStatus | null;
   onRedeemPortable?: () => Promise<void>;
   onChange: (next: DonationSettings) => void;
 }
@@ -101,16 +104,20 @@ export function ShareDonate({
   cache,
   reciprocity,
   portable,
+  seedStatus,
   onRedeemPortable,
   onChange,
 }: ShareDonateProps) {
   const [redeemingPortable, setRedeemingPortable] = useState(false);
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
+  const seedView = describeSeedStatus(seedStatus);
   const stateLabel = !settings.sharedMode
     ? 'Local inference'
     : settings.paused
       ? 'Shared mode paused'
-      : 'Shared mode on';
+      : seedStatus?.state === 'seeding'
+        ? `Shared mode on · sharing ${seedStatus.seeding}`
+        : 'Shared mode on · not sharing';
 
   const update = (patch: Partial<DonationSettings>) => onChange({ ...settings, ...patch });
   const setSharedMode = (next: boolean) =>
@@ -297,7 +304,17 @@ export function ShareDonate({
                     Caps peer-to-peer piece downloads at this percentage of your downlink connection. HTTPS fallback
                     remains available, and Local mode is never rate-limited by donation caps.
                   </p>
-                  {holdReason && <p className="fine-print" role="status">{holdReason}</p>}
+                  {seedView ? (
+                    <div className={`seed-status seed-status-${seedView.tone}`} role="status">
+                      <span className="status-dot" />
+                      <div>
+                        <strong>{seedView.headline}</strong>
+                        {seedView.detail && <p className="fine-print">{seedView.detail}</p>}
+                      </div>
+                    </div>
+                  ) : (
+                    holdReason && <p className="fine-print" role="status">{holdReason}</p>
+                  )}
                 </div>
               )}
             </div>

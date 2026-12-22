@@ -1567,6 +1567,24 @@ h3 {
   box-shadow: var(--shadow-soft);
 }
 
+.seed-status {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.seed-status .status-dot { margin-top: 5px; flex: none; }
+.seed-status .fine-print { margin: 2px 0 0; }
+.seed-status-on .status-dot { background: #77c9a5; box-shadow: 0 0 0 3px rgba(119, 201, 165, 0.18); }
+.seed-status-waiting .status-dot { background: #e4a15f; box-shadow: 0 0 0 3px rgba(228, 161, 95, 0.18); }
+.seed-status-off .status-dot { background: #8a9b92; box-shadow: 0 0 0 3px rgba(138, 155, 146, 0.14); }
+.seed-status-error .status-dot { background: #e0736a; box-shadow: 0 0 0 3px rgba(224, 115, 106, 0.18); }
+
 .notice-card {
   display: flex;
   gap: 13px;

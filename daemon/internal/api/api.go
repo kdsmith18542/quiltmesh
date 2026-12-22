@@ -42,6 +42,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tokenizer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/update"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
 )
@@ -64,6 +65,12 @@ type Executor interface {
 
 type SettingsHook interface {
 	ApplySettings(settings store.DonationSettings)
+}
+
+// SeedStatusReporter is implemented by services that can report what is
+// really being seeded (not just the settings), for the Share & donate screen.
+type SeedStatusReporter interface {
+	SeedStatus() transfer.SeedStatus
 }
 
 // EnvelopeHook is implemented by services that can apply the persisted
@@ -627,6 +634,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.downloadMeter != nil {
 		resp["downloadBytes"] = s.downloadMeter.DownloadBytes()
+	}
+	if r, ok := s.seeding.(SeedStatusReporter); ok && r != nil {
+		resp["seedStatus"] = r.SeedStatus()
 	}
 	if s.governor != nil {
 		resp["governor"] = s.governor.GovernorSnapshot(time.Now())

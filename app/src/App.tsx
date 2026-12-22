@@ -667,6 +667,7 @@ export default function App() {
             cache={status?.cache}
             reciprocity={status?.reciprocity}
             portable={status?.portable}
+            seedStatus={status?.seedStatus}
             onRedeemPortable={redeemPortable}
             onChange={(next) => void changeSettings(next)}
           />
