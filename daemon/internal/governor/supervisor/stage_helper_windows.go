@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/winpipe"
@@ -250,13 +252,33 @@ func createStageProcess(spec StageHelperSpec, sid *windows.SID, job windows.Hand
 	h.killFn = func() {
 		_ = windows.TerminateJobObject(job, 1)
 	}
+	var procMu sync.Mutex
+	h.cpuFn = func() (time.Duration, bool) {
+		procMu.Lock()
+		defer procMu.Unlock()
+		if proc == 0 {
+			return 0, false
+		}
+		var creation, exit, kernel, user windows.Filetime
+		if err := windows.GetProcessTimes(proc, &creation, &exit, &kernel, &user); err != nil {
+			return 0, false
+		}
+		ns := kernel.Nanoseconds() + user.Nanoseconds()
+		if ns < 0 {
+			return 0, false
+		}
+		return time.Duration(ns), true
+	}
 	go func() {
 		_, _ = windows.WaitForSingleObject(proc, windows.INFINITE)
 		var code uint32
 		if windows.GetExitCodeProcess(proc, &code) == nil {
 			h.exitCode = int(code)
 		}
+		procMu.Lock()
 		_ = windows.CloseHandle(proc)
+		proc = 0
+		procMu.Unlock()
 		// KILL_ON_JOB_CLOSE: closing the last job handle reaps anything left.
 		_ = windows.CloseHandle(job)
 		close(h.done)

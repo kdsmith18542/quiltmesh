@@ -21,6 +21,7 @@ type stageProc struct {
 	pid    int
 	done   <-chan struct{}
 	killFn func()
+	cpu    func() (time.Duration, bool)
 }
 
 // launchedHelper is what a per-OS launcher returns.
@@ -30,6 +31,9 @@ type launchedHelper struct {
 	pid    int
 	done   <-chan struct{}
 	kill   func()
+	// cpu, when set, samples helper CPU through the launcher's process
+	// handle; otherwise the PID is queried.
+	cpu func() (time.Duration, bool)
 }
 
 func (s *Stage) startProc() (*stageProc, error) {
@@ -37,7 +41,7 @@ func (s *Stage) startProc() (*stageProc, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &stageProc{stdin: l.stdin, reader: bufio.NewReader(l.stdout), pid: l.pid, done: l.done, killFn: l.kill}, nil
+	return &stageProc{stdin: l.stdin, reader: bufio.NewReader(l.stdout), pid: l.pid, done: l.done, killFn: l.kill, cpu: l.cpu}, nil
 }
 
 // startExecHelper starts the helper as a plain child with the given args

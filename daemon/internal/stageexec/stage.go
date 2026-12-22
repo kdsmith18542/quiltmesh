@@ -566,13 +566,9 @@ func (s *Stage) ExecuteStageTensorsMeasured(ctx context.Context, leaseID string,
 	s.execMu.Lock()
 	var beforeCPU, afterCPU time.Duration
 	beforeOK, afterOK := false, false
-	if pid := s.helperPIDLocked(); pid > 0 {
-		beforeCPU, beforeOK = hardware.ProcessCPUTime(pid)
-	}
+	beforeCPU, beforeOK = s.helperCPULocked()
 	resp, rawData, err := s.executeHelperLocked(ctx, header.Bytes(), payloadData)
-	if pid := s.helperPIDLocked(); pid > 0 {
-		afterCPU, afterOK = hardware.ProcessCPUTime(pid)
-	}
+	afterCPU, afterOK = s.helperCPULocked()
 	s.execMu.Unlock()
 	cpuUsed := time.Duration(0)
 	cpuSampled := afterOK && afterCPU >= 0
@@ -658,6 +654,21 @@ func (s *Stage) ExecuteStageTensorsMeasured(ctx context.Context, leaseID string,
 		ordered[i] = byName[pattern.Name]
 	}
 	return ordered, cpuUsed, cpuSampled, nil
+}
+
+// helperCPULocked samples the warm helper's CPU time. Caller must hold
+// s.execMu.
+func (s *Stage) helperCPULocked() (time.Duration, bool) {
+	if s.proc == nil {
+		return 0, false
+	}
+	if s.proc.cpu != nil {
+		return s.proc.cpu()
+	}
+	if pid := s.helperPIDLocked(); pid > 0 {
+		return hardware.ProcessCPUTime(pid)
+	}
+	return 0, false
 }
 
 // helperPIDLocked returns the warm helper PID. Caller must hold s.execMu.

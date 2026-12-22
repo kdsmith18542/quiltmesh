@@ -64,5 +64,6 @@ func (s *Stage) launchHelper() (*launchedHelper, error) {
 			h.Kill()
 			h.CloseFiles()
 		},
+		cpu: h.CPUTime,
 	}, nil
 }

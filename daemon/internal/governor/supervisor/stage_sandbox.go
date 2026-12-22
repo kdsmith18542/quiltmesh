@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // StageSandboxOptions configures the tighter OS sandbox for the separate
@@ -62,6 +63,7 @@ type StageHelper struct {
 	done     chan struct{}
 	exitCode int
 	killFn   func()
+	cpuFn    func() (time.Duration, bool)
 	once     sync.Once
 }
 
@@ -70,6 +72,15 @@ func (h *StageHelper) PID() int { return h.pid }
 
 // Done is closed when the helper process has exited.
 func (h *StageHelper) Done() <-chan struct{} { return h.done }
+
+// CPUTime returns the helper's user+system CPU time through the launcher's
+// own process handle (the confined helper may refuse PID-based queries).
+func (h *StageHelper) CPUTime() (time.Duration, bool) {
+	if h == nil || h.cpuFn == nil {
+		return 0, false
+	}
+	return h.cpuFn()
+}
 
 // ExitCode returns the helper's exit status once Done is closed.
 func (h *StageHelper) ExitCode() int {
