@@ -35,6 +35,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
@@ -110,6 +111,10 @@ func writeDaemonConfig(stateDir, url, pipe, token string) error {
 }
 
 func main() {
+	// A chain donor runs skippy through this binary to sandbox it.
+	if len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
+		os.Exit(supervisor.ExecInner(os.Args[2:]))
+	}
 	stateDir := flag.String("state-dir", defaultStateDir(), "private state directory")
 	logFile := flag.String("log-file", "", "daemon log file (default <state-dir>/logs/daemon.log; \"off\" disables)")
 	addr := flag.String("addr", "127.0.0.1:8791", "loopback listen address")
@@ -132,6 +137,9 @@ func main() {
 	sharedDonorConfig := flag.String("shared-donor-config", os.Getenv("QUILTMESH_SHARED_DONOR_CONFIG"), "optional strict JSON config to run one production Shared donor session (whole model or pipeline stage) through the shared executor")
 	stageExecutor := flag.String("stage-executor", os.Getenv("QUILTMESH_STAGE_EXECUTOR"), "path to qm-stage-exec ONNX stage executor helper (default: QUILTMESH_STAGE_EXECUTOR or PATH; required when shared donor config has a stage)")
 	stageOnnxRuntime := flag.String("stage-onnxruntime", os.Getenv("QUILTMESH_ONNXRUNTIME"), "optional path to ONNX Runtime shared library loaded by qm-stage-exec")
+	skippyPath := flag.String("skippy", "", "path to the fork's skippy binary, for a chain donor")
+	skippyRuntime := flag.String("skippy-runtime", "", "skippy native runtime bundle directory")
+	chainPortBase := flag.Int("chain-port-base", 0, "first of three loopback ports a chain donor uses")
 	sharedRequestQueue := flag.Bool("shared-request-queue", os.Getenv("QUILTMESH_SHARED_REQUEST_QUEUE") == "1", "requester joins donor queue before Shared offers (for queue/rate-limited donors)")
 	sharedSpotChecks := flag.Bool("shared-spot-checks", os.Getenv("QUILTMESH_SHARED_SPOT_CHECKS") != "0", "requester schedules and replays metadata-only spot checks for completed whole-model leases with top-k logprobs")
 	sharedPriorityIssuers := flag.String("shared-priority-issuers", os.Getenv("QUILTMESH_PRIORITY_ISSUERS"), "optional strict JSON file pinning blind-token issuer public keys for donor queue priority proofs")
@@ -196,7 +204,7 @@ func main() {
 	if *localGPUFlag != "auto" && *localGPUFlag != "off" {
 		log.Fatalf("-local-gpu must be auto or off, got %q", *localGPUFlag)
 	}
-	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer, chainFlags{Skippy: *skippyPath, Runtime: *skippyRuntime, PortBase: *chainPortBase}); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -509,7 +517,7 @@ func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHe
 	return b.client.UpdateNative(next, approvalHeader)
 }
 
-func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue, sharedSpotChecks bool, sharedPriorityIssuers, portableIssuer string) error {
+func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue, sharedSpotChecks bool, sharedPriorityIssuers, portableIssuer string, chain chainFlags) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -942,7 +950,11 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		if err != nil {
 			return fmt.Errorf("shared donor config: %w", err)
 		}
-		if sharedDonor.Stage == "" && !initialEnv.Operator {
+		if sharedDonor.Mode == "chain" {
+			if err := sharedDonor.setupChain(chain, stateDir, govController); err != nil {
+				return fmt.Errorf("shared donor config: %w", err)
+			}
+		} else if sharedDonor.Stage == "" && !initialEnv.Operator {
 			sharedDonor.Close()
 			return fmt.Errorf("shared donor config: %w", errWholeModelDonor)
 		}

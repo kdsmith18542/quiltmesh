@@ -1,0 +1,141 @@
+// Package skippy runs one stage of a Skippy chain as a confined child of the
+// daemon. Skippy's planner writes the stage configuration; this package points
+// it at loopback ports, checks it against what was offered and drives it.
+package skippy
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
+)
+
+// Ports is how many loopback ports a stage uses, counted up from PortBase:
+// the stage's own listener, the daemon's bridge to the next stage, and on
+// stage 0 the completion API.
+const Ports = 3
+
+const (
+	stagePort = iota
+	bridgePort
+	apiPort
+)
+
+// Options is what a donor's configuration fixes for every chain it serves.
+type Options struct {
+	Binary     string // the fork's skippy binary
+	RuntimeDir string // its native runtime bundle
+	Selection  string // runtime selection, such as "vulkan" or "cpu"
+	Model      string // the GGUF file
+	ModelID    string // the same on every donor, or their plans differ
+	GPULayers  int
+	GPU        bool
+	Threads    int
+	WorkDir    string // holds a private directory for each chain
+	PortBase   uint16
+
+	// confine replaces supervisor.ConfinedCommand in tests.
+	confine func(supervisor.Config) ([]string, error)
+}
+
+// Job is the stage one chain offer asks for.
+type Job struct {
+	Chain                string
+	Stage, Count         int
+	Splits               []uint64
+	LayerStart, LayerEnd uint64
+	Context, MaxTokens   uint64
+	TemperatureMilli     uint64
+	TopPMilli, TopK      uint64
+	Seed                 uint64
+	// Started is told the serving process's ID so it can be metered; the
+	// returned function is called once the process has gone.
+	Started func(pid int) (func(), error)
+}
+
+var errPlan = errors.New("skippy: the plan does not match the offered stage")
+
+func loopback(base uint16, offset int) string {
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(int(base)+offset))
+}
+
+// planArgs returns the planner's arguments. The nominal worker addresses are
+// the same on every donor, so that all of them plan the same split; localize
+// replaces them.
+func planArgs(o Options, j Job, out string) []string {
+	args := []string{"--runtime-bundle", o.RuntimeDir, "--runtime-selection", o.Selection,
+		"plan-split", "--model-path", o.Model, "--model-id", o.ModelID, "--run-id", j.Chain,
+		"--ctx-size", strconv.FormatUint(j.Context, 10), "--n-gpu-layers", strconv.Itoa(o.GPULayers),
+		"--output-dir", out}
+	for i := range j.Count {
+		args = append(args, "--worker", loopback(9700, i))
+	}
+	for _, s := range j.Splits {
+		args = append(args, "--split-at", strconv.FormatUint(s, 10))
+	}
+	return args
+}
+
+func decodeObject(raw []byte) (map[string]any, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var out map[string]any
+	if err := d.Decode(&out); err != nil {
+		return nil, fmt.Errorf("skippy: planner output: %w", err)
+	}
+	return out, nil
+}
+
+func numberIs(v any, want uint64) bool {
+	n, ok := v.(json.Number)
+	return ok && n.String() == strconv.FormatUint(want, 10)
+}
+
+// localize checks the planner's stage configs against the job and returns this
+// stage's config and the topology, with every address rewritten: the stage
+// listens on its own port and reaches each neighbour through the daemon's
+// bridge.
+func localize(configs [][]byte, j Job, base uint16) ([]byte, []byte, error) {
+	if len(configs) != j.Count || j.Stage >= len(configs) {
+		return nil, nil, errPlan
+	}
+	stages := make([]map[string]any, len(configs))
+	var own map[string]any
+	for i, raw := range configs {
+		cfg, err := decodeObject(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !numberIs(cfg["stage_index"], uint64(i)) {
+			return nil, nil, errPlan
+		}
+		endpoint := loopback(base, bridgePort)
+		if i == j.Stage {
+			own, endpoint = cfg, loopback(base, stagePort)
+		}
+		stages[i] = map[string]any{"host": nil, "endpoint": endpoint}
+		for _, key := range []string{"stage_id", "stage_index", "layer_start", "layer_end", "load_mode"} {
+			stages[i][key] = cfg[key]
+		}
+	}
+	if !numberIs(own["layer_start"], j.LayerStart) || !numberIs(own["layer_end"], j.LayerEnd) {
+		return nil, nil, errPlan
+	}
+	own["bind_addr"] = loopback(base, stagePort)
+	for _, side := range []string{"upstream", "downstream"} {
+		if peer, ok := own[side].(map[string]any); ok {
+			peer["endpoint"] = loopback(base, bridgePort)
+		}
+	}
+	outCfg, err := json.Marshal(own)
+	if err != nil {
+		return nil, nil, err
+	}
+	topology, err := json.Marshal(map[string]any{
+		"topology_id": own["topology_id"], "model_id": own["model_id"], "stages": stages})
+	return outCfg, topology, err
+}

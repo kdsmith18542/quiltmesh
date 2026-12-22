@@ -1,0 +1,256 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
+)
+
+// chainFlags are the daemon flags a chain donor needs. They are flags, not
+// donor config fields, because qm-governor reads them to open the sandbox.
+type chainFlags struct {
+	Skippy   string // the fork's skippy binary
+	Runtime  string // its native runtime bundle
+	PortBase int    // first of the skippy.Ports loopback ports
+}
+
+// chainPlan is what a chain donor adds to its plan.
+type chainPlan struct {
+	// TotalWeights is the whole model file; each offer is admitted for its
+	// own share of the layers.
+	TotalWeights uint64
+	options      skippy.Options
+	tracker      processMeter
+}
+
+// processMeter is the governor's metering of donor processes.
+type processMeter interface {
+	TrackProcess(leaseID string, pid int) error
+	UntrackProcess(pid int)
+}
+
+// setupChain completes a chain donor's plan from the daemon's flags.
+func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor.Controller) error {
+	if f.Skippy == "" || f.Runtime == "" || f.PortBase < 1024 || f.PortBase+skippy.Ports > 1<<16 {
+		return errors.New("chain mode needs -skippy, -skippy-runtime and -chain-port-base")
+	}
+	binary, err := filepath.Abs(f.Skippy)
+	if err != nil {
+		return err
+	}
+	bundle, err := filepath.Abs(f.Runtime)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Stat(binary); err != nil || !info.Mode().IsRegular() {
+		return errors.New("chain mode: -skippy is not a file")
+	}
+	if info, err := os.Stat(bundle); err != nil || !info.IsDir() {
+		return errors.New("chain mode: -skippy-runtime is not a directory")
+	}
+	state, err := filepath.Abs(stateDir)
+	if err != nil {
+		return err
+	}
+	tracker, _ := ctl.(processMeter)
+	o := skippy.Options{
+		Binary: binary, RuntimeDir: bundle, Selection: "cpu", Model: p.ModelPath, ModelID: p.ModelID,
+		WorkDir: filepath.Join(state, "chain"), PortBase: uint16(f.PortBase),
+	}
+	if p.Resource == governor.ResourceGPU {
+		if tracker == nil {
+			return errors.New("shared GPU chain donor requires the governor resource monitor")
+		}
+		o.Selection, o.GPU, o.GPULayers = "vulkan", true, -1
+	}
+	p.Chain.options, p.Chain.tracker = o, tracker
+	return nil
+}
+
+// chainRequest is the admission request for the layers offer names.
+func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message) (governor.AdmissionRequest, sharedproto.ErrorCode) {
+	layers := p.KV.Layers
+	switch {
+	case offer.ContextLen > p.MaxContextTokens:
+		return governor.AdmissionRequest{}, sharedproto.ErrCodeContextExceeded
+	case offer.MaxSteps == 0 || offer.MaxSteps > p.MaxOutputTokens:
+		return governor.AdmissionRequest{}, sharedproto.ErrCodeCap
+	case offer.LayerEnd > layers || offer.LayerStart >= offer.LayerEnd:
+		return governor.AdmissionRequest{}, sharedproto.ErrCodeUnsupportedOp
+	}
+	count := offer.LayerEnd - offer.LayerStart
+	if count == layers {
+		return governor.AdmissionRequest{}, sharedproto.ErrCodeCap // never the whole model
+	}
+	req := p.specFor(lease, offer.MaxSteps).Request
+	req.WeightsBytes = p.Chain.TotalWeights / layers * count
+	req.KV.Layers = count
+	req.ContextTokens = offer.ContextLen
+	req.BatchTokens = min(req.BatchTokens, offer.ContextLen)
+	return req, ""
+}
+
+// chainLease is the governor lease of the one chain a session serves. It is
+// renewed until released, and losing it ends the session.
+type chainLease struct {
+	gov    governor.Controller
+	cancel context.CancelFunc
+	guards func() governor.GuardState
+
+	mu   sync.Mutex
+	id   string
+	pid  int
+	stop chan struct{}
+	done chan struct{}
+}
+
+func (l *chainLease) setPID(pid int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pid = pid
+}
+
+func (l *chainLease) hold(id string, resource governor.ResourceKind) {
+	l.id, l.stop, l.done = id, make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(l.done)
+		ticker := time.NewTicker(400 * time.Millisecond)
+		defer ticker.Stop()
+		last, lastCPU, lastPID := time.Now(), time.Duration(0), 0
+		for {
+			select {
+			case <-l.stop:
+				return
+			case now := <-ticker.C:
+				if err := l.gov.ReportGuards(l.guards()); err != nil {
+					log.Printf("shared chain guards: %v", err)
+					l.cancel()
+					return
+				}
+				if _, err := l.gov.RenewLease(id, now); err != nil {
+					log.Printf("shared chain lease ended: %v", err)
+					l.cancel()
+					return
+				}
+				// The monitor meters the GPU; CPU time is debited here.
+				l.mu.Lock()
+				pid := l.pid
+				l.mu.Unlock()
+				if cpu, ok := hardware.ProcessCPUTime(pid); ok && pid > 0 && resource == governor.ResourceCPU {
+					if pid == lastPID && cpu > lastCPU {
+						_, _ = l.gov.DebitInterval(resource, now, now.Sub(last), (cpu-lastCPU)/time.Duration(runtime.NumCPU()))
+					}
+					lastPID, lastCPU = pid, cpu
+				}
+				last = now
+			}
+		}
+	}()
+}
+
+func (l *chainLease) release() {
+	if l.id == "" {
+		return
+	}
+	close(l.stop)
+	<-l.done
+	l.gov.RevokeLease(l.id)
+}
+
+// runSharedChainDonorSession serves one chain stage (docs/design/skippy-chain.md).
+func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov governor.Controller,
+	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, portable *portableReceipts, httpClient *http.Client) error {
+	if ctx == nil || plan == nil || plan.Chain == nil || gov == nil || guards == nil || len(donorKey) != ed25519.PrivateKeySize {
+		return errors.New("shared chain donor session misconfigured")
+	}
+	sessionCtx, cancelSession := context.WithCancel(ctx)
+	defer cancelSession()
+	peer, err := openSharedDonorPeer(sessionCtx, sharednet.PeerConfig{
+		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
+		Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline, HTTP: httpClient,
+	})
+	if err != nil {
+		return err
+	}
+	defer peer.Close()
+
+	lease := &chainLease{gov: gov, cancel: cancelSession, guards: guards}
+	defer lease.release()
+	return sharednode.ServeChainDonor(sessionCtx, peer, sharednode.ChainDonor{
+		Manifest: plan.Manifest, LayerCount: plan.KV.Layers, DonorKey: donorKey,
+		RelayURL: plan.RelayURL, HTTP: httpClient,
+		Admit: func(offer *sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
+			if err := gov.ReportGuards(guards()); err != nil {
+				return nil, sharedproto.ErrCodeNotShared
+			}
+			granted, err := gov.GrantLease(time.Now())
+			if err != nil || granted.ID == "" {
+				return nil, sharedproto.ErrCodeBusy
+			}
+			req, code := plan.chainRequest(granted.ID, offer)
+			if code == "" {
+				limits := plan.specFor(granted.ID, 1).Limits
+				if d := gov.Admit(req, limits, guards(), time.Now()); !d.Admitted {
+					code = sharedproto.ErrCodeCap
+				} else if ok, _ := gov.CanStartQuantum(granted.ID, req.Resource, guards(), time.Now(), req.FirstQuantum); !ok {
+					code = sharedproto.ErrCodeBusy
+				}
+			}
+			if code != "" {
+				gov.RevokeLease(granted.ID)
+				return nil, code
+			}
+			lease.hold(granted.ID, req.Resource)
+			return &sharednode.DonorGrant{
+				LeaseID: granted.ID, ContextLen: offer.ContextLen,
+				Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
+				DonorCapsClass: plan.capsClass(),
+			}, ""
+		},
+		Start: func(runCtx context.Context, offer *sharedproto.Message) (sharednode.ChainWorker, error) {
+			o := plan.Chain.options
+			o.Threads = gov.Envelope().CPUWorkerThreads(hardware.EffectiveCPUs())
+			return skippy.Start(runCtx, o, skippy.Job{
+				Chain: offer.Chain, Stage: int(offer.StageIndex), Count: int(offer.StageCount),
+				Splits: offer.ChainSplits, LayerStart: offer.LayerStart, LayerEnd: offer.LayerEnd,
+				Context: offer.ContextLen, MaxTokens: offer.MaxSteps,
+				TemperatureMilli: offer.Sampling.TemperatureMilli, TopPMilli: offer.Sampling.TopPMilli,
+				TopK: offer.Sampling.TopK, Seed: offer.Sampling.Seed,
+				Started: func(pid int) (func(), error) {
+					lease.setPID(pid)
+					meter := plan.Chain.tracker
+					if meter == nil {
+						return func() { lease.setPID(0) }, nil
+					}
+					if err := meter.TrackProcess(lease.id, pid); err != nil {
+						return nil, err
+					}
+					return func() { lease.setPID(0); meter.UntrackProcess(pid) }, nil
+				},
+			})
+		},
+		OnReceipt: func(sr reciprocity.SignedReceipt) {
+			if ledger != nil {
+				_, _ = ledger.Apply(sr, time.Now())
+			}
+			portable.Add(sr)
+		},
+	})
+}

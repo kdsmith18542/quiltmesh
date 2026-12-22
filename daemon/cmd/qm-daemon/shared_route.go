@@ -106,7 +106,7 @@ func sharedDonorPlanAllowed(env governor.Envelope, plan *sharedDonorPlan) bool {
 	if !ok {
 		return false
 	}
-	if plan.Stage == "" && !env.Operator {
+	if plan.Stage == "" && plan.Mode != "chain" && !env.Operator {
 		return false
 	}
 	need := plan.peakMemoryBytes()

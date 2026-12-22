@@ -53,3 +53,19 @@ release bundle on two of the three prompts. The cause is not known.
 On CUDA the three prompts took 0.28–0.30 s unsplit and 0.65–0.95 s as a
 chain on one GPU. The single Vulkan run took 2.5–3.5 s and has no unsplit
 baseline.
+
+## Through the daemon
+
+Three daemons under `qm-governor`, each with a 50% share on the same GTX 1080,
+a local relay, Qwen3 0.6B Q8_0 from the mirror split 0–8, 8–20 and 20–28, and
+the fork's debug build with its Vulkan runtime. Every Skippy process ran under
+Landlock and seccomp inside the daemon's sandbox.
+
+| Prompt | Tokens | Setup and first token | Total | Same IDs as unsplit |
+|---|---|---|---|---|
+| 1 | 32 | 5.3 s | 6.7 s | yes |
+| 2 | 32 | 5.2 s | 6.7 s | yes |
+| 3 | 32 | 5.3 s | 6.7 s | yes |
+
+Each donor's receipt was accepted. The requester was a test program: the
+tracker does not yet list chain donors, so routes were built by hand.

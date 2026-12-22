@@ -68,9 +68,9 @@ type sharedDonorFile struct {
 	// Stage optionally runs one signed pipeline stage via the ONNX stage
 	// executor instead of the whole-model llama-server path.
 	Stage string `json:"stage,omitempty"`
-	// Mode selects the session kind: "" or "gen" (whole-model chat, default)
-	// or "embedding" (one pooled embed forward, SPEC §10.4). Incompatible with
-	// Stage.
+	// Mode selects the session kind: "" or "gen" (whole-model chat, default),
+	// "embedding" (one pooled embed forward, SPEC §10.4) or "chain" (a range of
+	// layers in a Skippy chain). Incompatible with Stage.
 	Mode string `json:"mode,omitempty"`
 	// ExecutionProvider optionally pins the stage provider policy; only
 	// "cpu" is accepted (GPU/accelerator requests fail closed).
@@ -112,8 +112,9 @@ type sharedDonorPlan struct {
 	RuntimeOverheadBytes uint64
 	MaxBatchOutputTokens int
 	Stage                string
-	// Mode is "gen" (default) or "embedding".
+	// Mode is "gen" (default), "embedding" or "chain".
 	Mode        string
+	Chain       *chainPlan
 	Pooling     string
 	OutputDim   int
 	MaxSeqLen   uint32
@@ -185,8 +186,12 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		if cfg.Stage != "" {
 			return nil, errors.New("shared donor embedding mode is incompatible with stage")
 		}
+	case "chain":
+		if cfg.Stage != "" {
+			return nil, errors.New("shared donor chain mode is incompatible with stage")
+		}
 	default:
-		return nil, errors.New("shared donor mode must be gen or embedding")
+		return nil, errors.New("shared donor mode must be gen, embedding or chain")
 	}
 	if cfg.Stage == "" {
 		if !sha256HashRE.MatchString(cfg.TemplateHash) {
@@ -409,7 +414,18 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		}
 		queueController = controller
 	}
+	var chain *chainPlan
+	if cfg.Mode == "chain" {
+		if cfg.KVLayers < 2 {
+			return nil, errors.New("shared donor chain mode needs at least two layers")
+		}
+		// Offers are admitted by their own range; this is the smallest one.
+		chain = &chainPlan{TotalWeights: weights}
+		weights = max(1, weights/cfg.KVLayers)
+		kv.Layers = cfg.KVLayers
+	}
 	return &sharedDonorPlan{
+		Chain:    chain,
 		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID,
 		ModelID: cfg.ModelID, ModelPath: local.Path, Manifest: digest, TemplateHash: cfg.TemplateHash,
 		Resource: resource, MaxContextTokens: cfg.MaxContextTokens, MaxBatchTokens: cfg.MaxBatchTokens,
@@ -501,6 +517,9 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 	}
 	if plan.StageRunner != nil {
 		return runSharedStageDonorSession(ctx, plan, gov, guards, donorKey, ledger, portable, httpClient)
+	}
+	if plan.Mode == "chain" {
+		return runSharedChainDonorSession(ctx, plan, gov, guards, donorKey, ledger, portable, httpClient)
 	}
 	if plan.Mode == "embedding" {
 		return runSharedEmbedDonorSession(ctx, plan, manager, gov, guards, donorKey, ledger, portable, httpClient)
@@ -720,7 +739,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				return
 			}
 			current := plan
-			if !first && trackerEnabled {
+			if !first && trackerEnabled && plan.Mode != "chain" {
 				sessionID, err := randomDonorSessionID()
 				if err != nil {
 					log.Printf("shared donor session id unavailable")
@@ -762,6 +781,10 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			announcer.Add(1)
 			go func() {
 				defer announcer.Done()
+				// Trackers do not list chain donors yet.
+				if current.Mode == "chain" {
+					return
+				}
 				(&sharedRouteAnnouncer{
 					plan: current, gov: gov, nodeKey: donorKey,
 					trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,

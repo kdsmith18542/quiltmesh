@@ -1,0 +1,347 @@
+//go:build linux
+
+package skippy
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+)
+
+const (
+	planTimeout    = 2 * time.Minute
+	maxErrorOutput = 2 << 10
+)
+
+type worker struct {
+	opts   Options
+	job    Job
+	dir    string
+	bridge net.Listener
+	api    *http.Client
+
+	cancel context.CancelFunc
+	// loaded is closed once the stage is listening or has failed to; err and
+	// exited are set before that.
+	loaded chan struct{}
+	err    error
+	exited chan struct{}
+	done   chan struct{} // the launch goroutine has finished
+	once   sync.Once
+}
+
+// Start plans and launches one stage. It returns at once: Ready waits for the
+// stage to load.
+func Start(ctx context.Context, o Options, j Job) (sharednode.ChainWorker, error) {
+	if o.Binary == "" || o.RuntimeDir == "" || o.Model == "" || o.ModelID == "" || o.WorkDir == "" ||
+		o.PortBase == 0 || int(o.PortBase)+Ports > 1<<16 ||
+		j.Count < 2 || j.Stage < 0 || j.Stage >= j.Count || len(j.Splits) != j.Count-1 {
+		return nil, errors.New("skippy: invalid stage")
+	}
+	if o.confine == nil {
+		o.confine = supervisor.ConfinedCommand
+	}
+	// Another process on these ports would be handed the activations.
+	for _, p := range []int{stagePort, apiPort} {
+		ln, err := net.Listen("tcp", loopback(o.PortBase, p))
+		if err != nil {
+			return nil, fmt.Errorf("skippy: stage port is in use: %w", err)
+		}
+		ln.Close()
+	}
+	bridge, err := net.Listen("tcp", loopback(o.PortBase, bridgePort))
+	if err != nil {
+		return nil, fmt.Errorf("skippy: bridge port is in use: %w", err)
+	}
+	if err := os.MkdirAll(o.WorkDir, 0o700); err != nil {
+		bridge.Close()
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(o.WorkDir, "chain-")
+	if err != nil {
+		bridge.Close()
+		return nil, err
+	}
+	run, cancel := context.WithCancel(ctx)
+	w := &worker{opts: o, job: j, dir: dir, bridge: bridge, cancel: cancel,
+		api:    &http.Client{Transport: &http.Transport{Proxy: nil}},
+		loaded: make(chan struct{}), exited: make(chan struct{}), done: make(chan struct{})}
+	go w.launch(run)
+	return w, nil
+}
+
+// command wraps skippy arguments in the sandbox and a clean environment.
+func (w *worker) command(ctx context.Context, args []string, bind, connect []uint16) (*exec.Cmd, error) {
+	cfg := supervisor.Config{
+		Command:        append([]string{w.opts.Binary}, args...),
+		DaemonStateDir: w.dir,
+		ExtraReadOnly:  []string{w.opts.RuntimeDir, filepath.Dir(w.opts.Binary)},
+		ExtraROFiles:   []string{w.opts.Model},
+		ConnectPorts:   connect,
+		GPU:            w.opts.GPU,
+
+		StreamSocketsOnly: true,
+		// The environment is built here, so nothing can override the opt-out.
+		Env: []string{"HOME=" + w.dir, "TMPDIR=" + w.dir, "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+			"DO_NOT_TRACK=1"},
+	}
+	if len(bind) > 0 {
+		cfg.BindPort, cfg.ExtraBindPorts = bind[0], bind[1:]
+	}
+	argv, err := w.opts.confine(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = cfg.Env
+	cmd.Dir = w.dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	return cmd, nil
+}
+
+func (w *worker) launch(ctx context.Context) {
+	defer close(w.done)
+	// Pdeathsig follows the thread that started the child.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	stderr := &tail{max: maxErrorOutput}
+	cmd, err := w.prepare(ctx)
+	if err == nil {
+		cmd.Stdout, cmd.Stderr = stderr, stderr
+		err = cmd.Start()
+	}
+	if err == nil && w.job.Started != nil {
+		if release, err = w.job.Started(cmd.Process.Pid); err != nil {
+			w.cancel()
+			cmd.Wait()
+		}
+	}
+	if err != nil {
+		w.err = err
+		close(w.exited)
+		close(w.loaded)
+		return
+	}
+	go func() {
+		err := w.listening(ctx)
+		if err != nil {
+			select {
+			case <-w.exited:
+				err = fmt.Errorf("skippy: stage stopped while loading: %s", stderr)
+			default:
+			}
+		}
+		w.err = err
+		close(w.loaded)
+	}()
+	cmd.Wait()
+	close(w.exited)
+	<-w.loaded
+}
+
+// prepare runs the planner and returns the serving command.
+func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
+	pctx, cancel := context.WithTimeout(ctx, planTimeout)
+	defer cancel()
+	out := filepath.Join(w.dir, "plan")
+	plan, err := w.command(pctx, planArgs(w.opts, w.job, out), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	stderr := &tail{max: maxErrorOutput}
+	plan.Stdout, plan.Stderr = stderr, stderr
+	if err := plan.Run(); err != nil {
+		return nil, fmt.Errorf("skippy: planner: %w: %s", err, stderr)
+	}
+	configs := make([][]byte, w.job.Count)
+	for i := range configs {
+		if configs[i], err = os.ReadFile(filepath.Join(out, "stage-"+strconv.Itoa(i)+".json")); err != nil {
+			return nil, fmt.Errorf("skippy: planner output: %w", err)
+		}
+	}
+	config, topology, err := localize(configs, w.job, w.opts.PortBase)
+	if err != nil {
+		return nil, err
+	}
+	configPath, topologyPath := filepath.Join(w.dir, "stage.json"), filepath.Join(w.dir, "topology.json")
+	if err := errors.Join(os.WriteFile(configPath, config, 0o600), os.WriteFile(topologyPath, topology, 0o600)); err != nil {
+		return nil, err
+	}
+	threads := strconv.Itoa(max(1, w.opts.Threads))
+	args := []string{"--runtime-bundle", w.opts.RuntimeDir, "--runtime-selection", w.opts.Selection,
+		"serve", "--config", configPath, "--topology", topologyPath, "--stage-transport", "binary",
+		"--threads", threads, "--threads-batch", threads}
+	bind := []uint16{w.opts.PortBase + stagePort}
+	if w.job.Stage == 0 {
+		args = append(args, "--bind-addr", loopback(w.opts.PortBase, apiPort), "--model-id", w.opts.ModelID)
+		bind = append(bind, w.opts.PortBase+apiPort)
+	} else {
+		args = append(args, "--worker-only")
+	}
+	return w.command(ctx, args, bind, []uint16{w.opts.PortBase + bridgePort})
+}
+
+// listening waits until the stage accepts on its ports.
+func (w *worker) listening(ctx context.Context) error {
+	ports := []int{stagePort}
+	if w.job.Stage == 0 {
+		ports = append(ports, apiPort)
+	}
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for _, p := range ports {
+		for {
+			conn, err := net.DialTimeout("tcp", loopback(w.opts.PortBase, p), time.Second)
+			if err == nil {
+				conn.Close()
+				break
+			}
+			select {
+			case <-tick.C:
+			case <-w.exited:
+				return errors.New("skippy: stage stopped while loading")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	return nil
+}
+
+func (w *worker) SendListener(string) net.Listener { return w.bridge }
+
+func (w *worker) ReceiveAddr(string) string { return loopback(w.opts.PortBase, stagePort) }
+
+func (w *worker) Ready(ctx context.Context) error {
+	select {
+	case <-w.loaded:
+		return w.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (w *worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {
+	if w.job.Stage != 0 {
+		return errors.New("skippy: only stage 0 generates")
+	}
+	req := map[string]any{"model": w.opts.ModelID, "prompt": tokens, "max_tokens": w.job.MaxTokens,
+		"temperature": float64(w.job.TemperatureMilli) / 1000, "seed": w.job.Seed,
+		"stream": true, "return_token_ids": true}
+	if w.job.TopPMilli > 0 {
+		req["top_p"] = float64(w.job.TopPMilli) / 1000
+	}
+	if w.job.TopK > 0 {
+		req["top_k"] = w.job.TopK
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"http://"+loopback(w.opts.PortBase, apiPort)+"/v1/completions", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	resp, err := w.api.Do(hreq)
+	if err != nil {
+		return fmt.Errorf("skippy: completion: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("skippy: completion status %d", resp.StatusCode)
+	}
+	lines := bufio.NewScanner(resp.Body)
+	lines.Buffer(nil, 1<<20)
+	for lines.Scan() {
+		data, ok := strings.CutPrefix(lines.Text(), "data: ")
+		if !ok {
+			continue
+		}
+		if data == "[DONE]" {
+			return nil
+		}
+		var event struct {
+			Error   json.RawMessage `json:"error"`
+			Choices []struct {
+				TokenIDs []uint64 `json:"token_ids"`
+			} `json:"choices"`
+		}
+		// The event holds generated text, so errors must not quote it.
+		if json.Unmarshal([]byte(data), &event) != nil || event.Error != nil {
+			return errors.New("skippy: completion failed")
+		}
+		for _, c := range event.Choices {
+			if len(c.TokenIDs) > 0 {
+				if err := emit(c.TokenIDs); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return fmt.Errorf("skippy: completion: %w", err)
+	}
+	return fmt.Errorf("skippy: completion: %w", io.ErrUnexpectedEOF)
+}
+
+// Close stops the stage and removes its files.
+func (w *worker) Close() {
+	w.once.Do(func() {
+		w.cancel()
+		<-w.done
+		w.bridge.Close()
+		os.RemoveAll(w.dir)
+	})
+}
+
+// tail keeps the last max bytes written to it.
+type tail struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(t.buf))
+}

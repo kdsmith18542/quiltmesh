@@ -1,0 +1,214 @@
+//go:build linux
+
+package skippy
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
+)
+
+// TestMain lets the test binary stand in for skippy.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "--runtime-bundle" {
+		os.Exit(fakeSkippy(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func flagValue(args []string, name string) string {
+	if i := slices.Index(args, name); i >= 0 && i+1 < len(args) {
+		return args[i+1]
+	}
+	return ""
+}
+
+func fakeSkippy(args []string) int {
+	if os.Getenv("SKIPPY_ANALYTICS") != "" || os.Getenv("DO_NOT_TRACK") != "1" {
+		fmt.Fprintln(os.Stderr, "usage reporting not disabled")
+		return 1
+	}
+	if slices.Contains(args, "plan-split") {
+		out := flagValue(args, "--output-dir")
+		os.Mkdir(out, 0o700)
+		for i, end := range []string{`"layer_start":0,"layer_end":4`, `"layer_start":4,"layer_end":8`} {
+			os.WriteFile(filepath.Join(out, fmt.Sprintf("stage-%d.json", i)), fmt.Appendf(nil,
+				`{"topology_id":"c","model_id":"m","stage_id":"stage-%d","stage_index":%d,%s,"load_mode":"runtime-slice","bind_addr":"x"}`,
+				i, i, end), 0o600)
+		}
+		return 0
+	}
+	raw, err := os.ReadFile(flagValue(args, "--config"))
+	if err != nil {
+		return 1
+	}
+	var cfg struct {
+		Bind string `json:"bind_addr"`
+	}
+	json.Unmarshal(raw, &cfg)
+	stage, err := net.Listen("tcp", cfg.Bind)
+	if err != nil {
+		return 1
+	}
+	go func() {
+		for {
+			c, err := stage.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	http.ListenAndServe(flagValue(args, "--bind-addr"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Prompt    []uint64 `json:"prompt"`
+			MaxTokens int      `json:"max_tokens"`
+			Stream    bool     `json:"stream"`
+			IDs       bool     `json:"return_token_ids"`
+		}
+		if json.Unmarshal(body, &req) != nil || !req.Stream || !req.IDs || req.MaxTokens != 16 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		// Echo the prompt back, one token per event.
+		for _, id := range req.Prompt {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"token_ids\":[%d]}]}\n\n", id)
+		}
+		if !slices.Contains(req.Prompt, 13) {
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}
+	}))
+	return 0
+}
+
+// freeBase finds three consecutive free loopback ports.
+func freeBase(t *testing.T) uint16 {
+	t.Helper()
+	for base := 41000; base < 60000; base += 3 {
+		var held []net.Listener
+		for i := range 3 {
+			ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+i))
+			if err != nil {
+				break
+			}
+			held = append(held, ln)
+		}
+		for _, ln := range held {
+			ln.Close()
+		}
+		if len(held) == 3 {
+			return uint16(base)
+		}
+	}
+	t.Fatal("no free ports")
+	return 0
+}
+
+func testOptions(t *testing.T, seen *[]supervisor.Config) Options {
+	t.Helper()
+	return Options{
+		Binary: os.Args[0], RuntimeDir: t.TempDir(), Selection: "cpu", Model: "/models/m.gguf",
+		ModelID: "m", Threads: 2, WorkDir: t.TempDir(), PortBase: freeBase(t),
+		confine: func(cfg supervisor.Config) ([]string, error) {
+			*seen = append(*seen, cfg)
+			return cfg.Command, nil
+		},
+	}
+}
+
+func TestWorkerPlansServesAndGenerates(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	job := Job{Chain: "chain-1", Stage: 0, Count: 2, Splits: []uint64{4}, LayerEnd: 4, Context: 512, MaxTokens: 16}
+	pids, stopped := 0, 0
+	job.Started = func(int) (func(), error) { pids++; return func() { stopped++ }, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	w, err := Start(ctx, opts, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.SendListener("0-1").Addr().String(); got != fmt.Sprintf("127.0.0.1:%d", opts.PortBase+1) {
+		t.Fatalf("send listener %s", got)
+	}
+	var out []uint64
+	if err := w.Run(ctx, []uint64{5, 6, 7}, func(ids []uint64) error { out = append(out, ids...); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(out, []uint64{5, 6, 7}) {
+		t.Fatalf("tokens %v", out)
+	}
+	if err := w.Run(ctx, []uint64{13}, func([]uint64) error { return nil }); err == nil {
+		t.Fatal("a cut-off stream passed as a full reply")
+	}
+	w.Close()
+	if pids != 1 || stopped != 1 {
+		t.Fatalf("tracked %d, released %d", pids, stopped)
+	}
+	if left, _ := os.ReadDir(opts.WorkDir); len(left) != 0 {
+		t.Fatalf("work files left behind: %v", left)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("%d confined commands", len(seen))
+	}
+	for _, cfg := range seen {
+		if !cfg.StreamSocketsOnly || !strings.HasPrefix(cfg.DaemonStateDir, opts.WorkDir) ||
+			!slices.Contains(cfg.ExtraROFiles, opts.Model) {
+			t.Fatalf("loose confinement: %+v", cfg)
+		}
+	}
+	plan := strings.Join(seen[0].Command, " ")
+	for _, want := range []string{"plan-split", "--split-at 4", "--run-id chain-1", "--ctx-size 512"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("planner command lacks %q: %s", want, plan)
+		}
+	}
+	if seen[0].BindPort != 0 || len(seen[0].ConnectPorts) != 0 {
+		t.Errorf("the planner got ports: %+v", seen[0])
+	}
+}
+
+func TestWorkerRefusesABusyPort(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", opts.PortBase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if w, err := Start(context.Background(), opts, testJob(0)); err == nil {
+		w.Close()
+		t.Fatal("started beside a stranger on the stage port")
+	}
+}
+
+func TestReadyReportsAPlanThatDoesNotMatch(t *testing.T) {
+	var seen []supervisor.Config
+	job := Job{Chain: "c", Stage: 0, Count: 2, Splits: []uint64{5}, LayerEnd: 5, Context: 512, MaxTokens: 16}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	w, err := Start(ctx, testOptions(t, &seen), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.Ready(ctx); err == nil || ctx.Err() != nil {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -49,10 +49,16 @@ requester ──control── donor 0 ──link──▶ donor 1 ──link─�
 - **Data links.** Each link is its own relay session carried by
   `internal/stagelink`: `i → i+1`, and one from the last donor to donor 0
   for predicted tokens. N stages use N links.
-- **Workers.** Each daemon starts one Skippy stage under the supervisor with
-  a minimal environment, the stream-only socket filter and the thread count
-  its share allows. The worker reaches only loopback ports, where its own
-  daemon bridges to the links.
+- **Workers.** Each daemon starts one Skippy stage as a child under a second,
+  narrower sandbox: a clean environment, the stream-only socket filter, the
+  model file and runtime read-only, and no access to the daemon's state. It
+  uses three fixed loopback ports, where its own daemon bridges to the links.
+- **Planning.** Stage configs come from Skippy's planner, run on each donor.
+  The offer carries every split point and the chain ID, so all donors plan the
+  same split, and a donor refuses a plan that differs from its offer.
+- **Model files.** A donor needs the whole model file and loads only its
+  layers. Donating slices alone needs the planner to work from layer
+  packages.
 
 ## Link setup and authentication
 
@@ -80,6 +86,13 @@ worker still runs only the signed slice within the governor's caps.
   the conversation again from the start; the new donors recompute it. This
   replaces the per-stage rebuild of 06 #51 for chains.
 - A link session lasts an hour; a longer conversation starts a new chain.
+- A chain lease covers one reply, ten minutes at most. Opening the links and
+  loading the layers has three minutes.
+- A donor does not learn that a neighbour stopped from the link alone; the
+  requester cancels the chain.
+- All donors in a chain use one relay.
+- A donor that dies without reporting is found by the reply stalling: 10 s
+  between tokens, 60 s before the first.
 - Links carry padded frames. Response cadence toward the requester follows
   08 §5 as today.
 
@@ -100,7 +113,7 @@ across hardware, so a mismatch is judged with a tolerance.
 | `sharedrequester` | build a chain, verify donor keys, hand out links |
 | `qm-daemon` donor | bridge worker ports to links; worker lifecycle |
 | `governor/supervisor` | more than one bind port (the first stage serves an API and receives the return) |
-| Skippy fork | release builds for Linux (CUDA, Vulkan, CPU), pinned by hash and mirrored |
+| Skippy fork | requester-chosen ranges in the planner (`--split-at`, `--run-id`); release builds for Linux (CUDA, Vulkan, CPU), pinned by hash and mirrored |
 | Docs | amend 06 #51; SPEC §10 and 09 for the new messages |
 
 ## Confirmed with the fork
