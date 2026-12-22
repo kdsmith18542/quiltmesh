@@ -190,9 +190,8 @@ only behind passed gates.
     findable in search ("pitch in" is an everyday phrase anyone can
     use), and over PitchInfer because "infer" is jargon. Tagline does
     the explaining, e.g. "Quiltmesh — run AI models together." Protocol
-    identifiers use `quiltmesh` / `qm` (SPEC). Before public launch:
-    trademark search (US, EU, UK) and buy quiltmesh.com/.org/.app; if
-    either fails, fall back to PitchIn.
+    identifiers use `quiltmesh` / `qm` (SPEC). Trademark search done
+    with no conflict found; quiltmesh.com is registered and in use.
 
 20. **Phase 0 test model** (S2, 18 Dec 2026): Qwen3, official
     `Qwen/` GGUF repos, Apache-2.0 (repo `LICENSE` file and card),
@@ -795,8 +794,8 @@ Blocking before Phase 0 development starts:
   maintainer moderation UI are not built; final request/vote anti-abuse
   tuning, moderation SLA/runbook and whether optional third-party curated
   indexes are offered in-app remain operational decisions (`10` §6–8).
-- **Brand/legal:** trademark search and domain purchase for Quiltmesh
-  before any public release (06 #19).
+- **Brand/legal:** done: trademark search found no conflict and
+  quiltmesh.com is in use (06 #19).
 
 Non-blocking for development: credit-ledger format, compiler cost-model
 calibration and real-model/MoE scale ONNX pipeline runtime remain scheduled
