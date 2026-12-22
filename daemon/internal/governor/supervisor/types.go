@@ -40,6 +40,7 @@ type Report struct {
 	MemoryLimitBytes uint64   `json:"memoryLimitBytes,omitempty"`
 	TasksMax         int      `json:"tasksMax,omitempty"`
 	BindPort         uint16   `json:"bindPort,omitempty"`
+	ExtraBindPorts   []uint16 `json:"extraBindPorts,omitempty"`
 	ConnectPorts     []uint16 `json:"connectPorts,omitempty"`
 	GPU              bool     `json:"gpu,omitempty"`
 	Supervised       bool     `json:"supervised"`

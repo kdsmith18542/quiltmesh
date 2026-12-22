@@ -33,6 +33,7 @@ const sandboxReportPrefix = "QM_SANDBOX_REPORT "
 type innerConfig struct {
 	StateDir            string   `json:"stateDir"`
 	BindPort            uint16   `json:"bindPort"`
+	ExtraBindPorts      []uint16 `json:"extraBindPorts,omitempty"`
 	ConnectPorts        []uint16 `json:"connectPorts"`
 	ExtraReadOnly       []string `json:"extraReadOnly"`
 	ExtraROFiles        []string `json:"extraROFiles"`
@@ -349,6 +350,7 @@ func (s *linuxSupervisor) startOne(cfg Config, useSystemd bool, systemdRunPath, 
 	innerCfg := innerConfig{
 		StateDir:            cfg.DaemonStateDir,
 		BindPort:            cfg.BindPort,
+		ExtraBindPorts:      append([]uint16(nil), cfg.ExtraBindPorts...),
 		ConnectPorts:        append([]uint16(nil), cfg.ConnectPorts...),
 		ExtraReadOnly:       append([]string(nil), cfg.ExtraReadOnly...),
 		ExtraROFiles:        append([]string(nil), cfg.ExtraROFiles...),
@@ -443,6 +445,7 @@ func (s *linuxSupervisor) startOne(cfg Config, useSystemd bool, systemdRunPath, 
 			MemoryLimitBytes: cfg.MemoryBytes,
 			TasksMax:         cfg.TasksMax,
 			BindPort:         cfg.BindPort,
+			ExtraBindPorts:   append([]uint16(nil), cfg.ExtraBindPorts...),
 			ConnectPorts:     append([]uint16(nil), cfg.ConnectPorts...),
 			GPU:              cfg.GPU,
 			Supervised:       true,
@@ -715,8 +718,10 @@ func buildRules(cfg innerConfig, daemonPath, selfPath string) ([]landlock.Rule, 
 		}
 	}
 	var netRules []landlock.Rule
-	if cfg.BindPort > 0 {
-		netRules = append(netRules, landlock.BindTCP(cfg.BindPort))
+	for _, p := range append([]uint16{cfg.BindPort}, cfg.ExtraBindPorts...) {
+		if p > 0 {
+			netRules = append(netRules, landlock.BindTCP(p))
+		}
 	}
 	for _, p := range cfg.ConnectPorts {
 		if p > 0 {
@@ -898,6 +903,7 @@ func ExecInner(args []string) int {
 		MemoryLimitBytes: cfg.MemoryBytes,
 		TasksMax:         cfg.TasksMax,
 		BindPort:         cfg.BindPort,
+		ExtraBindPorts:   cfg.ExtraBindPorts,
 		ConnectPorts:     cfg.ConnectPorts,
 		GPU:              cfg.GPU,
 		Supervised:       true,

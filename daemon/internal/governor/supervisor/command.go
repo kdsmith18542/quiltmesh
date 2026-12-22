@@ -23,6 +23,9 @@ type Config struct {
 	Command        []string
 	DaemonStateDir string
 	BindPort       uint16
+	// ExtraBindPorts are further loopback ports the child may listen on
+	// (enforced by Landlock on Linux only).
+	ExtraBindPorts []uint16
 	ConnectPorts   []uint16
 	ExtraReadOnly  []string
 	ExtraROFiles   []string

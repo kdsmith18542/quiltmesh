@@ -28,6 +28,9 @@ func TestMain(m *testing.M) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
 	}
+	if ports := os.Getenv("QM_SANDBOX_BINDS"); ports != "" {
+		os.Exit(runBindHelper(ports))
+	}
 	if os.Getenv("QM_SANDBOX_HELPER") == "1" {
 		os.Exit(runSandboxHelper())
 	}
@@ -661,5 +664,65 @@ func TestLinuxSandboxStreamSocketsOnly(t *testing.T) {
 		if !res.AllowedConnectOK || !res.BindOK {
 			t.Errorf("TCP on the allowed ports failed under stream-only: %+v", res)
 		}
+	}
+}
+
+// runBindHelper prints one "port ok" or "port denied" line per listed port.
+func runBindHelper(ports string) int {
+	for _, port := range strings.Split(ports, ",") {
+		ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+		switch {
+		case err == nil:
+			_ = ln.Close()
+			fmt.Println(port, "ok")
+		case errors.Is(err, syscall.EACCES):
+			fmt.Println(port, "denied")
+		default:
+			fmt.Println(port, err)
+		}
+	}
+	return 0
+}
+
+func TestLinuxSandboxExtraBindPorts(t *testing.T) {
+	var ports [3]uint16
+	for i := range ports {
+		p, err := allocateLoopbackPort("127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ports[i] = p
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	var stdout, stderr strings.Builder
+	cfg := Config{
+		Command:        []string{os.Args[0]},
+		DaemonStateDir: stateDir,
+		BindPort:       ports[0],
+		ExtraBindPorts: []uint16{ports[1]},
+		CPUPct:         10,
+		MemoryMiB:      64,
+		TasksMax:       128,
+		InnerBinary:    os.Args[0],
+		Env:            setTestEnv(os.Environ(), "QM_SANDBOX_BINDS", fmt.Sprintf("%d,%d,%d", ports[0], ports[1], ports[2])),
+		Stdout:         &stdout,
+		Stderr:         &stderr,
+	}
+	h, err := Start(cfg)
+	if err != nil {
+		t.Fatalf("Start: %v\nstderr:\n%s", err, stderr.String())
+	}
+	select {
+	case <-h.Done():
+	case <-time.After(15 * time.Second):
+		h.Stop(2 * time.Second)
+		t.Fatalf("helper timed out; stderr=%s", stderr.String())
+	}
+	if layer, ok := h.Report().LayerStatusOf("landlock"); !ok || layer.Status != StatusEnforced {
+		t.Skip("Landlock network rules are not enforced here")
+	}
+	want := fmt.Sprintf("%d ok\n%d ok\n%d denied\n", ports[0], ports[1], ports[2])
+	if got := stdout.String(); got != want {
+		t.Fatalf("binds = %q, want %q (stderr %q)", got, want, stderr.String())
 	}
 }
