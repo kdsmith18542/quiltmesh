@@ -2,7 +2,8 @@
 
 Status: review and plan, 21 Dec 2026. Covers the pipeline (3b) path in
 [09](../../09-shared-inference-routing.md), the relay transport, the donor
-executor and discovery. MoE specifics are in [moe-pipeline](moe-pipeline.md).
+executor and discovery. MoE specifics are in [moe-pipeline](moe-pipeline.md);
+longer-running research is in [rnd-tracks](rnd-tracks.md).
 
 ## Where a pipeline hop's time goes today
 
