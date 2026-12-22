@@ -869,6 +869,7 @@ var errSharedDonorIdleSession = errors.New("shared donor idle session refresh")
 func openSharedDonorPeer(ctx context.Context, cfg sharednet.PeerConfig) (*sharednet.Peer, error) {
 	hsCtx, cancel := context.WithTimeout(ctx, sharedDonorIdleSessionTTL)
 	defer cancel()
+	cfg.RelayClock = cfg.Now == nil
 	peer, err := sharednet.OpenPeer(hsCtx, cfg)
 	if err != nil {
 		if errors.Is(hsCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {

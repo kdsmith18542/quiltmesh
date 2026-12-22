@@ -478,7 +478,7 @@ func (s *Service) requestShared(ctx context.Context, req Request, opts requestOp
 	peer, err := sharednet.OpenPeer(reqCtx, sharednet.PeerConfig{
 		RelayURL: chosen.RelayURL, RelayTicket: chosen.RelayTicket, SessionID: sessionID,
 		Role: relaywire.RoleRequester, Mode: sharedflow.ModeWhole,
-		HTTP: s.HTTP, Now: nowFn,
+		HTTP: s.HTTP, Now: nowFn, RelayClock: s.Now == nil,
 	})
 	if err != nil {
 		if reqCtx.Err() != nil {

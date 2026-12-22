@@ -583,6 +583,11 @@ type PeerConfig struct {
 	// after introduces are exchanged. Private-network clients set this to the
 	// attested server session key so relay substitution fails closed.
 	ExpectedPeerKey []byte
+	// RelayClock moves Now to agree with the relay's HTTP Date header when
+	// the two differ by more than a minute (bounded to an hour), so a host
+	// with a wrong clock can still complete the handshake. Production peers
+	// set it; tests with a fixed Now leave it off.
+	RelayClock bool
 }
 
 // Peer is an established sharedsession over a relay-only HTTPS endpoint.
@@ -618,6 +623,16 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if cfg.RelayClock {
+		off, err := relayClockOffset(ctx, cfg.HTTP, cfg.RelayURL, cfg.Now)
+		if err != nil {
+			return nil, err
+		}
+		if off != 0 {
+			local := cfg.Now
+			cfg.Now = func() time.Time { return local().Add(off) }
+		}
 	}
 	kp := cfg.OwnKey
 	if kp == nil {
