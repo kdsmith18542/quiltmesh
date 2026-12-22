@@ -126,6 +126,11 @@ tiling/signing; no arbitrary uploads, 06 #35 and
   **18.8%** (gate ≤30%). The ratio includes draft load and first-token
   time, so it is above the size-only 12.7%; on slower links download time
   dominates and the ratio moves toward 12.7%.
+  Same files and machine, draft load to first token by backend (GTX 1080,
+  `-gpu`): CPU 4.1 s, Vulkan (b13465) 2.3 s, CUDA 12.4 (b12845) 1.4 s.
+  With the measured 14.0 s draft download and 101.8 s full download that
+  gives 16.0% on Vulkan and 15.1% on CUDA. Backend throughput on the same
+  card is in S6.
 - Gate: progressive acquisition completes — a model first run in
   draft mode ends up fully local without user action.
   **Built:** the pending plan is persisted and resumed after a restart
