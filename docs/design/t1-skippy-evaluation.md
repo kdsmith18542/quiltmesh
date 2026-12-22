@@ -113,7 +113,10 @@ Results for steps 1–4: [T1-S1](../../spikes/results/T1-S1.md). Splits
 match llama-server and cost one round trip per token; over the relay they
 still match, and a pipelined tunnel keeps latency at the relay's minimum
 even when a message spans several frames. Across two continents a split
-ran at 1.4–2.9 tok/s against a 3.2 tok/s floor, before pipelining.
-Outputs differ only at near-ties. A worker confined like the daemon gives
-the same text, survives replacement mid-conversation and is killed by the
-governor when it exceeds its VRAM share; UDP is not yet blocked.
+ran at 1.4–2.9 tok/s against a 3.2 tok/s floor before pipelining, and at
+3.99 tok/s then 1.4–2.0 with it; the later slowdown is not explained.
+Outputs differ only at near-ties. A Vulkan worker confined like the daemon
+gives the same text, survives replacement mid-conversation and is killed by
+the governor when it exceeds its VRAM share; UDP is not yet blocked, CUDA
+does not yet start inside the sandbox, and a CPU donor's share must set its
+thread count.

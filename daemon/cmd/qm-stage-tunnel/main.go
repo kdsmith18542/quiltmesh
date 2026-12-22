@@ -68,6 +68,7 @@ func main() {
 	fs.IntVar(&maxFrame, "max-frame", chunk, "largest payload per frame in bytes (lower it to test split messages)")
 	fs.IntVar(&sendDepth, "send-depth", 4, "frames posted to the relay at once")
 	fs.IntVar(&recvDepth, "recv-depth", 4, "long-poll receives kept open at once")
+	relayClock := fs.Bool("relay-clock", false, "take the handshake time from the relay's Date header instead of the local clock")
 	fs.DurationVar(&coalesce, "coalesce", time.Millisecond, "keep reading this long after the first bytes before sending a frame; 0 sends each read")
 	_ = fs.Parse(os.Args[2:])
 	if maxFrame < 1 || maxFrame > chunk {
@@ -84,6 +85,14 @@ func main() {
 		log.Fatal(err)
 	}
 	t := &tunnel{relay: *relayURL, ticket: *ticket, prefix: *prefix, http: client, wait: *wait}
+	if *relayClock {
+		off, err := relayOffset(client, *relayURL)
+		if err != nil {
+			log.Fatalf("relay clock: %v", err)
+		}
+		t.offset = off
+		log.Printf("relay clock: local clock is %s behind the relay", off)
+	}
 	go t.report()
 	if mode == "listen" {
 		err = t.listen(*local)
@@ -114,6 +123,27 @@ type tunnel struct {
 	relay, ticket, prefix string
 	http                  *http.Client
 	wait                  time.Duration
+	offset                time.Duration // added to the local clock (see -relay-clock)
+}
+
+func (t *tunnel) now() time.Time { return time.Now().Add(t.offset).UTC() }
+
+// relayOffset returns how far the relay's clock (its HTTP Date header) is
+// ahead of the local one. Introduces are rejected beyond relaywire's
+// MaxClockSkew, so a host with a wrong clock cannot open sessions otherwise.
+func relayOffset(client *http.Client, relay string) (time.Duration, error) {
+	start := time.Now()
+	resp, err := client.Head(relay)
+	if err != nil {
+		return 0, err
+	}
+	resp.Body.Close()
+	at, err := http.ParseTime(resp.Header.Get("Date"))
+	if err != nil {
+		return 0, err
+	}
+	mid := start.Add(time.Since(start) / 2)
+	return at.Sub(mid).Round(time.Second), nil
 }
 
 func (t *tunnel) report() {
@@ -136,7 +166,7 @@ func (t *tunnel) open(ctx context.Context, id string, role relaywire.Role) (*sha
 	if err != nil {
 		return nil, nil, err
 	}
-	intro, err := relaywire.NewIntroduce(id, t.ticket, kp, time.Now().UTC())
+	intro, err := relaywire.NewIntroduce(id, t.ticket, kp, t.now())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -161,6 +191,7 @@ func (t *tunnel) open(ctx context.Context, id string, role relaywire.Role) (*sha
 	sess, err := relaywire.Establish(relaywire.EstablishConfig{
 		Role: role, OwnKey: kp, OwnIntroduce: intro, PeerIntroduce: peer,
 		Path: relaywire.Path{RelayURL: t.relay, RelayTicket: t.ticket},
+		Now:  t.now,
 	})
 	return ep, sess, err
 }
