@@ -49,17 +49,20 @@ type StageHelperSpec struct {
 	// the helper when the governor launches it.
 	ParentJob uintptr
 	Env       []string
+	// Stderr optionally receives the helper's stderr (default: discarded).
+	Stderr *os.File
 }
 
 // StageHelper is a running confined qm-stage-exec process. Stdin/Stdout are
 // the parent's ends of the helper's stdio (the same socket on macOS).
 type StageHelper struct {
-	Stdin  *os.File
-	Stdout *os.File
-	pid    int
-	done   chan struct{}
-	killFn func()
-	once   sync.Once
+	Stdin    *os.File
+	Stdout   *os.File
+	pid      int
+	done     chan struct{}
+	exitCode int
+	killFn   func()
+	once     sync.Once
 }
 
 // PID returns the helper process ID.
@@ -67,6 +70,12 @@ func (h *StageHelper) PID() int { return h.pid }
 
 // Done is closed when the helper process has exited.
 func (h *StageHelper) Done() <-chan struct{} { return h.done }
+
+// ExitCode returns the helper's exit status once Done is closed.
+func (h *StageHelper) ExitCode() int {
+	<-h.done
+	return h.exitCode
+}
 
 // Kill terminates the helper (and its job/process group).
 func (h *StageHelper) Kill() {

@@ -164,9 +164,16 @@ func Prepare(t *testing.T) Setup {
 }
 
 // Collect reads the child's output, tries an inbound connection when the
-// child reports a listener, and returns the decoded result.
-func Collect(t *testing.T, r io.Reader, timeout time.Duration) Result {
+// child reports a listener, and returns the decoded result. diag (optional)
+// adds child diagnostics (exit code, stderr) to a failure.
+func Collect(t *testing.T, r io.Reader, timeout time.Duration, diag func() string) Result {
 	t.Helper()
+	more := func() string {
+		if diag == nil {
+			return ""
+		}
+		return "\n" + diag()
+	}
 	type line struct {
 		s   string
 		err error
@@ -185,7 +192,7 @@ func Collect(t *testing.T, r io.Reader, timeout time.Duration) Result {
 		select {
 		case l := <-lines:
 			if l.err != nil {
-				t.Fatalf("probe child exited without a result; output:\n%s", strings.Join(seen, "\n"))
+				t.Fatalf("probe child exited without a result; output:\n%s%s", strings.Join(seen, "\n"), more())
 			}
 			seen = append(seen, l.s)
 			if addr, ok := strings.CutPrefix(l.s, "LISTEN "); ok {
@@ -202,7 +209,7 @@ func Collect(t *testing.T, r io.Reader, timeout time.Duration) Result {
 				return res
 			}
 		case <-deadline:
-			t.Fatalf("probe child timed out; output:\n%s", strings.Join(seen, "\n"))
+			t.Fatalf("probe child timed out; output:\n%s%s", strings.Join(seen, "\n"), more())
 		}
 	}
 }

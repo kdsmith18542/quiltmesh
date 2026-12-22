@@ -52,7 +52,9 @@ func StartStageHelper(spec StageHelperSpec) (*StageHelper, error) {
 	cmd.Dir = filepath.Dir(spec.Executor)
 	cmd.Stdin = child
 	cmd.Stdout = child
-	cmd.Stderr = nil
+	if spec.Stderr != nil {
+		cmd.Stderr = spec.Stderr
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		_ = child.Close()
@@ -68,6 +70,9 @@ func StartStageHelper(spec StageHelperSpec) (*StageHelper, error) {
 	}
 	go func() {
 		_ = cmd.Wait()
+		if cmd.ProcessState != nil {
+			h.exitCode = cmd.ProcessState.ExitCode()
+		}
 		close(h.done)
 	}()
 	return h, nil

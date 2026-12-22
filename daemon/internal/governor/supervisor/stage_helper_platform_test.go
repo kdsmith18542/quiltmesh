@@ -3,6 +3,9 @@
 package supervisor
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,12 +30,19 @@ func testExecutable(t *testing.T) string {
 // Job on Windows, Seatbelt on macOS) and checks the escape probes.
 func TestStageHelperEscapeProbes(t *testing.T) {
 	s := stageprobe.Prepare(t)
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer errR.Close()
 	h, err := StartStageHelper(StageHelperSpec{
 		Executor:      testExecutable(t),
 		ReadOnlyDirs:  []string{s.AllowedDir},
 		ReadOnlyFiles: []string{s.AllowedFile},
 		Env:           s.Env,
+		Stderr:        errW,
 	})
+	_ = errW.Close()
 	if err != nil {
 		t.Fatalf("StartStageHelper: %v", err)
 	}
@@ -40,7 +50,25 @@ func TestStageHelperEscapeProbes(t *testing.T) {
 		h.Kill()
 		h.CloseFiles()
 	}()
-	res := stageprobe.Collect(t, h.Stdout, 60*time.Second)
+	var stderr bytes.Buffer
+	stderrDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&stderr, io.LimitReader(errR, 64<<10))
+		close(stderrDone)
+	}()
+	diag := func() string {
+		select {
+		case <-h.Done():
+		case <-time.After(5 * time.Second):
+			return "helper still running"
+		}
+		select {
+		case <-stderrDone:
+		case <-time.After(2 * time.Second):
+		}
+		return fmt.Sprintf("helper exit code 0x%x; stderr:\n%s", uint32(h.ExitCode()), stderr.String())
+	}
+	res := stageprobe.Collect(t, h.Stdout, 60*time.Second, diag)
 	stageprobe.Check(t, s, res)
 }
 
@@ -59,7 +87,7 @@ func TestStageHelperUnconfinedRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	res := stageprobe.Collect(t, out, 30*time.Second)
+	res := stageprobe.Collect(t, out, 30*time.Second, nil)
 	if res.Error == "" {
 		t.Fatalf("unconfined helper passed VerifyStageConfinement: %+v", res)
 	}
@@ -85,7 +113,7 @@ func TestStageBrokerLaunchesConfinedHelper(t *testing.T) {
 		t.Fatalf("broker spawn: %v", err)
 	}
 	defer rh.Kill()
-	res := stageprobe.Collect(t, rh.Stdout, 60*time.Second)
+	res := stageprobe.Collect(t, rh.Stdout, 60*time.Second, nil)
 	stageprobe.Check(t, s, res)
 	// The broker refuses paths the daemon itself may not read.
 	if _, err := client.Spawn(stagebroker.SpawnRequest{ReadOnlyFiles: []string{s.SecretFile}}, 30*time.Second); err == nil {

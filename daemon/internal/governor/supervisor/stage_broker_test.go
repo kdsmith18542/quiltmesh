@@ -3,6 +3,7 @@ package supervisor
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -16,8 +17,12 @@ func TestBuildConfigDerivesStageBrokerPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	daemon := filepath.Join(binDir, "qm-daemon")
-	stageExec := filepath.Join(binDir, "qm-stage-exec")
+	exeSuffix := ""
+	if runtime.GOOS == "windows" {
+		exeSuffix = ".exe"
+	}
+	daemon := filepath.Join(binDir, "qm-daemon"+exeSuffix)
+	stageExec := filepath.Join(binDir, "qm-stage-exec"+exeSuffix)
 	ort := filepath.Join(ortDir, "libonnxruntime.so")
 	for _, f := range []string{daemon, stageExec, ort} {
 		if err := os.WriteFile(f, []byte("x"), 0o700); err != nil {

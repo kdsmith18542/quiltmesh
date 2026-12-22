@@ -132,7 +132,12 @@ func createStageProcess(spec StageHelperSpec, sid *windows.SID, job windows.Hand
 		_ = stdinW.Close()
 		return nil, err
 	}
-	nul, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	var nul *os.File
+	if spec.Stderr != nil {
+		nul, err = dupFile(spec.Stderr)
+	} else {
+		nul, err = os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	}
 	if err != nil {
 		_ = stdinR.Close()
 		_ = stdinW.Close()
@@ -244,12 +249,25 @@ func createStageProcess(spec StageHelperSpec, sid *windows.SID, job windows.Hand
 	}
 	go func() {
 		_, _ = windows.WaitForSingleObject(proc, windows.INFINITE)
+		var code uint32
+		if windows.GetExitCodeProcess(proc, &code) == nil {
+			h.exitCode = int(code)
+		}
 		_ = windows.CloseHandle(proc)
 		// KILL_ON_JOB_CLOSE: closing the last job handle reaps anything left.
 		_ = windows.CloseHandle(job)
 		close(h.done)
 	}()
 	return h, nil
+}
+
+func dupFile(f *os.File) (*os.File, error) {
+	var out windows.Handle
+	self := windows.CurrentProcess()
+	if err := windows.DuplicateHandle(self, windows.Handle(f.Fd()), self, &out, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(out), f.Name()), nil
 }
 
 // VerifyStageConfinement is called by qm-stage-exec -sandbox on Windows. It
