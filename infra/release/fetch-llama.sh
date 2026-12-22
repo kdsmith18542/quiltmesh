@@ -72,5 +72,14 @@ if [ -n "$GPU_ASSET" ]; then
   test -n "$LIB" || { echo "missing $GPU_LIB in $GPU_ASSET" >&2; exit 1; }
   mkdir -p "$OUT/gpu"
   cp -L "$LIB" "$OUT/gpu/$GPU_LIB"
+  # The Vulkan library needs libggml-base.so.1 from the parent folder. At
+  # run time llama-server has already loaded it, but AppImage bundling
+  # resolves each library on its own, so add the parent folder to its
+  # search path.
+  case "$GPU_LIB" in
+    *.so)
+      command -v patchelf >/dev/null || { echo "patchelf is required" >&2; exit 1; }
+      patchelf --set-rpath '$ORIGIN:$ORIGIN/..' "$OUT/gpu/$GPU_LIB" ;;
+  esac
 fi
 echo "llama.cpp $TAG ($1): $(find "$OUT" -type f | wc -l) files"
