@@ -219,7 +219,10 @@ func createStageProcess(spec StageHelperSpec, sid *windows.SID, job windows.Hand
 		},
 		ProcThreadAttributeList: attrs.List(),
 	}
-	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT | windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_NO_WINDOW)
+	// DETACHED_PROCESS: no console. A console process gets a conhost.exe
+	// in its job, which the one-process limit and child-process policy
+	// refuse (STATUS_DLL_INIT_FAILED); stdio uses the inherited handles.
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT | windows.EXTENDED_STARTUPINFO_PRESENT | windows.DETACHED_PROCESS)
 	var pi windows.ProcessInformation
 	err = windows.CreateProcess(appName, cmdLine, nil, nil, true, flags, &envBlock[0], curDir, &si.StartupInfo, &pi)
 	runtime.KeepAlive(handles)
