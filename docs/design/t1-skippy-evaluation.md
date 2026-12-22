@@ -109,9 +109,11 @@ Uses models already on hand (Qwen3 0.6B and 8B GGUF); GLM-4.7-Flash
    conversation.
 5. Record results in `spikes/results/` and decide 3b's executor.
 
-Results for steps 1–3: [T1-S1](../../spikes/results/T1-S1.md). Splits
+Results for steps 1–4: [T1-S1](../../spikes/results/T1-S1.md). Splits
 match llama-server and cost one round trip per token; over the relay they
-still match, and with one frame per stage message the latency is at
-the relay's minimum. Across two continents a split ran at 1.4–2.9 tok/s
-against a 3.2 tok/s floor. Outputs differ only at near-ties.
-Step 4 remains.
+still match, and a pipelined tunnel keeps latency at the relay's minimum
+even when a message spans several frames. Across two continents a split
+ran at 1.4–2.9 tok/s against a 3.2 tok/s floor, before pipelining.
+Outputs differ only at near-ties. A worker confined like the daemon gives
+the same text, survives replacement mid-conversation and is killed by the
+governor when it exceeds its VRAM share; UDP is not yet blocked.
