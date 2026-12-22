@@ -82,7 +82,9 @@ them (06 #28, #33).
    Local inference is never donation.
 8. **Anti-hijack by construction.** No arbitrary code or workloads,
    sandboxed executors, signed threshold updates, no central control
-   plane or admin keys, no liquid reward worth farming.
+   plane or admin keys that can make a node run anything (a central route
+   planner only suggests signed, allowlisted slices; 06 #52), no liquid
+   reward worth farming.
 9. **Monetize speed, never access.** Free Local inference unlimited;
    Shared mode free fair-use; ad-boost and premium servers for faster/
    private network inference. Revenue funds public-good infrastructure
@@ -99,7 +101,8 @@ them (06 #28, #33).
 - No DHT keyword search; no pickle; no gated/non-redistributable
   model redistribution; no arbitrary user-uploaded models in the shared
   catalogue; no transferable reputation/credits.
-- No new inference engine; build on llama.cpp/MLX/ONNX-class runtimes.
+- No inference engine from scratch; Local mode uses llama.cpp and Shared
+  mode slice executors build on ggml (06 #50).
 - No institutional product: no enterprise tier, managed LAN caches,
   support contracts or institutional revenue.
 - No paywalling local use or basic distribution; no tracking ads.

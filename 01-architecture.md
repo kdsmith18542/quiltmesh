@@ -61,8 +61,8 @@ visible). Governor is a separate process above the daemon/executors
    measured RTT/bandwidth, same-region preference, persistent pre-warmed
    connections (warm routes), activation compression, microbatching and
    filling pipeline bubbles with queued requests. Expert tiles prefetched
-   per session, never per token over WAN. Speculation optional, never
-   load-bearing.
+   per session, never per token over WAN. Speculation is lossless and
+   load-bearing for Shared mode speed (06 #53).
 3. **Transfer engine.** Own tile protocol over iroh QUIC (SPEC §7–8):
    LAN peers first, direct internet peers second, HTTPS range requests
    to the upstream host or project mirror always running alongside as
@@ -98,9 +98,11 @@ visible). Governor is a separate process above the daemon/executors
    Modes: Local inference; Shared mode pipeline stage
    execution over encrypted QUIC in small preemptible units; maintainer
    fallback; draft+cascade;
-   batch work units with quorum. Requester daemon coordinates its own pipeline — no
-   central scheduler. Batch projects use federated coordinators.
-   Checkpoint/resume on churn; recompute beats KV migration on WAN.
+   batch work units with quorum. Requester daemon coordinates its own pipeline; the
+   tracker may plan routes and slice assignments (06 #52). Batch
+   projects use federated coordinators. Donors hold conversation state;
+   on churn a replacement rebuilds it from the requester's stage inputs
+   (06 #51).
 5. **Reciprocity.** Local ledger of signed receipts (seeding, stages
    run, spot-check results) → queue/download priority. Pairwise/local
    first; portable signed receipts later. Credits non-transferable,

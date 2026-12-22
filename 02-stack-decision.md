@@ -79,7 +79,9 @@ at the end.
   `llama-server` executor; the remote request reaches it only through
   the daemon's own messages. Only certified maintainer nodes (CPU-only,
   25% CPU/RAM caps) run it; volunteer donors run slices only (06 #45).
-- **Shared mode pipeline stages (Phase 3b, including DeepSeek-class
+- **Shared mode pipeline stages** (superseded for new work by 06 #50:
+  slices run as ggml layer ranges of the catalog GGUF; the ONNX path
+  below is built and stays until parity). **Phase 3b, including DeepSeek-class
   MoE): ONNX Runtime raw sessions**, one signed subgraph per stage,
   explicit hidden-state + past_key_values tensors, external-data
   weights hashed/signed per tile, stage/expert slices sized to fit

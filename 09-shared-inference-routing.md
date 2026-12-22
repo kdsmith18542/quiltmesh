@@ -28,7 +28,8 @@ beyond 512 slots, and DeepSeek-class MoE placement.
 
 - A **Local inference** request never uses this protocol; Shared mode is an
   explicit user opt-in (06 #33).
-- A Shared mode requester needs **no model file** and runs no model locally.
+- A Shared mode requester needs **no whole-model file**; it may download a
+  per-model kit of at most 1 GB (tokenizer, embedding, output head; 06 #57).
   It receives token outputs (and can display them) while donors hold slices.
 - Shared mode has its own chat, which routes to the swarm and, when needed,
   to maintainer nodes (06 #45):
@@ -133,7 +134,8 @@ A **warm route** is a cached, requester-owned plan that maps a signed model's
 stages/slices to donor session endpoints (through relays; the entry carries
 the relay URL/ticket and optional per-session `sessionId`) that already have
 the stage files loaded or locally cached, with live leases and pre-warmed
-connections. There is no central scheduler.
+connections. The tracker may plan routes and slice assignments; the
+requester verifies and owns its route (06 #52).
 
 1. **Catalogue:** requester verifies manifest + log proof + trust policy.
 2. **Tokenizer:** requester obtains/verifies tiny tokenizer assets from

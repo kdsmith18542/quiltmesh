@@ -120,7 +120,10 @@ targets, and a user can lower or disable a resource type at any time.
   host is rejected (SPEC §5 step 6).
 
 ### 2. Hijacking the network
-- No central control plane, no admin keys, no global kill switch.
+- No central control plane, no admin keys, no global kill switch. The
+  tracker may plan routes (06 #52) but can only suggest signed,
+  allowlisted slices; it cannot make a node run code or exceed its
+  governor.
 - Indexes are views; clients verify signed manifests themselves.
   Captured index can hide, not forge — but it can list a validly
   signed malicious model, which is why signer trust (above) and the

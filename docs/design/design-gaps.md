@@ -1,6 +1,7 @@
 # Design gap review
 
-Status: review, 22 Dec 2026. Read across 00–13, SPEC, the design notes
+Status: review, 22 Dec 2026. Section A and B1–B2 were decided the same
+day as 06 #50–#59; B3–B7 remain open work. Read across 00–13, SPEC, the design notes
 and [speed-and-capacity](speed-and-capacity.md) /
 [rnd-tracks](rnd-tracks.md) to find conflicts and missing plans before
 the next stretch of work. Section A needs decisions (recorded in 06 once
@@ -54,12 +55,10 @@ only for tiny models and tests.
 
 C2 (slice assignment) and T4 (route planning) have the tracker plan,
 while 01 and 09 §3 say "no central scheduler" and 00/03 say "no central
-control plane". Recommendation: an **advisory planner**. The tracker
-suggests slice assignments and candidate routes from signed hints; the
-donor's governor decides what it hosts and the requester decides and
-verifies its route. Trackers stay federated, see no content, cannot make
-a node execute anything, and when a tracker is down requesters plan from
-hints as today.
+control plane". Decided (06 #52): the tracker plans centrally. The limits are privacy
+(no content, no profiles) and security (it only suggests signed,
+allowlisted slices and cannot make a node run anything or exceed its
+governor), not decentralization.
 
 ### A4 Speculation becomes load-bearing
 

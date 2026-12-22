@@ -604,6 +604,67 @@ only behind passed gates.
     on a route, while the default 10% promise that makes people
     comfortable donating stays in place for everyone else.
 
+50. **Shared mode slices run on ggml** (22 Dec 2026; [design-gaps](docs/design/design-gaps.md) A1).
+    Pipeline slices are contiguous layer ranges (and expert sets) of the
+    catalog GGUF, run by a slice executor built on ggml, replacing ONNX
+    subgraphs for new work. The executor keeps the stage helper's
+    sandbox, governor admission, duty metering and relay messages; its
+    trust rests on fixed architecture code in the signed executor, an
+    architecture allowlist and data-only weights. Existing ggml stage
+    runtimes (Mesh LLM's Skippy, prima.cpp) are evaluated before writing
+    one. ONNX stays where it is built (embeddings, current tests) until
+    the ggml path reaches parity. Supersedes the 02 Shared mode pipeline
+    choice. *Why:* no per-model export, K-quants and every llama.cpp
+    architecture natively, slices are already tiles, and the same GPU
+    kernels Local mode ships.
+51. **Donors hold conversation state** (22 Dec 2026; A2). Each donor
+    keeps its layers' KV for a session in memory, within its memory
+    share, with an idle timeout, zeroized on drop and never written to
+    disk. The requester keeps the inputs it sent to each stage (about
+    4 KiB per token per hop) so a replacement donor rebuilds its state
+    without rerunning the route. Requester-carried state remains only for
+    tiny models and tests. *Why:* carrying KV on every token grows with
+    context (about 32 MiB per stage each way at 512 slots in P3c's stage).
+52. **The tracker plans routes** (22 Dec 2026; A3). The tracker may plan
+    centrally: slice assignments, routes and backups from signed hints
+    and measured latencies. Its limits are privacy and security, not
+    decentralization. Privacy: it sees no content and builds no per-user
+    or per-donor profiles. Security: it can only suggest signed,
+    allowlisted model slices; it cannot make a node run code, a workload
+    or more than its governor allows, so a compromised tracker cannot
+    turn donors into a botnet (00 pillar 8). Requesters verify routes; when no tracker answers
+    they plan from hints. Amends "no central scheduler" in 01 and 09 §3.
+53. **Speculation is load-bearing, lossless only** (22 Dec 2026; A4).
+    Multi-token passes are the main Shared mode speed lever. Acceptance
+    is standard speculative sampling, so answers match plain decoding;
+    relaxed acceptance is rejected. Amends 01's "never load-bearing".
+54. **Padding with multi-token passes** (22 Dec 2026; A5). Draft tree
+    sizes are padded to fixed buckets and the cadence of 08 §5 / SPEC
+    §10.2 applies per pass, not per token; the latency cost is measured
+    and reported.
+55. **Hedging limits** (22 Dec 2026; A6). A stage is hedged only after it
+    exceeds its 95th-percentile time, to a project node where possible;
+    a hedge to a second donor counts toward the route's exposure.
+56. **Availability prediction stays on the donor** (22 Dec 2026; A7).
+    Each donor predicts its own availability locally and reports only a
+    coarse class in its signed hint; trackers keep no donor history.
+57. **Requester kit** (22 Dec 2026; A8). A Shared mode requester may
+    download a per-model kit (tokenizer, embedding, output head) of at
+    most 1 GB on first use; it never needs a whole-model file. Amends 09
+    §1.
+58. **Project-made model artifacts** (22 Dec 2026; A9). Draft heads,
+    pruned variants and similar derivatives are published only when the
+    upstream license permits derivatives, as separate signed manifests
+    with the project as publisher and `qm-eval-0` results attached; they
+    never replace the upstream model in the catalog.
+59. **Shared mode targets and availability** (22 Dec 2026; design-gaps
+    B1–B2). Starting targets: first token ≤3 s on a warm follow-up and
+    ≤10 s for a new conversation; ≥5 tokens/s for a GLM-4.7-Flash-class
+    model on a regional route. The app offers a model in Shared mode only
+    when the capacity map (C1) estimates a full route meeting them;
+    other models show how many more donors they need and a "tell me when
+    ready" option. Targets are revised with lab and field evidence.
+
 ## Still open
 
 Status per spike and gate is in [05](05-roadmap-kill-gates.md); this
@@ -630,11 +691,10 @@ list keeps the open decisions and work.
   Phase 3 inference donation (06 #29).
 - **Operations:** hosted bootstrap index publishing, production key
   custody and transparency-log deployment; legal review before Phase 3.
-- **Design gap review** ([design-gaps](docs/design/design-gaps.md)):
-  slice runtime (ONNX or ggml), donor-resident conversation state, the
-  tracker as advisory planner, lossless speculation, padding with
-  multi-token passes, hedging exposure, availability prediction, the
-  requester kit and project-made model artifacts.
+- **Design gap follow-ups** ([design-gaps](docs/design/design-gaps.md)
+  B3–B7): long context, mixed backends in one route, model update
+  rollover, donor-to-donor slice seeding and a mirror egress budget, and
+  an opt-in field metric set.
 - **Relay forwarding chain** ([speed-and-capacity](docs/design/speed-and-capacity.md)):
   the relay passes encrypted stage outputs donor to donor on a
   requester-signed route instead of through the requester.
