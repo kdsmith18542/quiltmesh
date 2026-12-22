@@ -2,59 +2,18 @@
 
 package stageexec
 
-import (
-	"os"
-	"path/filepath"
-)
-
 // helperSandboxArgs returns the flags that make qm-stage-exec confine itself
 // to read-only access for its stage files, ONNX Runtime library and system
 // runtime, with no network, writes or child process execution.
 func (s *Stage) helperSandboxArgs() ([]string, error) {
+	dirs, files, executor, err := s.sandboxPaths()
+	if err != nil {
+		return nil, err
+	}
+	if executor != "" {
+		files = append(files, executor)
+	}
 	args := []string{"-sandbox"}
-	dirs := make([]string, 0, 2)
-	if s.cfg.OnnxRuntimePath != "" {
-		abs, err := filepath.Abs(s.cfg.OnnxRuntimePath)
-		if err != nil {
-			return nil, ErrInvalidConfig
-		}
-		info, err := os.Stat(abs)
-		if err != nil {
-			return nil, ErrInvalidConfig
-		}
-		if info.IsDir() {
-			dirs = append(dirs, abs)
-		} else {
-			dirs = append(dirs, filepath.Dir(abs))
-		}
-	}
-	files := make([]string, 0, 2+len(s.weights))
-	seen := map[string]bool{}
-	addFile := func(path string) error {
-		if path == "" {
-			return nil
-		}
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return ErrInvalidConfig
-		}
-		if !seen[abs] {
-			seen[abs] = true
-			files = append(files, abs)
-		}
-		return nil
-	}
-	if err := addFile(s.graph.Path); err != nil {
-		return nil, err
-	}
-	for _, w := range s.weights {
-		if err := addFile(w.Path); err != nil {
-			return nil, err
-		}
-	}
-	if err := addFile(s.cfg.ExecutorPath); err != nil {
-		return nil, err
-	}
 	for _, d := range dirs {
 		args = append(args, "-sandbox-ro-dir", d)
 	}
@@ -68,4 +27,16 @@ func (s *Stage) helperSandboxArgs() ([]string, error) {
 		args = append(args, "-sandbox-gpu")
 	}
 	return args, nil
+}
+
+func (s *Stage) launchHelper() (*launchedHelper, error) {
+	sandboxArgs, err := s.helperSandboxArgs()
+	if err != nil {
+		return nil, ErrInvalidConfig
+	}
+	args := append([]string(nil), sandboxArgs...)
+	if s.cfg.OnnxRuntimePath != "" {
+		args = append(args, "-onnxruntime", s.cfg.OnnxRuntimePath)
+	}
+	return s.startExecHelper(args)
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,12 +42,21 @@ type Config struct {
 	// LocalExecutorPath is the resolved llama-server executable the
 	// supervisor-owned local executor helper is allowed to launch.
 	LocalExecutorPath string
-	InnerBinary       string
-	Stdout            io.Writer
-	Stderr            io.Writer
-	Env               []string
-	LookPath          func(string) (string, error)
-	SystemdProbe      func(string) error
+	// StageExecutorPath is the qm-stage-exec binary the governor's stage
+	// broker launches, confined, on the daemon's behalf (Windows/macOS).
+	// Empty disables the broker; a sandboxed daemon then refuses stages.
+	StageExecutorPath string
+	// StageOnnxRuntime is the ONNX Runtime library stage helpers may load.
+	StageOnnxRuntime string
+	InnerBinary      string
+	// inheritFiles are extra handles the launched daemon inherits (the
+	// Windows stage broker pipes).
+	inheritFiles []*os.File
+	Stdout       io.Writer
+	Stderr       io.Writer
+	Env          []string
+	LookPath     func(string) (string, error)
+	SystemdProbe func(string) error
 }
 
 type parsedDaemonArgs struct {
@@ -64,6 +74,8 @@ type parsedDaemonArgs struct {
 	signedCatalog  string
 	trustRoots     string
 	governorConfig string
+	stageExecutor  string
+	stageRuntime   string
 	gpu            bool
 }
 
@@ -99,6 +111,7 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 		"uplink-mbit": true, "p2p-port": true, "context": true,
 		"allow-origin": true, "native-approval-token-file": true,
 		"sandbox-cpu-pct": true, "sandbox-memory-mib": true, "sandbox-tasks": true,
+		"stage-executor": true, "stage-onnxruntime": true,
 	}
 	boolFlags := map[string]bool{
 		"gpu": true, "watch-stdin": true, "assume-idle": true, "version": true,
@@ -163,6 +176,10 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 			p.trustRoots = val
 		case "governor-config":
 			p.governorConfig = val
+		case "stage-executor":
+			p.stageExecutor = val
+		case "stage-onnxruntime":
+			p.stageRuntime = val
 		}
 	}
 	return p, nil
@@ -257,6 +274,27 @@ func rewriteAddr(args []string, valueIdx int, hasEq bool, addr string) {
 		return
 	}
 	args[valueIdx] = addr
+}
+
+// defaultStageExecutor finds qm-stage-exec next to the daemon binary or on
+// PATH, matching the daemon's own default lookup.
+func defaultStageExecutor(daemonBin string) string {
+	name := "qm-stage-exec"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if daemonBin != "" {
+		p := filepath.Join(filepath.Dir(daemonBin), name)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("qm-stage-exec"); err == nil {
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs
+		}
+	}
+	return ""
 }
 
 // BuildConfig derives the supervisor config from the daemon command/argv,
@@ -413,6 +451,23 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		}
 		roDirs[filepath.Dir(trustRoots)] = true
 	}
+	stageExec := parsed.stageExecutor
+	if stageExec == "" {
+		stageExec = envMapVals["QUILTMESH_STAGE_EXECUTOR"]
+	}
+	stageExecPath := resolveExistingPath(nil, stageExec)
+	if stageExecPath == "" {
+		stageExecPath = defaultStageExecutor(bin)
+	}
+	stageRuntime := parsed.stageRuntime
+	if stageRuntime == "" {
+		stageRuntime = envMapVals["QUILTMESH_ONNXRUNTIME"]
+	}
+	if stageRuntime = strings.TrimSpace(stageRuntime); stageRuntime != "" {
+		if abs, err := filepath.Abs(stageRuntime); err == nil {
+			stageRuntime = abs
+		}
+	}
 	roList := make([]string, 0, len(roDirs))
 	for d := range roDirs {
 		roList = append(roList, d)
@@ -441,6 +496,8 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		ExecDirs:          execList,
 		ExtraROFiles:      roFiles,
 		LocalExecutorPath: llamaPath,
+		StageExecutorPath: stageExecPath,
+		StageOnnxRuntime:  stageRuntime,
 		GPU:               parsed.gpu,
 		CPUPct:            opts.CPUPct,
 		MemoryMiB:         memoryMiB,

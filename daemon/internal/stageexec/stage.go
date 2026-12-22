@@ -662,10 +662,10 @@ func (s *Stage) ExecuteStageTensorsMeasured(ctx context.Context, leaseID string,
 
 // helperPIDLocked returns the warm helper PID. Caller must hold s.execMu.
 func (s *Stage) helperPIDLocked() int {
-	if s.proc == nil || s.proc.exited() || s.proc.cmd == nil || s.proc.cmd.Process == nil {
+	if s.proc == nil || s.proc.exited() {
 		return 0
 	}
-	return s.proc.cmd.Process.Pid
+	return s.proc.pid
 }
 
 func zeroBytes(b []byte) {

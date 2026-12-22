@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageprobe"
 )
 
 func TestMain(m *testing.M) {
@@ -26,6 +27,11 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "balloon" {
 		os.Exit(runDarwinBalloon())
+	}
+	if os.Getenv(stageprobe.EnvChild) == "1" {
+		// Confined stage-helper probe child (stage_helper_platform_test.go).
+		stageprobe.Child(os.Stdout, VerifyStageConfinement)
+		os.Exit(0)
 	}
 	if mode := os.Getenv("QM_DARWIN_SUPERVISOR_HELPER"); mode != "" {
 		os.Exit(runDarwinHelper(mode))

@@ -18,6 +18,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stagebroker"
 )
 
 const (
@@ -50,6 +52,9 @@ type Handle struct {
 	memoryKilled bool
 	local        *darwinLocalHelper
 	localRootPID int
+	// stagePIDs receives qm-stage-exec helpers the stage broker launched
+	// for the daemon; the watchdog counts them in the daemon's envelope.
+	stagePIDs *pidSet
 }
 
 type darwinLocalHelper struct {
@@ -342,6 +347,26 @@ func Start(cfg Config) (*Handle, error) {
 		cfg.LocalExecutorReason = localReason
 	}
 
+	// Seatbelt cannot nest, so the sandboxed daemon cannot confine its
+	// qm-stage-exec helpers itself; this unconfined process launches them
+	// under the stage profile through the broker on an inherited socket.
+	stagePIDs := &pidSet{}
+	var stageDaemonFile *os.File
+	if sandboxOK {
+		if scfg, ok := stageBrokerConfig(cfg); ok {
+			if brokerEnd, daemonEnd, err := stagebroker.NewSocketPair(); err == nil {
+				scfg.OnSpawn = stagePIDs.add
+				go func() { _ = stagebroker.Serve(brokerEnd, scfg) }()
+				stageDaemonFile = daemonEnd
+			}
+		}
+	}
+	closeStageFile := func() {
+		if stageDaemonFile != nil {
+			_ = stageDaemonFile.Close()
+		}
+	}
+
 	argv := make([]string, 0, len(cfg.Command)+5)
 	if taskpolicyOK {
 		argv = append(argv, darwinTaskpolicy, "-b")
@@ -369,11 +394,16 @@ func Start(cfg Config) (*Handle, error) {
 	if localDaemonFile != nil {
 		cmd.ExtraFiles = []*os.File{localDaemonFile}
 	}
+	if stageDaemonFile != nil {
+		cmd.Env = envValueWith(cmd.Env, stagebroker.EnvVar, stagebroker.Endpoint(3+len(cmd.ExtraFiles)))
+		cmd.ExtraFiles = append(cmd.ExtraFiles, stageDaemonFile)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		if localDaemonFile != nil {
 			_ = localDaemonFile.Close()
 		}
+		closeStageFile()
 		local.stop(time.Second)
 		return nil, err
 	}
@@ -382,12 +412,16 @@ func Start(cfg Config) (*Handle, error) {
 		if localDaemonFile != nil {
 			_ = localDaemonFile.Close()
 		}
+		closeStageFile()
 		local.stop(time.Second)
 		return nil, err
 	}
 	if localDaemonFile != nil {
 		_ = localDaemonFile.Close()
 	}
+	// The daemon holds its copy; dropping ours lets the broker see EOF (and
+	// kill every helper) when the daemon exits.
+	closeStageFile()
 
 	layers := []Layer{}
 	if sandboxOK {
@@ -427,15 +461,16 @@ func Start(cfg Config) (*Handle, error) {
 	})
 	execDirs := darwinPathVariants(append(append([]string{}, cfg.ExecDirs...), filepath.Dir(cfg.Command[0])))
 	h := &Handle{
-		cmd:      cmd,
-		stdin:    stdin,
-		report:   rep,
-		limits:   Limits{CPUPct: cfg.CPUPct, MemoryBytes: cfg.MemoryBytes, TasksMax: cfg.TasksMax},
-		execDirs: execDirs,
-		rootPID:  cmd.Process.Pid,
-		started:  time.Now(),
-		done:     make(chan struct{}),
-		local:    local,
+		cmd:       cmd,
+		stdin:     stdin,
+		report:    rep,
+		limits:    Limits{CPUPct: cfg.CPUPct, MemoryBytes: cfg.MemoryBytes, TasksMax: cfg.TasksMax},
+		execDirs:  execDirs,
+		rootPID:   cmd.Process.Pid,
+		started:   time.Now(),
+		done:      make(chan struct{}),
+		local:     local,
+		stagePIDs: stagePIDs,
 	}
 	if local != nil && local.cmd != nil && local.cmd.Process != nil {
 		h.localRootPID = local.cmd.Process.Pid
@@ -520,6 +555,12 @@ func (h *Handle) watch(exitCh <-chan struct{}) {
 				visited[pid] = true
 				localTree[pid] = true
 				queue = append(queue, children[pid]...)
+			}
+		}
+		for _, pid := range h.stagePIDs.drain() {
+			if _, ok := tree[pid]; !ok && pid != os.Getpid() {
+				tree[pid] = &watched{alive: true}
+				seen[pid] = true
 			}
 		}
 		for pid, ppid := range parents {

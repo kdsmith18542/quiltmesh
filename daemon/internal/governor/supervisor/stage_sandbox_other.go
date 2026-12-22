@@ -4,13 +4,12 @@ package supervisor
 
 import "fmt"
 
-// ApplyStageSandbox is implemented as a tighter self-sandbox on Linux. On
-// other platforms qm-stage-exec runs as a child of the already-supervised
-// daemon (Windows AppContainer / macOS Seatbelt) and a separate tighter
-// wrapper is not implemented yet; callers requesting it fail closed.
+// ApplyStageSandbox is the Linux self-sandbox. On Windows and macOS the
+// parent confines qm-stage-exec from outside (StartStageHelper) and the
+// helper only checks the result (VerifyStageConfinement).
 func ApplyStageSandbox(StageSandboxOptions) (Report, error) {
-	return Report{}, fmt.Errorf("%w: tighter stage helper sandbox is only implemented on Linux", ErrStageSandboxUnavailable)
+	return Report{}, fmt.Errorf("%w: self-applied stage sandbox is Linux-only", ErrStageSandboxUnavailable)
 }
 
-// StageSandboxSupported reports whether the tighter stage sandbox exists.
+// StageSandboxSupported reports whether the Linux self-sandbox exists.
 func StageSandboxSupported() bool { return false }
