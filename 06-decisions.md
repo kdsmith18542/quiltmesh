@@ -66,7 +66,8 @@ only behind passed gates.
    (stdlib Ed25519/ML-DSA, sigstore-go, go-tuf) and process
    supervision. If the Go↔iroh sidecar boundary proves painful in the
    Phase 0 spike, an all-Rust daemon is the fallback.
-4. **Hard cap definition** (defaults; user can only lower):
+4. **Hard cap definition** (defaults; user can only lower, except the
+   opt-in idle boost, #49):
    - CPU: ≤10% of total CPU time across all cores, 10 s window.
    - GPU: ≤10% busy duty over 10 s, and only while nothing else is
      using the GPU.
@@ -500,7 +501,8 @@ only behind passed gates.
       but a volunteer donor never loads a whole model. It only loads
       model **slices** (pipeline stages/experts, cut like torrent pieces),
       each sized so the donor stays within 10% of its own RAM/VRAM and
-      10% of its CPU/GPU time. Memory caps are a share of the machine's
+      10% of its CPU/GPU time (20% while idle with the opt-in boost,
+      #49). Memory caps are a share of the machine's
       measured RAM/VRAM, not fixed byte sizes; an unmeasured total fails
       closed.
     - **Shared mode chat** routes to the serverless swarm (slice
@@ -583,6 +585,24 @@ only behind passed gates.
     *Why:* ratio alone punishes people who download a lot and rewards
     nothing in Shared mode compute; verified work covers both seeding
     and slices and resists farming.
+49. **Opt-in idle boost to 20%** (21 Dec 2026). The default share stays
+    at 10% (#4). A donor may turn on "Give more while idle", off by
+    default, which raises the share to at most 20% only while the PC is
+    idle.
+    - **Covers** CPU time, GPU duty, RAM and VRAM (caps 4 GiB RAM and
+      2 GiB VRAM). Disk, bandwidth and the monthly data cap are
+      unchanged.
+    - **Only while idle:** the existing guards apply (idle time, no
+      foreground full-screen app, not on battery, not metered). On user
+      activity the donor drops to 10% at once; if its slice needs more
+      than the 10% memory share it steps aside and unloads within one
+      governor lease, and a backup donor takes over (C2).
+    - The governor enforces the 20% ceiling; nothing goes higher.
+    - The tracker may assign a larger slice to a boosted donor, with a
+      backup that fits at 10%.
+    *Why:* twice the layers per boosted donor means about half the hops
+    on a route, while the default 10% promise that makes people
+    comfortable donating stays in place for everyone else.
 
 ## Still open
 

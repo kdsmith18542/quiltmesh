@@ -35,7 +35,8 @@ beyond 512 slots, and DeepSeek-class MoE placement.
   - **3b pipeline route (the swarm):** models are split into stages/expert
     slices stored on multiple donors; the requester coordinates the
     pipeline. Each slice fits inside its donor's caps (at most 10% of the
-    machine's own RAM/VRAM and 10% CPU/GPU time). This is the only route a
+    machine's own RAM/VRAM and 10% CPU/GPU time; up to 20% while idle with
+    the opt-in boost, 06 #49). This is the only route a
     volunteer donor serves: a volunteer never loads a whole model, even one
     it downloaded for Local use.
   - **3a maintainer fallback:** a certified maintainer node (CPU-only, 25%

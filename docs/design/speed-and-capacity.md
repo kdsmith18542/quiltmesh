@@ -133,7 +133,7 @@ tasks; estimates are not measured.
 | B4 | **Overlapping passes.** Send the next draft before the previous verification returns (PipeInfer-style), rolling back on mismatch | Donors stay busy; network time is hidden behind other passes |
 | B5 | **Ring loop.** With S3, the last donor samples and sends the token straight to the first donor; the requester only receives the stream | One fewer leg per token |
 | B6 | **Direct donor-to-donor links** over the existing iroh transport instead of the relay | One leg of about 10–30 ms within a region instead of two; **needs a decision**: neighbouring donors see each other's IP address |
-| B7 | **Bigger slices:** maintainer nodes hosting long runs of layers; 3-bit quantisation; an opt-in idle boost (a larger share while the PC is idle) | Fewer donors per route; the idle boost **needs a decision** because Shared mode promises 10% caps (06 #45) |
+| B7 | **Bigger slices:** maintainer nodes hosting long runs of layers; 3-bit quantisation; the opt-in idle boost to 20% (06 #49) | Fewer donors per route; about half the hops with boosted donors |
 | B8 | **Regional cells.** The tracker groups donors into city- or region-sized cells, each holding complete copies of popular models, like a CDN; routes stay in one cell | Every hop is short; backups are close |
 | B9 | **Prefill while typing (opt-in).** Open the route and process the prompt as it is typed | Near-instant first token; text leaves the PC before send, so explicit opt-in |
 | B10 | **Instant local draft reply (opt-in).** A small local model answers at once, labelled as a draft; verified swarm text replaces it as it arrives | Feels near-local even when the swarm is slow; builds on draft-first downloads |
@@ -213,11 +213,11 @@ seeder), no inference route hints.
 5. B1 tree verification and B4 overlapping passes, with the B3 drafter
    near the route.
 6. As the network grows: S8 and B8 regional cells; B7 bigger slices
-   (the idle boost after a decision).
+   and the idle boost (06 #49).
 7. C7 "Share my downloads" with share ratio and contribution score; B9 and
    B10 as opt-in app features; B11 when choosing Shared mode models.
 8. MoE work packages from [moe-pipeline](moe-pipeline.md) in parallel,
    measured with the emulated lab (W7 follows S7 and B1).
 
-Decisions needed before building: B6 (donors see neighbours' IP addresses),
-the B7 idle boost (shares above 10%) and B9 (text leaves before send).
+Decisions needed before building: B6 (donors see neighbours' IP addresses)
+and B9 (text leaves before send).
