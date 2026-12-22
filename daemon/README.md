@@ -10,7 +10,11 @@ Go daemon behind the Tauri UI.
   MoE lineup (Gemma 4 26B A4B QAT Q4_0, GLM-4.7-Flash Q4_K_M, Nemotron 3
   Nano Omni 30B A3B Q4_K_M, Qwen4 35B A3B Q4_K_M, gpt-oss 20B/120B MXFP4,
   Mistral Small 4 Q4_K_M and Nemotron 3.5 Super VL 120B A12B Q4_0).
-- Downloads files **only from `huggingface.co` / `*.hf.co`**, following
+- Downloads each file **first from the project mirror**
+  (`https://mirror.quiltmesh.com/m/<sha256>`; `-mirror URL` or
+  `QUILTMESH_MIRROR`, empty disables), then from its manifest sources,
+  which must be on `huggingface.co` / `*.hf.co`. Bytes are verified against
+  the manifest either way, so the mirror cannot substitute content. Follows
   allowlisted HTTPS redirects (HEAD resolve refreshed hourly and on 401/403,
   then up to 8 parallel range workers). Single-file and multi-file manifests are supported: each file is
   downloaded/resumed independently and verified against its own SHA-256;
@@ -18,6 +22,8 @@ Go daemon behind the Tauri UI.
 - Verifies every tile with BLAKE3 before writing it into the sparse model
   file(s), syncs the file before journalling a completed tile (`<file>.have`),
   resumes from the journal, and finally verifies the whole-file SHA-256.
+  Tiles that were still in flight when the daemon was killed are fetched
+  again; their scratch files are removed when the run restarts.
 - Strict GGUF validation from the S8 rules is run before an executor starts
   (`internal/gguf`).
 - Manages a local `llama-server` on a private Unix socket inside a 0700

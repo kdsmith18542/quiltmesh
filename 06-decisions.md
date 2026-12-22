@@ -133,8 +133,9 @@ only behind passed gates.
     plus usability studies.
 12. **Infrastructure in v1:** maintainer runs one bootstrap index +
     HTTPS tracker, two iroh relays (connection setup only), and the
-    update server. HTTPS fallback is the upstream host; a project
-    mirror keeps models available if upstream deletes them. **Mirror
+    update server. HTTPS downloads try the project mirror first (by
+    content hash), then the upstream host; the mirror is faster than
+    upstream and keeps models available if upstream deletes them. **Mirror
     (S2, 18 Dec 2026):** a project server, in its own container with
     its own upload cap, at no extra cost; Cloudflare R2 (~US$4.50/month
     for 300 GB, no egress fees) is the standby.

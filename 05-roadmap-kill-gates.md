@@ -117,14 +117,28 @@ tiling/signing; no arbitrary uploads, 06 #35 and
   (Qwen3 0.6B for Qwen3 8B, gpt-oss 20B for gpt-oss 120B), chat answers on
   it with every reply labelled, and switches to the full model on its own
   (`internal/api/progressive.go`, app chat/model views). Size-only ratio for
-  the Qwen3 pair is 0.64 GB / 5.03 GB = 12.7%; the gate still needs a real
-  end-to-end timing.
+  the Qwen3 pair is 0.64 GB / 5.03 GB = 12.7%.
+  **Measured (21 Dec 2026), passes:** real daemon, fresh state, Qwen3 8B
+  Q4_K_M from the project mirror over HTTPS (~400 Mbit/s), CPU-only
+  `llama-server` b13559. Draft ready 14.0 s after the download request,
+  first useful token from the draft at 19.2 s (reply labelled as the
+  Qwen3 0.6B draft); the full model then took 101.8 s. Ratio 19.2 / 101.8 =
+  **18.8%** (gate ≤30%). The ratio includes draft load and first-token
+  time, so it is above the size-only 12.7%; on slower links download time
+  dominates and the ratio moves toward 12.7%.
 - Gate: progressive acquisition completes — a model first run in
   draft mode ends up fully local without user action.
   **Built:** the pending plan is persisted and resumed after a restart
   (unless the user paused it) and clears when the full model is local
-  (`TestProgressiveDraftFirstLifecycle`, `TestProgressivePauseCancelAndResume`);
-  a real end-to-end run is still needed.
+  (`TestProgressiveDraftFirstLifecycle`, `TestProgressivePauseCancelAndResume`).
+  **Measured (21 Dec 2026), passes:** in the run above chat switched to the
+  full Qwen3 8B on its own once it was local, and the pending plan cleared.
+  In a second run the daemon was stopped with the full download at 20.4%
+  and started again with no download request: it resumed from the 5
+  journaled tiles (11.0%; tiles still in flight were fetched again) and
+  finished, and the plan cleared. That run found scratch files of the
+  in-flight tiles left behind (~0.5 GB); they are now removed when a run
+  restarts.
 - Gate: fine-tune/version update downloads ≤25% of full size with the
   base present, for adapter-style fine-tunes (full fine-tunes change
   every layer and are honestly a full download).

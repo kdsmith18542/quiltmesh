@@ -188,6 +188,11 @@ func TestDownloadVerifiedAndResumesFromJournal(t *testing.T) {
 	if err := os.WriteFile(journalPath(target), []byte("# "+digest+"\n0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A tile scratch file left by a killed run must not outlive the resume.
+	stalePart := filepath.Join(filepath.Dir(target), ".tile-123.part")
+	if err := os.WriteFile(stalePart, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	job, err := mgr.Start(entry.ID)
 	if err != nil {
@@ -210,6 +215,9 @@ func TestDownloadVerifiedAndResumesFromJournal(t *testing.T) {
 	local, ok := st.LocalModel(entry.ID)
 	if !ok || local.SHA256 != entry.Manifest.Files[0].SHA256 || local.Size != uint64(len(data)) {
 		t.Fatalf("store local model = %+v ok=%v", local, ok)
+	}
+	if _, err := os.Stat(stalePart); !os.IsNotExist(err) {
+		t.Fatalf("stale tile scratch file not removed: %v", err)
 	}
 	if _, err := os.Stat(journalPath(target)); !os.IsNotExist(err) {
 		t.Fatalf("journal not removed after completion: %v", err)
@@ -1309,5 +1317,39 @@ func TestDownloadMultiFileReResolvesCurrentFileOn403(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(modelsDir, entry.ID, "part-1.gguf"))
 	if err != nil || string(got) != string(d1) {
 		t.Fatalf("file 1 mismatch: err=%v len=%d", err, len(got))
+	}
+}
+
+func TestMirrorFirstSourcesAndAllowlist(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Config{Store: st, ModelsDir: t.TempDir(), MirrorBase: "http://mirror.example"}); err == nil {
+		t.Fatal("accepted a non-https mirror base")
+	}
+	m, err := New(Config{Store: st, ModelsDir: t.TempDir(), MirrorBase: "https://mirror.example/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("ab", 32)
+	f := manifest.File{SHA256: sha, Sources: []string{"https://huggingface.co/x/y.gguf", "https://mirror.example/m/" + sha}}
+	got := m.sourcesFor(f)
+	want := []string{"https://mirror.example/m/" + sha, "https://huggingface.co/x/y.gguf"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("sources = %v, want %v", got, want)
+	}
+	if !m.allowHost("mirror.example") || !m.allowHost("huggingface.co") || m.allowHost("evil.example") {
+		t.Fatal("allowlist wrong")
+	}
+	off, err := New(Config{Store: st, ModelsDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := off.sourcesFor(f); len(got) != 2 || got[0] != f.Sources[0] {
+		t.Fatalf("no-mirror sources = %v", got)
+	}
+	if off.allowHost("mirror.example") {
+		t.Fatal("mirror host allowed without a mirror base")
 	}
 }

@@ -3,23 +3,81 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Quiltmesh</title>
 <style>
-body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 42rem; padding: 3rem 1.5rem; line-height: 1.6; color: #1b1f23; }
-h1 { margin-bottom: 0.25rem; }
-.muted { color: #59636e; }
-li { margin: 0.35rem 0; }
+:root {
+  color-scheme: light dark;
+  --bg: #f3f5ef; --surface: #ffffff; --surface-tint: #eef4ee;
+  --ink: #17231e; --ink-soft: #34443c; --muted: #64726a;
+  --line: #dfe5dd; --accent: #1c6a54; --accent-strong: #145341; --accent-soft: #e4f1ea;
+  --sidebar: #12241e; --sidebar-ink: #f1f6f1; --sidebar-muted: #9bb4a7;
+  --shadow: 0 12px 34px rgba(20, 42, 31, 0.08);
+  --heading: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --body: "Inter", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101713; --surface: #17211c; --surface-tint: #1f2f27;
+    --ink: #eef4ef; --ink-soft: #c9d7ce; --muted: #93a69a;
+    --line: #293a31; --accent: #5bb396; --accent-strong: #7bc7ad; --accent-soft: #1c352b;
+    --sidebar: #0b1410; --sidebar-ink: #eff6f1; --sidebar-muted: #91a99c;
+    --shadow: 0 12px 34px rgba(0, 0, 0, 0.28);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 15.5px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:hover { color: var(--accent-strong); }
+.top { background: radial-gradient(120% 120% at 0% 0%, rgba(105, 173, 142, 0.18), transparent 55%), var(--sidebar); color: var(--sidebar-ink); }
+.top-inner { max-width: 46rem; margin: 0 auto; padding: 1.1rem 1.5rem; display: flex; align-items: center; gap: 0.7rem; }
+.top a { color: inherit; text-decoration: none; display: flex; align-items: center; gap: 0.7rem; }
+.mark { width: 36px; height: 36px; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 10px; background: rgba(255, 255, 255, 0.08); flex: none; }
+.mark span { border-radius: 4px; }
+.mark span:nth-child(1) { background: #76c2a1; } .mark span:nth-child(2) { background: #e4a15f; }
+.mark span:nth-child(3) { background: #e9e2c8; } .mark span:nth-child(4) { background: #4b987c; }
+.brand-name { font-family: var(--heading); font-size: 1.3rem; font-weight: 600; letter-spacing: 0.01em; line-height: 1.2; display: block; }
+.brand-tag { font-size: 11.5px; color: var(--sidebar-muted); display: block; }
+main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.5rem 3rem; }
+h1 { font-family: var(--heading); font-weight: 600; font-size: 2.1rem; line-height: 1.2; margin: 0 0 0.4rem; }
+h2 { font-family: var(--heading); font-weight: 600; font-size: 1.25rem; margin: 2rem 0 0.6rem; }
+.muted { color: var(--muted); }
+.lede { color: var(--ink-soft); font-size: 1.08rem; margin: 0 0 1.6rem; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 1.3rem 1.5rem; margin: 1rem 0; }
+.card > :first-child { margin-top: 0; } .card > :last-child { margin-bottom: 0; }
+ul { padding-left: 1.2rem; } li { margin: 0.4rem 0; }
+.services { list-style: none; padding: 0; margin: 0; }
+.services li { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: 0.7rem 0; border-top: 1px solid var(--line); margin: 0; }
+.services li:first-child { border-top: 0; padding-top: 0; }
+.services li:last-child { padding-bottom: 0; }
+.services .links a { margin-left: 0.8rem; font-size: 0.92rem; }
+.pill { display: inline-block; background: var(--accent-soft); color: var(--accent-strong); border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.82rem; font-weight: 600; }
+.btn { display: inline-flex; align-items: center; gap: 0.4rem; background: var(--accent); color: #fff; border-radius: 10px; padding: 0.55rem 1rem; font-weight: 600; font-size: 0.93rem; text-decoration: none; }
+.btn:hover { background: var(--accent-strong); color: #fff; }
+@media (prefers-color-scheme: dark) { .btn, .btn:hover { color: #0e1c16; } }
+code { font-size: 0.92em; background: var(--surface-tint); border-radius: 6px; padding: 0.05rem 0.35rem; }
+footer { max-width: 46rem; margin: 0 auto; padding: 0 1.5rem 2.5rem; color: var(--muted); font-size: 0.88rem; }
 </style>
 </head>
 <body>
+<header class="top"><div class="top-inner"><a href="/" aria-label="Quiltmesh home"><span class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span><span><span class="brand-name">Quiltmesh</span><span class="brand-tag">Open models, together.</span></span></a></div></header>
+<main>
 <h1>Quiltmesh</h1>
-<p class="muted">Token-free network and desktop app for open AI models.</p>
+<p class="lede">Token-free network and desktop app for open AI models.</p>
+<div class="card">
+<p><span class="pill">Provisioning</span></p>
 <p>Project infrastructure is being provisioned. Available services:</p>
-<ul>
-  <li><a href="https://mirror.quiltmesh.com/healthz">Model mirror</a></li>
-  <li><a href="https://tracker.quiltmesh.com/healthz">Peer tracker</a> (<a href="https://tracker.quiltmesh.com/v0/stats">stats</a>)</li>
-  <li><a href="https://requests.quiltmesh.com/v0/requests">Model requests board</a></li>
+<ul class="services">
+  <li><span>Model mirror</span><span class="links"><a href="https://mirror.quiltmesh.com/healthz">status</a></span></li>
+  <li><span>Peer tracker</span><span class="links"><a href="https://tracker.quiltmesh.com/healthz">status</a><a href="https://tracker.quiltmesh.com/v0/stats">stats</a></span></li>
+  <li><span>Model requests board</span><span class="links"><a href="https://requests.quiltmesh.com/v0/requests">requests</a></span></li>
 </ul>
+</div>
+<div class="card">
+<p>Quiltmesh is open source. The code, plans and test records are public on GitHub.</p>
+<p><a class="btn" href="https://github.com/kdsmith18542/quiltmesh">Source code on GitHub</a></p>
+</div>
 <p><a href="/privacy.html">Privacy and operator note</a></p>
+</main>
 </body>
 </html>

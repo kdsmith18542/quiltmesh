@@ -194,6 +194,17 @@ func main() {
 	}
 }
 
+// mirrorBaseFlag is the project HTTPS mirror tried first for every model
+// file (by content hash) before the manifest's upstream sources.
+var mirrorBaseFlag = flag.String("mirror", defaultMirrorBase(), "project model mirror tried first for downloads (https URL; empty disables)")
+
+func defaultMirrorBase() string {
+	if v, ok := os.LookupEnv("QUILTMESH_MIRROR"); ok {
+		return strings.TrimSpace(v)
+	}
+	return "https://mirror.quiltmesh.com"
+}
+
 func defaultRequestsURL() string {
 	if v := strings.TrimSpace(os.Getenv("QUILTMESH_REQUESTS_URL")); v != "" {
 		return v
@@ -870,13 +881,14 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		return fmt.Errorf("shared tokenizer: %w", err)
 	}
 	dl, err := download.New(download.Config{
-		Entries:   entries,
-		Store:     st,
-		ModelsDir: filepath.Join(stateDir, "models"),
-		AllowHost: allowHost,
-		P2P:       xfer,
-		Activity:  activityLog,
-		RateLimit: func() uint64 { return httpsRateBytesPerSec(govController.Envelope(), downlinkMbit) },
+		Entries:    entries,
+		Store:      st,
+		ModelsDir:  filepath.Join(stateDir, "models"),
+		AllowHost:  allowHost,
+		P2P:        xfer,
+		Activity:   activityLog,
+		RateLimit:  func() uint64 { return httpsRateBytesPerSec(govController.Envelope(), downlinkMbit) },
+		MirrorBase: *mirrorBaseFlag,
 	})
 	if err != nil {
 		return err

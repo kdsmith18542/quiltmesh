@@ -103,6 +103,11 @@ type Config struct {
 	Wait func(context.Context, time.Duration) error
 	// Now is an optional test hook; production uses time.Now.
 	Now func() time.Time
+	// MirrorBase is the project mirror (e.g. https://mirror.quiltmesh.com).
+	// When set, every file is tried first at <MirrorBase>/m/<sha256>, then at
+	// its manifest sources. The bytes are verified against the manifest hash
+	// either way, so the mirror cannot substitute content.
+	MirrorBase string
 }
 
 type Manager struct {
@@ -110,6 +115,7 @@ type Manager struct {
 	store        *store.Store
 	modelsDir    string
 	allowHost    func(string) bool
+	mirrorBase   string
 	workers      int
 	p2p          P2P
 	now          func() time.Time
@@ -148,6 +154,16 @@ func New(cfg Config) (*Manager, error) {
 	allow := cfg.AllowHost
 	if allow == nil {
 		allow = AllowHost
+	}
+	mirrorBase := strings.TrimRight(strings.TrimSpace(cfg.MirrorBase), "/")
+	if mirrorBase != "" {
+		mu, err := url.Parse(mirrorBase)
+		if err != nil || mu.Scheme != "https" || mu.Hostname() == "" || mu.RawQuery != "" || mu.Fragment != "" {
+			return nil, fmt.Errorf("download: mirror base must be an https URL, got %q", cfg.MirrorBase)
+		}
+		mirrorHost := strings.ToLower(mu.Hostname())
+		base := allow
+		allow = func(h string) bool { return strings.EqualFold(h, mirrorHost) || base(h) }
 	}
 	transport := cfg.Transport
 	if transport == nil {
@@ -188,16 +204,17 @@ func New(cfg Config) (*Manager, error) {
 		entries[e.ID] = e
 	}
 	return &Manager{
-		entries:   entries,
-		store:     cfg.Store,
-		modelsDir: cfg.ModelsDir,
-		allowHost: allow,
-		workers:   workers,
-		p2p:       cfg.P2P,
-		now:       now,
-		activity:  cfg.Activity,
-		rateLimit: cfg.RateLimit,
-		wait:      wait,
+		entries:    entries,
+		store:      cfg.Store,
+		modelsDir:  cfg.ModelsDir,
+		allowHost:  allow,
+		mirrorBase: mirrorBase,
+		workers:    workers,
+		p2p:        cfg.P2P,
+		now:        now,
+		activity:   cfg.Activity,
+		rateLimit:  cfg.RateLimit,
+		wait:       wait,
 		resolveHTTP: &http.Client{
 			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -467,6 +484,35 @@ func (m *Manager) setError(id string, err error) {
 	}
 }
 
+// sourcesFor lists where to fetch f: the project mirror first (by content
+// hash) when configured, then the manifest's own sources.
+func (m *Manager) sourcesFor(f manifest.File) []string {
+	if m.mirrorBase == "" || !isSHA256Hex(f.SHA256) {
+		return f.Sources
+	}
+	first := m.mirrorBase + "/m/" + f.SHA256
+	out := []string{first}
+	for _, src := range f.Sources {
+		if src != first {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Manager) resolve(ctx context.Context, sources []string) (string, error) {
 	var lastErr error
 	for _, source := range sources {
@@ -537,6 +583,13 @@ func verifyFileSHA256(path, want string) error {
 }
 
 func journalPath(target string) string { return target + ".have" }
+
+func removeStaleTileParts(dir string) {
+	stale, _ := filepath.Glob(filepath.Join(dir, ".tile-*.part"))
+	for _, p := range stale {
+		_ = os.Remove(p)
+	}
+}
 
 func loadJournal(path, digest string, tileCount int) map[int]bool {
 	done := map[int]bool{}
@@ -832,7 +885,7 @@ func (r *runState) resolveURL(ctx context.Context, m *Manager) (string, error) {
 	if u, ok := r.validURL(m.now()); ok {
 		return u, nil
 	}
-	u, err := m.resolve(ctx, r.entry.Manifest.Files[r.fileIdx].Sources)
+	u, err := m.resolve(ctx, m.sourcesFor(r.entry.Manifest.Files[r.fileIdx]))
 	if err != nil {
 		return "", err
 	}
@@ -853,6 +906,10 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 		m.setError(modelID, err)
 		return
 	}
+	// Tile scratch files from a run that was killed (not cancelled) are
+	// never resumed: completed tiles are journaled into the target file.
+	// Only one run per model exists at a time, so any left here are stale.
+	removeStaleTileParts(modelDir)
 	totalBytes := manifestTotalSize(&e.Manifest)
 	targets, err := m.targetPaths(modelID, e)
 	if err != nil {
@@ -1609,7 +1666,7 @@ func (m *Manager) fetchVerifiedHTTPSPiece(ctx context.Context, rs *runState, st 
 		}
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
 			resp.Body.Close()
-			u, rerr := m.resolve(ctx, rs.entry.Manifest.Files[rs.fileIdx].Sources)
+			u, rerr := m.resolve(ctx, m.sourcesFor(rs.entry.Manifest.Files[rs.fileIdx]))
 			if rerr == nil {
 				rs.setURL(u, m.now())
 			}
@@ -1805,7 +1862,7 @@ func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Til
 		}
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
 			resp.Body.Close()
-			u, rerr := m.resolve(ctx, rs.entry.Manifest.Files[rs.fileIdx].Sources)
+			u, rerr := m.resolve(ctx, m.sourcesFor(rs.entry.Manifest.Files[rs.fileIdx]))
 			if rerr == nil {
 				rs.setURL(u, m.now())
 			}
