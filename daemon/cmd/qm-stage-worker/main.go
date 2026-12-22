@@ -28,6 +28,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 )
 
 type listFlag []string
@@ -48,16 +49,17 @@ func main() {
 	}
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 	var (
-		stateDir  = flag.String("state", "", "writable state directory for the worker (HOME and TMPDIR)")
-		bindPort  = flag.Uint("bind-port", 0, "the only TCP port the worker may bind")
-		gpu       = flag.Bool("gpu", false, "allow GPU device nodes")
-		memoryMiB = flag.Uint64("memory-mib", 0, "cgroup memory cap in MiB (0: none)")
-		cpuPct    = flag.Float64("cpu-pct", 0, "CPU quota as a percentage of all cores (0: none)")
-		tasksMax  = flag.Int("tasks", 0, "cgroup task cap (0: none)")
-		share     = flag.Float64("share", 10, "donation share in percent (06 #60): GPU duty and VRAM limit")
-		vramMiB   = flag.Uint64("vram-mib", 0, "optional VRAM byte limit in MiB below the share (0: share only)")
-		interval  = flag.Duration("interval", time.Second, "metering interval")
-		match     = flag.String("match", "", "substring of the worker's command line used to find its PID (default: the whole command line)")
+		stateDir    = flag.String("state", "", "writable state directory for the worker (HOME and TMPDIR)")
+		bindPort    = flag.Uint("bind-port", 0, "the only TCP port the worker may bind")
+		gpu         = flag.Bool("gpu", false, "allow GPU device nodes")
+		memoryMiB   = flag.Uint64("memory-mib", 0, "cgroup memory cap in MiB (0: none)")
+		cpuPct      = flag.Float64("cpu-pct", 0, "CPU quota as a percentage of all cores (0: none)")
+		tasksMax    = flag.Int("tasks", 0, "cgroup task cap (0: none)")
+		share       = flag.Float64("share", 10, "donation share in percent (06 #60): GPU duty and VRAM limit")
+		vramMiB     = flag.Uint64("vram-mib", 0, "optional VRAM byte limit in MiB below the share (0: share only)")
+		interval    = flag.Duration("interval", time.Second, "metering interval")
+		threadsFlag = flag.String("threads-flag", "", "if set, append this flag (e.g. --threads) with the thread count the share allows on this machine's effective CPUs")
+		match       = flag.String("match", "", "substring of the worker's command line used to find its PID (default: the whole command line)")
 	)
 	var connectPorts, roDirs, envs listFlag
 	flag.Var(&connectPorts, "connect-port", "TCP port the worker may connect to (repeatable)")
@@ -85,9 +87,19 @@ func main() {
 	env.Resources.GPU.Enabled = *gpu
 	env.SharePct = *share
 	env.Resources.GPU.DutyPct = *share
+	env.Resources.CPU.DutyPct = *share
 	env.Resources.GPU.VRAMBytes = 1 << 50 // the share decides
 	if *vramMiB > 0 {
 		env.Resources.GPU.VRAMBytes = *vramMiB << 20
+	}
+	if *threadsFlag != "" {
+		cpus := hardware.EffectiveCPUs()
+		n := env.CPUWorkerThreads(cpus)
+		if n == 0 {
+			log.Fatalf("a %.0f%% share leaves no CPU time for a worker", *share)
+		}
+		command = append(command, *threadsFlag, strconv.Itoa(n))
+		log.Printf("cpu: %d threads for a %.0f%% share of %.1f effective CPUs", n, *share, cpus)
 	}
 	now := time.Now()
 	gov, err := governor.New(env, now)
@@ -123,18 +135,19 @@ func main() {
 	}
 	wenv = append(wenv, envs...)
 	cfg := supervisor.Config{
-		Command:        command,
-		DaemonStateDir: *stateDir,
-		BindPort:       uint16(*bindPort),
-		ConnectPorts:   ports,
-		ExtraReadOnly:  append([]string{filepath.Dir(mustAbs(command[0]))}, roDirs...),
-		GPU:            *gpu,
-		CPUPct:         *cpuPct,
-		MemoryBytes:    *memoryMiB << 20,
-		TasksMax:       *tasksMax,
-		Env:            wenv,
-		Stdout:         os.Stdout,
-		Stderr:         os.Stderr,
+		Command:           command,
+		DaemonStateDir:    *stateDir,
+		BindPort:          uint16(*bindPort),
+		ConnectPorts:      ports,
+		ExtraReadOnly:     append([]string{filepath.Dir(mustAbs(command[0]))}, roDirs...),
+		GPU:               *gpu,
+		StreamSocketsOnly: true,
+		CPUPct:            *cpuPct,
+		MemoryBytes:       *memoryMiB << 20,
+		TasksMax:          *tasksMax,
+		Env:               wenv,
+		Stdout:            os.Stdout,
+		Stderr:            os.Stderr,
 	}
 	if self, err := os.Executable(); err == nil {
 		cfg.ExtraReadOnly = append(cfg.ExtraReadOnly, filepath.Dir(self))

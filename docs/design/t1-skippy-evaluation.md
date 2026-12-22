@@ -118,5 +118,5 @@ ran at 1.4–2.9 tok/s against a 3.2 tok/s floor before pipelining, and at
 Outputs differ only at near-ties. A Vulkan worker confined like the daemon
 gives the same text, survives replacement mid-conversation and is killed by
 the governor when it exceeds its VRAM share; CUDA runs confined once the
-worker may name its own threads. UDP is not yet blocked, and a CPU donor's
-share must set its thread count.
+worker may name its own threads, and a worker can be limited to Unix
+sockets and TCP. A CPU donor's share must set its thread count.

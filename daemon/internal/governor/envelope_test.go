@@ -448,3 +448,28 @@ func TestSharePctSetsVolunteerCeilings(t *testing.T) {
 		t.Fatalf("operator ram ceiling %d above %d", got, want)
 	}
 }
+
+func TestCPUWorkerThreadsFollowsShare(t *testing.T) {
+	for _, c := range []struct {
+		share, duty float64
+		cpus        float64
+		want        int
+	}{
+		{50, 50, 11, 5},
+		{50, 50, 32, 16},
+		{100, 100, 11, 11},
+		{100, 100, 10.5, 10},
+		{10, 10, 4, 1},   // under one CPU still runs one thread
+		{20, 100, 8, 1},  // the share caps the duty setting
+		{100, 25, 16, 4}, // the duty setting caps the share
+		{0, 100, 16, 0},  // no share, no CPU worker
+		{50, 50, 0, 0},
+	} {
+		e := enabledEnvelope()
+		e.SharePct = c.share
+		e.Resources.CPU.DutyPct = c.duty
+		if got := e.CPUWorkerThreads(c.cpus); got != c.want {
+			t.Errorf("share %v duty %v on %v CPUs: %d threads, want %d", c.share, c.duty, c.cpus, got, c.want)
+		}
+	}
+}

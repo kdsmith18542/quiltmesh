@@ -232,6 +232,23 @@ func (e Envelope) CPUDutyLimit() DutyLimit {
 	return l
 }
 
+// CPUWorkerThreads returns how many inference threads a CPU worker should run
+// on a machine where effectiveCPUs CPUs are available: the CPU share of them,
+// rounded down, at least 1, or 0 when the envelope gives no CPU time. Running
+// more threads than the CPU time allows makes each step wait for its slowest
+// thread: 16 threads held to 11 CPUs ran 20 times slower than 11 threads.
+func (e Envelope) CPUWorkerThreads(effectiveCPUs float64) int {
+	pct := e.CPUDutyLimit().DutyPct
+	if pct <= 0 || !(effectiveCPUs > 0) || math.IsInf(effectiveCPUs, 0) {
+		return 0
+	}
+	n := int(math.Floor(effectiveCPUs*pct/100 + 1e-9))
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
 // GPUDutyLimit is the effective GPU duty-bucket limit: the GPU setting,
 // never above the volunteer's share.
 func (e Envelope) GPUDutyLimit() DutyLimit {
