@@ -6,10 +6,12 @@ Date: 21 Dec 2026. Spec: [05 Phase 3b](../../05-roadmap-kill-gates.md),
 Related: [P3d Linux stage sandbox](P3d.md), [S5 sandbox results](S5.md),
 [P3l DirectML](P3l.md).
 
-**Status: implemented; Linux-verified. The Windows/macOS escape probes and
-the confined real-stage test are wired into the `supervisor-platforms` CI
-matrix but have not run on Windows or macOS runners yet.** Linux behaviour
-is unchanged (Landlock + seccomp self-sandbox, [P3d](P3d.md)).
+**Result: pass on Linux, Windows and macOS.** Escape probes and a real ONNX
+Runtime stage execution pass inside the stage sandbox on the
+`windows-latest` and `macos-latest` CI runners (Daemon workflow
+`supervisor-platforms`), directly and through the governor's stage broker.
+Linux behaviour is unchanged (Landlock + seccomp self-sandbox,
+[P3d](P3d.md)).
 
 ## Why a broker
 
@@ -97,6 +99,16 @@ before it loads ONNX Runtime or reads a request
   `DuplicateHandle` into the daemon process. Helpers are killed on request,
   on exit, or when the daemon connection closes.
 
+## Fixes found on the first Windows run
+
+- The helper must start with `DETACHED_PROCESS`. A console process gets a
+  `conhost.exe` in its job, which the one-process limit refuses, so it fails
+  with `STATUS_DLL_INIT_FAILED` (0xC0000142).
+- The `TokenCapabilities` query needs a pointer-aligned buffer.
+- `GetProcessTimes` durations must be read as raw 100 ns ticks.
+  `windows.Filetime.Nanoseconds` subtracts the Unix epoch offset, so helper
+  CPU time had always come out negative and was never sampled on Windows.
+
 ## Evidence
 
 ### Linux (run, 21 Dec 2026)
@@ -110,10 +122,30 @@ before it loads ONNX Runtime or reads a request
 | `TestStageSandboxEscapeProbes` ([P3d](P3d.md) Linux probes, unchanged) | pass |
 | Full `daemon` test suite; Windows/amd64 and macOS/arm64 cross-builds and `go vet` | pass |
 
-### Windows / macOS (CI, not yet run)
+### Windows / macOS (CI, `windows-latest` / `macos-latest`)
 
-`supervisor-platforms` in `.github/workflows/daemon.yml` runs on
-`windows-latest` and `macos-latest`:
+Probe output (both the direct launch and the broker-launched helper):
+
+```
+windows: allowedRead=true secretRead=false writeOutside=false writeAllowedDir=false
+         tcpConnect=false tcpListen=true tcpInbound=false exec=false
+darwin:  allowedRead=true secretRead=false writeOutside=false writeAllowedDir=false
+         tcpConnect=false tcpListen=false tcpInbound=false exec=false
+```
+
+On Windows a zero-capability AppContainer may still bind a loopback socket,
+but nothing can connect to it (`tcpInbound=false`) and it cannot connect out.
+Seatbelt refuses the bind outright.
+
+| Test | Windows | macOS |
+|---|---|---|
+| `TestStageHelperEscapeProbes` | pass | pass |
+| `TestStageHelperUnconfinedRefuses` | pass | pass |
+| `TestStageBrokerLaunchesConfinedHelper` | pass | pass |
+| `TestConfinedStageRealOnnxRuntime` (ONNX Runtime 1.22.0 release zip / Homebrew) | pass | pass |
+| `internal/stageexec` (fake helper confined; `TestStageHelperMeasuredCPUUsage`) | pass | pass (CPU test Linux/Windows only) |
+
+What each test checks:
 
 - `TestStageHelperEscapeProbes` launches the test binary through
   `StartStageHelper` and checks it can read only its allowlisted file.
@@ -134,14 +166,15 @@ before it loads ONNX Runtime or reads a request
 
 ## Limits / still open
 
-- The first Windows/macOS CI run of the probes and the confined real stage
-  is pending. Real DirectML/CoreML inside the stage sandbox is unmeasured.
+- Real DirectML/CoreML inside the stage sandbox is unmeasured (the CI
+  runners have no GPU).
 - Windows stage-container read grants are ACEs on the files and persist
   after the helper exits. A later helper in the same container can read
   previously granted model files (read-only, network-free).
-- Under the governor on Windows, the daemon may lack query rights on a
-  broker-launched helper in another container. Per-helper CPU sampling then
-  reports "not sampled"; the job envelope still applies.
+- PID-based process queries are refused for the stage container. Direct
+  launches sample helper CPU through the launcher's own process handle.
+  Broker-launched helpers report "not sampled" to the daemon; the nested
+  job envelope still applies.
 - macOS has no kernel CPU/memory cap. Broker-launched helpers count in the
   existing libproc watchdog, while an unsupervised daemon's helpers are not
   capped (as before).

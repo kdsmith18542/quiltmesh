@@ -90,7 +90,9 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "ort.zip"
           Invoke-WebRequest -Uri https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-win-x64-1.22.0.zip -OutFile $zip
-          Get-FileHash $zip -Algorithm SHA256 | Format-List
+          # Pinned from the first CI download of the v1.22.0 release asset.
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($hash -ne "174C616EFC0271194488642A72F1A514E01487DA4DFE84C49296D66E40EBE0DA") { throw "onnxruntime zip hash mismatch: $hash" }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
           "QUILTMESH_TEST_ONNXRUNTIME=$(Join-Path $env:RUNNER_TEMP 'onnxruntime-win-x64-1.22.0\lib\onnxruntime.dll')" >> $env:GITHUB_ENV
           gcc --version
