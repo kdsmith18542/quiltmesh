@@ -136,7 +136,8 @@ stage helpers on all three OSes ([P3d](spikes/results/P3d.md),
   HTTPS.
 - Sybil cost exceeds the value extractable in priority.
 - Stretch: a DeepSeek-class MoE runs through a warm pipeline, starting
-  with distills and smaller MoE.
+  with GLM-4.7-Flash from the catalog (`deepseek2` architecture; plan and
+  donor counts in [moe-pipeline](docs/design/moe-pipeline.md)).
 
 GPU stage helpers are registered with the governor's GPU monitor for
 each execution: measured busy time counts against the GPU duty cap and

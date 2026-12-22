@@ -113,7 +113,9 @@ stages and only the top-k selected expert slices per MoE layer; the requester
 state. A slice that cannot be hosted within the smallest target envelope is
 split further or marked boost/operator-only. No donor stores the whole
 DeepSeek model for 3b; a 3a owner of the whole model can serve it only if its
-envelope fits.
+envelope fits. The plan for real MoE slices (first target GLM-4.7-Flash,
+donor counts per card size, latency budget, work packages) is in
+[docs/design/moe-pipeline.md](docs/design/moe-pipeline.md).
 
 **Duty-window execution.** A donor advertises a coarse shared-mode envelope
 (availability, memory allowance, max context, max batch, window/burst
@@ -584,7 +586,9 @@ the session with a content-free error and not count receipts.
   connections with 10% caps expect low throughput/high latency. Prove it first
   on co-located high-bandwidth boost nodes, then extend volunteer slices only
   where measured bandwidth/latency targets are met. Stage sizes must respect
-  per-donor memory caps; no stage spills over the cap.
+  per-donor memory caps; no stage spills over the cap. Hops per token equal
+  the slices in the route, so route length, not duty, bounds MoE speed
+  ([moe-pipeline](docs/design/moe-pipeline.md#latency-is-the-constraint)).
 - **Relay cost:** Shared mode relay-only inference traffic (08 §5) adds relay
   bandwidth/latency and requires relay capacity separate from tile relays;
   cap per-request tokens/rate and measure cost per 1k tokens. Operator relays
@@ -697,7 +701,7 @@ specs:
    bandwidth/latency; descriptor-driven top-k slice routing/fan-out/combine
    is implemented and relay-tested on synthetic stages, while real
    DeepSeek distill/small-MoE graphs and full 671B co-located/boost-node
-   measurements remain open.
+   measurements remain open. Plan: [moe-pipeline](docs/design/moe-pipeline.md).
 8. **Stage/whole-model streaming framing under relay** (chunk sizes, back-
    pressure, timeouts/prefetch) and data-frame integrity/proof format
    (bao/BLAKE3 vs explicit digests) consistent with SPEC §7–8. Multi-tensor
@@ -732,7 +736,8 @@ Before Phase 3 claims Shared mode inference (status per gate in
    throughput, churn resume and receipts. Lab only so far
    ([P3e](spikes/results/P3e.md), [P3n](spikes/results/P3n.md)).
 5. **DeepSeek-class MoE:** expert routing passes synthetic relay tests.
-   Still required: real distill and small-MoE graphs, placement within
+   Still required ([moe-pipeline](docs/design/moe-pipeline.md) W1–W10):
+   real small-MoE graphs starting with GLM-4.7-Flash, placement within
    caps, then full-size evaluation on co-located nodes before any
    home-swarm claim.
 6. **Gate wiring:** no UI or trust label claims a guarantee before these

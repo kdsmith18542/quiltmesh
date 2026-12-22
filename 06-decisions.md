@@ -538,6 +538,10 @@ list keeps the open decisions and work.
   Phase 3 inference donation (06 #29).
 - **Operations:** hosted bootstrap index publishing, production key
   custody and transparency-log deployment; legal review before Phase 3.
+- **MoE slices** ([moe-pipeline](docs/design/moe-pipeline.md#proposals-needing-a-decision-06)):
+  requester-local embedding and head (a ~420 MiB kit), 4-bit weights in
+  slices (`MatMulNBits` contrib op or load-time dequant), `TopK` in the
+  op allowlist, per-route context limits.
 - **Shared mode inference:** set Phase 3 throughput targets from
   measurements under default caps; measure DeepSeek-class MoE bandwidth
   and latency (co-located first, then volunteers); resolve
