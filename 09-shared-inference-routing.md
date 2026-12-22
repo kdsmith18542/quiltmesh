@@ -447,6 +447,33 @@ reveal topic/similarity). Spot check: alternate-donor re-embed,
 cosine ≥ 0.999 (Q8_0 tolerance from S9). Receipts stay metadata-only —
 no vectors.
 
+### 5.3.2 Stage chains (ggml slices)
+
+Design: [docs/design/skippy-chain.md](docs/design/skippy-chain.md). The
+requester holds a control session with every donor. Activations travel over
+their own relay sessions, `i → i+1` and `last → 0`, end to end encrypted
+between neighbours.
+
+- `stage_offer`: stage `chain`, plus `chain`, `stage_index`, `stage_count`,
+  `layer_start`, `layer_end`, `splits` (the first layer of every stage after
+  the first) and `sampling`. `max_steps` is the most output tokens and
+  `context_len` the context size.
+- `stage_accept`: a one-time X25519 key for each of the donor's two links,
+  signed with its node key over the manifest, chain, link, stage and
+  direction.
+- `chain_link` (requester→donor): for each link, its session, relay ticket
+  and the neighbour's ID, key and signature. A donor opens nothing until both
+  signatures verify.
+- `chain_ready` (donor→requester): links open and layers loaded.
+- `stage_input` / `stage_output`: `i64` token IDs, on donor 0's session only.
+- `chain_close` (requester→donor): the reply is complete.
+- `chain_closed` (donor→requester): digests of what the donor received and
+  sent. The two ends of each link must report the same digest before receipts
+  are signed (kind `stage_steps`, one unit).
+- A chain lease covers one reply, at most 10 minutes; setup is bounded at 3.
+  On any failure the requester cancels every donor and may rebuild the chain
+  from the start.
+
 ### 5.4 Queue and discovery hints
 
 - `queue_join` (requester→donor): `man`, `req`, `stage`/whole, `deadline`,

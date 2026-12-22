@@ -627,6 +627,9 @@ only behind passed gates.
     without rerunning the route. Requester-carried state remains only for
     tiny models and tests. *Why:* carrying KV on every token grows with
     context (about 32 MiB per stage each way at 512 slots in P3c's stage).
+    *Amended 22 Dec 2026:* stage chains (09 §5.3.2) keep KV inside the
+    stage process for one reply only, and a failed chain is rebuilt from the
+    start instead of replacing one stage.
 52. **The tracker plans routes** (22 Dec 2026; A3). The tracker may plan
     centrally: slice assignments, routes and backups from signed hints
     and measured latencies. Its limits are privacy and security, not

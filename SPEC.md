@@ -597,6 +597,14 @@ the Phase 3 spike plan are in
   shape the manifest fixed); `stage_cancel`. Requester-coordinated
   `queue_join` / `queue_pos`; placements are kept warm by the
   requester and re-planned on churn.
+- **Stage chains (ggml slices, 06 #50):** 2–8 donors run contiguous layer
+  ranges of one model and pass activations donor to donor. `stage_offer`
+  adds the chain ID, stage index and count, layer range, every split point
+  and sampling; donors sign one-time link keys in `stage_accept`, the
+  requester returns them in `chain_link` and each donor verifies its
+  neighbours before opening a link; `chain_ready`, `chain_close` and
+  `chain_closed` (link digests) end the exchange. All links use one relay.
+  A failed chain is rebuilt from the start. Details in 09 §5.3.2.
 - **Shared mode execution limits (06 #34):** work runs in preemptible
   chunks under the donor's sliding-window duty caps with bounded
   burst/overshoot and foreground/lease eviction; a request queues when
