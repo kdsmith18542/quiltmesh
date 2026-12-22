@@ -67,6 +67,59 @@ tokens per pass. A DeepSeek-V3-size model (about 380 GB at 4-bit) needs
 60+ slices even on large donors, about 1 s per pass before multi-token
 passes.
 
+## Shared mode strategy
+
+Local mode is unchanged: the whole model on the user's own hardware, GPU by
+default, no network. Shared mode follows two rules:
+
+- **Requesters stay light.** No whole-model download and no heavy compute
+  on the requester's PC.
+- **Donors stay within their share.** Assigned slices only, inside the
+  governor's caps (06 #45, #46).
+
+Project servers do what needs to be central or always on: route planning,
+regional relays, drafters near routes and gap-filling CPU slices (C4).
+
+### Requester
+
+- **Requester kit.** Tokenizer, embeddings and output head (about 0.4 GB
+  for GLM-4.7-Flash); no full model.
+- **Drafter where it fits.** A small drafter (a few hundred MB) runs on the
+  requester's PC only when the PC can run it; otherwise on the first donor
+  or a project server near the route. Drafts are verified as trees (B1).
+- **Warm follow-ups.** The route and its KV state stay warm between
+  messages (S2), so a follow-up skips setup and prompt reprocessing.
+- **Opt-in extras.** Prefill while typing (B9); an instant draft reply from
+  a small network model, with easy questions answered there and hard ones
+  sent to the large model.
+
+### Donor lifecycle
+
+1. **Shared mode on.** The governor measures the PC and caps RAM, VRAM,
+   CPU and GPU time at the share.
+2. **Slice assigned.** The tracker picks a model and run of layers the
+   region needs and the share fits (C2), e.g. layers 12–15 of
+   GLM-4.7-Flash. The donor downloads only that slice (about 0.3–2 GB),
+   verifies it and keeps it loaded.
+3. **Regional relay.** One long-lived encrypted connection to the nearest
+   relay (S4). Only the relay sees the donor's IP address.
+4. **Passes.** A pass arrives from the previous donor carrying a batch or
+   tree of drafted positions; the donor runs its layers and forwards the
+   result to the next donor through the relay (S3), serving several
+   conversations at once within the cap (S10).
+5. **Conversation state.** KV state for warm routes, bounded by the memory
+   share and dropped after a few idle minutes.
+6. **Instant step-aside.** On user activity, battery or a metered link the
+   donor pauses and a backup donor holding the same slice in the same
+   region takes over the route.
+7. **Visible work.** The app shows the hosted slice and conversations
+   helped; verified work counts toward priority (06 #48).
+
+Donor cost: one slice of disk, at most the share of the PC, a few KB per
+token of bandwidth (more during long prompts). Donors can read the hidden
+states passing through their layers, so the Shared mode chat keeps its
+donor-readable label.
+
 ## Speed beyond the basics
 
 Structural changes that cut hops or accept more tokens per pass. Larger
@@ -75,8 +128,8 @@ tasks; estimates are not measured.
 | # | Change | Effect |
 |---|---|---|
 | B1 | **Tree verification.** Draft a tree of likely continuations locally (Medusa/EAGLE-style) and verify the whole tree in one pass; a pass costs about the same network time for 1 or 32 positions | 3–5 accepted tokens per pass instead of 2–3 (S7) |
-| B2 | **Part-local routes (opt-in).** The requester's own PC runs the first run of layers that fits; the swarm runs the rest. Needs part of the model on the requester, so it stays optional (09 promises Shared mode without a download) | A 16 GB PC holding about half of GLM cuts hops by half or more |
-| B3 | **Self-speculation.** With B2, an exit head on the local layers drafts tokens from the same model (LayerSkip-style) | Better drafts than a separate small model; no tokenizer mismatch |
+| B2 | *Dropped:* part-local routes. Requesters stay light | — |
+| B3 | **Model-matched drafter near the route.** The model's own multi-token-prediction head or a same-tokenizer drafter on the first donor or a project server near the route | Better drafts than a generic small model; no load on the requester |
 | B4 | **Overlapping passes.** Send the next draft before the previous verification returns (PipeInfer-style), rolling back on mismatch | Donors stay busy; network time is hidden behind other passes |
 | B5 | **Ring loop.** With S3, the last donor samples and sends the token straight to the first donor; the requester only receives the stream | One fewer leg per token |
 | B6 | **Direct donor-to-donor links** over the existing iroh transport instead of the relay | One leg of about 10–30 ms within a region instead of two; **needs a decision**: neighbouring donors see each other's IP address |
@@ -88,7 +141,9 @@ tasks; estimates are not measured.
 
 ## Local mode speed
 
-Most people run models locally, so local wins reach the most users.
+Most people run models locally, so local wins reach the most users. These
+change only how llama.cpp uses the user's own hardware; Local mode stays
+off the network.
 
 | # | Change | Effect |
 |---|---|---|
@@ -155,8 +210,8 @@ seeder), no inference route hints.
    (06 #46), then the C1 capacity map.
 4. S4 and S2, then S3 with the B5 ring loop (relay and protocol changes;
    09 and 08 updates); decide B6.
-5. B1 tree verification and B4 overlapping passes; then B2 part-local
-   routes with B3 self-speculation.
+5. B1 tree verification and B4 overlapping passes, with the B3 drafter
+   near the route.
 6. As the network grows: S8 and B8 regional cells; B7 bigger slices
    (the idle boost after a decision).
 7. C7 "Share my downloads" with share ratio and contribution score; B9 and
@@ -165,5 +220,4 @@ seeder), no inference route hints.
    measured with the emulated lab (W7 follows S7 and B1).
 
 Decisions needed before building: B6 (donors see neighbours' IP addresses),
-the B7 idle boost (shares above 10%), B2 (optional partial download in
-Shared mode) and B9 (text leaves before send).
+the B7 idle boost (shares above 10%) and B9 (text leaves before send).

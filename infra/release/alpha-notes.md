@@ -2,7 +2,7 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New in alpha.2
+## New since alpha.1
 
 - **Graphics card support.** Local chat now uses your graphics card when
   it has one (NVIDIA, AMD or Intel through Vulkan on Windows and Linux,
