@@ -40,7 +40,8 @@ sandboxed executors (03). It enforces **Shared mode contribution only**:
   uncapped execution (03/08).
 - Caps apply only when the user has enabled Shared mode and a specific
   resource contribution; every resource toggle defaults off and leaving
-  Shared mode stops all donated work immediately (06 #33).
+  Shared mode stops all donated work immediately (06 #33). The donation
+  control becomes a slider from 0 to 100% of the machine (06 #60).
 - Maintainer (operator) nodes are separate project-run capacity outside the
   volunteer envelope; they use the same protocol/labels. The governor
   envelope carries an explicit `operator: true` profile (set in the

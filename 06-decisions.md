@@ -664,6 +664,25 @@ only behind passed gates.
     when the capacity map (C1) estimates a full route meeting them;
     other models show how many more donors they need and a "tell me when
     ready" option. Targets are revised with lab and field evidence.
+60. **Donation is a slider from 0 to 100%** (22 Dec 2026). The on/off
+    donation toggle becomes a slider that starts at 0 (nothing donated)
+    and goes up to 100% of the machine. This replaces the fixed 10% share
+    (#4) and the 20% idle boost (#49) as the upper limit; the user picks
+    the share. The chosen share sets the envelope's duty and memory
+    percentages, and the governor enforces exactly that share.
+    - Lowering takes effect at once from the app. Raising goes through
+      the governor's native approval dialog, as every raise does (03).
+    - Unchanged: donors still host slices only, never a whole model (#45);
+      the sandbox, the guards (idle, battery, metered, foreground) and
+      leaving Shared mode stopping all donated work still apply.
+    - A donor whose share is too small to host any slice gets no
+      assignments and is told so in plain words (for example "at this
+      level your PC can't hold a model piece yet").
+    - Still to decide: one slider for all resources or one per resource;
+      whether bandwidth and the monthly data cap follow it; whether the
+      idle boost stays as "give more while idle" above the chosen share.
+    - The governor's fixed ceilings (`MaxDutyPct`, `MaxMemoryPct`) and the
+      docs that state 10%/20% are updated when this is built.
 
 ## Still open
 
