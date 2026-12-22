@@ -45,7 +45,7 @@ jobs:
         if: matrix.label == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libvulkan1
       - name: Build daemon, governor and transfer sidecar
         run: |
           TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
