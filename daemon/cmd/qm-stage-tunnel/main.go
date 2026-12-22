@@ -41,6 +41,10 @@ var (
 	framesOut, framesIn atomic.Int64
 	bytesOut, bytesIn   atomic.Int64
 	padOut              atomic.Int64
+	// coalesce is how long the sender keeps reading after the first bytes
+	// of a write, so one stage message becomes one frame. Each extra frame
+	// costs a relay round trip, because sends are acknowledged in order.
+	coalesce time.Duration
 )
 
 func main() {
@@ -56,6 +60,7 @@ func main() {
 	prefix := fs.String("session-prefix", "", "session ID prefix shared by both sides")
 	local := fs.String("local", "", "listen: loopback address to accept on; dial: worker address to connect to")
 	wait := fs.Duration("wait", 500*time.Millisecond, "long-poll wait per receive request")
+	fs.DurationVar(&coalesce, "coalesce", time.Millisecond, "keep reading this long after the first bytes before sending a frame; 0 sends each read")
 	_ = fs.Parse(os.Args[2:])
 	if *relayURL == "" || *ticket == "" || *prefix == "" || *local == "" {
 		log.Fatal("-relay, -ticket, -session-prefix and -local are required")
@@ -194,6 +199,26 @@ func (t *tunnel) dial(addr string) error {
 	}
 }
 
+// readMore keeps reading into buf[n:] until the connection is quiet for the
+// coalesce window or buf is full. A timeout is not an error.
+func readMore(c net.Conn, buf []byte, n int) (int, error) {
+	for n < len(buf) {
+		_ = c.SetReadDeadline(time.Now().Add(coalesce))
+		m, err := c.Read(buf[n:])
+		n += m
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				break
+			}
+			_ = c.SetReadDeadline(time.Time{})
+			return n, err
+		}
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	return n, nil
+}
+
 // pump copies bytes both ways until either side closes. Each TCP read
 // becomes one sealed data frame; an empty data frame signals close.
 func pump(id string, c net.Conn, ep *sharednet.Endpoint, sess *relaywire.Session) {
@@ -209,6 +234,9 @@ func pump(id string, c net.Conn, ep *sharednet.Endpoint, sess *relaywire.Session
 		buf := make([]byte, chunk)
 		for {
 			n, err := c.Read(buf)
+			if err == nil && coalesce > 0 {
+				n, err = readMore(c, buf, n)
+			}
 			if n > 0 {
 				frame, serr := sess.Seal(relaywire.FrameData, buf[:n])
 				if serr != nil || ep.Send(ctx, frame) != nil {

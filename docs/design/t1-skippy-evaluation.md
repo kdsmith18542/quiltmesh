@@ -111,6 +111,6 @@ Uses models already on hand (Qwen3 0.6B and 8B GGUF); GLM-4.7-Flash
 
 Results for steps 1–3: [T1-S1](../../spikes/results/T1-S1.md). Splits
 match llama-server and cost one round trip per token; over the relay they
-still match, with about 1 ms per token of relay overhead and twice the
-minimum relay latency. N-gram speculation on a split is not yet lossless.
+still match, and with one frame per stage message the latency is at
+the relay's minimum. N-gram speculation on a split is not yet lossless.
 Step 4 remains.
