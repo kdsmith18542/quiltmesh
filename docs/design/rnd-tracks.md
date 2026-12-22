@@ -71,11 +71,11 @@ A pipeline slice needs what a whole-model runtime does not:
   matches bit for bit (helps T7).
 
 **Build or adopt first.** Mesh LLM's Skippy (Apache-2.0) already runs
-contiguous GGUF layer ranges as stages on llama.cpp over iroh, and
-prima.cpp shards KV by layer and exchanges only activations. Evaluate
-both against these needs before writing our own; reuse or fork what
-fits, with the governor, sandbox and relay messages as the integration
-points.
+contiguous GGUF layer ranges as stages on a patched llama.cpp, and
+prima.cpp shards KV by layer and exchanges only activations. The desk
+review of Skippy ([t1-skippy-evaluation](t1-skippy-evaluation.md))
+recommends adopting its runtime and stage worker, pinned and wrapped by
+the governor, sandbox and relay, subject to spike T1-S1.
 
 First milestone: one GLM-4.7-Flash slice holds donor-resident KV,
 verifies 32 tree positions in about the time of one, rolls back
