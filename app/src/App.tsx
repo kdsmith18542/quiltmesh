@@ -156,7 +156,7 @@ export default function App() {
     if (!pendingChatModel) return;
     const model = models.find((item) => item.id === pendingChatModel);
     if (!model) return;
-    if (model.downloaded) {
+    if (model.downloaded || model.draft?.ready) {
       setView({ name: 'chat', modelId: model.id });
       setPendingChatModel(null);
     } else if (model.job?.status === 'error') {
@@ -444,8 +444,23 @@ export default function App() {
     }
 
     daemonApi
-      .chat(modelId, apiMessages, appendDelta, controller.signal, (labels) =>
-        setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
+      .chat(
+        modelId,
+        apiMessages,
+        appendDelta,
+        controller.signal,
+        (labels) => setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
+        (answeredBy) => {
+          if (!answeredBy.draft) return;
+          setSessions((prev) => ({
+            ...prev,
+            [modelId]: (prev[modelId] ?? []).map((message) =>
+              message.id === assistantId
+                ? { ...message, answeredByDraft: answeredBy.name || answeredBy.modelId }
+                : message,
+            ),
+          }));
+        },
       )
       .then(() => finishCompleted())
       .catch((err: unknown) => {
@@ -532,9 +547,16 @@ export default function App() {
   }
 
   const activeDownloadCount = models.filter(
-    (model) => model.job?.status === 'downloading' || model.job?.status === 'paused',
+    (model) => model.job?.status === 'downloading' || model.job?.status === 'paused' || model.job?.status === 'queued',
   ).length;
-  const hasChatModel = downloadedIds.length > 0 || (settings.sharedMode && sharedChatIds.length > 0);
+  const draftReady = models.some((model) => !model.downloaded && model.draft?.ready);
+  const hasChatModel = downloadedIds.length > 0 || draftReady || (settings.sharedMode && sharedChatIds.length > 0);
+  const draftNote = (() => {
+    const m = featuredModel;
+    if (!m || m.downloaded || !m.draft?.ready) return undefined;
+    const pct = m.job && m.job.status === 'downloading' ? ` (${Math.round(m.job.progress)}%)` : '';
+    return `Answering with ${m.draft.name || 'a smaller draft model'} while ${m.name} downloads${pct}. Replies switch to ${m.name} on their own when it is ready.`;
+  })();
   const chatUsesShared = settings.sharedMode && Boolean(featuredModel?.sharedReady);
 
   return (
@@ -565,6 +587,7 @@ export default function App() {
               model={featuredModel}
               downloaded={featuredModel.downloaded}
               job={featuredModel.job}
+              draftReadyName={featuredModel.draft?.ready ? featuredModel.draft.name || featuredModel.draft.modelId : undefined}
               onBack={() => setView({ name: 'discover' })}
               onGetAndRun={(model) => void startDownload(model)}
               onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
@@ -604,7 +627,8 @@ export default function App() {
           <ChatView
             key={`${featuredModel?.id ?? 'none'}:${chatEpoch}`}
             model={featuredModel}
-            downloaded={featuredModel?.downloaded ?? false}
+            downloaded={(featuredModel?.downloaded ?? false) || Boolean(featuredModel?.draft?.ready)}
+            draftNote={draftNote}
             messages={featuredModel ? sessions[featuredModel.id] ?? [] : []}
             labels={featuredModel ? trustLabels[featuredModel.id] : undefined}
             sharedMode={chatUsesShared}

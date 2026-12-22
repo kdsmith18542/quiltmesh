@@ -39,6 +39,16 @@ Go daemon behind the Tauri UI.
   executor error bodies are not echoed, sensitive log/prompt-dump args are
   rejected, and Linux/macOS disables core dumps (`RLIMIT_CORE=0`) for the
   daemon and its children; canary tests check the chat API/executor paths.
+- Draft-first progressive start (Phase 1): `POST /api/models/{id}/download`
+  downloads the compiler's draft for a chat model first (same family/arch/
+  format, ≤¼ the parameters, fits the device; e.g. Qwen3 0.6B for Qwen3 8B),
+  then the full model; `?draft=0` opts out. While the full model is not local,
+  `/api/models/{id}/chat` answers on the local draft, and every local chat
+  stream carries an `answeredBy` event (`modelId`, `name`, `draft`,
+  `forModelId`) so the UI labels draft replies. The pending plan is kept in
+  `state.json`, resumes after a restart (unless paused) and clears once the
+  full model is local; cancel/delete drops it. The model view reports the
+  full job as `queued` until the draft finishes, plus a `draft` section.
 - Persistent local library state, Local inference / Shared mode switch and
   donation settings (`state.json` for the MVP; SQLite metadata index is the
   planned replacement). **Local inference is the default** (`sharedMode:

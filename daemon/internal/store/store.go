@@ -85,6 +85,18 @@ type stateFile struct {
 	// plus the local Paused overlay.
 	Governor *governor.Envelope `json:"governor,omitempty"`
 	Upload   UploadUsage        `json:"upload"`
+	// Progressive records full-model downloads that started on a smaller
+	// draft model (Phase 1 draft-first start), keyed by the full model ID,
+	// so they resume after a restart without user action.
+	Progressive map[string]ProgressivePlan `json:"progressive,omitempty"`
+}
+
+// ProgressivePlan is one pending draft-first download.
+type ProgressivePlan struct {
+	DraftID string `json:"draftId"`
+	// Paused is set when the user paused the full download; a paused plan
+	// is not resumed automatically.
+	Paused bool `json:"paused,omitempty"`
 }
 
 type Store struct {
@@ -349,6 +361,48 @@ func (s *Store) RemoveLocal(id string) error {
 	defer s.mu.Unlock()
 	delete(s.state.Models, id)
 	return s.saveLocked()
+}
+
+// SetProgressive records or updates a pending draft-first download.
+func (s *Store) SetProgressive(fullID string, p ProgressivePlan) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Progressive == nil {
+		s.state.Progressive = map[string]ProgressivePlan{}
+	}
+	s.state.Progressive[fullID] = p
+	return s.saveLocked()
+}
+
+// ClearProgressive forgets a draft-first download (completed, cancelled or
+// deleted).
+func (s *Store) ClearProgressive(fullID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.state.Progressive[fullID]; !ok {
+		return nil
+	}
+	delete(s.state.Progressive, fullID)
+	return s.saveLocked()
+}
+
+// Progressive returns the pending draft-first plan for fullID.
+func (s *Store) Progressive(fullID string) (ProgressivePlan, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.state.Progressive[fullID]
+	return p, ok
+}
+
+// ProgressivePlans returns a copy of every pending draft-first plan.
+func (s *Store) ProgressivePlans() map[string]ProgressivePlan {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]ProgressivePlan, len(s.state.Progressive))
+	for k, v := range s.state.Progressive {
+		out[k] = v
+	}
+	return out
 }
 
 // MonthKey returns the UTC calendar-month key used for upload quota resets.

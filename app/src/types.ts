@@ -35,7 +35,7 @@ export interface Model {
 
 export type Appearance = 'system' | 'light' | 'dark';
 
-export type DownloadStatus = 'downloading' | 'paused' | 'done' | 'error';
+export type DownloadStatus = 'queued' | 'downloading' | 'paused' | 'done' | 'error';
 
 export interface DownloadJob {
   modelId: string;
@@ -53,6 +53,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   streaming?: boolean;
+  /** Set when a smaller draft model answered instead of the chosen model. */
+  answeredByDraft?: string;
 }
 
 export interface DonationSettings {

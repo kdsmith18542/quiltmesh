@@ -113,8 +113,18 @@ tiling/signing; no arbitrary uploads, 06 #35 and
   model on the fixed eval suite (SPEC §12: perplexity on a fixed text
   set + MMLU subset + GSM8K + IFEval); ≤10% is the hard ceiling.
 - Gate: draft-first time-to-first-useful-token ≤30% of full download.
+  **Built (22 Dec 2026):** the daemon downloads the compiler's draft first
+  (Qwen3 0.6B for Qwen3 8B, gpt-oss 20B for gpt-oss 120B), chat answers on
+  it with every reply labelled, and switches to the full model on its own
+  (`internal/api/progressive.go`, app chat/model views). Size-only ratio for
+  the Qwen3 pair is 0.64 GB / 5.03 GB = 12.7%; the gate still needs a real
+  end-to-end timing.
 - Gate: progressive acquisition completes — a model first run in
   draft mode ends up fully local without user action.
+  **Built:** the pending plan is persisted and resumed after a restart
+  (unless the user paused it) and clears when the full model is local
+  (`TestProgressiveDraftFirstLifecycle`, `TestProgressivePauseCancelAndResume`);
+  a real end-to-end run is still needed.
 - Gate: fine-tune/version update downloads ≤25% of full size with the
   base present, for adapter-style fine-tunes (full fine-tunes change
   every layer and are honestly a full download).

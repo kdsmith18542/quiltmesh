@@ -8,6 +8,8 @@ import { Icon } from './Icons';
 interface ChatViewProps {
   model: Model | undefined;
   downloaded: boolean;
+  /** Shown while a smaller draft model answers for a model still downloading. */
+  draftNote?: string;
   messages: ChatMessage[];
   labels?: ApiTrustLabels;
   sharedMode?: boolean;
@@ -58,7 +60,7 @@ const suggestions = [
   'Help me plan a simple weeknight dinner',
 ];
 
-export function ChatView({ model, downloaded, messages, labels, sharedMode = false, streaming, onSend, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
+export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, streaming, onSend, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -177,6 +179,11 @@ export function ChatView({ model, downloaded, messages, labels, sharedMode = fal
         </div>
       </header>
 
+      {draftNote && !sharedMode && (
+        <div className="draft-note" role="status">
+          <Icon name="download" size={14} /> {draftNote}
+        </div>
+      )}
       <div className="chat-scroll" aria-live="polite">
         {messages.length === 0 ? (
           <div className="chat-welcome">
@@ -209,6 +216,9 @@ export function ChatView({ model, downloaded, messages, labels, sharedMode = fal
                 )}
                 <div className={`message-bubble${message.streaming ? ' is-streaming' : ''}`}>
                   <p>{message.content}</p>
+                  {message.role === 'assistant' && message.answeredByDraft && (
+                    <span className="answered-by">Answered by {message.answeredByDraft} (smaller draft model)</span>
+                  )}
                   {message.role === 'assistant' && !message.streaming && message.content && (
                     <button
                       type="button"

@@ -312,6 +312,7 @@ type Server struct {
 	stageSpotChecks StageSpotCheckReporter
 	embedSpotChecks EmbedSpotCheckReporter
 	updates         UpdateController
+	prog            progressiveState
 }
 
 func New(cfg Config) (*Server, error) {
@@ -526,6 +527,9 @@ type ModelView struct {
 	OutputDim uint32 `json:"outputDim,omitempty"`
 	MaxSeqLen uint32 `json:"maxSeqLen,omitempty"`
 	Normalize bool   `json:"normalize,omitempty"`
+	// Draft is set while a draft-first download is pending: chat answers on
+	// the draft until this model is local.
+	Draft *DraftView `json:"draft,omitempty"`
 }
 
 func (s *Server) modelView(e catalog.Entry) ModelView {
@@ -569,6 +573,12 @@ func (s *Server) modelView(e catalog.Entry) ModelView {
 		if job, ok := s.downloads.Job(e.ID); ok {
 			j := job
 			v.Job = &j
+		}
+		if !v.Downloaded {
+			v.Draft = s.draftView(e.ID)
+			if v.Draft != nil && v.Job == nil {
+				v.Job = &download.Job{ModelID: e.ID, Status: StatusQueued}
+			}
 		}
 	}
 	return v
@@ -1784,12 +1794,26 @@ func (s *Server) handleDownloadStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "downloader unavailable")
 		return
 	}
+	// Draft-first start applies unless the caller opts out with ?draft=0.
+	if r.URL.Query().Get("draft") != "0" {
+		resp, ok, err := s.startProgressive(id)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if ok {
+			writeJSON(w, http.StatusAccepted, resp)
+			return
+		}
+	} else {
+		s.stopProgressive(id, true)
+	}
 	job, err := s.downloads.Start(id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusAccepted, job)
+	writeJSON(w, http.StatusAccepted, downloadStartResponse{Job: job})
 }
 
 func (s *Server) handleDownloadPause(w http.ResponseWriter, r *http.Request) {
@@ -1798,6 +1822,7 @@ func (s *Server) handleDownloadPause(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "downloader unavailable")
 		return
 	}
+	s.stopProgressive(id, false)
 	job, err := s.downloads.Pause(id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1812,6 +1837,7 @@ func (s *Server) handleDownloadCancel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "downloader unavailable")
 		return
 	}
+	s.stopProgressive(id, true)
 	if err := s.downloads.Cancel(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1829,6 +1855,7 @@ func (s *Server) handleModelDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "downloader unavailable")
 		return
 	}
+	s.stopProgressive(id, true)
 	if err := s.downloads.RemoveLocal(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -2144,14 +2171,28 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "executor unavailable")
 		return
 	}
+	// Answer on the full model when local, else on its draft while a
+	// draft-first download is pending. The stream says which model answered.
+	answerID := id
 	local, ok := s.store.LocalModel(id)
-	if !ok {
-		writeError(w, http.StatusConflict, "model is not downloaded")
-		return
+	if ok {
+		if _, err := os.Stat(local.Path); err != nil {
+			ok = false
+		}
 	}
-	if _, err := os.Stat(local.Path); err != nil {
-		writeError(w, http.StatusConflict, "model file is missing")
-		return
+	usedDraft := false
+	if !ok {
+		draftID, dlm, dok := s.progressiveDraftReady(id)
+		if !dok {
+			if _, had := s.store.LocalModel(id); had {
+				writeError(w, http.StatusConflict, "model file is missing")
+			} else {
+				writeError(w, http.StatusConflict, "model is not downloaded")
+			}
+			return
+		}
+		answerID, local, usedDraft = draftID, dlm, true
+		entry = s.entries[draftID]
 	}
 	body := http.MaxBytesReader(w, r.Body, 1<<20)
 	var req chatRequest
@@ -2217,7 +2258,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if err := send(map[string]any{"labels": labels}); err != nil {
 		return
 	}
-	err := s.executor.Chat(r.Context(), id, local.Path, req.Messages, func(delta string) error {
+	if err := send(map[string]any{"answeredBy": map[string]any{
+		"modelId": answerID, "name": entry.Name, "draft": usedDraft, "forModelId": id,
+	}}); err != nil {
+		return
+	}
+	err := s.executor.Chat(r.Context(), answerID, local.Path, req.Messages, func(delta string) error {
 		return send(map[string]string{"delta": delta})
 	})
 	if err != nil {

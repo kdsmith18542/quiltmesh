@@ -264,6 +264,28 @@ func findDraft(profile hardware.Profile, entries []catalog.Entry, selected candi
 	return best, found
 }
 
+// DraftFor returns the draft model the compiler pairs with modelID on this
+// device (same family, architecture and format, at most a quarter of the
+// parameters, fitting the device). ok is false when there is none.
+func DraftFor(profile hardware.Profile, entries []catalog.Entry, modelID string, req Request) (catalog.Entry, bool) {
+	req = normalizedRequest(req)
+	for _, e := range entries {
+		if e.ID != modelID {
+			continue
+		}
+		selected, ok := makeCandidate(profile, e, req, false)
+		if !ok {
+			return catalog.Entry{}, false
+		}
+		draft, ok := findDraft(profile, entries, selected, req)
+		if !ok {
+			return catalog.Entry{}, false
+		}
+		return draft.entry, true
+	}
+	return catalog.Entry{}, false
+}
+
 // Compile evaluates eligible catalogue variants against the hardware profile,
 // selects a variant and optional draft model, estimates TPOT/first-token time,
 // and emits deterministic tile-priority plans for the selected manifests.

@@ -996,6 +996,9 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Resume draft-first downloads interrupted by a restart (Phase 1
+	// progressive acquisition: no user action needed).
+	apiSrv.ResumeProgressive()
 	if sharedDonor != nil {
 		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, portableSvc, sharedClient, trackerURLs, operatorVerifier)
 	}

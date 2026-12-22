@@ -7,6 +7,8 @@ interface ModelDetailProps {
   model: Model;
   downloaded: boolean;
   job?: DownloadJob;
+  /** Name of a downloaded draft model that can answer while this model downloads. */
+  draftReadyName?: string;
   onBack: () => void;
   onGetAndRun: (model: Model) => void;
   onOpenChat: (modelId: string) => void;
@@ -16,11 +18,11 @@ interface ModelDetailProps {
   device?: FitDevice | null;
 }
 
-export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false, device = null }: ModelDetailProps) {
+export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false, device = null }: ModelDetailProps) {
   const fit = getFit(model, device);
   const storageWarning = getStorageWarning(model, device);
   const isEmbedding = model.class === 'embedding';
-  const activeJob = job && (job.status === 'downloading' || job.status === 'paused') ? job : undefined;
+  const activeJob = job && (job.status === 'downloading' || job.status === 'paused' || job.status === 'queued') ? job : undefined;
   const remainingBytes = model.sizeBytes * (1 - (activeJob?.progress ?? 0) / 100);
   const eta = activeJob
     ? formatEta(etaSeconds(remainingBytes, activeJob.status === 'paused' ? 0 : activeJob.speedMbps))
@@ -61,6 +63,10 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
           ) : sharedMode && model.sharedReady && !isEmbedding ? (
             <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
               Open Shared chat <Icon name="arrow-right" size={17} />
+            </button>
+          ) : activeJob && draftReadyName && !isEmbedding ? (
+            <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
+              Start chatting with {draftReadyName} <Icon name="arrow-right" size={17} />
             </button>
           ) : activeJob ? (
             <button type="button" className="btn btn-secondary btn-lg" onClick={onOpenDownloads}>
@@ -118,7 +124,13 @@ export function ModelDetail({ model, downloaded, job, onBack, onGetAndRun, onOpe
         <section className="card progress-card" aria-label="Download progress">
           <div className="progress-head">
             <div>
-              <strong>{activeJob.status === 'paused' ? 'Download paused' : 'Downloading safely'}</strong>
+              <strong>
+                {activeJob.status === 'paused'
+                  ? 'Download paused'
+                  : activeJob.status === 'queued'
+                    ? 'Getting a smaller draft model first so you can start chatting sooner'
+                    : 'Downloading safely'}
+              </strong>
               <span className="muted-text">
                 {formatBytes(model.sizeBytes * (activeJob.progress / 100))} of {formatBytes(model.sizeBytes)}
                 {activeJob.status === 'downloading' && ` · ${formatSpeed(activeJob.speedMbps)} · ${eta} left`}

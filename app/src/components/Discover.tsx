@@ -166,7 +166,9 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
                         ? 'Download failed'
                         : job.status === 'paused'
                           ? 'Paused'
-                          : `Downloading ${Math.round(job.progress)}%`}
+                          : job.status === 'queued'
+                            ? 'Getting draft first'
+                            : `Downloading ${Math.round(job.progress)}%`}
                     </button>
                   ) : (
                     <button type="button" className="btn btn-secondary" onClick={() => onOpenModel(model.id)}>

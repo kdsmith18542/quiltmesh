@@ -16,13 +16,29 @@ export interface DeviceProfile {
 
 export interface ApiJob {
   modelId: string;
-  status: 'downloading' | 'paused' | 'done' | 'error';
+  /** 'queued': waiting for its draft model to finish downloading first. */
+  status: 'queued' | 'downloading' | 'paused' | 'done' | 'error';
   progress: number;
   bytesDone: number;
   totalBytes: number;
   speedMbps: number;
   peerShare: number;
   error?: string;
+}
+
+export interface ApiDraft {
+  modelId: string;
+  name: string;
+  ready: boolean;
+  job?: ApiJob;
+}
+
+/** Which model actually answered a local chat (the daemon decides, never the UI). */
+export interface ApiAnsweredBy {
+  modelId: string;
+  name: string;
+  draft: boolean;
+  forModelId: string;
 }
 
 export interface ApiModel {
@@ -44,6 +60,8 @@ export interface ApiModel {
   job?: ApiJob;
   /** "chat" (default) or "embedding" — never offer chat on an embedding model. */
   class?: string;
+  /** Set while a draft-first download is pending: chat answers on this smaller draft. */
+  draft?: ApiDraft;
   pooling?: string;
   outputDim?: number;
   maxSeqLen?: number;
@@ -484,6 +502,7 @@ export const daemonApi = {
     onDelta: (delta: string) => void,
     signal?: AbortSignal,
     onLabels?: (labels: ApiTrustLabels) => void,
+    onAnsweredBy?: (answeredBy: ApiAnsweredBy) => void,
   ): Promise<void> => {
     const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/chat`, {
       method: 'POST',
@@ -506,13 +525,21 @@ export const daemonApi = {
           const payload = line.slice(5).trim();
           if (!payload) continue;
           if (payload === '[DONE]') return;
-          let parsed: { delta?: string; error?: string; labels?: ApiTrustLabels };
+          let parsed: { delta?: string; error?: string; labels?: ApiTrustLabels; answeredBy?: ApiAnsweredBy };
           try {
-            parsed = JSON.parse(payload) as { delta?: string; error?: string; labels?: ApiTrustLabels };
+            parsed = JSON.parse(payload) as typeof parsed;
           } catch {
             continue;
           }
           if (parsed.error) throw new DaemonError(parsed.error);
+          if (
+            parsed.answeredBy &&
+            typeof parsed.answeredBy.modelId === 'string' &&
+            typeof parsed.answeredBy.draft === 'boolean'
+          ) {
+            onAnsweredBy?.(parsed.answeredBy);
+            continue;
+          }
           if (
             parsed.labels &&
             typeof parsed.labels.operatorProvenance === 'string' &&

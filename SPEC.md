@@ -750,9 +750,11 @@ close or a value to re-decide in 06 with evidence.
   (`internal/compiler`, `qm-plan`) selects a fitting variant/draft, estimates
   TPOT/first-token time and emits plan priorities (`internal/plan`,
   `-tile-plan`, sidecar `tile_priorities`: header, draft, needed, rest,
-  then rarest-first from peer `have` maps). The Phase 1 TPOT-prediction gate
-  on heterogeneous machines and automatic progressive-execution wiring remain
-  pending. Reciprocity/tit-for-tat weights peer and upload scheduling from the
+  then rarest-first from peer `have` maps). Draft-first progressive execution
+  is wired: the daemon downloads the compiler's draft first, answers chat on
+  it (labelled via an `answeredBy` SSE event) until the full model is local,
+  and resumes pending plans after a restart. The Phase 1 TPOT-prediction gate
+  on heterogeneous machines remains pending. Reciprocity/tit-for-tat weights peer and upload scheduling from the
   local ledger.
 - **GPU/VRAM resource monitor:** the watchdog runs a Phase 2
   `internal/governor.ResourceMonitor` with an injectable `GPUSampler`; the

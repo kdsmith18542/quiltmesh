@@ -108,9 +108,10 @@ function jsonResponse(data: unknown, status = 200): Response {
   } as Response;
 }
 
-function sseResponse(deltas: string[], labels?: unknown): Response {
+function sseResponse(deltas: string[], labels?: unknown, answeredBy?: unknown): Response {
   const events: string[] = [];
   if (labels) events.push(`data: ${JSON.stringify({ labels })}\n\n`);
+  if (answeredBy) events.push(`data: ${JSON.stringify({ answeredBy })}\n\n`);
   for (const delta of deltas) events.push(`data: ${JSON.stringify({ delta })}\n\n`);
   events.push('data: [DONE]\n\n');
   let index = 0;
@@ -719,6 +720,36 @@ describe('Quiltmesh app with daemon API', () => {
     // New chat clears the per-conversation daemon label back to the local fallback.
     fireEvent.click(screen.getByRole('button', { name: /New chat/ }));
     expect(screen.getByText('Local · private on this device')).toBeTruthy();
+  });
+
+  it('draft-first start: chats on the ready draft, says so, and labels draft replies', async () => {
+    Object.assign(models[1], {
+      downloaded: false,
+      job: { modelId: 'qwen3-8b-q4km', status: 'downloading', progress: 40, bytesDone: 40, totalBytes: 100, speedMbps: 50, peerShare: 0 },
+      draft: { modelId: 'qwen3-0.6b-q8', name: 'Qwen3 0.6B', ready: true },
+    });
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-8b-q4km/chat')) {
+        return sseResponse(['draft reply'], undefined, {
+          modelId: 'qwen3-0.6b-q8', name: 'Qwen3 0.6B', draft: true, forModelId: 'qwen3-8b-q4km',
+        });
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 8B');
+    const cards = screen.getAllByRole('button', { name: /Downloading 40%/ });
+    fireEvent.click(cards[0]);
+    fireEvent.click(await screen.findByRole('button', { name: /Start chatting with Qwen3 0.6B/ }));
+    await screen.findByText(/Answering with Qwen3 0.6B while Qwen3 8B downloads \(40%\)/);
+    fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    await screen.findByText('draft reply');
+    expect(screen.getByText('Answered by Qwen3 0.6B (smaller draft model)')).toBeTruthy();
   });
 
   it('flags sensitive draft content locally without blocking send or storing text', async () => {
