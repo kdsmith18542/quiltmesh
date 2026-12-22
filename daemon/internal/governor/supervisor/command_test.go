@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -173,6 +174,36 @@ func sortPorts(p []uint16) {
 	for i := 1; i < len(p); i++ {
 		for j := i; j > 0 && p[j] < p[j-1]; j-- {
 			p[j], p[j-1] = p[j-1], p[j]
+		}
+	}
+}
+
+// A chain donor's Skippy child runs inside the daemon's sandbox, so the daemon
+// needs its ports and may run its files.
+func TestBuildConfigOpensChainDonorPaths(t *testing.T) {
+	command := []string{"/bin/sh", "-state-dir", t.TempDir(), "-addr", "127.0.0.1:18765",
+		"-skippy", "/opt/skippy/bin/skippy", "-skippy-runtime=/opt/skippy/runtimes", "-chain-port-base", "7300"}
+	cfg, err := BuildConfig(command, nil, LaunchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []uint16{7300, 7301, 7302} {
+		if !slices.Contains(cfg.ExtraBindPorts, p) || !slices.Contains(cfg.ConnectPorts, p) {
+			t.Errorf("port %d: bind %v connect %v", p, cfg.ExtraBindPorts, cfg.ConnectPorts)
+		}
+	}
+	for _, d := range []string{"/opt/skippy/bin", "/opt/skippy/runtimes"} {
+		if !slices.Contains(cfg.ExtraReadOnly, d) || !slices.Contains(cfg.ExecDirs, d) {
+			t.Errorf("dir %s: read %v exec %v", d, cfg.ExtraReadOnly, cfg.ExecDirs)
+		}
+	}
+}
+
+func TestBuildConfigRefusesABadChainPort(t *testing.T) {
+	for _, port := range []string{"80", "65534", "x"} {
+		command := []string{"/bin/sh", "-state-dir", t.TempDir(), "-addr", "127.0.0.1:18765", "-chain-port-base", port}
+		if _, err := BuildConfig(command, nil, LaunchOptions{}); err == nil {
+			t.Errorf("port base %s accepted", port)
 		}
 	}
 }

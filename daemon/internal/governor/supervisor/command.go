@@ -19,6 +19,9 @@ import (
 // adapters. Command is the rewritten daemon argv (binary path resolved,
 // ephemeral -addr port replaced with a fixed loopback port the sandbox can
 // allow with Landlock BindTCP).
+// chainPortCount matches skippy.Ports.
+const chainPortCount = 3
+
 type Config struct {
 	Command        []string
 	DaemonStateDir string
@@ -85,6 +88,8 @@ type parsedDaemonArgs struct {
 	stageExecutor  string
 	stageRuntime   string
 	gpu            bool
+
+	skippy, skippyRuntime, chainPortBase string
 }
 
 func envMap(env []string) map[string]string {
@@ -120,6 +125,7 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 		"allow-origin": true, "native-approval-token-file": true,
 		"sandbox-cpu-pct": true, "sandbox-memory-mib": true, "sandbox-tasks": true,
 		"stage-executor": true, "stage-onnxruntime": true,
+		"skippy": true, "skippy-runtime": true, "chain-port-base": true,
 	}
 	boolFlags := map[string]bool{
 		"gpu": true, "watch-stdin": true, "assume-idle": true, "version": true,
@@ -178,6 +184,12 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 			p.llamaServer = val
 		case "sidecar":
 			p.sidecar = val
+		case "skippy":
+			p.skippy = val
+		case "skippy-runtime":
+			p.skippyRuntime = val
+		case "chain-port-base":
+			p.chainPortBase = val
 		case "signed-catalog":
 			p.signedCatalog = val
 		case "trust-roots":
@@ -390,6 +402,18 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 			ports[p] = true
 		}
 	}
+	// A chain donor's Skippy child can use only ports the daemon can.
+	var chainPorts []uint16
+	if parsed.chainPortBase != "" {
+		base, err := strconv.Atoi(parsed.chainPortBase)
+		if err != nil || base < 1024 || base+chainPortCount > 1<<16 {
+			return Config{}, fmt.Errorf("supervisor: bad daemon -chain-port-base %q", parsed.chainPortBase)
+		}
+		for i := range chainPortCount {
+			chainPorts = append(chainPorts, uint16(base+i))
+			ports[uint16(base+i)] = true
+		}
+	}
 	connectPorts := make([]uint16, 0, len(ports))
 	for p := range ports {
 		connectPorts = append(connectPorts, p)
@@ -438,6 +462,21 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 	if sc := resolveExistingPath(nil, sidecar); sc != "" {
 		roDirs[filepath.Dir(sc)] = true
 		execDirs[filepath.Dir(sc)] = true
+	}
+	var chainDirs []string
+	if sk := resolveExistingPath(nil, parsed.skippy); sk != "" {
+		chainDirs = append(chainDirs, filepath.Dir(sk))
+	} else if parsed.skippy != "" {
+		chainDirs = append(chainDirs, filepath.Dir(parsed.skippy))
+	}
+	if parsed.skippyRuntime != "" {
+		chainDirs = append(chainDirs, parsed.skippyRuntime)
+	}
+	for _, d := range chainDirs {
+		if abs, err := filepath.Abs(d); err == nil {
+			roDirs[abs] = true
+			execDirs[abs] = true
+		}
 	}
 	signedCatalog := parsed.signedCatalog
 	if signedCatalog == "" {
@@ -499,6 +538,7 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		Command:           append([]string{bin}, args...),
 		DaemonStateDir:    stateDir,
 		BindPort:          bindPort,
+		ExtraBindPorts:    chainPorts,
 		ConnectPorts:      connectPorts,
 		ExtraReadOnly:     roList,
 		ExecDirs:          execList,
