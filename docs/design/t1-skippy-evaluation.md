@@ -108,3 +108,7 @@ Uses models already on hand (Qwen3 0.6B and 8B GGUF); GLM-4.7-Flash
    duty metering, kill and restart, and a replacement worker resuming a
    conversation.
 5. Record results in `spikes/results/` and decide 3b's executor.
+
+Results for steps 1–2: [T1-S1](../../spikes/results/T1-S1.md). Splits
+match llama-server and cost one round trip per token; n-gram speculation
+on a split is not yet lossless. Steps 3–4 remain.
