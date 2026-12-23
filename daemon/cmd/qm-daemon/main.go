@@ -965,6 +965,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 				fetch:      dl.FetchSliceTiles,
 				tensors:    skippy.ResidentTensors,
 				verify:     download.VerifySliceTiles,
+				disk:       hardware.DiskUsage,
 				localModel: func(id string) (string, bool) { return usableLocalModel(st, id) },
 			}
 		}

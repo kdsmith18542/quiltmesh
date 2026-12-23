@@ -12,7 +12,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -73,6 +72,7 @@ type sliceDeps struct {
 	guards     func() governor.GuardState
 	localModel func(id string) (path string, ok bool)
 	verify     func(ctx context.Context, path string, tiles []manifest.Tile) (bad []manifest.Tile, err error)
+	disk       func(dir string) (total, free uint64)
 }
 
 // usableLocalModel returns the file of a fully downloaded model.
@@ -96,7 +96,7 @@ func (p *sharedDonorPlan) prepareSlice(ctx context.Context, deps sliceDeps) erro
 	if p.Chain == nil || p.Chain.Slice == "" {
 		return nil
 	}
-	if deps.localModel == nil || deps.fetch == nil || deps.verify == nil || deps.tensors == nil || deps.gov == nil || deps.guards == nil {
+	if deps.localModel == nil || deps.fetch == nil || deps.verify == nil || deps.tensors == nil || deps.gov == nil || deps.guards == nil || deps.disk == nil {
 		return errors.New("slice preparation misconfigured")
 	}
 	if path, ok := deps.localModel(p.ModelID); ok {
@@ -175,13 +175,7 @@ func (p *sharedDonorPlan) fillSlice(ctx context.Context, deps sliceDeps) error {
 	}
 	tiles := c.selection.tiles
 
-	held := download.SliceRecord(c.Slice)
-	var missing uint64
-	for _, t := range tiles {
-		if !held[t.ID] {
-			missing += t.Length
-		}
-	}
+	missing := missingBytes(c.Slice, tiles)
 	used, err := slicesSize(filepath.Dir(c.sliceDir))
 	if err != nil {
 		return err
@@ -274,8 +268,10 @@ func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error
 func (p *sharedDonorPlan) fetchVerified(ctx context.Context, deps sliceDeps, tiles []manifest.Tile) error {
 	c := p.Chain
 	for range 2 {
-		held := download.SliceRecord(c.Slice)
-		fetching := slices.ContainsFunc(tiles, func(t manifest.Tile) bool { return !held[t.ID] })
+		missing := missingBytes(c.Slice, tiles)
+		if err := p.checkFreeSpace(deps, missing); err != nil {
+			return err
+		}
 		if err := deps.fetch(ctx, p.ModelID, c.Slice, tiles); err != nil {
 			return err
 		}
@@ -284,7 +280,7 @@ func (p *sharedDonorPlan) fetchVerified(ctx context.Context, deps sliceDeps, til
 		if err != nil {
 			return err
 		}
-		if fetching || !unchanged(c.checkedFile, info) {
+		if missing > 0 || !unchanged(c.checkedFile, info) {
 			c.checked = nil
 		}
 		c.checkedFile = info
@@ -312,6 +308,50 @@ func (p *sharedDonorPlan) fetchVerified(ctx context.Context, deps sliceDeps, til
 		log.Printf("shared donor: %d slice tiles failed verification", bad)
 	}
 	return errors.New("the model slice failed verification twice")
+}
+
+// missingBytes is the size of the tiles a fetch would download.
+func missingBytes(path string, tiles []manifest.Tile) uint64 {
+	var held map[string]bool
+	// A record outlives a slice that was deleted, and then names nothing.
+	if _, err := os.Stat(path); err == nil {
+		held = download.SliceRecord(path)
+	}
+	var missing uint64
+	for _, t := range tiles {
+		if !held[t.ID] {
+			missing += t.Length
+		}
+	}
+	return missing
+}
+
+// checkFreeSpace refuses a download that would leave less of the disk free
+// than the envelope keeps, the floor the donor cache also holds to.
+func (p *sharedDonorPlan) checkFreeSpace(deps sliceDeps, missing uint64) error {
+	if missing == 0 {
+		return nil
+	}
+	// The slice's directory is made by the first fetch.
+	dir := p.Chain.sliceDir
+	for {
+		if _, err := os.Stat(dir); err == nil || filepath.Dir(dir) == dir {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	total, free := deps.disk(dir)
+	var floor uint64
+	pct := deps.gov.Envelope().Resources.Disk.MaxFreePct
+	if total > 0 && pct > 0 {
+		floor = total / 100 * uint64(pct)
+	}
+	if free >= floor && missing <= free-floor {
+		return nil
+	}
+	const mib = 1 << 20
+	return fmt.Errorf("not enough free space on this disk: the download needs %d MiB, %d MiB are free, and Shared mode leaves %d%% of the disk (%d MiB) free",
+		(missing+mib-1)/mib, free/mib, pct, (floor+mib-1)/mib)
 }
 
 // parseSliceHeader reads the GGUF header the slice holds.

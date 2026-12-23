@@ -149,6 +149,7 @@ func newNextNSliceFixture(t *testing.T, nextn int) *sliceFixture {
 			return bad, err
 		},
 		gov: f.gov, guards: f.gov.guards,
+		disk:       func(string) (uint64, uint64) { return 1 << 40, 1 << 39 },
 		localModel: func(id string) (string, bool) { return usableLocalModel(base.st, id) },
 	}
 	return f
@@ -229,6 +230,53 @@ func TestPrepareSliceCountsOtherSlicesAgainstTheLimit(t *testing.T) {
 	f.gov.change(func(g *sliceGov) { g.env.Resources.Disk.MaxBytes = 1 << 20 })
 	if err := f.prepare(); err == nil || !strings.Contains(err.Error(), "not enough disk space") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The disk keeps the share of free space the envelope names, whatever the
+// Shared mode limit allows.
+func TestPrepareSliceKeepsTheDisksFreeSpaceFloor(t *testing.T) {
+	const total, floor = 1 << 20, (1 << 20) / 100 * 10
+	f := newSliceFixture(t)
+	free := uint64(floor)
+	var asked string
+	f.deps.disk = func(dir string) (uint64, uint64) {
+		asked = dir
+		return total, free
+	}
+	refused := func(fetches int) {
+		t.Helper()
+		err := f.prepare()
+		if err == nil || !strings.Contains(err.Error(), "not enough free space on this disk") ||
+			!strings.Contains(err.Error(), "10%") {
+			t.Fatalf("err = %v", err)
+		}
+		if calls := f.calls(); len(calls) != fetches {
+			t.Fatalf("fetches = %v", calls)
+		}
+	}
+	refused(0) // not even the header fits
+	if _, err := os.Stat(asked); err != nil {
+		t.Fatalf("asked about %q: %v", asked, err)
+	}
+	// Room for the header and nothing more.
+	free = floor + f.man.Tiles[0].Length
+	fetch := f.deps.fetch
+	f.deps.fetch = func(ctx context.Context, id, path string, tiles []manifest.Tile) error {
+		defer func() { free = floor + 1 }()
+		return fetch(ctx, id, path, tiles)
+	}
+	refused(1)
+
+	f.deps.fetch = fetch
+	free = total
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing left to download, so a full disk does not stop serving.
+	free = 0
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -111,8 +111,9 @@ range from that file and downloads nothing; a slice left from before is
 deleted.
 
 A slice counts against the donor's disk limit at its real size on disk. A
-download that would exceed the limit does not start, and the donor is told
-why. Turning Shared mode off stops serving and keeps the files; the user can
+download that would exceed the limit, or would leave less of the disk free than
+the donor's free-space floor (the one the donor cache holds to), does not start,
+and the donor is told why. Turning Shared mode off stops serving and keeps the files; the user can
 delete them.
 
 ### Donor daemon
@@ -129,7 +130,7 @@ delete them.
 | Case | Result |
 |---|---|
 | Tile fails verification | Discard it, try the next source |
-| Disk limit too small for the range | No download; the donor is told in plain words |
+| Disk limit too small for the range, or too little free disk | No download; the donor is told in plain words |
 | Range changes | Fetch the missing tiles; drop tiles no longer needed |
 | Filesystem without sparse files | Refuse the slice instead of writing the full size |
 | Download or verification fails | Retry, waiting longer each time, up to ten minutes |
