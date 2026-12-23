@@ -1,0 +1,403 @@
+package chainplan
+
+import (
+	"fmt"
+	"math/rand"
+	"slices"
+	"testing"
+)
+
+const mib = 1 << 20
+
+// equal36 is a model of 36 equal layers with small ends.
+func equal36(manifest string) Model {
+	m := Model{Manifest: manifest, Layers: 36, EmbedBytes: 50 * mib, HeadBytes: 60 * mib}
+	for range m.Layers {
+		m.LayerBytes = append(m.LayerBytes, 100*mib)
+	}
+	return m
+}
+
+func vol(start, end int) Coverage {
+	return Coverage{Run: Run{Manifest: "a", Start: start, End: end}, Volunteer: true}
+}
+
+func maint(start, end int) Coverage {
+	return Coverage{Run: Run{Manifest: "a", Start: start, End: end}}
+}
+
+// everything is more memory than any run needs.
+const everything = 1 << 62
+
+func wantRun(t *testing.T, got Run, reason Reason, want Run) {
+	t.Helper()
+	if reason != "" || got != want {
+		t.Fatalf("got %+v %q, want %+v", got, reason, want)
+	}
+}
+
+func wantReason(t *testing.T, got Run, reason, want Reason) {
+	t.Helper()
+	if reason != want || got != (Run{}) {
+		t.Fatalf("got %+v %q, want %q", got, reason, want)
+	}
+}
+
+func TestAssignFillsTheGapFirst(t *testing.T) {
+	m := equal36("a")
+	got, reason := Assign([]Model{m}, []Coverage{vol(0, 18), vol(0, 18)}, m.RunCost(18, 36), nil)
+	wantRun(t, got, reason, Run{"a", 18, 36})
+}
+
+func TestAssignNeverGivesTheWholeModel(t *testing.T) {
+	got, reason := Assign([]Model{equal36("a")}, nil, everything, nil)
+	wantRun(t, got, reason, Run{"a", 0, 35})
+}
+
+func TestAssignTooSmall(t *testing.T) {
+	m := equal36("a")
+	got, reason := Assign([]Model{m}, nil, m.RunCost(5, 10)-1, nil)
+	wantReason(t, got, reason, TooSmall)
+}
+
+func TestAssignTakesTheFirstAffordableModel(t *testing.T) {
+	big := equal36("big")
+	for i := range big.LayerBytes {
+		big.LayerBytes[i] *= 10
+	}
+	small := equal36("a")
+	got, reason := Assign([]Model{big, small}, nil, small.RunCost(0, 5), nil)
+	wantRun(t, got, reason, Run{"a", 0, 5})
+
+	// The unaffordable model still needs work after the other is covered.
+	covered := []Coverage{vol(0, 36), vol(0, 36)}
+	got, reason = Assign([]Model{big, small}, covered, small.RunCost(0, 5), nil)
+	wantReason(t, got, reason, TooSmall)
+}
+
+func TestAssignKeepsTheHeldRun(t *testing.T) {
+	m := equal36("a")
+	held := Run{"a", 3, 11}
+	for _, covered := range [][]Coverage{nil, {vol(0, 36), vol(0, 36)}} {
+		got, reason := Assign([]Model{m}, covered, m.RunCost(3, 11), &held)
+		wantRun(t, got, reason, held)
+	}
+}
+
+func TestAssignIgnoresAnInvalidHeldRun(t *testing.T) {
+	m := equal36("a")
+	covered := []Coverage{vol(0, 36), vol(0, 36)}
+	for _, held := range []Run{
+		{"gone", 0, 10}, {"a", -1, 10}, {"a", 30, 37}, {"a", 10, 10},
+		{"a", 10, 5}, {"a", 0, 4}, {"a", 0, 36}, {"a", 0, 30},
+	} {
+		got, reason := Assign([]Model{m}, covered, m.RunCost(0, 10), &held)
+		wantReason(t, got, reason, NoNeed)
+	}
+}
+
+func TestAssignMovesOnlyWhenOthersHaveNone(t *testing.T) {
+	m := equal36("a")
+	held := Run{"a", 0, 10}
+	covered := []Coverage{vol(0, 20), vol(0, 20), vol(25, 36), vol(25, 36)}
+	got, reason := Assign([]Model{m}, covered, m.RunCost(0, 10), &held)
+	if reason != "" || got.Start > 20 || got.End < 25 {
+		t.Fatalf("got %+v %q, want a run over 20-25", got, reason)
+	}
+	// Layer 9 has one other volunteer.
+	covered = []Coverage{vol(0, 20), vol(0, 9), vol(10, 20), vol(25, 36), vol(25, 36)}
+	got, reason = Assign([]Model{m}, covered, m.RunCost(0, 10), &held)
+	wantRun(t, got, reason, held)
+}
+
+func TestAssignStaysWhileEveryLayerHasSomeone(t *testing.T) {
+	m := equal36("a")
+	held := Run{"a", 0, 10}
+	covered := []Coverage{vol(0, 20), vol(0, 20), vol(20, 36)}
+	got, reason := Assign([]Model{m}, covered, m.RunCost(0, 10), &held)
+	wantRun(t, got, reason, held)
+}
+
+func TestAssignIgnoresMaintainersForDepth(t *testing.T) {
+	m := equal36("a")
+	covered := []Coverage{maint(0, 36), maint(0, 36)}
+	got, reason := Assign([]Model{m}, covered, m.RunCost(0, 5), nil)
+	wantRun(t, got, reason, Run{"a", 0, 5})
+}
+
+func TestAssignIgnoresInvalidCoverage(t *testing.T) {
+	m := equal36("a")
+	covered := []Coverage{vol(-5, 36), vol(0, 99), vol(20, 10)}
+	got, reason := Assign([]Model{m}, covered, m.RunCost(0, 5), nil)
+	wantRun(t, got, reason, Run{"a", 0, 5})
+}
+
+func TestAssignNoNeed(t *testing.T) {
+	got, reason := Assign([]Model{equal36("a")}, []Coverage{vol(0, 36), vol(0, 36)}, everything, nil)
+	wantReason(t, got, reason, NoNeed)
+}
+
+func checkPlan(t *testing.T, layers int, donors []Donor, plan []Stage) {
+	t.Helper()
+	if len(plan) < 2 || len(plan) > MaxStages {
+		t.Fatalf("%d stages: %+v", len(plan), plan)
+	}
+	at, seen := 0, map[string]bool{}
+	relays := map[string]int{}
+	for _, s := range plan {
+		if s.Start != at || s.End <= s.Start || seen[s.DonorID] {
+			t.Fatalf("bad stage %+v in %+v", s, plan)
+		}
+		at, seen[s.DonorID] = s.End, true
+		on := map[string]bool{}
+		for _, d := range donors {
+			if d.ID == s.DonorID && d.Start >= 0 && d.End <= layers && d.Start <= s.Start && s.End <= d.End {
+				on[d.RelayURL] = true
+			}
+		}
+		for r := range on {
+			relays[r]++
+		}
+	}
+	if at != layers {
+		t.Fatalf("ends at %d: %+v", at, plan)
+	}
+	for _, n := range relays {
+		if n == len(plan) {
+			return
+		}
+	}
+	t.Fatalf("no one relay has every stage: %+v of %+v", plan, donors)
+}
+
+func wantPlan(t *testing.T, donors []Donor, want ...Stage) {
+	t.Helper()
+	got, ok := Route(36, donors)
+	if !ok || !slices.Equal(got, want) {
+		t.Fatalf("got %+v %v, want %+v", got, ok, want)
+	}
+	checkPlan(t, 36, donors, got)
+}
+
+func wantNoRoute(t *testing.T, donors []Donor) {
+	t.Helper()
+	if got, ok := Route(36, donors); ok {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestShortRunsJoinWithinEightStages(t *testing.T) {
+	m := equal36("a")
+	memory := max(m.RunCost(0, 5), m.RunCost(31, 36))
+	var covered []Coverage
+	var donors []Donor
+	for i := range 2 * MaxStages {
+		run, reason := Assign([]Model{m}, covered, memory, nil)
+		if reason != "" || run.End-run.Start != m.MinRun() {
+			t.Fatalf("donor %d: %+v %q", i, run, reason)
+		}
+		covered = append(covered, Coverage{Run: run, Volunteer: true})
+		donors = append(donors, Donor{ID: fmt.Sprint(i), Start: run.Start, End: run.End})
+		if plan, ok := Route(m.Layers, donors); ok {
+			checkPlan(t, m.Layers, donors, plan)
+			return
+		}
+	}
+	t.Fatalf("no route: %+v", donors)
+}
+
+func TestRoutePrefersFewStagesThenVolunteers(t *testing.T) {
+	// Two maintainer stages beat three volunteer stages.
+	wantPlan(t, []Donor{
+		{ID: "a", Start: 0, End: 12}, {ID: "b", Start: 12, End: 24}, {ID: "c", Start: 24, End: 36},
+		{ID: "m", Start: 0, End: 18, Maintainer: true}, {ID: "n", Start: 18, End: 36, Maintainer: true},
+	}, Stage{"m", 0, 18}, Stage{"n", 18, 36})
+
+	// At equal stages the volunteers win over lower IDs.
+	wantPlan(t, []Donor{
+		{ID: "a", Start: 0, End: 18, Maintainer: true}, {ID: "b", Start: 18, End: 36, Maintainer: true},
+		{ID: "c", Start: 0, End: 18}, {ID: "d", Start: 18, End: 36},
+	}, Stage{"c", 0, 18}, Stage{"d", 18, 36})
+
+	// Across relays: fewer maintainers, then donor ID.
+	wantPlan(t, []Donor{
+		{ID: "a", RelayURL: "r1", Start: 0, End: 18}, {ID: "b", RelayURL: "r1", Start: 18, End: 36, Maintainer: true},
+		{ID: "e", RelayURL: "r3", Start: 0, End: 18}, {ID: "f", RelayURL: "r3", Start: 18, End: 36},
+		{ID: "c", RelayURL: "r2", Start: 0, End: 18}, {ID: "d", RelayURL: "r2", Start: 18, End: 36},
+	}, Stage{"c", 0, 18}, Stage{"d", 18, 36})
+}
+
+func TestRouteJoinsOverlappingRanges(t *testing.T) {
+	wantPlan(t, []Donor{{ID: "a", Start: 0, End: 20}, {ID: "b", Start: 15, End: 36}},
+		Stage{"a", 0, 20}, Stage{"b", 20, 36})
+}
+
+func TestRouteRefusesGapsRepeatsAndMixedRelays(t *testing.T) {
+	wantNoRoute(t, []Donor{{ID: "a", Start: 0, End: 17}, {ID: "b", Start: 18, End: 36}})
+	wantNoRoute(t, []Donor{{ID: "a", RelayURL: "r1", Start: 0, End: 18}, {ID: "b", RelayURL: "r2", Start: 18, End: 36}})
+	// One donor listed twice is one donor.
+	wantNoRoute(t, []Donor{{ID: "a", Start: 0, End: 18}, {ID: "a", Start: 18, End: 36}})
+	// Nine stages.
+	var nine []Donor
+	for i := range 9 {
+		nine = append(nine, Donor{ID: fmt.Sprint(i), Start: 4 * i, End: 4*i + 4})
+	}
+	wantNoRoute(t, nine)
+	wantNoRoute(t, nil)
+}
+
+func TestRouteNeedsTwoDonors(t *testing.T) {
+	wantNoRoute(t, []Donor{{ID: "a", Start: 0, End: 36}})
+	// A full claim with only a middle donor beside it.
+	wantNoRoute(t, []Donor{{ID: "a", Start: 0, End: 36}, {ID: "b", Start: 10, End: 20}})
+}
+
+func TestRouteWithAFullRangeDonor(t *testing.T) {
+	// The full claim does not hide the other two.
+	donors := []Donor{{ID: "0", Start: 0, End: 36}, {ID: "a", Start: 0, End: 18}, {ID: "b", Start: 18, End: 36}}
+	got, ok := Route(36, donors)
+	if !ok || len(got) != 2 {
+		t.Fatalf("%+v %v", got, ok)
+	}
+	checkPlan(t, 36, donors, got)
+
+	donors = []Donor{{ID: "a", Start: 0, End: 36, Maintainer: true}, {ID: "b", Start: 0, End: 18}, {ID: "c", Start: 18, End: 36}}
+	wantPlan(t, donors, Stage{"b", 0, 18}, Stage{"c", 18, 36})
+}
+
+func TestRouteIgnoresInvalidRanges(t *testing.T) {
+	bad := []Donor{
+		{ID: "0", Start: -1, End: 36}, {ID: "1", Start: 0, End: 37},
+		{ID: "2", Start: 30, End: 20}, {ID: "3", Start: 18, End: 18},
+	}
+	wantNoRoute(t, bad)
+	wantPlan(t, append(bad, Donor{ID: "a", Start: 0, End: 18}, Donor{ID: "b", Start: 18, End: 36}),
+		Stage{"a", 0, 18}, Stage{"b", 18, 36})
+}
+
+// cheapest is an exhaustive search for the fewest stages and then the fewest
+// maintainers.
+func cheapest(layers int, donors []Donor) (stages, maintainers int, ok bool) {
+	used := make([]bool, len(donors))
+	var walk func(relay string, at, n, m int)
+	walk = func(relay string, at, n, m int) {
+		if at == layers {
+			if n >= 2 && (!ok || n < stages || n == stages && m < maintainers) {
+				stages, maintainers, ok = n, m, true
+			}
+			return
+		}
+		if n == MaxStages {
+			return
+		}
+		for i, d := range donors {
+			if used[i] || d.RelayURL != relay || d.Start < 0 || d.End > layers || d.Start > at || d.End <= at {
+				continue
+			}
+			used[i] = true
+			extra := 0
+			if d.Maintainer {
+				extra = 1
+			}
+			for end := at + 1; end <= d.End; end++ {
+				walk(relay, end, n+1, m+extra)
+			}
+			used[i] = false
+		}
+	}
+	for _, r := range []string{"r1", "r2"} {
+		walk(r, 0, 0, 0)
+	}
+	return
+}
+
+func TestRouteProperty(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	routes, long := 0, 0
+	for range 3000 {
+		layers := 2 + r.Intn(11) // up to 12, past MaxStages
+		donors := make([]Donor, r.Intn(12))
+		for i := range donors {
+			start := r.Intn(layers+2) - 1
+			donors[i] = Donor{
+				ID: fmt.Sprint(i), RelayURL: []string{"r1", "r1", "r1", "r2"}[r.Intn(4)],
+				Start: start, End: start + r.Intn(layers-start+2), Maintainer: r.Intn(4) == 0,
+			}
+		}
+		stages, maintainers, want := cheapest(layers, donors)
+		plan, ok := Route(layers, donors)
+		if ok != want {
+			t.Fatalf("Route(%d, %+v) = %+v %v, want %v", layers, donors, plan, ok, want)
+		}
+		if !ok {
+			continue
+		}
+		routes++
+		if len(plan) > 2 {
+			long++
+		}
+		checkPlan(t, layers, donors, plan)
+		m := 0
+		for _, s := range plan {
+			for _, d := range donors {
+				if d.ID == s.DonorID && d.Maintainer {
+					m++
+				}
+			}
+		}
+		if len(plan) != stages || m != maintainers {
+			t.Fatalf("Route(%d, %+v) = %+v, want %d stages, %d maintainers", layers, donors, plan, stages, maintainers)
+		}
+		shuffled := slices.Clone(donors)
+		r.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		if again, _ := Route(layers, shuffled); !slices.Equal(again, plan) {
+			t.Fatalf("order changes the plan: %+v, %+v", plan, again)
+		}
+	}
+	if routes < 300 || long < 30 {
+		t.Fatalf("only %d routes, %d over two stages", routes, long)
+	}
+}
+
+func TestNeeded(t *testing.T) {
+	m := equal36("a")
+	for _, c := range []struct {
+		covered []Coverage
+		want    int
+	}{
+		{nil, 5},
+		{[]Coverage{vol(0, 18)}, 3}, // a 10-layer last run is over 1.5 GiB
+		{[]Coverage{vol(0, 20)}, 2},
+		{[]Coverage{maint(0, 18), maint(18, 36)}, 0},
+		{[]Coverage{vol(0, 36)}, 0},
+		{[]Coverage{{Run: Run{"other", 0, 36}, Volunteer: true}, vol(0, 37)}, 5},
+	} {
+		if got := Needed(m, c.covered); got != c.want {
+			t.Errorf("Needed(%+v) = %d, want %d", c.covered, got, c.want)
+		}
+	}
+}
+
+func TestNeededTerminates(t *testing.T) {
+	// 1.5 GiB holds no run at all: MinRun pieces.
+	m := equal36("a")
+	for i := range m.LayerBytes {
+		m.LayerBytes[i] = 1 << 30
+	}
+	if got := Needed(m, nil); got != MaxStages {
+		t.Errorf("huge layers: %d", got)
+	}
+	// Only one layer is too big for 1.5 GiB.
+	m = equal36("a")
+	m.LayerBytes[20] = 2 << 30
+	if got := Needed(m, nil); got < 2 || got > m.Layers {
+		t.Errorf("one huge layer: %d", got)
+	}
+	one := Model{Manifest: "a", Layers: 1, LayerBytes: []uint64{1}}
+	if got := Needed(one, nil); got != 1 {
+		t.Errorf("one layer: %d", got)
+	}
+	if got := Needed(Model{}, nil); got != 0 {
+		t.Errorf("no layers: %d", got)
+	}
+}
