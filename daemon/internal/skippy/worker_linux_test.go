@@ -321,3 +321,20 @@ func TestResidentTensorsRefusesAPlanItCannotUse(t *testing.T) {
 		}
 	}
 }
+
+// Unless Vulkan is declared, Skippy refuses its runtime when vulkaninfo fails.
+func TestVulkanIsDeclaredToSkippy(t *testing.T) {
+	for selection, want := range map[string]bool{"vulkan": true, "cpu": false} {
+		var seen []supervisor.Config
+		opts := testOptions(t, &seen)
+		opts.Selection = selection
+		w := &worker{opts: opts, dir: t.TempDir()}
+		cmd, err := w.command(t.Context(), []string{"serve"}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(cmd.Env, "SKIPPY_VULKAN_AVAILABLE=1"); got != want {
+			t.Errorf("%s: Vulkan declared = %v, want %v", selection, got, want)
+		}
+	}
+}

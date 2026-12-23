@@ -103,6 +103,11 @@ func (w *worker) command(ctx context.Context, args []string, bind, connect []uin
 		Env: []string{"HOME=" + w.dir, "TMPDIR=" + w.dir, "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
 			"DO_NOT_TRACK=1"},
 	}
+	if w.opts.Selection == "vulkan" {
+		// Otherwise Skippy decides by running vulkaninfo, which takes seconds
+		// and refuses the runtime when it fails.
+		cfg.Env = append(cfg.Env, "SKIPPY_VULKAN_AVAILABLE=1")
+	}
 	if len(bind) > 0 {
 		cfg.BindPort, cfg.ExtraBindPorts = bind[0], bind[1:]
 	}
