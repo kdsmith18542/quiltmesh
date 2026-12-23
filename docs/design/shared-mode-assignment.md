@@ -89,6 +89,8 @@ Shared mode. It keeps live state in memory only; entries expire.
 
 - **Order of models:** fill the first model until every layer has two
   volunteers, then the next. Maintainer nodes do not count toward the two.
+  After that, further donors go where volunteers are fewest, up to 64 per
+  layer, because each extra copy lets a model answer more people at once.
 - **Choice of run:** the longest run that fits the donor's memory, never the
   whole model, placed where the least-covered layers are. The first and last
   runs are costed with the embedding and output head they also load.

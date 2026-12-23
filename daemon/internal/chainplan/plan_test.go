@@ -2,8 +2,11 @@ package chainplan
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +27,11 @@ func vol(start, end int) Coverage {
 
 func maint(start, end int) Coverage {
 	return Coverage{Run: Run{Manifest: "a", Start: start, End: end}}
+}
+
+// deep is n volunteers on every layer of the model.
+func deep(manifest string, n int) []Coverage {
+	return slices.Repeat([]Coverage{{Run: Run{manifest, 0, 36}, Volunteer: true}}, n)
 }
 
 // everything is more memory than any run needs.
@@ -69,10 +77,19 @@ func TestAssignTakesTheFirstAffordableModel(t *testing.T) {
 	got, reason := Assign([]Model{big, small}, nil, small.RunCost(0, 5), nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
 
-	// The unaffordable model still needs work after the other is covered.
-	covered := []Coverage{vol(0, 36), vol(0, 36)}
-	got, reason = Assign([]Model{big, small}, covered, small.RunCost(0, 5), nil)
-	wantReason(t, got, reason, TooSmall)
+	// Extra copies of the affordable model come after every first pass.
+	got, reason = Assign([]Model{big, small}, deep("a", 2), small.RunCost(0, 5), nil)
+	wantRun(t, got, reason, Run{"a", 0, 5})
+	got, reason = Assign([]Model{big, small}, deep("a", 64), small.RunCost(0, 5), nil)
+	wantReason(t, got, reason, NoNeed)
+}
+
+func TestAssignFillsEveryModelTwoDeepBeforeExtraCopies(t *testing.T) {
+	a, b := equal36("a"), equal36("b")
+	got, reason := Assign([]Model{a, b}, deep("a", 2), a.RunCost(0, 5), nil)
+	wantRun(t, got, reason, Run{"b", 0, 5})
+	got, reason = Assign([]Model{a, b}, append(deep("a", 2), deep("b", 2)...), a.RunCost(0, 5), nil)
+	wantRun(t, got, reason, Run{"a", 0, 5})
 }
 
 func TestAssignKeepsTheHeldRun(t *testing.T) {
@@ -86,8 +103,9 @@ func TestAssignKeepsTheHeldRun(t *testing.T) {
 
 func TestAssignIgnoresAnInvalidHeldRun(t *testing.T) {
 	m := equal36("a")
-	covered := []Coverage{vol(0, 36), vol(0, 36)}
+	covered := deep("a", 64)
 	for _, held := range []Run{
+		{"a", math.MaxInt, math.MinInt + 9}, {"a", math.MinInt, math.MaxInt},
 		{"gone", 0, 10}, {"a", -1, 10}, {"a", 30, 37}, {"a", 10, 10},
 		{"a", 10, 5}, {"a", 0, 4}, {"a", 0, 36}, {"a", 0, 30},
 	} {
@@ -133,8 +151,92 @@ func TestAssignIgnoresInvalidCoverage(t *testing.T) {
 }
 
 func TestAssignNoNeed(t *testing.T) {
-	got, reason := Assign([]Model{equal36("a")}, []Coverage{vol(0, 36), vol(0, 36)}, everything, nil)
+	got, reason := Assign([]Model{equal36("a")}, deep("a", 64), everything, nil)
 	wantReason(t, got, reason, NoNeed)
+}
+
+func TestAssignAddsCopiesPastTwo(t *testing.T) {
+	for _, n := range []int{2, 63} {
+		got, reason := Assign([]Model{equal36("a")}, deep("a", n), everything, nil)
+		wantRun(t, got, reason, Run{"a", 0, 35})
+	}
+}
+
+func TestAssignKeepsTheHeldRunWhenMovingFillsNothing(t *testing.T) {
+	// The only empty layer is the last, and its head is out of reach.
+	m := equal36("a")
+	m.HeadBytes = 5000 * mib
+	held := Run{"a", 3, 13}
+	got, reason := Assign([]Model{m}, []Coverage{vol(0, 35), vol(0, 35)}, m.RunCost(0, 10), &held)
+	wantRun(t, got, reason, held)
+}
+
+func TestAssignMovesBetweenModels(t *testing.T) {
+	a, b := equal36("a"), equal36("b")
+	held := Run{"a", 0, 10}
+	memory := a.RunCost(0, 10)
+
+	got, reason := Assign([]Model{a, b}, deep("a", 2), memory, &held)
+	wantRun(t, got, reason, Run{"b", 0, 10})
+
+	// The replacement would be a second copy in the first model.
+	covered := []Coverage{vol(0, 20), vol(0, 20), vol(20, 36)}
+	got, reason = Assign([]Model{a, b}, covered, memory, &held)
+	wantRun(t, got, reason, held)
+
+	// The empty model is out of reach.
+	for i := range b.LayerBytes {
+		b.LayerBytes[i] *= 100
+	}
+	got, reason = Assign([]Model{a, b}, deep("a", 2), memory, &held)
+	wantRun(t, got, reason, held)
+}
+
+// Identical donors joining one by one spread over the layers they can reach.
+//
+// A donor's run always holds a layer at the lowest depth of any reachable
+// layer, so no run is given twice while that depth stays the same. When the
+// lowest depth is low, a run has been given at most low+1 times, and a layer in
+// k runs is at most k*(low+1) deep. Each depth takes at most one donor per run,
+// so n donors reach a lowest depth of at least n/runs.
+func TestAssignSpreadsIdenticalDonors(t *testing.T) {
+	models, err := Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := models[0]
+	const donors = 20
+	for _, memory := range []uint64{5 << 28, 3 << 29} {
+		runs := m.candidates(memory)
+		in := depths(m, coverageOf(runs), true)
+		var covered []Coverage
+		for range donors {
+			run, reason := Assign(models, covered, memory, nil)
+			if reason != "" {
+				t.Fatal(reason)
+			}
+			covered = append(covered, Coverage{Run: run, Volunteer: true})
+		}
+		var reached []int
+		for i, d := range depths(m, covered, true) {
+			if in[i] > 0 {
+				reached = append(reached, d)
+			}
+		}
+		k, low, high := slices.Max(in), slices.Min(reached), slices.Max(reached)
+		t.Logf("%d bytes: %d runs, k=%d, depths %d to %d", memory, len(runs), k, low, high)
+		if k != 2 || low < donors/len(runs) || high > k*(low+1) {
+			t.Errorf("%d bytes: k=%d, depths %d to %d: %v", memory, k, low, high, reached)
+		}
+	}
+}
+
+func coverageOf(runs []Run) []Coverage {
+	var out []Coverage
+	for _, r := range runs {
+		out = append(out, Coverage{Run: r, Volunteer: true})
+	}
+	return out
 }
 
 func checkPlan(t *testing.T, layers int, donors []Donor, plan []Stage) {
@@ -273,6 +375,58 @@ func TestRouteIgnoresInvalidRanges(t *testing.T) {
 	wantNoRoute(t, bad)
 	wantPlan(t, append(bad, Donor{ID: "a", Start: 0, End: 18}, Donor{ID: "b", Start: 18, End: 36}),
 		Stage{"a", 0, 18}, Stage{"b", 18, 36})
+}
+
+// spreads puts 1,024 donors on many relays, as groups with a gap at layer 12
+// (no route) or as complete chains of 3 or 8 stages.
+var spreads = []struct {
+	name   string
+	relays int
+	ranges [][2]int
+}{
+	{"gap/relays=1", 1, [][2]int{{0, 12}, {13, 24}, {24, 36}}},
+	{"gap/relays=341", 341, [][2]int{{0, 12}, {13, 24}, {24, 36}}},
+	{"gap/relays=1024", 1024, [][2]int{{0, 12}, {13, 24}, {24, 36}}},
+	{"3stages/relays=1", 1, [][2]int{{0, 12}, {12, 24}, {24, 36}}},
+	{"3stages/relays=341", 341, [][2]int{{0, 12}, {12, 24}, {24, 36}}},
+	{"8stages/relays=128", 128, [][2]int{{0, 5}, {5, 10}, {10, 15}, {15, 20}, {20, 25}, {25, 30}, {30, 35}, {35, 36}}},
+}
+
+// Announcers choose relay URLs, so their number must not drive the cost.
+func spread(relays int, ranges [][2]int) []Donor {
+	donors := make([]Donor, 1024)
+	for i := range donors {
+		r := ranges[i/relays%len(ranges)]
+		donors[i] = Donor{ID: fmt.Sprint(i), RelayURL: fmt.Sprint("relay", i%relays), Start: r[0], End: r[1]}
+	}
+	return donors
+}
+
+func TestRouteAllocationsAreBounded(t *testing.T) {
+	for _, c := range spreads {
+		donors := spread(c.relays, c.ranges)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, ok := Route(36, donors)
+		runtime.ReadMemStats(&after)
+		bytes, allocs := after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs
+		t.Logf("%s: route %v, %d bytes, %d allocations", c.name, ok, bytes, allocs)
+		if ok == strings.HasPrefix(c.name, "gap") || bytes > 4*mib || allocs > 100 {
+			t.Errorf("%s: route %v, %d bytes, %d allocations", c.name, ok, bytes, allocs)
+		}
+	}
+}
+
+func BenchmarkRoute(b *testing.B) {
+	for _, c := range spreads {
+		donors := spread(c.relays, c.ranges)
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				Route(36, donors)
+			}
+		})
+	}
 }
 
 // cheapest is an exhaustive search for the fewest stages and then the fewest
