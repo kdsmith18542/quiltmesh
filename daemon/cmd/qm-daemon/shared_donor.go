@@ -832,17 +832,22 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			}()
 			var announcer sync.WaitGroup
 			announcer.Add(1)
+			routeAnnouncer := &sharedRouteAnnouncer{
+				plan: current, gov: gov, guards: guards, nodeKey: donorKey,
+				trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
+				operator: operatorTrust, outbox: outbox,
+			}
 			go func() {
 				defer announcer.Done()
-				(&sharedRouteAnnouncer{
-					plan: current, gov: gov, guards: guards, nodeKey: donorKey,
-					trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
-					operator: operatorTrust, outbox: outbox,
-				}).run(sessionCtx)
+				routeAnnouncer.run(sessionCtx)
 			}()
 			log.Printf("shared donor session starting for model %s", current.ModelID)
 			err := runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, portable, httpClient)
 			activeAfter := sharedDonorActive(gov.Envelope(), current)
+			if activeAfter && trackerEnabled && err == nil && current.Chain != nil &&
+				current.Chain.state.get() == phaseServing {
+				routeAnnouncer.keepBusy.Store(true)
+			}
 			cancel()
 			watcher.Wait()
 			announcer.Wait()

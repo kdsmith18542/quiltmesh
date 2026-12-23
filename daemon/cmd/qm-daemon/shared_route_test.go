@@ -557,6 +557,26 @@ func TestRouteStampsIgnoreABadStoredValue(t *testing.T) {
 	}
 }
 
+// A graceful chain session rotation must not clear the tracker's busy record
+// before the next session announces, or a waiting requester can see a
+// transient no-route error during the gap.
+func TestChainAnnouncerKeepsBusyAcrossSessionRotation(t *testing.T) {
+	rt := newRouteTracker(t)
+	clock := newTestClock(time.Now())
+	plan := listedChainPlan()
+	plan.Chain.state.set(phaseReady)
+	a := chainAnnouncer(t, rt, plan, clock)
+	stop := a.start(t)
+	waitTrackerRoutes(t, rt.cli, plan.Manifest, "", 1)
+	plan.Chain.state.set(phaseServing)
+	waitTrackerRoutes(t, rt.cli, plan.Manifest, "", 0)
+	a.keepBusy.Store(true)
+	stop()
+	if got := rt.withdrawals(); !slices.Equal(got, []bool{true}) {
+		t.Fatalf("withdrawals during graceful rotation = %v, want [true]", got)
+	}
+}
+
 // The tracker refuses a chain message that is not newer than the last one.
 func TestChainDonorMessagesStayNewerAcrossARestart(t *testing.T) {
 	rt := newRouteTracker(t)
