@@ -141,9 +141,14 @@ across hardware, so a mismatch is judged with a tolerance.
   at position 1 and then answered correctly.
 - Killing a donor with unique layers removed its coverage from capacity in
   45 s.
-- Not measured: GPU/Vulkan chains, cross-host or NAT runs, the public relay,
-  Windows/macOS donors, maintainer labels, long context, MoE models or the
-  speed targets.
+- Not measured in P6: GPU/Vulkan chains, cross-host or NAT runs, the public
+  relay, Windows/macOS donors, maintainer labels, long context, MoE models or
+  the speed targets.
+
+Live development rollout (23 Dec 2026): a requester on a separate network
+received a greedy Qwen3 8B reply through the public relay from two ordinary
+volunteer stages (ordinary-donor labels, `projectServers` false), and
+maintainer fallback stages also served replies with project-server labels.
 
 ## Decided during building
 
@@ -158,4 +163,4 @@ reply.
 - The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
   first and last stages to work on hidden states instead of tokens.
 - Speculative decoding (06 #53) and hedging (06 #55).
-- Keeping stages loaded between replies and cross-host/GPU chain measurements.
+- Keeping stages loaded between replies and GPU chain measurements.

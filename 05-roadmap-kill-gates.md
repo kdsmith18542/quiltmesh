@@ -136,9 +136,12 @@ Public builds keep Shared inference off unless development settings are used
 model file matched the full model on 3/3 greedy replies, waiting
 18.7–20.6 s for first text at about 3.9–4.0 tokens/s. A simultaneous chat
 waited in line at position 1, then answered. Killing a donor with unique
-layers was reflected in capacity in 45 s. Not covered: cross-host networks
-and NAT, the public relay, GPU chains, Windows/macOS donors, maintainer
-labels, long context, MoE models or the speed targets.
+layers was reflected in capacity in 45 s. A follow-up live development
+rollout exercised the public relay and cross-network asking: ordinary
+volunteer stages and maintainer fallback stages served chats, with
+ordinary-donor labels on the volunteer route and project-server labels on the
+maintainer route. Not covered: GPU chains, Windows/macOS donors, long
+context, MoE models or the speed targets.
 
 Earlier lab results: real
 Qwen3 0.6B in 9 ONNX stages

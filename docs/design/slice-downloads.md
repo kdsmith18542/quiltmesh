@@ -184,6 +184,8 @@ Not covered by unit tests:
 ## Still open
 
 - Other architectures and multi-file models.
-- Real cross-host download, retry and re-verification timing on large slices.
+- Retry and re-verification timing on large slices after live cross-host
+  downloads (the live development rollout downloaded and verified slices on
+  remote donors).
 - Windows and macOS chain donors.
 - Keeping slices loaded between replies.

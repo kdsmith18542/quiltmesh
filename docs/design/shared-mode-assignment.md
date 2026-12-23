@@ -1,9 +1,12 @@
 # Shared mode assignment and routing
 
-Status: built and tested in the lab (23 Dec 2026, CPU, one Linux machine:
-[P6](../../spikes/results/P6.md)). Implements [06 #46](../../06-decisions.md)
-(assigned slices), #52 (the tracker plans) and #59 (availability) for the
-donor chain in [skippy-chain](skippy-chain.md) and the downloads in
+Status: built, tested in the lab (23 Dec 2026, CPU, one Linux machine:
+[P6](../../spikes/results/P6.md)) and exercised in a live development rollout
+(23 Dec 2026): ordinary volunteer chain donors and maintainer fallback stages
+served real chats through the public relay, including a requester on a
+separate network. Implements [06 #46](../../06-decisions.md) (assigned
+slices), #52 (the tracker plans) and #59 (availability) for the donor chain
+in [skippy-chain](skippy-chain.md) and the downloads in
 [slice-downloads](slice-downloads.md). Covers C1 and C2 of
 [speed-and-capacity](speed-and-capacity.md). Public builds keep Shared
 inference off until the 06 #10 gate is met; Linux packaging and the app
@@ -285,26 +288,32 @@ GPU cannot be used.
 ## Order of work
 
 Steps 1–4 are built and passed the P6 lab; step 5's Linux development
-packaging is built, while the live maintainer-node rollout and public
-enablement remain gated (06 #10). The daemon side stays off unless
-`-shared-inference` and `-shared-relay` are given; development app builds
-pass them automatically.
+packaging is built and its maintainer and volunteer stages served live
+development chats through the public relay. Public enablement remains gated
+(06 #10). The daemon side stays off unless `-shared-inference` and
+`-shared-relay` are given; development app builds pass them automatically.
 
-1. Tracker: assignment, chain planning and the capacity list. Built.
-2. Daemon donor: automatic assignment, session rotation and status. Built.
-3. Daemon requester: planned chains with streaming in the chat API. Built.
-4. App: donor status, model availability and Shared mode chat. Built.
+1. Tracker: assignment, chain planning and the capacity list. Built and live.
+2. Daemon donor: automatic assignment, session rotation and status. Built
+   and live.
+3. Daemon requester: planned chains with streaming in the chat API. Built
+   and live.
+4. App: donor status, model availability and Shared mode chat. Built for
+   development builds.
 5. Maintainer nodes and Linux installers. Packaging built for development
-   builds (public builds keep Shared inference off); live maintainer rollout
-   and the public gate remain.
+   builds (public builds keep Shared inference off); maintainer fallback and
+   ordinary volunteer chain donors served live development chats and a
+   cross-network requester. The public gate remains.
 
 Lab result (P6, 23 Dec 2026): three automatic donors with shares of 10/15/20%
 covered all 36 Qwen3 8B layers, each holding a sparse slice (1,522 / 2,490 /
 3,606 MiB against 4,794 MiB full) and the requester held no model file.
 Three greedy replies matched the full model at 18.7–20.6 s to first text and
 3.9–4.0 tokens/s; a simultaneous chat waited at position 1 and then answered;
-a killed donor left capacity in 45 s. Not measured: cross-host/NAT or public
-relay runs, GPU chains, Windows/macOS donors, maintainer labels, long context,
+a killed donor left capacity in 45 s. A follow-up live development rollout
+covered cross-host/public-relay asking through ordinary volunteer and
+maintainer stages with ordinary-donor labels and `projectServers` false on the
+volunteer route. Not measured: GPU chains, Windows/macOS donors, long context,
 MoE models or the speed targets.
 
 Each step is usable in tests without the next.

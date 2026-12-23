@@ -223,12 +223,15 @@ covered all 36 layers of Qwen3 8B with sparse slices (1,522 / 2,490 / 3,606
 MiB against 4,794 MiB full) and matched the full model on 3/3 greedy replies.
 Times were 18.7–20.6 s to first text and 3.9–4.0 tokens/s; a second chat
 waited in line and then answered, and a killed donor left capacity in 45 s
-([P6](../../spikes/results/P6.md)). Cross-host, public-relay, GPU, long
-context and MoE measurements remain open.
+([P6](../../spikes/results/P6.md)). In the follow-up live development rollout,
+ordinary volunteer chain stages and maintainer fallback stages served chats
+through the public relay, including a requester on another network; GPU,
+long-context and MoE measurements remain open.
 
-Live tracker on 21 Dec 2026: 10 models seeded by one node (the project
-seeder), no inference route hints. The assignment-enabled tracker rollout is
-still to come.
+Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has active ordinary
+and maintainer chain route hints and reported full coverage with a free
+route. The assignment-enabled rollout is live for development builds; public
+builds keep Shared inference off (06 #10).
 
 ## Capacity: changes
 
