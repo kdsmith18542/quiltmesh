@@ -48,6 +48,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stagebroker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
@@ -958,6 +959,13 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		} else if sharedDonor.Stage == "" && !initialEnv.Operator {
 			sharedDonor.Close()
 			return fmt.Errorf("shared donor config: %w", errWholeModelDonor)
+		}
+		if sharedDonor.Chain != nil {
+			sharedDonor.Chain.deps = sliceDeps{
+				fetch:      dl.FetchSliceTiles,
+				tensors:    skippy.ResidentTensors,
+				localModel: func(id string) (string, bool) { return usableLocalModel(st, id) },
+			}
 		}
 		sharedDonor.Cache = donorCache
 		defer sharedDonor.Close()

@@ -1,0 +1,424 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/slice/slicetest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+)
+
+type sliceGov struct {
+	governor.Controller
+	mu      sync.Mutex
+	env     governor.Envelope
+	metered bool
+}
+
+func (g *sliceGov) Envelope() governor.Envelope {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.env
+}
+
+func (g *sliceGov) change(edit func(*sliceGov)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	edit(g)
+}
+
+func (g *sliceGov) GuardsAllowed(guards governor.GuardState) (bool, governor.DenyReason) {
+	return governor.EvaluateGuards(g.Envelope(), guards)
+}
+
+func (g *sliceGov) guards() governor.GuardState {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return governor.GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, Metered: g.metered}
+}
+
+// sliceFixture is a chain donor holding layers 1..3 of a four-layer model that
+// a test server offers.
+type sliceFixture struct {
+	*chainDonorFixture
+	data []byte
+	man  manifest.Manifest
+	plan *sharedDonorPlan
+	gov  *sliceGov
+	deps sliceDeps
+
+	mu      sync.Mutex
+	fetches [][]manifest.Tile
+}
+
+func newSliceFixture(t *testing.T) *sliceFixture {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("slices are written on Linux only")
+	}
+	data, m := slicetest.Model(4)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "model.gguf", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(srv.Close)
+	m.Files[0].Sources = []string{srv.URL + "/model.gguf"}
+
+	base := newChainDonorFixture(t)
+	base.entries = []catalog.Entry{{ID: "slicetest", Manifest: m}}
+	base.cfg["model_id"], base.cfg["kv_layers"] = "slicetest", 4
+	base.cfg["layer_start"], base.cfg["layer_end"] = 1, 3
+	mgr, err := download.New(download.Config{
+		Entries: base.entries, Store: base.st, ModelsDir: filepath.Join(base.dir, "models"),
+		Transport: srv.Client().Transport, AllowHost: func(string) bool { return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := governor.DefaultEnvelope()
+	env.SharedMode = true
+	env.Resources.Disk.MaxBytes = 1 << 30
+	f := &sliceFixture{chainDonorFixture: base, data: data, man: m, gov: &sliceGov{env: env}}
+	f.plan, err = base.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.setup(t, f.plan)
+	f.deps = sliceDeps{
+		fetch: func(ctx context.Context, id, path string, tiles []manifest.Tile) error {
+			f.mu.Lock()
+			f.fetches = append(f.fetches, tiles)
+			f.mu.Unlock()
+			return mgr.FetchSliceTiles(ctx, id, path, tiles)
+		},
+		tensors: func(_ context.Context, _ skippy.Options, _, start, end uint64) ([]string, error) {
+			return tensorsOf(start, end), nil
+		},
+		gov: f.gov, guards: f.gov.guards,
+		localModel: func(id string) (string, bool) { return usableLocalModel(base.st, id) },
+	}
+	return f
+}
+
+func tensorsOf(start, end uint64) []string {
+	var out []string
+	for i := start; i < end; i++ {
+		out = append(out, "blk."+string(rune('0'+i))+".a", "blk."+string(rune('0'+i))+".b")
+	}
+	return out
+}
+
+func (f *sliceFixture) prepare() error {
+	return f.plan.prepareSlice(context.Background(), f.deps)
+}
+
+func (f *sliceFixture) calls() [][]manifest.Tile {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.fetches)
+}
+
+// holds reports whether the slice has the model's bytes for a tile.
+func (f *sliceFixture) holds(t *testing.T, tile manifest.Tile) bool {
+	t.Helper()
+	got, err := os.ReadFile(f.plan.Chain.Slice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := tile.Offset + tile.Length
+	return bytes.Equal(got[tile.Offset:end], f.data[tile.Offset:end])
+}
+
+func TestPrepareSliceFetchesHeaderThenItsTiles(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls()
+	if len(calls) != 2 || len(calls[0]) != 1 || calls[0][0].Role != "header" ||
+		len(calls[1]) < 2 || len(calls[1]) >= len(f.man.Tiles) {
+		t.Fatalf("fetches = %v", calls)
+	}
+	for _, tile := range calls[1] {
+		if !f.holds(t, tile) {
+			t.Fatalf("tile %s is not in the slice", tile.ID)
+		}
+	}
+	// Two layers, each a 48 byte and a 96 byte tensor.
+	if f.plan.Chain.RangeWeights != 2*(48+96) {
+		t.Fatalf("range weights %d", f.plan.Chain.RangeWeights)
+	}
+}
+
+func TestPrepareSliceRefusesWhenTheDiskLimitIsTooSmall(t *testing.T) {
+	f := newSliceFixture(t)
+	f.gov.change(func(g *sliceGov) { g.env.Resources.Disk.MaxBytes = 1 })
+	err := f.prepare()
+	if err == nil || !strings.Contains(err.Error(), "not enough disk space in your Shared mode limit") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls := f.calls(); len(calls) != 1 || len(calls[0]) != 1 || calls[0][0].Role != "header" {
+		t.Fatalf("fetches = %v", calls)
+	}
+}
+
+// Slices of other models use the same limit.
+func TestPrepareSliceCountsOtherSlicesAgainstTheLimit(t *testing.T) {
+	f := newSliceFixture(t)
+	other := filepath.Join(filepath.Dir(filepath.Dir(f.plan.Chain.Slice)), "other", "other.gguf")
+	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, bytes.Repeat([]byte{1}, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.gov.change(func(g *sliceGov) { g.env.Resources.Disk.MaxBytes = 1 << 20 })
+	if err := f.prepare(); err == nil || !strings.Contains(err.Error(), "not enough disk space") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPrepareSliceStopsOnAMeteredConnection(t *testing.T) {
+	f := newSliceFixture(t)
+	f.gov.change(func(g *sliceGov) { g.metered = true })
+	if err := f.prepare(); !errors.Is(err, errSlicePaused) {
+		t.Fatalf("err = %v", err)
+	}
+	if calls := f.calls(); len(calls) != 0 {
+		t.Fatalf("fetches = %v", calls)
+	}
+}
+
+func TestPrepareSliceCancelsWhenSharedModeIsSwitchedOff(t *testing.T) {
+	f := newSliceFixture(t)
+	// Sharing downloads keeps the envelope active without Shared mode.
+	f.gov.change(func(g *sliceGov) { g.env.ShareDownloads, g.env.Resources.Network.Enabled = true, true })
+	f.deps.fetch = func(ctx context.Context, _, _ string, _ []manifest.Tile) error {
+		f.gov.change(func(g *sliceGov) { g.env.SharedMode = false })
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return errors.New("the fetch was not cancelled")
+		}
+	}
+	if err := f.prepare(); !errors.Is(err, errSlicePaused) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSliceIsRemovedOnceTheFullModelIsDownloaded(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(f.plan.Chain.Slice)
+	full := f.download(t)
+	if err := f.st.MarkDownloaded(store.LocalModel{ID: "slicetest", Path: full, Size: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if f.plan.ModelPath != full || f.plan.Chain.options.Model != full || f.plan.Chain.Slice != "" {
+		t.Fatalf("model %q, worker model %q, slice %q", f.plan.ModelPath, f.plan.Chain.options.Model, f.plan.Chain.Slice)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("slice directory remains: %v", err)
+	}
+}
+
+func TestSetupRemovesTheSliceOfADownloadedModel(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(f.plan.Chain.Slice)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.MarkDownloaded(store.LocalModel{ID: "slicetest", Path: f.download(t), Size: 10}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setup(t, plan)
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("slice directory remains: %v", err)
+	}
+}
+
+func TestRangeChangeDropsTilesNoLongerNeeded(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	old := f.calls()[1]
+	leftover := filepath.Join(filepath.Dir(f.plan.Chain.Slice), "leftover")
+	if err := os.WriteFile(leftover, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.plan.Chain.HeldStart, f.plan.Chain.HeldEnd = 3, 4
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls()
+	now := calls[len(calls)-1]
+	record := download.SliceRecord(f.plan.Chain.Slice)
+	if len(record) != len(now) {
+		t.Fatalf("record %v, selection %v", record, now)
+	}
+	dropped := 0
+	for _, tile := range old {
+		if !slices.Contains(now, tile) {
+			dropped++
+			if record[tile.ID] || f.holds(t, tile) {
+				t.Fatalf("tile %s is still in the slice", tile.ID)
+			}
+		}
+	}
+	if dropped == 0 {
+		t.Fatal("the two ranges need the same tiles")
+	}
+	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("slice directory was not rebuilt: %v", err)
+	}
+}
+
+func TestPrepareSliceRefusesAWrongLayerCount(t *testing.T) {
+	f := newSliceFixture(t)
+	f.plan.KV.Layers = 8
+	if err := f.prepare(); err == nil || !strings.Contains(err.Error(), "4 layers") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls := f.calls(); len(calls) != 1 {
+		t.Fatalf("fetches = %v", calls)
+	}
+}
+
+func TestChainDonorSliceNeedsAGGUFModel(t *testing.T) {
+	f := newSliceFixture(t)
+	f.entries[0].Manifest.Variant.Format = "onnx"
+	if _, err := f.load(t); err == nil || !strings.Contains(err.Error(), "GGUF") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSessionDoesNotJoinWithABadSlice(t *testing.T) {
+	f := newSliceFixture(t)
+	var joins sync.Map
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		joins.Store(r.URL.Path, true)
+		http.Error(w, "no", http.StatusForbidden)
+	}))
+	defer relay.Close()
+	f.plan.RelayURL = relay.URL
+	fetch := f.deps.fetch
+	f.deps.fetch = func(ctx context.Context, id, path string, tiles []manifest.Tile) error {
+		if len(tiles) == 1 {
+			return fetch(ctx, id, path, tiles)
+		}
+		// Claim to have the rest without writing it.
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.fetches = append(f.fetches, tiles)
+		return nil
+	}
+	f.plan.Chain.deps = f.deps
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = runSharedChainDonorSession(ctx, f.plan, f.gov, f.gov.guards, key, nil, nil, relay.Client())
+	if err == nil || !strings.Contains(err.Error(), "failed verification") {
+		t.Fatalf("err = %v", err)
+	}
+	if calls := f.calls(); len(calls) != 3 {
+		t.Fatalf("fetches = %v", calls)
+	}
+	joins.Range(func(path, _ any) bool {
+		t.Errorf("joined the relay at %v", path)
+		return true
+	})
+}
+
+// startSliceDonor runs the donor loop on a plan whose fetch only counts, and
+// returns the count.
+func startSliceDonor(t *testing.T, f *sliceFixture) func() int {
+	t.Helper()
+	f.plan.ActivationPeakBytes, f.plan.RuntimeOverheadBytes = 1<<20, 1<<20
+	f.gov.change(func(g *sliceGov) {
+		g.env.SharePct = 50
+		g.env.Resources.CPU.Enabled, g.env.Resources.RAM.Enabled = true, true
+		g.env.Resources.RAM.MaxBytes = 1 << 34
+	})
+	if !sharedDonorActive(f.gov.Envelope(), f.plan) {
+		t.Skip("machine memory is unmeasured")
+	}
+	var mu sync.Mutex
+	count := 0
+	f.deps.fetch = func(context.Context, string, string, []manifest.Tile) error {
+		mu.Lock()
+		defer mu.Unlock()
+		count++
+		return errors.New("source unavailable")
+	}
+	f.plan.Chain.deps = f.deps
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	startSharedDonor(ctx, f.plan, nil, f.gov, f.gov.guards, key, nil, nil, http.DefaultClient, nil, nil)
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return count
+	}
+}
+
+func TestDonorLoopWaitsBeforeRetryingARefusedSlice(t *testing.T) {
+	count := startSliceDonor(t, newSliceFixture(t))
+	time.Sleep(1500 * time.Millisecond)
+	if n := count(); n != 1 {
+		t.Fatalf("%d attempts", n)
+	}
+}
+
+func TestDonorLoopResumesASliceWhenTheGuardsClear(t *testing.T) {
+	f := newSliceFixture(t)
+	f.gov.change(func(g *sliceGov) { g.metered = true })
+	count := startSliceDonor(t, f)
+	time.Sleep(500 * time.Millisecond)
+	if n := count(); n != 0 {
+		t.Fatalf("%d attempts on a metered connection", n)
+	}
+	f.gov.change(func(g *sliceGov) { g.metered = false })
+	for deadline := time.Now().Add(5 * time.Second); count() == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the donor did not try again")
+		}
+	}
+}

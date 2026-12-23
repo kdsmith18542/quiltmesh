@@ -264,7 +264,7 @@ func TestFetchSliceRefetchesACorruptedTile(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	bad, err := VerifySliceTiles(f.path, f.tiles)
+	bad, err := VerifySliceTiles(context.Background(), f.path, f.tiles)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,5 +338,25 @@ func TestSparseSupported(t *testing.T) {
 	}
 	if err := sparseSupported(f, size); !errors.Is(err, ErrNoSparseFiles) {
 		t.Fatalf("allocated file: %v", err)
+	}
+}
+
+// Rehashing a large slice takes long enough to need stopping.
+func TestVerifySliceTilesStopsWhenCancelled(t *testing.T) {
+	f := newSliceFixture(t, serving(&rangeServer{}), false, nil)
+	if err := f.fetch(f.tiles...); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := VerifySliceTiles(ctx, f.path, f.tiles); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := f.mgr.FetchSliceTiles(ctx, "slicetest", f.path, f.tiles); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	// A cancelled call must not forget what the slice holds.
+	if got := recordedTiles(t, f.path); len(got) != len(f.tiles) {
+		t.Fatalf("record = %v", got)
 	}
 }

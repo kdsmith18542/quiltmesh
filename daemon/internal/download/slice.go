@@ -57,11 +57,15 @@ func (m *Manager) FetchSliceTiles(ctx context.Context, modelID, path string, til
 
 	// The record is not trusted until the tiles it names have been rehashed.
 	// A damaged tile is dropped from it before anything is fetched.
-	recorded := loadSliceRecord(path)
+	recorded := SliceRecord(path)
 	verified := map[string]bool{}
 	for _, t := range e.Manifest.Tiles {
-		if recorded[t.ID] && !verified[t.ID] && tileIntact(f, t) {
+		if recorded[t.ID] && !verified[t.ID] && tileIntact(ctx, f, t) {
 			verified[t.ID] = true
+		}
+		// A tile cut short by cancellation is not a damaged one.
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
 	if err := saveSliceRecord(path, e.Manifest.Tiles, verified); err != nil {
@@ -82,7 +86,7 @@ func (m *Manager) FetchSliceTiles(ctx context.Context, modelID, path string, til
 	sources := m.sliceSources(e, modelID, parts)
 	for _, t := range tiles {
 		// Identical tiles share an ID, so check this one's own bytes.
-		if verified[t.ID] && tileIntact(f, t) {
+		if verified[t.ID] && tileIntact(ctx, f, t) {
 			continue
 		}
 		temp, err := m.fetchFromSources(ctx, sources, t)
@@ -102,15 +106,15 @@ func (m *Manager) FetchSliceTiles(ctx context.Context, modelID, path string, til
 }
 
 // VerifySliceTiles rehashes each tile from the slice at path and returns those
-// whose bytes do not match their ID.
-func VerifySliceTiles(path string, tiles []manifest.Tile) (bad []manifest.Tile, err error) {
+// whose bytes do not match their ID. It stops when ctx is done.
+func VerifySliceTiles(ctx context.Context, path string, tiles []manifest.Tile) (bad []manifest.Tile, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	for _, t := range tiles {
-		ok, err := hashMatches(f, t)
+		ok, err := hashMatches(ctx, f, t)
 		if err != nil {
 			return nil, err
 		}
@@ -121,9 +125,23 @@ func VerifySliceTiles(path string, tiles []manifest.Tile) (bad []manifest.Tile, 
 	return bad, nil
 }
 
-func hashMatches(f *os.File, t manifest.Tile) (bool, error) {
+// contextReader fails once its context is done, so that a long hash can stop.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+func hashMatches(ctx context.Context, f *os.File, t manifest.Tile) (bool, error) {
 	h := blake3.New(32, nil)
-	n, err := io.CopyBuffer(h, io.NewSectionReader(f, int64(t.Offset), int64(t.Length)), make([]byte, 1<<20))
+	src := contextReader{ctx, io.NewSectionReader(f, int64(t.Offset), int64(t.Length))}
+	n, err := io.CopyBuffer(h, src, make([]byte, 1<<20))
 	if err != nil {
 		return false, err
 	}
@@ -131,8 +149,8 @@ func hashMatches(f *os.File, t manifest.Tile) (bool, error) {
 }
 
 // tileIntact treats an unreadable tile as one to fetch again.
-func tileIntact(f *os.File, t manifest.Tile) bool {
-	ok, err := hashMatches(f, t)
+func tileIntact(ctx context.Context, f *os.File, t manifest.Tile) bool {
+	ok, err := hashMatches(ctx, f, t)
 	return err == nil && ok
 }
 
@@ -220,9 +238,9 @@ func copyTile(f *os.File, tile manifest.Tile, temp string) error {
 	return f.Sync()
 }
 
-// loadSliceRecord returns the recorded tile IDs. A missing or unreadable record
+// SliceRecord returns the recorded tile IDs. A missing or unreadable record
 // is empty, which only means fetching again.
-func loadSliceRecord(path string) map[string]bool {
+func SliceRecord(path string) map[string]bool {
 	var ids []string
 	if raw, err := os.ReadFile(sliceRecordPath(path)); err == nil {
 		if json.Unmarshal(raw, &ids) != nil {

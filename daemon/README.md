@@ -39,6 +39,15 @@ Go daemon behind the Tauri UI.
   with a `stage` field serves that signed stage slice under governor
   admission/duty/leases; stderr is discarded, errors are fixed metadata codes
   and tensor buffers are not logged/persisted.
+- Chain donor layer ranges (`docs/design/slice-downloads.md`): the donor
+  config fields `layer_start` and `layer_end` (`mode: "chain"` only; layers
+  from `layer_start` up to but not including `layer_end`, never the whole
+  model) name the layers a donor holds, and offers outside them are refused.
+  Without the full model, a Linux donor of a single-file GGUF model downloads
+  only the tiles the range needs into `slices/` in the state directory and
+  verifies them before joining the relay. Slices count against the Shared
+  mode disk limit, and are never listed, used for Local chat or seeded. A
+  slice is deleted once the full model is downloaded.
 - Streams OpenAI-compatible chat completions from llama-server over SSE to
   the UI. Prompts are never logged. Privacy hygiene: `llama-server` runs
   with `--log-disable`, runtime stdout/stderr is discarded after startup,

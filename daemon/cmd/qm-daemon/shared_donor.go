@@ -232,7 +232,7 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	var localErr error
 	if !ok || strings.TrimSpace(local.Path) == "" {
 		localErr = errors.New("shared donor model is not downloaded locally")
-	} else if info, err := os.Stat(local.Path); err != nil || !info.Mode().IsRegular() {
+	} else if _, usable := usableLocalModel(st, cfg.ModelID); !usable {
 		localErr = errors.New("shared donor local model file is unavailable")
 	}
 	// A chain donor with a layer range can do without the whole model.
@@ -242,6 +242,9 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		}
 		if len(entry.Manifest.Files) != 1 {
 			return nil, errors.New("shared donor layer range needs a single-file model")
+		}
+		if entry.Manifest.Variant.Format != "gguf" {
+			return nil, errors.New("shared donor layer range needs a GGUF model")
 		}
 		local = store.LocalModel{}
 	}
@@ -444,7 +447,7 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		// Offers are admitted by their own range; this is the smallest one.
 		chain = &chainPlan{TotalWeights: weights, HeldStart: cfg.LayerStart, HeldEnd: cfg.LayerEnd}
 		if local.Path == "" {
-			chain.file = entry.Manifest.Files[0].Path
+			chain.file, chain.tiles = entry.Manifest.Files[0].Path, entry.Manifest.Tiles
 		}
 		weights = max(1, weights/cfg.KVLayers)
 		kv.Layers = cfg.KVLayers
@@ -759,6 +762,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 		}
 		first := true
 		backoff := time.Second
+		sliceWait := sliceRetryFirst
 		for ctx.Err() == nil {
 			if !waitActive() {
 				return
@@ -829,6 +833,29 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			// or serving; the watcher canceled the relay peer. Keep the donor
 			// dormant until Shared mode is explicitly enabled again.
 			deactivated := !activeAfter
+			// A slice that is not ready is tried again, with or without trackers.
+			var notReady *slicePrepareError
+			if errors.As(err, &notReady) {
+				if deactivated {
+					continue
+				}
+				if errors.Is(err, errSlicePaused) {
+					log.Printf("shared donor: %v", err)
+					if !waitForSliceGuards(ctx, gov, guards) {
+						return
+					}
+					continue
+				}
+				log.Printf("shared donor slice not ready: %v (trying again in %s)", err, sliceWait)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(sliceWait):
+				}
+				sliceWait = min(2*sliceWait, sliceRetryMax)
+				continue
+			}
+			sliceWait = sliceRetryFirst
 			if err != nil && !deactivated && !errors.Is(err, errSharedDonorIdleSession) {
 				// Errors are metadata/code-only from sharednode/infer; never prompt text.
 				log.Printf("shared donor session ended: %v", err)

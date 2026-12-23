@@ -15,6 +15,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
@@ -45,10 +46,14 @@ type chainPlan struct {
 	Slice string
 	// RangeWeights is the size of the held range's tensors, 0 if unknown.
 	RangeWeights uint64
-	// file is the model's signed file name.
-	file    string
-	options skippy.Options
-	tracker processMeter
+	// file is the model's signed file name and tiles its signed tiles.
+	file  string
+	tiles []manifest.Tile
+	// sliceDir holds the slice and everything kept beside it.
+	sliceDir string
+	deps     sliceDeps
+	options  skippy.Options
+	tracker  processMeter
 }
 
 // processMeter is the governor's metering of donor processes.
@@ -82,9 +87,18 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 	}
 	tracker, _ := ctl.(processMeter)
 	// Without the full model, the range is served from a partial file.
+	p.Chain.sliceDir = filepath.Join(state, "slices", strings.TrimPrefix(p.Manifest, "man:"))
 	if p.ModelPath == "" {
-		p.Chain.Slice = filepath.Join(state, "slices", strings.TrimPrefix(p.Manifest, "man:"), p.Chain.file)
+		if runtime.GOOS != "linux" {
+			return errors.New("chain mode: a slice of a model needs Linux")
+		}
+		p.Chain.Slice = filepath.Join(p.Chain.sliceDir, p.Chain.file)
 		p.ModelPath = p.Chain.Slice
+	} else if p.Chain.HeldEnd > 0 {
+		// The full model serves the range, so an earlier slice only takes up disk.
+		if err := os.RemoveAll(p.Chain.sliceDir); err != nil {
+			return err
+		}
 	}
 	o := skippy.Options{
 		Binary: binary, RuntimeDir: bundle, Selection: "cpu", Model: p.ModelPath, ModelID: p.ModelID,
@@ -203,6 +217,12 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	}
 	sessionCtx, cancelSession := context.WithCancel(ctx)
 	defer cancelSession()
+	// Nothing is offered to the relay until the slice is whole and verified.
+	deps := plan.Chain.deps
+	deps.gov, deps.guards = gov, guards
+	if err := plan.prepareSlice(sessionCtx, deps); err != nil {
+		return &slicePrepareError{err}
+	}
 	peer, err := openSharedDonorPeer(sessionCtx, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline, HTTP: httpClient,

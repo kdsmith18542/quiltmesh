@@ -159,3 +159,17 @@ func TestWeightsSumsTensorSizes(t *testing.T) {
 		t.Fatalf("err = %v, want one naming blk.9.a", err)
 	}
 }
+
+func TestLayersCountsTheBlocksOfTheHeader(t *testing.T) {
+	data, _ := slicetest.Model(3)
+	f, err := gguf.Parse(bytes.NewReader(data), uint64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := Layers(f); n != 3 {
+		t.Fatalf("Layers = %d, want 3", n)
+	}
+	if n := Layers(&gguf.File{Tensors: []gguf.Tensor{{Name: "token_embd.weight"}, {Name: "enc.blk.4.a"}}}); n != 0 {
+		t.Fatalf("Layers = %d for a model with no blk tensors", n)
+	}
+}
