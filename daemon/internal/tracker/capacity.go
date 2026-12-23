@@ -44,16 +44,18 @@ func (t *Tracker) currentCapacity() Capacity {
 	if age := now.Sub(t.capacityAt); age >= 0 && age < capacityTTL {
 		return t.capacity
 	}
-	t.mu.Lock()
-	models := t.chainModels
-	donors := t.chainDonorsLocked(now)
-	waiting := map[string]int{}
-	for man := range t.lines {
-		waiting[man] = t.waitingLocked(man, now)
-	}
-	t.mu.Unlock()
-	t.capacity, t.capacityAt = countCapacity(models, donors, waiting), now
+	t.capacity, t.capacityAt = countCapacity(t.capacityState(now)), now
 	return t.capacity
+}
+
+func (t *Tracker) capacityState(now time.Time) (models []chainplan.Model, donors []chainDonor, waiting map[string]int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	waiting = map[string]int{}
+	for man := range t.lines {
+		waiting[man] = t.waitingLocked(man, t.steadyLocked())
+	}
+	return t.chainModels, t.chainDonorsLocked(now), waiting
 }
 
 func countCapacity(models []chainplan.Model, donors []chainDonor, waiting map[string]int) Capacity {

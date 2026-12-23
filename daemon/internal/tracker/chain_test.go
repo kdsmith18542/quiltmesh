@@ -381,20 +381,32 @@ func TestRetryWithoutARouteWaits(t *testing.T) {
 	c.list(busy, 18, 36)
 	c.askRoute("10.0.0.1", grant.Ticket, nodeID(keys[1]))
 	// That was its second route.
-	if got := c.askPlace(1, "10.0.0.1", grant.Ticket); got.Ticket == grant.Ticket {
-		t.Fatal("a ticket with two grants went back in line")
+	if got := c.askRoute("10.0.0.1", grant.Ticket); got.Ticket == grant.Ticket {
+		t.Fatal("a ticket was granted three routes")
 	}
 }
 
+// A third ask ends the ticket and its hold, and is a new request.
 func TestThirdGrantIsRefused(t *testing.T) {
 	c := newLineTest(t)
 	c.route()
 	grant := c.askRoute("10.0.0.1", "")
 	c.askRoute("10.0.0.1", grant.Ticket)
-	third := c.askPlace(1, "10.0.0.1", grant.Ticket)
+	third := c.askRoute("10.0.0.1", grant.Ticket)
 	if third.Ticket == grant.Ticket {
 		t.Fatal("a spent ticket was used again")
 	}
+	if len(c.tr.tickets) != 1 || len(c.tr.holds) != 2 {
+		t.Fatalf("%d tickets and %d holds", len(c.tr.tickets), len(c.tr.holds))
+	}
+
+	// As a new request it goes behind the line.
+	c.askRoute("10.0.0.1", third.Ticket)
+	waiting := c.askPlace(1, "10.0.0.2", "")
+	if again := c.askPlace(2, "10.0.0.1", third.Ticket); again.Ticket == third.Ticket {
+		t.Fatal("a spent ticket went back in line")
+	}
+	c.askRoute("10.0.0.2", waiting.Ticket)
 }
 
 func TestTicketOfAnotherModelIsUnknown(t *testing.T) {
@@ -441,9 +453,39 @@ func TestAnAddressHoldsTwoRoutes(t *testing.T) {
 	c.route()
 	c.askRoute("10.0.0.1", "")
 	held := c.askRoute("10.0.0.1", "")
+	// One route is free, but not for this address. Nobody waits for it.
+	third := c.askPlace(1, "10.0.0.1", "")
+	c.askPlace(1, "10.0.0.1", third.Ticket)
+	fourth := c.askPlace(2, "10.0.0.1", "")
 	c.askFull("10.0.0.1", "")
+	other := c.askRoute("10.0.0.2", "")
+	c.leave(other.Ticket)
 	c.leave(held.Ticket)
+	// Two routes are free, but the address may hold one more: the first in line
+	// gets it.
+	c.askPlace(2, "10.0.0.1", fourth.Ticket)
+	c.askRoute("10.0.0.1", third.Ticket)
+	c.askPlace(1, "10.0.0.1", fourth.Ticket) // at the limit again
+}
+
+func TestWaitEndsWhileTheAddressIsAtItsLimit(t *testing.T) {
+	c := newLineTest(t)
+	routes := [][2]ed25519.PrivateKey{c.busyRoute(), c.busyRoute(), c.busyRoute()}
+	ticket := c.askPlace(1, "10.0.0.1", "").Ticket
+	for range 59 {
+		c.now = c.now.Add(5 * time.Second)
+		c.askPlace(1, "10.0.0.1", ticket)
+	}
+	// Two routes the ticket excludes go to others behind the same address.
+	c.askPlace(1, "10.0.0.1", ticket, nodeID(routes[0][0]), nodeID(routes[1][0]))
+	c.relist(routes[0])
+	c.relist(routes[1])
 	c.askRoute("10.0.0.1", "")
+	c.askRoute("10.0.0.1", "")
+	c.relist(routes[2])
+	c.askPlace(1, "10.0.0.1", ticket)
+	c.now = c.now.Add(5 * time.Second)
+	c.askFull("10.0.0.1", ticket)
 }
 
 func TestHeldRoutesDoNotUsePlaces(t *testing.T) {
@@ -874,4 +916,146 @@ func TestRequesterThatLeftGetsNothing(t *testing.T) {
 	if len(c.tr.tickets) != 0 || len(c.tr.holds) != 0 {
 		t.Fatalf("%d tickets and %d holds", len(c.tr.tickets), len(c.tr.holds))
 	}
+}
+
+func TestClockStepBackAfterAnOverdueTicket(t *testing.T) {
+	c := newLineTest(t)
+	c.busyRoute()
+	ticket := c.askPlace(1, "10.0.0.1", "").Ticket
+	for range 59 {
+		c.now = c.now.Add(5 * time.Second)
+		c.askPlace(1, "10.0.0.1", ticket)
+	}
+	c.now = c.now.Add(5 * time.Second)
+	c.tr.DropExpired()
+	c.now = c.now.Add(-time.Second)
+	c.askFull("10.0.0.1", ticket)
+	c.askPlace(1, "10.0.0.1", "")
+}
+
+func TestClockStepBackDelaysNothing(t *testing.T) {
+	c := newLineTest(t)
+	c.route()
+	c.askRoute("10.0.0.1", "")
+	left := c.askPlace(1, "10.0.0.2", "")
+	waiting := c.askPlace(2, "10.0.0.3", "")
+	c.now = c.now.Add(-10 * time.Minute)
+	c.tr.DropExpired()
+	if len(c.tr.tickets) != 3 || len(c.tr.holds) != 2 || len(c.tr.chainRequests.entries) != 3 {
+		t.Fatalf("the step dropped something: %d tickets, %d holds", len(c.tr.tickets), len(c.tr.holds))
+	}
+	c.now = c.now.Add(10 * time.Second)
+	c.askPlace(2, "10.0.0.3", waiting.Ticket)
+	c.now = c.now.Add(5 * time.Second)
+	c.askPlace(1, "10.0.0.3", waiting.Ticket)
+	if c.tr.tickets[left.Ticket] != nil {
+		t.Fatal("an abandoned place outlived 15 seconds")
+	}
+	c.now = c.now.Add(10 * time.Second)
+	c.askPlace(1, "10.0.0.3", waiting.Ticket)
+	c.now = c.now.Add(5 * time.Second)
+	c.askRoute("10.0.0.3", waiting.Ticket)
+	c.now = c.now.Add(20 * time.Minute)
+	c.tr.DropExpired()
+	if n := len(c.tr.chainRequests.entries); n != 0 {
+		t.Fatalf("%d addresses remembered after 20 idle minutes", n)
+	}
+}
+
+// A panic in a handler, which net/http recovers, leaves no lock held. The
+// clock panics at each of its readings in turn.
+func TestPanicLeavesNoLockHeld(t *testing.T) {
+	c := newChainTest(t)
+	key := testKey(t)
+	for name, request := range map[string]func() (method, path string, body any){
+		"assign": func() (string, string, any) { return http.MethodPost, "/v0/assign", c.signAssign(key) },
+		"announce": func() (string, string, any) {
+			return http.MethodPost, "/v0/routes/announce", c.signAnnounce(key, c.hint(0, 18))
+		},
+		"withdraw": func() (string, string, any) { return http.MethodPost, "/v0/routes/withdraw", c.signWithdraw(key, true) },
+		"capacity": func() (string, string, any) { return http.MethodGet, "/v0/capacity", nil },
+		"chain":    func() (string, string, any) { return http.MethodGet, chainPath(""), nil },
+		"leave":    func() (string, string, any) { return http.MethodDelete, chainPath(""), nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for at, panicked := 1, true; panicked; at++ {
+				c.restart()
+				c.route()
+				method, path, body := request()
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reads := 0
+				c.tr.now = func() time.Time {
+					if reads++; reads == at {
+						panic("clock")
+					}
+					return c.now
+				}
+				func() {
+					defer func() { panicked = recover() != nil }()
+					c.tr.Handler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, path, strings.NewReader(string(raw))))
+				}()
+				for lock, mu := range map[string]*sync.Mutex{
+					"mu": &c.tr.mu, "chainMu": &c.tr.chainMu, "assignMu": &c.tr.assignMu, "capacityMu": &c.tr.capacityMu,
+				} {
+					if !mu.TryLock() {
+						t.Fatalf("%s is held after a panic at clock reading %d", lock, at)
+					}
+					mu.Unlock()
+				}
+			}
+		})
+	}
+}
+
+func TestOtherStagesDoNotCrowdOutChainDonors(t *testing.T) {
+	c := newChainTest(t)
+	c.tr.maxRouteHintsPerManifest = 2
+	other := func(man string) RouteAnnounceRequest {
+		h := c.hint(0, 0)
+		h.Manifest, h.Stage = man, "stage-0"
+		return c.signAnnounce(testKey(t), h)
+	}
+	for _, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+		c.wantStatus("/v0/routes/announce", other(testMan()), want)
+	}
+	c.route()
+	c.route()
+	c.tr.maxRouteHintsPerManifest = 3 // chain donors use none of it either
+	c.wantStatus("/v0/routes/announce", other(testMan()), http.StatusOK)
+	c.wantStatus("/v0/routes/announce", other(testMan()), http.StatusTooManyRequests)
+
+	// Nor do hints for other manifests.
+	c.restart()
+	c.tr.maxManifests = 2
+	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+		c.wantStatus("/v0/routes/announce", other("man:"+strings.Repeat(fmt.Sprint(i), 64)), want)
+	}
+	c.route()
+}
+
+func TestChainListingsAreCapped(t *testing.T) {
+	c := newChainTest(t)
+	signer, err := provenance.GenerateSigner(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := rolecert.NewRouteVerifier([]rolecert.Root{{Name: "project", Project: true, Keys: signer.Keys()}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.tr.SetOperatorVerifier(verifier)
+	if c.tr.maxChainHints != 1024 || c.tr.reservedChainHints != 24 {
+		t.Fatalf("%d chain hints, %d reserved", c.tr.maxChainHints, c.tr.reservedChainHints)
+	}
+	c.tr.maxChainHints, c.tr.reservedChainHints = 3, 1
+	keys := c.route()
+	c.wantStatus("/v0/routes/announce", c.signAnnounce(testKey(t), c.hint(0, 18)), http.StatusTooManyRequests)
+	for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		key := testKey(t)
+		c.wantStatus("/v0/routes/announce", c.signAnnounce(key, c.maintainerHint(signer, key, uint32(i), 18)), want)
+	}
+	c.relist(keys) // renewing needs no room
 }

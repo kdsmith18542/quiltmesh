@@ -240,6 +240,8 @@ type Tracker struct {
 	announceBurst            float64
 	maxPeersPerManifest      int
 	maxRouteHintsPerManifest int
+	maxChainHints            int // per manifest, apart from other stages
+	reservedChainHints       int // of those, for verified maintainers
 	maxManifests             int
 	operatorVerifier         *rolecert.RouteVerifier
 
@@ -258,6 +260,8 @@ type Tracker struct {
 	tickets map[string]*chainTicket   // by ticket
 	lines   map[string][]*chainTicket // by manifest, first in line first
 	holds   map[string]*chainTicket   // by donor
+	// steady is the time steadyLocked last returned, at clock reading steadyRead.
+	steady, steadyRead time.Time
 
 	capacityMu sync.Mutex // taken before mu
 	capacity   Capacity
@@ -318,6 +322,8 @@ func New(ttl time.Duration, intervalSeconds int) *Tracker {
 		announceBurst:            10,
 		maxPeersPerManifest:      1024,
 		maxRouteHintsPerManifest: maxRouteHintsPerMan,
+		maxChainHints:            maxChainHintsPerMan,
+		reservedChainHints:       reservedChainHintsPerMan,
 		maxManifests:             10000,
 		donors:                   map[string]*donorRecord{},
 		maxDonors:                maxDonorRecords,

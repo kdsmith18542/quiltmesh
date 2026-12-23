@@ -150,8 +150,8 @@ func VerifyAssign(req AssignRequest, now time.Time) error {
 // SetChainModels sets the models whose layers are assigned, in fill order.
 func (t *Tracker) SetChainModels(ms []chainplan.Model) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.chainModels = slices.Clone(ms)
-	t.mu.Unlock()
 }
 
 // enabledChainModels returns the chain models. The slice is never modified.
@@ -288,6 +288,7 @@ type chainDonor struct {
 func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 	out := make([]chainDonor, 0, len(t.donors))
 	listed := map[string]bool{}
+	steady := t.steadyLocked()
 	for _, m := range t.chainModels {
 		t.pruneRoutesLocked(m.Manifest, now)
 		for _, e := range t.routes[m.Manifest] {
@@ -299,7 +300,7 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 			if err != nil {
 				continue
 			}
-			d := chainDonor{id: h.DonorID, state: donorHelping, run: run, maintainer: e.maintainer, relayURL: h.RelayURL, held: t.heldLocked(h.DonorID, now)}
+			d := chainDonor{id: h.DonorID, state: donorHelping, run: run, maintainer: e.maintainer, relayURL: h.RelayURL, held: t.heldLocked(h.DonorID, steady)}
 			if r := t.donors[h.DonorID]; r != nil && r.promised(now) {
 				d.promise = r.promise.run
 			}
@@ -333,12 +334,12 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 // admitDonorLocked reports whether the donor has a record or may get one, and
 // says why not. A try to add one counts against the address, also when there is
 // no room, because looking for room is slow. Dead records are dropped then.
-func (t *Tracker) admitDonorLocked(id string, from clientAddr, maintainer bool, now time.Time) (refusal string) {
+func (t *Tracker) admitDonorLocked(id string, from clientAddr, maintainer bool, now time.Time) *refusal {
 	if t.donors[id] != nil {
-		return ""
+		return nil
 	}
-	if !from.loopback && !t.newDonors.allow(from.key, now) {
-		return "too many new donors from this address"
+	if !from.loopback && !t.newDonors.allow(from.key, t.steadyLocked()) {
+		return tooMany("60", "too many new donors from this address")
 	}
 	room := t.maxDonors
 	if !maintainer {
@@ -348,9 +349,9 @@ func (t *Tracker) admitDonorLocked(id string, from clientAddr, maintainer bool, 
 		t.chainDonorsLocked(now)
 	}
 	if len(t.donors) >= room {
-		return "donor capacity reached"
+		return tooMany("60", "donor capacity reached")
 	}
-	return ""
+	return nil
 }
 
 // donorRecordLocked returns the record of an admitted donor.
@@ -363,9 +364,22 @@ func (t *Tracker) donorRecordLocked(id string) *donorRecord {
 	return r
 }
 
-func refuseDonor(w http.ResponseWriter, refusal string) {
-	w.Header().Set("Retry-After", "60")
-	writeError(w, http.StatusTooManyRequests, refusal)
+// refusal is an error answer, written once no lock is held.
+type refusal struct {
+	status     int
+	retryAfter string // seconds, or ""
+	msg        string
+}
+
+func tooMany(retryAfter, msg string) *refusal {
+	return &refusal{http.StatusTooManyRequests, retryAfter, msg}
+}
+
+func (r *refusal) write(w http.ResponseWriter) {
+	if r.retryAfter != "" {
+		w.Header().Set("Retry-After", r.retryAfter)
+	}
+	writeError(w, r.status, r.msg)
 }
 
 // chainAnnouncedLocked ends Busy, and the promise when it is the listed run.
@@ -428,7 +442,6 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid assign request")
 		return
 	}
-	from := t.clientAddr(r)
 	models := t.enabledChainModels()
 	var held *chainplan.Run
 	if h := req.Held; h != nil {
@@ -443,26 +456,64 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	resp, refused := t.assign(req, t.clientAddr(r), models, held)
+	if refused != nil {
+		refused.write(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// assign answers a verified request. held is the run the donor says it has, or
+// nil.
+func (t *Tracker) assign(req AssignRequest, from clientAddr, models []chainplan.Model, held *chainplan.Run) (AssignResponse, *refusal) {
 	// One assignment at a time, so that the next one counts this promise.
 	// Planning runs without t.mu.
 	t.assignMu.Lock()
 	defer t.assignMu.Unlock()
 	now := t.now().UTC()
+	donors, rec, refused := t.donorAsked(req, from, now)
+	if refused != nil {
+		return AssignResponse{}, refused
+	}
 
+	resp := AssignResponse{RetrySeconds: int(assignRetry / time.Second)}
+	if req.Runtime == "" {
+		resp.Reason = string(chainplan.Unsupported)
+		return resp, nil
+	}
+	if len(models) == 0 {
+		resp.Reason = string(chainplan.NoNeed)
+		return resp, nil
+	}
+
+	covered, own := assignCoverage(donors, req.DonorID)
+	if held == nil {
+		held = own
+	}
+	run, reason := chainplan.Assign(models, covered, req.MemoryBytes, held)
+	t.promise(rec, req.DonorID, run, reason, now)
+	if reason != "" {
+		resp.Reason = string(reason)
+	} else {
+		resp.Run = &AssignRun{Manifest: run.Manifest, LayerStart: uint32(run.Start), LayerEnd: uint32(run.End)}
+	}
+	return resp, nil
+}
+
+// donorAsked records an assignment request and returns every live donor as of
+// before it, and the asking donor's record.
+func (t *Tracker) donorAsked(req AssignRequest, from clientAddr, now time.Time) ([]chainDonor, *donorRecord, *refusal) {
 	t.mu.Lock()
-	if refusal := t.admitDonorLocked(req.DonorID, from, false, now); refusal != "" {
-		t.mu.Unlock()
-		refuseDonor(w, refusal)
-		return
+	defer t.mu.Unlock()
+	if refused := t.admitDonorLocked(req.DonorID, from, false, now); refused != nil {
+		return nil, nil, refused
 	}
 	if len(t.buckets) > 1024 {
 		t.pruneBucketsLocked(now)
 	}
 	if !t.allowAnnounceLocked(req.DonorID, now) {
-		t.mu.Unlock()
-		w.Header().Set("Retry-After", "5")
-		writeError(w, http.StatusTooManyRequests, "assign rate limit exceeded")
-		return
+		return nil, nil, tooMany("5", "assign rate limit exceeded")
 	}
 	donors := t.chainDonorsLocked(now)
 	rec := t.donorRecordLocked(req.DonorID)
@@ -473,44 +524,23 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 	if req.Runtime == "" {
 		rec.promiseEnded = true
 	}
-	t.mu.Unlock()
+	return donors, rec, nil
+}
 
-	resp := AssignResponse{RetrySeconds: int(assignRetry / time.Second)}
-	if req.Runtime == "" {
-		resp.Reason = string(chainplan.Unsupported)
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	if len(models) == 0 {
-		resp.Reason = string(chainplan.NoNeed)
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-
-	covered, own := assignCoverage(donors, req.DonorID)
-	if held == nil {
-		held = own
-	}
-	run, reason := chainplan.Assign(models, covered, req.MemoryBytes, held)
-
+// promise records the outcome of an assignment.
+func (t *Tracker) promise(rec *donorRecord, id string, run chainplan.Run, reason chainplan.Reason, now time.Time) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	switch {
 	case reason != "":
 		rec.promiseEnded = true
-	case t.holdsRunLocked(req.DonorID, run, now):
+	case t.holdsRunLocked(id, run, now):
 		rec.promise, rec.promiseEnded = donorRun{}, false
 	case run == rec.promise.run:
 		rec.promiseEnded = false // the hour it started with still counts
 	default:
 		rec.promise, rec.promiseEnded = donorRun{run, now}, false
 	}
-	t.mu.Unlock()
-	if reason != "" {
-		resp.Reason = string(reason)
-	} else {
-		resp.Run = &AssignRun{Manifest: run.Manifest, LayerStart: uint32(run.Start), LayerEnd: uint32(run.End)}
-	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // assignCoverage lists the runs other donors hold or are promised, and the run

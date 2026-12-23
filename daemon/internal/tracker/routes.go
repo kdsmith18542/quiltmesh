@@ -14,10 +14,12 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
@@ -33,6 +35,10 @@ const (
 	maxRouteHintBytes    = 64 << 10
 	maxRouteHorizon      = 24 * time.Hour
 	maxRouteHintsPerMan  = 1024
+
+	maxChainHintsPerMan      = 1024
+	reservedChainHintsPerMan = 24
+
 	maxOperatorCertBytes = 32 << 10
 )
 
@@ -419,70 +425,86 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 		}
 		sum = sha256.Sum256(raw)
 	}
-	from := t.clientAddr(r)
+	interval, refused := t.storeAnnounce(req, sum, maintainer, t.clientAddr(r), now)
+	if refused != nil {
+		refused.write(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, RouteAnnounceResponse{Interval: interval})
+}
+
+// storeAnnounce lists a verified announcement. sum is the digest of its signed
+// bytes for stage "chain".
+func (t *Tracker) storeAnnounce(req RouteAnnounceRequest, sum [sha256.Size]byte, maintainer bool, from clientAddr, now time.Time) (interval int, refused *refusal) {
+	h := req.Hint
+	chain := h.Stage == ChainStageID
 	t.mu.Lock()
-	if req.Hint.Stage == ChainStageID {
+	defer t.mu.Unlock()
+	if chain {
 		now = t.now().UTC()
-		repeat, ok := t.chainOrderLocked(req.Hint.DonorID, req.TS, sum, now)
-		if repeat || !ok {
-			interval := t.interval
-			t.mu.Unlock()
-			if repeat {
-				writeJSON(w, http.StatusOK, RouteAnnounceResponse{Interval: interval})
-			} else {
-				writeError(w, http.StatusConflict, "route announce is not newer than the last one")
-			}
-			return
+		repeat, ok := t.chainOrderLocked(h.DonorID, req.TS, sum, now)
+		if repeat {
+			return t.interval, nil
 		}
-		if refusal := t.admitDonorLocked(req.Hint.DonorID, from, maintainer, now); refusal != "" {
-			t.mu.Unlock()
-			refuseDonor(w, refusal)
-			return
+		if !ok {
+			return 0, &refusal{status: http.StatusConflict, msg: "route announce is not newer than the last one"}
+		}
+		if refused := t.admitDonorLocked(h.DonorID, from, maintainer, now); refused != nil {
+			return 0, refused
 		}
 	}
 	if len(t.buckets) > 1024 {
 		t.pruneBucketsLocked(now)
 	}
-	if !t.allowAnnounceLocked(req.Hint.DonorID, now) {
-		t.mu.Unlock()
-		w.Header().Set("Retry-After", "5")
-		writeError(w, http.StatusTooManyRequests, "route announce rate limit exceeded")
-		return
+	if !t.allowAnnounceLocked(h.DonorID, now) {
+		return 0, tooMany("5", "route announce rate limit exceeded")
 	}
-	if len(t.routes) >= t.maxManifests && t.routes[req.Hint.Manifest] == nil {
+	// The shared models are few, so chain donors of one need no room among the
+	// manifests, which other stages can fill.
+	shared := chain && slices.ContainsFunc(t.chainModels, func(m chainplan.Model) bool { return m.Manifest == h.Manifest })
+	if !shared && len(t.routes) >= t.maxManifests && t.routes[h.Manifest] == nil {
 		t.pruneAllRoutesLocked(now)
 		if len(t.routes) >= t.maxManifests {
-			t.mu.Unlock()
-			writeError(w, http.StatusTooManyRequests, "route manifest capacity reached")
-			return
+			return 0, tooMany("", "route manifest capacity reached")
 		}
 	}
-	routes := t.routes[req.Hint.Manifest]
+	t.pruneRoutesLocked(h.Manifest, now)
+	routes := t.routes[h.Manifest]
+	key := routeKey(h.DonorID, h.Stage)
+	if _, exists := routes[key]; !exists && !t.roomForHint(routes, chain, maintainer) {
+		return 0, tooMany("", "route hint capacity reached")
+	}
 	if routes == nil {
 		routes = map[string]storedRoute{}
-		t.routes[req.Hint.Manifest] = routes
-	}
-	t.pruneRoutesLocked(req.Hint.Manifest, now)
-	routes = t.routes[req.Hint.Manifest]
-	if routes == nil {
-		routes = map[string]storedRoute{}
-		t.routes[req.Hint.Manifest] = routes
-	}
-	key := routeKey(req.Hint.DonorID, req.Hint.Stage)
-	if _, exists := routes[key]; !exists && len(routes) >= t.maxRouteHintsPerManifest {
-		t.mu.Unlock()
-		writeError(w, http.StatusTooManyRequests, "route hint capacity reached")
-		return
+		t.routes[h.Manifest] = routes
 	}
 	routes[key] = storedRoute{req: req, lastSeen: now, maintainer: maintainer}
-	if req.Hint.Stage == ChainStageID {
-		rec := t.donorRecordLocked(req.Hint.DonorID)
+	if chain {
+		rec := t.donorRecordLocked(h.DonorID)
 		rec.signedTS, rec.signedSum = req.TS, sum
-		t.chainAnnouncedLocked(rec, req.Hint)
+		t.chainAnnouncedLocked(rec, h)
 	}
-	interval := t.interval
-	t.mu.Unlock()
-	writeJSON(w, http.StatusOK, RouteAnnounceResponse{Interval: interval})
+	return t.interval, nil
+}
+
+// roomForHint reports whether a manifest's routes have room for another hint.
+// Chain hints and those of all other stages are counted apart, so that neither
+// can crowd out the other.
+func (t *Tracker) roomForHint(routes map[string]storedRoute, chain, maintainer bool) bool {
+	room := t.maxRouteHintsPerManifest
+	if chain {
+		room = t.maxChainHints
+		if !maintainer {
+			room -= t.reservedChainHints
+		}
+	}
+	n := 0
+	for _, e := range routes {
+		if (e.req.Hint.Stage == ChainStageID) == chain {
+			n++
+		}
+	}
+	return n < room
 }
 
 func (t *Tracker) handleRouteWithdraw(w http.ResponseWriter, r *http.Request) {
@@ -513,31 +535,36 @@ func (t *Tracker) handleRouteWithdraw(w http.ResponseWriter, r *http.Request) {
 		}
 		sum = sha256.Sum256(raw)
 	}
-	from := t.clientAddr(r)
+	withdrawn, refused := t.storeWithdraw(req, sum, t.clientAddr(r), now)
+	if refused != nil {
+		refused.write(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, RouteWithdrawResponse{Withdrawn: withdrawn})
+}
+
+// storeWithdraw ends a listing after a verified withdrawal. sum is the digest
+// of its signed bytes for stage "chain".
+func (t *Tracker) storeWithdraw(req RouteWithdrawRequest, sum [sha256.Size]byte, from clientAddr, now time.Time) (withdrawn bool, refused *refusal) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if req.Stage == ChainStageID {
 		now = t.now().UTC()
 		repeat, ok := t.chainOrderLocked(req.DonorID, req.TS, sum, now)
-		if repeat || !ok {
-			t.mu.Unlock()
-			if repeat {
-				writeJSON(w, http.StatusOK, RouteWithdrawResponse{})
-			} else {
-				writeError(w, http.StatusConflict, "route withdraw is not newer than the last message")
-			}
-			return
+		if repeat {
+			return false, nil
+		}
+		if !ok {
+			return false, &refusal{status: http.StatusConflict, msg: "route withdraw is not newer than the last message"}
 		}
 		// Without a record, an announcement signed before this withdrawal could
 		// still be replayed, so one is needed even for a donor not listed here.
-		if refusal := t.admitDonorLocked(req.DonorID, from, false, now); refusal != "" {
-			t.mu.Unlock()
-			refuseDonor(w, refusal)
-			return
+		if refused := t.admitDonorLocked(req.DonorID, from, false, now); refused != nil {
+			return false, refused
 		}
 		delete(t.holds, req.DonorID)
 	}
 	t.pruneRoutesLocked(req.Manifest, now)
-	withdrawn := false
 	var was *storedRoute
 	if routes := t.routes[req.Manifest]; routes != nil {
 		if e, ok := routes[routeKey(req.DonorID, req.Stage)]; ok {
@@ -554,8 +581,7 @@ func (t *Tracker) handleRouteWithdraw(w http.ResponseWriter, r *http.Request) {
 		rec.signedTS, rec.signedSum = req.TS, sum
 		t.chainWithdrawnLocked(rec, req, was, now)
 	}
-	t.mu.Unlock()
-	writeJSON(w, http.StatusOK, RouteWithdrawResponse{Withdrawn: withdrawn})
+	return withdrawn, nil
 }
 
 func (t *Tracker) handleRoutes(w http.ResponseWriter, r *http.Request) {

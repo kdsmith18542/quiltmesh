@@ -66,15 +66,18 @@ func parseAddr(s string) (clientAddr, bool) {
 // a tracker reached through a proxy that sets the header may trust it.
 func (t *Tracker) SetTrustProxy(trust bool) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.trustProxy = trust
-	t.mu.Unlock()
+}
+
+func (t *Tracker) trustsProxy() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.trustProxy
 }
 
 func (t *Tracker) clientAddr(r *http.Request) clientAddr {
-	t.mu.Lock()
-	trust := t.trustProxy
-	t.mu.Unlock()
-	return requestAddr(r, trust)
+	return requestAddr(r, t.trustsProxy())
 }
 
 // allowance limits how often each address may do something. It keeps no

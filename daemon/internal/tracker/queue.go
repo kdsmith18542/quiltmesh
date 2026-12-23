@@ -45,6 +45,19 @@ func (tk *chainTicket) waiting(now time.Time) bool {
 	return now.Sub(tk.renewed) < placeTTL && !tk.overdue(now)
 }
 
+// steadyLocked is the time for tickets, holds and address allowances. It never
+// goes back: after a backward step of the clock it goes on from where it was.
+func (t *Tracker) steadyLocked() time.Time {
+	read := t.now() // UTC would drop the monotonic reading
+	if t.steady.IsZero() {
+		t.steady = read.UTC()
+	} else if passed := read.Sub(t.steadyRead); passed > 0 {
+		t.steady = t.steady.Add(passed)
+	}
+	t.steadyRead = read
+	return t.steady
+}
+
 func (t *Tracker) expireTicketsLocked(now time.Time) {
 	for man, line := range t.lines {
 		line = slices.DeleteFunc(line, func(tk *chainTicket) bool { return !tk.waiting(now) })
@@ -57,6 +70,12 @@ func (t *Tracker) expireTicketsLocked(now time.Time) {
 			t.dropTicketLocked(tk)
 		}
 	}
+}
+
+func (t *Tracker) dropTicket(tk *chainTicket) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.dropTicketLocked(tk)
 }
 
 // dropTicketLocked forgets a ticket with its place or hold. tk may be nil.
@@ -101,16 +120,18 @@ func (t *Tracker) heldLocked(id string, now time.Time) bool {
 	return tk != nil && now.Before(tk.heldUntil)
 }
 
-// addressHoldsLocked counts the routes an address holds. A route whose donors
+// addressHoldsLocked counts the routes each address holds. A route whose donors
 // have all withdrawn is not held any more.
-func (t *Tracker) addressHoldsLocked(addr string) int {
-	held := map[*chainTicket]bool{}
+func (t *Tracker) addressHoldsLocked() map[string]int {
+	counted := map[*chainTicket]bool{}
+	n := map[string]int{}
 	for _, tk := range t.holds {
-		if tk.addr == addr {
-			held[tk] = true
+		if !counted[tk] {
+			counted[tk] = true
+			n[tk.addr]++
 		}
 	}
-	return len(held)
+	return n
 }
 
 // waitingLocked counts the live places in a model's line.
@@ -132,7 +153,7 @@ func (t *Tracker) DropExpired() {
 	defer t.chainMu.Unlock()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	now := t.now().UTC()
+	now := t.steadyLocked()
 	t.expireTicketsLocked(now)
 	t.newDonors.dropIdle(now)
 	t.chainRequests.dropIdle(now)

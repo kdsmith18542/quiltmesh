@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -81,10 +82,7 @@ func canonicalNodeID(id string) bool {
 // the request itself when ok is false.
 func (t *Tracker) chainRequest(w http.ResponseWriter, r *http.Request) (ask chainAsk, ok bool) {
 	addr := t.clientAddr(r).key
-	t.mu.Lock()
-	ok = t.chainRequests.allow(addr, t.now().UTC())
-	t.mu.Unlock()
-	if !ok {
+	if !t.allowChainRequest(addr) {
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusTooManyRequests, "chain rate limit exceeded")
 		return ask, false
@@ -98,6 +96,12 @@ func (t *Tracker) chainRequest(w http.ResponseWriter, r *http.Request) (ask chai
 	return ask, true
 }
 
+func (t *Tracker) allowChainRequest(addr string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.chainRequests.allow(addr, t.steadyLocked())
+}
+
 func (t *Tracker) handleChain(w http.ResponseWriter, r *http.Request) {
 	ask, ok := t.chainRequest(w, r)
 	if !ok {
@@ -109,17 +113,10 @@ func (t *Tracker) handleChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "not a shared model")
 		return
 	}
-
-	// One route at a time, so that no two requesters are given the same donor.
-	// Planning runs without t.mu.
-	t.chainMu.Lock()
-	if r.Context().Err() != nil {
-		t.chainMu.Unlock()
-		return // gone; a place or hold would be wasted
+	// The answer is written without chainMu, since a slow reader can delay it.
+	if resp, ok := t.proposeChain(r.Context(), models[i], ask); ok {
+		writeJSON(w, http.StatusOK, resp)
 	}
-	resp := t.proposeChain(models[i], ask)
-	t.chainMu.Unlock() // before writing, which a slow reader can delay
-	writeJSON(w, http.StatusOK, resp)
 }
 
 func (t *Tracker) handleLeaveChain(w http.ResponseWriter, r *http.Request) {
@@ -127,75 +124,111 @@ func (t *Tracker) handleLeaveChain(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t.chainMu.Lock()
-	t.mu.Lock()
-	if tk := t.tickets[ask.ticket]; tk != nil && tk.manifest == ask.manifest {
-		t.dropTicketLocked(tk)
-	}
-	t.mu.Unlock()
-	t.chainMu.Unlock()
+	t.leaveChain(ask)
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 
-// proposeChain answers a request for a route. It needs chainMu.
-func (t *Tracker) proposeChain(m chainplan.Model, ask chainAsk) ChainResponse {
+func (t *Tracker) leaveChain(ask chainAsk) {
+	t.chainMu.Lock()
+	defer t.chainMu.Unlock()
 	t.mu.Lock()
-	now := t.now().UTC()
+	defer t.mu.Unlock()
+	if tk := t.tickets[ask.ticket]; tk != nil && tk.manifest == ask.manifest {
+		t.dropTicketLocked(tk)
+	}
+}
+
+// chainTurn is where a request stands before a route is planned for it.
+type chainTurn struct {
+	tk    *chainTicket   // nil for a new request
+	addr  string         // counted for its hold
+	ahead []*chainTicket // tickets before it in line
+	holds map[string]int // routes held per address
+	full  bool
+}
+
+// takeTurnLocked finds the request's ticket and renews its place or ends its
+// hold. It needs chainMu too.
+func (t *Tracker) takeTurnLocked(ask chainAsk) (turn chainTurn) {
+	now := t.steadyLocked()
 	t.expireTicketsLocked(now)
-	line := t.lines[m.Manifest]
-	ahead := line
 	tk := t.tickets[ask.ticket]
-	if tk != nil && (tk.manifest != m.Manifest || tk.grants >= maxTicketGrants) {
+	if tk != nil && tk.manifest != ask.manifest {
 		tk = nil
 	}
-	full := false
+	if tk != nil && tk.grants >= maxTicketGrants {
+		t.dropTicketLocked(tk)
+		tk = nil
+	}
+	line := t.lines[ask.manifest]
+	ahead, addr := line, ask.addr
 	switch {
 	case tk == nil:
-		full = len(line) >= maxLine
+		if len(line) >= maxLine {
+			return chainTurn{full: true}
+		}
 	case tk.donors != nil:
 		// A retry had its turn: it is planned before the line.
 		t.releaseLocked(tk)
-		ahead = nil
-	case tk.overdue(now):
-		full = true
+		ahead, addr = nil, tk.addr
 	default:
+		i := slices.Index(line, tk)
+		if i < 0 { // it waited too long
+			t.dropTicketLocked(tk)
+			return chainTurn{full: true}
+		}
 		tk.renewed, tk.exclude = now, ask.exclude
-		ahead = line[:slices.Index(line, tk)]
+		ahead, addr = line[:i], tk.addr
 	}
-	if full {
-		t.dropTicketLocked(tk)
-	}
-	t.mu.Unlock()
-	if full {
-		return ChainResponse{Reason: reasonFull}
-	}
+	return chainTurn{tk: tk, addr: addr, ahead: ahead, holds: t.addressHoldsLocked()}
+}
 
+func (t *Tracker) takeTurn(ask chainAsk) chainTurn {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.takeTurnLocked(ask)
+}
+
+// proposeChain answers a request for a route. ok is false when the requester
+// has gone.
+func (t *Tracker) proposeChain(ctx context.Context, m chainplan.Model, ask chainAsk) (resp ChainResponse, ok bool) {
+	// One route at a time, so that no two requesters are given the same donor.
+	// Planning runs without t.mu.
+	t.chainMu.Lock()
+	defer t.chainMu.Unlock()
+	if ctx.Err() != nil {
+		return ChainResponse{}, false // a place or hold would be wasted
+	}
+	turn := t.takeTurn(ask)
+	if turn.full {
+		return ChainResponse{Reason: reasonFull}, true
+	}
 	for range chainPlanTries {
 		donors := t.modelDonors(m.Manifest)
-		stages := planInLine(m.Layers, donors, ahead, ask.exclude)
-		if stages != nil {
-			if resp, ok := t.grantChain(tk, ask, stages); ok {
-				return resp
+		if stages := planInLine(m.Layers, donors, turn, ask.exclude); stages != nil {
+			if resp, ok := t.grantChain(turn.tk, ask, stages); ok {
+				return resp, true
 			}
 			continue
 		}
 		if needed := missingDonors(m, donors, ask.exclude); needed > 0 {
-			t.mu.Lock()
-			t.dropTicketLocked(tk)
-			t.mu.Unlock()
-			return ChainResponse{Reason: reasonNoRoute, Needed: needed}
+			t.dropTicket(turn.tk)
+			return ChainResponse{Reason: reasonNoRoute, Needed: needed}, true
 		}
 		break
 	}
-	return t.waitInLine(tk, ask)
+	return t.waitInLine(turn.tk, ask), true
 }
 
 // modelDonors returns the donors that hold layers of a model.
 func (t *Tracker) modelDonors(man string) []chainDonor {
+	return slices.DeleteFunc(t.chainDonors(), func(d chainDonor) bool { return d.run.Manifest != man })
+}
+
+func (t *Tracker) chainDonors() []chainDonor {
 	t.mu.Lock()
-	donors := t.chainDonorsLocked(t.now().UTC())
-	t.mu.Unlock()
-	return slices.DeleteFunc(donors, func(d chainDonor) bool { return d.run.Manifest != man })
+	defer t.mu.Unlock()
+	return t.chainDonorsLocked(t.now().UTC())
 }
 
 func (d chainDonor) planned() chainplan.Donor {
@@ -206,8 +239,14 @@ func (d chainDonor) planned() chainplan.Donor {
 func (d chainDonor) free() bool { return d.state == donorHelping && !d.held }
 
 // planInLine plans a route over the free donors after setting one aside for
-// each ticket ahead that they can serve. It returns nil when none remains.
-func planInLine(layers int, donors []chainDonor, ahead []*chainTicket, exclude []string) []chainplan.Stage {
+// each ticket ahead that they can serve. Addresses get no route beyond
+// maxAddressHolds, and none is set aside for that. It returns nil when none
+// remains.
+func planInLine(layers int, donors []chainDonor, turn chainTurn, exclude []string) []chainplan.Stage {
+	holds := maps.Clone(turn.holds) // and routes set aside
+	if holds[turn.addr] >= maxAddressHolds {
+		return nil
+	}
 	var free []chainplan.Donor
 	for _, d := range donors {
 		if d.free() {
@@ -224,16 +263,20 @@ func planInLine(layers int, donors []chainDonor, ahead []*chainTicket, exclude [
 		stages, _ := chainplan.Route(layers, left)
 		return stages
 	}
-	for _, tk := range ahead {
+	for _, tk := range turn.ahead {
 		if !ok {
 			return nil
 		}
+		if holds[tk.addr] >= maxAddressHolds {
+			continue
+		}
 		if stages := without(tk.exclude); stages != nil {
+			holds[tk.addr]++
 			free = withoutDonors(free, stageDonors(stages))
 			next, ok = chainplan.Route(layers, free)
 		}
 	}
-	if !ok {
+	if !ok || holds[turn.addr] >= maxAddressHolds {
 		return nil
 	}
 	return without(exclude)
@@ -282,8 +325,7 @@ func missingDonors(m chainplan.Model, donors []chainDonor, exclude []string) int
 func (t *Tracker) grantChain(tk *chainTicket, ask chainAsk, stages []chainplan.Stage) (resp ChainResponse, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	now := t.now().UTC()
-	t.pruneRoutesLocked(ask.manifest, now)
+	t.pruneRoutesLocked(ask.manifest, t.now().UTC())
 	for _, s := range stages {
 		e, ok := t.routes[ask.manifest][routeKey(s.DonorID, ChainStageID)]
 		start, end, h := uint32(s.Start), uint32(s.End), e.req.Hint
@@ -293,20 +335,12 @@ func (t *Tracker) grantChain(tk *chainTicket, ask chainAsk, stages []chainplan.S
 		}
 		resp.Stages = append(resp.Stages, ChainStage{Announce: e.req, LayerStart: start, LayerEnd: end})
 	}
-	addr := ask.addr
-	if tk != nil {
-		addr = tk.addr
-	}
-	if t.addressHoldsLocked(addr) >= maxAddressHolds {
-		t.dropTicketLocked(tk)
-		return ChainResponse{Reason: reasonFull}, true
-	}
 	if tk == nil {
-		tk = t.addTicketLocked(ask.manifest, addr)
+		tk = t.addTicketLocked(ask.manifest, ask.addr)
 	}
 	t.leaveLineLocked(tk)
 	tk.grants++
-	tk.donors, tk.heldUntil = stageDonors(stages), now.Add(holdTTL)
+	tk.donors, tk.heldUntil = stageDonors(stages), t.steadyLocked().Add(holdTTL)
 	for _, id := range tk.donors {
 		t.holds[id] = tk
 	}
@@ -339,7 +373,7 @@ func (t *Tracker) waitInLine(tk *chainTicket, ask chainAsk) ChainResponse {
 		if tk == nil {
 			tk = t.addTicketLocked(ask.manifest, addr)
 		}
-		now := t.now().UTC()
+		now := t.steadyLocked()
 		tk.joined, tk.renewed, tk.exclude = now, now, ask.exclude
 		i = len(line)
 		t.lines[ask.manifest] = append(line, tk)
