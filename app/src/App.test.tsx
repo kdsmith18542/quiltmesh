@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import {
   resetDaemonConfigCache,
   type ApiActivityEvent,
+  type ApiCapacity,
   type ApiDonationSettings,
   type ApiGovernorEnvelope,
   type ApiGovernorSnapshot,
+  type ApiHelpStatus,
   type ApiIdleState,
   type ApiModel,
   type ApiPortableStatus,
@@ -134,6 +136,51 @@ function sseResponse(deltas: string[], labels?: unknown, answeredBy?: unknown): 
   } as unknown as Response;
 }
 
+function controlledSseResponse() {
+  const encoder = new TextEncoder();
+  type Chunk = { done: boolean; value?: Uint8Array };
+  const queue: Chunk[] = [];
+  let pending: ((result: Chunk) => void) | null = null;
+  const push = (chunk: Chunk) => {
+    if (pending) {
+      const resolve = pending;
+      pending = null;
+      resolve(chunk);
+    } else {
+      queue.push(chunk);
+    }
+  };
+  return {
+    pushEvent(event: unknown) {
+      push({ done: false, value: encoder.encode(`data: ${JSON.stringify(event)}\n\n`) });
+    },
+    close() {
+      push({ done: true });
+    },
+    response: {
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'text/event-stream' : null),
+      },
+      body: {
+        getReader() {
+          return {
+            read(): Promise<Chunk> {
+              const next = queue.shift();
+              if (next) return Promise.resolve(next);
+              return new Promise<Chunk>((resolve) => {
+                pending = resolve;
+              });
+            },
+            cancel: async () => {},
+          };
+        },
+      },
+    } as unknown as Response,
+  };
+}
+
 function storageDump(): string {
   const entries: string[] = [];
   for (let i = 0; i < window.localStorage.length; i += 1) {
@@ -157,6 +204,8 @@ let sandboxReport: ApiSandboxReport | undefined;
 let governorSnapshot: ApiGovernorSnapshot | undefined;
 let activityEvents: ApiActivityEvent[];
 let portableStatus: ApiPortableStatus | undefined;
+let helpStatus: ApiHelpStatus | null;
+let capacity: ApiCapacity | null;
 let fetchMock: ReturnType<typeof vi.fn>;
 let tauriInvoke: ReturnType<typeof vi.fn>;
 
@@ -187,6 +236,8 @@ beforeEach(() => {
   governorSnapshot = undefined;
   activityEvents = [];
   portableStatus = undefined;
+  helpStatus = null;
+  capacity = null;
   fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/api/status')) {
@@ -221,6 +272,7 @@ beforeEach(() => {
         },
         reciprocity: { peerCount: 2, totalBalance: 3 * 1024 ** 3 },
         portable: portableStatus,
+        help: helpStatus,
         idle: idleState,
         power: powerState,
         sandbox: sandboxReport,
@@ -262,6 +314,10 @@ beforeEach(() => {
       });
     }
     if (url.endsWith('/api/catalog')) return jsonResponse(models);
+    if (url.endsWith('/api/shared/capacity')) {
+      if (capacity) return jsonResponse(capacity);
+      return jsonResponse({ error: 'shared capacity not enabled' }, 404);
+    }
     if (url.includes('/api/requests')) return jsonResponse({ requests: [] });
     if (url.endsWith('/api/governor')) return jsonResponse(envelope);
     if (url.endsWith('/api/settings')) {
@@ -993,6 +1049,172 @@ describe('Quiltmesh app with daemon API', () => {
     expect(storageDump()).not.toContain('QM-');
     expect(storageDump()).not.toContain('alice@example.com');
     expect(storageDump()).not.toContain('bob@example.com');
+  });
+
+  it('shows what this PC is helping with on Share & donate', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    helpStatus = {
+      state: 'helping',
+      model: 'qwen3-8b-q4km',
+      layerStart: 12,
+      layerEnd: 20,
+      seenAt: new Date(Date.now() - 60_000).toISOString(),
+    };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    expect(await screen.findByText('Helping with Qwen3 8B, layers 12–20')).toBeTruthy();
+    expect(await screen.findByText('Seen by the network 1 minute ago')).toBeTruthy();
+  });
+
+  it('shows tracker capacity availability for Shared mode models', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    capacity = {
+      models: [{ manifest: `man:${'ab'.repeat(32)}`, layers: 36, covered: 10, free: false, waiting: 0, needed: 4 }],
+      donors: { helping: 1, busy: 0, fetching: 0, waiting: 0 },
+    };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    expect(await screen.findByText('Needs 4 more donors')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Open Shared chat/ })).toBeNull();
+    const card = screen.getByRole('heading', { name: 'Qwen3 8B' }).closest('article');
+    expect(card).toBeTruthy();
+    fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /View model/ }));
+    expect(await screen.findByText('Needs 4 more donors')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Open Shared chat/ })).toBeNull();
+  });
+
+  it('marks a fully covered Shared mode model ready with a speed caveat', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    capacity = {
+      models: [{ manifest: `man:${'ab'.repeat(32)}`, layers: 36, covered: 36, free: true, waiting: 0, needed: 0 }],
+      donors: { helping: 3, busy: 0, fetching: 0, waiting: 0 },
+    };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    expect(await screen.findByText('Ready in Shared mode · may be slow')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Open Shared chat/ })).toBeTruthy();
+  });
+
+  it('streams Shared mode replies, shows the line and labels project servers', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    const stream = controlledSseResponse();
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    const sharedBodies: string[] = [];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-8b-q4km/shared-chat')) {
+        sharedBodies.push(String(init?.body ?? ''));
+        return stream.response;
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
+    fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), {
+      target: { value: 'Email alice@example.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+
+    stream.pushEvent({
+      labels: {
+        operatorProvenance: 'ordinary-donor',
+        contentReadability: 'shared-donor-readable',
+        verification: { manifest: 'signed', operatorRole: false, spotCheck: 'none' },
+      },
+    });
+    stream.pushEvent({ waiting: { position: 4 } });
+    expect(await screen.findByText("Busy, you're number 4 in line")).toBeTruthy();
+
+    stream.pushEvent({ connecting: true });
+    expect(await screen.findByText('Connecting to donors…')).toBeTruthy();
+
+    stream.pushEvent({ delta: 'Hello __QM_EMAIL' });
+    stream.pushEvent({ delta: '_1__' });
+    stream.pushEvent({ done: true, projectServers: true });
+    stream.close();
+    expect(await screen.findByText('Hello alice@example.com')).toBeTruthy();
+    expect(screen.getByText('helped by project servers')).toBeTruthy();
+    expect(sharedBodies[0]).toContain('"stream":true');
+    expect(sharedBodies[0]).toContain('__QM_EMAIL_1__');
+    expect(sharedBodies[0]).not.toContain('alice@example.com');
+  });
+
+  it('offers the largest local fit when Shared mode is full', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    const stream = controlledSseResponse();
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-8b-q4km/shared-chat')) return stream.response;
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
+    fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    stream.pushEvent({ error: 'Shared mode is full right now, try again soon', code: 'full' });
+    stream.close();
+    expect(await screen.findByText('Shared mode is full right now, try again soon')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Use Qwen3 8B in Local mode/ })).toBeTruthy();
+  });
+
+  it('keeps a partial Shared mode reply and retries it', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    const first = controlledSseResponse();
+    const second = controlledSseResponse();
+    let call = 0;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-8b-q4km/shared-chat')) {
+        call += 1;
+        return call === 1 ? first.response : second.response;
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
+    fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    first.pushEvent({ delta: 'Partial answer' });
+    first.pushEvent({ error: 'the reply stopped before it finished', code: 'partial' });
+    first.close();
+    expect(await screen.findByText('Partial answer')).toBeTruthy();
+    expect(await screen.findByText('The reply stopped before it finished.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(call).toBe(2));
+    second.pushEvent({ delta: 'Complete answer' });
+    second.pushEvent({ done: true, projectServers: false });
+    second.close();
+    expect(await screen.findByText('Complete answer')).toBeTruthy();
+    expect(screen.queryByText('Partial answer')).toBeNull();
   });
 
   it('embedding models show the embed path, not chat', async () => {

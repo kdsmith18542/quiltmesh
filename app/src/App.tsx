@@ -12,6 +12,8 @@ import { ShareDonate } from './components/ShareDonate';
 import { Sidebar } from './components/Sidebar';
 import {
   daemonApi,
+  SharedChatError,
+  type ApiCapacity,
   type ApiChatMessage,
   type ApiDonationSettings,
   type ApiModel,
@@ -20,6 +22,7 @@ import {
 } from './lib/daemon';
 import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
 import { createPlaceholderVault, type PlaceholderVault } from './lib/placeholder';
+import { describeSharedError, largestLocalFit } from './lib/sharedModels';
 import { applyAppearance, loadAppearance, saveAppearance } from './lib/theme';
 import type { Appearance, ChatMessage, DownloadJob, Model, View } from './types';
 
@@ -66,6 +69,8 @@ export default function App() {
   const [pendingChatModel, setPendingChatModel] = useState<string | null>(null);
   const [chatEpoch, setChatEpoch] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  const [capacity, setCapacity] = useState<ApiCapacity | null>(null);
+  const [forceLocal, setForceLocal] = useState<Record<string, boolean>>({});
   const [appearance, setAppearance] = useState<Appearance>(() => loadAppearance());
   const abortRef = useRef<Map<string, AbortController>>(new Map());
   const placeholderVaults = useRef<Map<string, PlaceholderVault>>(new Map());
@@ -153,6 +158,27 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [view.name, refresh]);
 
+  const refreshCapacity = useCallback(async () => {
+    if (!settings.sharedMode) {
+      setCapacity(null);
+      return;
+    }
+    try {
+      setCapacity(await daemonApi.sharedCapacity());
+    } catch {
+      // Shared inference is off in public builds or the tracker is unreachable.
+    }
+  }, [settings.sharedMode]);
+
+  useEffect(() => {
+    void refreshCapacity();
+    if (!settings.sharedMode) return;
+    const timer = window.setInterval(() => {
+      void refreshCapacity();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [refreshCapacity, settings.sharedMode]);
+
   useEffect(() => {
     if (!pendingChatModel) return;
     const model = models.find((item) => item.id === pendingChatModel);
@@ -181,6 +207,7 @@ export default function App() {
   }, [models, view]);
 
   const lastDownloaded = downloadedIds.length > 0 ? downloadedIds[downloadedIds.length - 1] : undefined;
+  const localFallback = useMemo(() => largestLocalFit(models, status?.device ?? null), [models, status?.device]);
   const sharedChatIds = useMemo(() => models.filter((m) => m.sharedReady).map((m) => m.id), [models]);
   const preferredChatModel = lastDownloaded ?? (settings.sharedMode ? sharedChatIds[sharedChatIds.length - 1] : undefined);
   const sharingState: 'off' | 'paused' | 'on' = !settings.sharedMode
@@ -333,87 +360,85 @@ export default function App() {
     }
   };
 
-  const sendMessage = (modelId: string, text: string) => {
-    const model = models.find((item) => item.id === modelId);
-    const useShared = settings.sharedMode && Boolean(model?.sharedReady);
-    const existing = sessions[modelId] ?? [];
-    const apiMessages: ApiChatMessage[] = [
-      ...existing
-        .filter((message) => message.content.trim().length > 0)
-        .map((message) => ({ role: message.role, content: message.content })),
-      { role: 'user', content: text },
-    ];
-    const userMessage: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: text };
-    const assistantId = crypto.randomUUID();
-    setSessions((prev) => ({
-      ...prev,
-      [modelId]: [
-        ...(prev[modelId] ?? []),
-        userMessage,
-        { id: assistantId, role: 'assistant', content: '', streaming: true },
-      ],
-    }));
+  const runAssistant = (
+    modelId: string,
+    model: ApiModel | undefined,
+    apiMessages: ApiChatMessage[],
+    assistantId: string,
+  ) => {
+    const useShared = settings.sharedMode && Boolean(model?.sharedReady) && !forceLocal[modelId];
     setStreamingModel(modelId);
     const controller = new AbortController();
     abortRef.current.set(modelId, controller);
 
+    const updateAssistant = (
+      patch: Partial<ChatMessage> | ((message: ChatMessage) => ChatMessage),
+    ) => {
+      setSessions((prev) => {
+        if (!prev[modelId]) return prev;
+        return {
+          ...prev,
+          [modelId]: prev[modelId].map((message) => {
+            if (message.id !== assistantId) return message;
+            return typeof patch === 'function' ? patch(message) : { ...message, ...patch };
+          }),
+        };
+      });
+    };
     const appendDelta = (delta: string) => {
-      setSessions((prev) => ({
-        ...prev,
-        [modelId]: (prev[modelId] ?? []).map((message) =>
-          message.id === assistantId ? { ...message, content: message.content + delta } : message,
-        ),
+      updateAssistant((message) => ({ ...message, content: message.content + delta }));
+    };
+    const finishCompleted = (content?: string, projectServers = false) => {
+      updateAssistant((message) => ({
+        ...message,
+        streaming: false,
+        connecting: false,
+        waitingPosition: undefined,
+        projectServers: projectServers || message.projectServers,
+        error: undefined,
+        errorCode: undefined,
+        needed: undefined,
+        partial: false,
+        retryable: false,
+        content: content !== undefined
+          ? (content || 'The model returned an empty reply.')
+          : (message.content || 'The model returned an empty reply.'),
       }));
     };
-    const finishCompleted = (content?: string) => {
-      setSessions((prev) => {
-        if (!prev[modelId]) return prev;
-        return {
-          ...prev,
-          [modelId]: prev[modelId].map((message) =>
-            message.id === assistantId
-              ? {
-                  ...message,
-                  streaming: false,
-                  content: content !== undefined
-                    ? (content || 'The model returned an empty reply.')
-                    : (message.content || 'The model returned an empty reply.'),
-                }
-              : message,
-          ),
-        };
-      });
-    };
     const finishAborted = () => {
-      setSessions((prev) => {
-        if (!prev[modelId]) return prev;
-        return {
-          ...prev,
-          [modelId]: prev[modelId].map((message) =>
-            message.id === assistantId ? { ...message, streaming: false } : message,
-          ),
-        };
-      });
+      updateAssistant((message) => ({
+        ...message,
+        streaming: false,
+        connecting: false,
+        waitingPosition: undefined,
+        partial: Boolean(message.content),
+        retryable: Boolean(message.content) || Boolean(message.retryable),
+      }));
+    };
+    const finishSharedError = (err: SharedChatError) => {
+      updateAssistant((message) => ({
+        ...message,
+        streaming: false,
+        connecting: false,
+        waitingPosition: undefined,
+        error: describeSharedError(err.code, err.needed, err.message),
+        errorCode: err.code,
+        needed: err.needed,
+        partial: Boolean(message.content),
+        retryable: true,
+      }));
     };
     const finishError = (err: unknown) => {
       const msg = errorMessage(err);
-      setSessions((prev) => {
-        if (!prev[modelId]) return prev;
-        return {
-          ...prev,
-          [modelId]: prev[modelId].map((message) =>
-            message.id === assistantId
-              ? {
-                  ...message,
-                  streaming: false,
-                  content: message.content
-                    ? `${message.content}\n\n[Stopped: ${msg}]`
-                    : `Could not complete the reply: ${msg}`,
-                }
-              : message,
-          ),
-        };
-      });
+      updateAssistant((message) => ({
+        ...message,
+        streaming: false,
+        connecting: false,
+        waitingPosition: undefined,
+        content: message.content
+          ? `${message.content}\n\n[Stopped: ${msg}]`
+          : `Could not complete the reply: ${msg}`,
+      }));
       setNotice(msg);
     };
     const finalize = () => {
@@ -427,18 +452,39 @@ export default function App() {
         role: message.role,
         content: vault.protect(message.content),
       }));
+      let rawReply = '';
       daemonApi
-        .sharedChat(modelId, protectedMessages, controller.signal)
+        .sharedChat(modelId, protectedMessages, controller.signal, {
+          onLabels: (labels) => setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
+          onWaiting: (position) => {
+            if (position > 0) updateAssistant({ waitingPosition: position, connecting: false });
+          },
+          onConnecting: () => updateAssistant({ connecting: true, waitingPosition: undefined }),
+          onDelta: (delta) => {
+            rawReply += delta;
+            updateAssistant({ content: vault.restore(rawReply) });
+          },
+        })
         .then((result) => {
           if (result.labels) {
             setTrustLabels((prev) => ({ ...prev, [modelId]: result.labels as ApiTrustLabels }));
           }
-          const restored = vault.restore(typeof result.reply === 'string' ? result.reply : '');
-          finishCompleted(restored);
+          let restored: string | undefined;
+          if (typeof result.reply === 'string') {
+            rawReply = result.reply;
+            restored = vault.restore(result.reply);
+          } else if (rawReply) {
+            restored = vault.restore(rawReply);
+          }
+          finishCompleted(restored, Boolean(result.projectServers));
         })
         .catch((err: unknown) => {
           if (controller.signal.aborted) {
             finishAborted();
+            return;
+          }
+          if (err instanceof SharedChatError) {
+            finishSharedError(err);
             return;
           }
           finishError(err);
@@ -456,14 +502,7 @@ export default function App() {
         (labels) => setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
         (answeredBy) => {
           if (!answeredBy.draft) return;
-          setSessions((prev) => ({
-            ...prev,
-            [modelId]: (prev[modelId] ?? []).map((message) =>
-              message.id === assistantId
-                ? { ...message, answeredByDraft: answeredBy.name || answeredBy.modelId }
-                : message,
-            ),
-          }));
+          updateAssistant({ answeredByDraft: answeredBy.name || answeredBy.modelId });
         },
       )
       .then(() => finishCompleted())
@@ -475,6 +514,67 @@ export default function App() {
         finishError(err);
       })
       .finally(finalize);
+  };
+
+  const sendMessage = (modelId: string, text: string) => {
+    const model = models.find((item) => item.id === modelId);
+    const existing = sessions[modelId] ?? [];
+    const apiMessages: ApiChatMessage[] = [
+      ...existing
+        .filter((message) => message.content.trim().length > 0)
+        .map((message) => ({ role: message.role, content: message.content })),
+      { role: 'user', content: text },
+    ];
+    const userMessage: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: text };
+    const assistantId = crypto.randomUUID();
+    setSessions((prev) => ({
+      ...prev,
+      [modelId]: [
+        ...(prev[modelId] ?? []),
+        userMessage,
+        { id: assistantId, role: 'assistant', content: '', streaming: true },
+      ],
+    }));
+    runAssistant(modelId, model, apiMessages, assistantId);
+  };
+
+  const retryMessage = (modelId: string, assistantId: string) => {
+    const model = models.find((item) => item.id === modelId);
+    const existing = sessions[modelId] ?? [];
+    const assistantIndex = existing.findIndex((message) => message.id === assistantId);
+    if (assistantIndex < 0) return;
+    let userIndex = -1;
+    for (let i = assistantIndex - 1; i >= 0; i -= 1) {
+      if (existing[i].role === 'user') {
+        userIndex = i;
+        break;
+      }
+    }
+    if (userIndex < 0) return;
+    const apiMessages: ApiChatMessage[] = existing
+      .slice(0, userIndex + 1)
+      .filter((message) => message.content.trim().length > 0)
+      .map((message) => ({ role: message.role, content: message.content }));
+    setSessions((prev) => ({
+      ...prev,
+      [modelId]: (prev[modelId] ?? []).map((message) =>
+        message.id === assistantId
+          ? { id: assistantId, role: 'assistant', content: '', streaming: true }
+          : message,
+      ),
+    }));
+    runAssistant(modelId, model, apiMessages, assistantId);
+  };
+
+  const useLocalModel = (modelId: string) => {
+    const target = models.find((item) => item.id === modelId);
+    if (!target) return;
+    setForceLocal((prev) => ({ ...prev, [modelId]: true }));
+    if (target.downloaded) {
+      setView({ name: 'chat', modelId });
+    } else {
+      setView({ name: 'model', id: modelId });
+    }
   };
 
   const stopStreaming = (modelId: string) => {
@@ -561,7 +661,7 @@ export default function App() {
     const pct = m.job && m.job.status === 'downloading' ? ` (${Math.round(m.job.progress)}%)` : '';
     return `Answering with ${m.draft.name || 'a smaller draft model'} while ${m.name} downloads${pct}. Replies switch to ${m.name} on their own when it is ready.`;
   })();
-  const chatUsesShared = settings.sharedMode && Boolean(featuredModel?.sharedReady);
+  const chatUsesShared = settings.sharedMode && Boolean(featuredModel?.sharedReady) && !(featuredModel && forceLocal[featuredModel.id]);
 
   return (
     <div className="app-shell">
@@ -583,6 +683,7 @@ export default function App() {
             onOpenChat={(id) => setView({ name: 'chat', modelId: id })}
             onOpenEmbed={(id) => setView({ name: 'embed', modelId: id })}
             sharedMode={settings.sharedMode}
+            capacity={capacity}
           />
         )}
         {view.name === 'model' &&
@@ -599,6 +700,7 @@ export default function App() {
               onOpenDownloads={() => setView({ name: 'downloads' })}
               sharedMode={settings.sharedMode}
               device={status?.device ?? null}
+              capacity={capacity}
             />
           ) : (
             <div className="page">
@@ -636,10 +738,15 @@ export default function App() {
             messages={featuredModel ? sessions[featuredModel.id] ?? [] : []}
             labels={featuredModel ? trustLabels[featuredModel.id] : undefined}
             sharedMode={chatUsesShared}
+            localFallback={chatUsesShared ? localFallback : null}
             streaming={featuredModel ? streamingModel === featuredModel.id : false}
             onSend={(text) => {
               if (featuredModel) sendMessage(featuredModel.id, text);
             }}
+            onRetry={(assistantId) => {
+              if (featuredModel) retryMessage(featuredModel.id, assistantId);
+            }}
+            onUseLocal={useLocalModel}
             onStop={() => {
               if (featuredModel) stopStreaming(featuredModel.id);
             }}
@@ -672,6 +779,7 @@ export default function App() {
             reciprocity={status?.reciprocity}
             portable={status?.portable}
             seedStatus={status?.seedStatus}
+            help={status?.help}
             onRedeemPortable={redeemPortable}
             onChange={(next) => void changeSettings(next)}
           />

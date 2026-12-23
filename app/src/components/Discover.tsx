@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { filterCatalogue, getFit, type CatalogueFilter } from '../data/catalog';
 import type { DownloadJob, Model } from '../types';
-import type { DeviceProfile } from '../lib/daemon';
+import type { ApiCapacity, DeviceProfile } from '../lib/daemon';
 import { formatBytes } from '../lib/format';
+import { capacityForModel, describeAvailability } from '../lib/sharedModels';
 import { Icon } from './Icons';
 
 interface DiscoverProps {
@@ -14,6 +15,7 @@ interface DiscoverProps {
   onOpenChat: (modelId: string) => void;
   onOpenEmbed: (modelId: string) => void;
   sharedMode?: boolean;
+  capacity?: ApiCapacity | null;
 }
 
 const filters: { id: CatalogueFilter; label: string }[] = [
@@ -25,7 +27,7 @@ const filters: { id: CatalogueFilter; label: string }[] = [
   { id: 'downloaded', label: 'Downloaded' },
 ];
 
-export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onOpenChat, onOpenEmbed, sharedMode = false }: DiscoverProps) {
+export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onOpenChat, onOpenEmbed, sharedMode = false, capacity = null }: DiscoverProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<CatalogueFilter>('all');
 
@@ -106,6 +108,12 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
             const fit = getFit(model, device);
             const downloaded = downloadedIds.includes(model.id);
             const job = jobs[model.id];
+            const cap = sharedMode && model.sharedReady && model.class !== 'embedding'
+              ? capacityForModel(model.id, capacity)
+              : undefined;
+            const availability = cap ? describeAvailability(cap) : null;
+            const sharedChatAvailable = sharedMode && model.sharedReady && model.class !== 'embedding' &&
+              (!cap || (cap.needed === 0 && cap.covered >= cap.layers));
             return (
               <article key={model.id} className="model-card">
                 <div className="model-card-top">
@@ -144,6 +152,12 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
                   </div>
                 </dl>
 
+                {availability && (
+                  <p className={`shared-availability${availability.ready ? ' is-ready' : ''}`}>
+                    <Icon name="heart" size={13} /> {availability.label}
+                  </p>
+                )}
+
                 <div className="model-card-foot">
                   <span className="fit-note">{fit.note}</span>
                   {downloaded ? (
@@ -156,7 +170,7 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
                         Open chat <Icon name="arrow-right" size={16} />
                       </button>
                     )
-                  ) : sharedMode && model.sharedReady && model.class !== 'embedding' ? (
+                  ) : sharedChatAvailable ? (
                     <button type="button" className="btn btn-primary" onClick={() => onOpenChat(model.id)}>
                       Open Shared chat <Icon name="arrow-right" size={16} />
                     </button>

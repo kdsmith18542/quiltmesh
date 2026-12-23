@@ -1,6 +1,8 @@
 import { getFit, getStorageWarning, trustDisclosure, type FitDevice } from '../data/catalog';
 import type { DownloadJob, Model } from '../types';
+import type { ApiCapacity } from '../lib/daemon';
 import { etaSeconds, formatBytes, formatEta, formatSpeed } from '../lib/format';
+import { capacityForModel, describeAvailability } from '../lib/sharedModels';
 import { Icon } from './Icons';
 
 interface ModelDetailProps {
@@ -16,12 +18,19 @@ interface ModelDetailProps {
   onOpenDownloads: () => void;
   sharedMode?: boolean;
   device?: FitDevice | null;
+  capacity?: ApiCapacity | null;
 }
 
-export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false, device = null }: ModelDetailProps) {
+export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false, device = null, capacity = null }: ModelDetailProps) {
   const fit = getFit(model, device);
   const storageWarning = getStorageWarning(model, device);
   const isEmbedding = model.class === 'embedding';
+  const cap = sharedMode && model.sharedReady && !isEmbedding
+    ? capacityForModel(model.id, capacity)
+    : undefined;
+  const availability = cap ? describeAvailability(cap) : null;
+  const sharedChatAvailable = sharedMode && model.sharedReady && !isEmbedding &&
+    (!cap || (cap.needed === 0 && cap.covered >= cap.layers));
   const activeJob = job && (job.status === 'downloading' || job.status === 'paused' || job.status === 'queued') ? job : undefined;
   const remainingBytes = model.sizeBytes * (1 - (activeJob?.progress ?? 0) / 100);
   const eta = activeJob
@@ -44,6 +53,9 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
               <span className="pill pill-quiet"><Icon name="shield" size={13} /> {model.trust}</span>
               <span className={`fit-pill tone-${fit.tone}`}>{fit.label}</span>
               {isEmbedding && <span className="badge-class"><Icon name="grid" size={12} /> Embedding</span>}
+              {availability?.ready && (
+                <span className="pill pill-verified"><Icon name="heart" size={13} /> {availability.label}</span>
+              )}
             </div>
             <h1>{model.name}</h1>
             <p className="detail-subtitle">{model.family} · {model.variant} · {model.license}</p>
@@ -60,7 +72,7 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
                 Open chat <Icon name="arrow-right" size={17} />
               </button>
             )
-          ) : sharedMode && model.sharedReady && !isEmbedding ? (
+          ) : sharedChatAvailable ? (
             <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
               Open Shared chat <Icon name="arrow-right" size={17} />
             </button>
@@ -85,6 +97,16 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
       </header>
 
       <p className="detail-description">{model.description}</p>
+
+      {availability && !availability.ready && (
+        <section className="fit-callout tone-warn">
+          <Icon name="info" size={18} />
+          <div>
+            <strong>{availability.label}</strong>
+            <span>Shared mode is not ready for this model yet. You can still download and run it locally.</span>
+          </div>
+        </section>
+      )}
 
       {storageWarning && (
         <section className="fit-callout tone-bad" role="alert">

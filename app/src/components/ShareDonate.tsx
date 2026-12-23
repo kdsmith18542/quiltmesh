@@ -4,6 +4,7 @@ import type {
   ApiCacheStats,
   ApiDutySnapshot,
   ApiGovernorSnapshot,
+  ApiHelpStatus,
   ApiIdleState,
   ApiPortableStatus,
   ApiPowerState,
@@ -14,6 +15,7 @@ import type {
 } from '../lib/daemon';
 import type { DonationSettings } from '../types';
 import { formatBytes } from '../lib/format';
+import { describeHelp } from '../lib/helpStatus';
 import { describeSeedStatus } from '../lib/seedStatus';
 import { Icon } from './Icons';
 import { Toggle } from './Toggle';
@@ -38,6 +40,7 @@ interface ShareDonateProps {
   reciprocity?: ApiReciprocitySummary | null;
   portable?: ApiPortableStatus | null;
   seedStatus?: ApiSeedStatus | null;
+  help?: ApiHelpStatus | null;
   onRedeemPortable?: () => Promise<void>;
   onChange: (next: DonationSettings) => void;
 }
@@ -105,6 +108,7 @@ export function ShareDonate({
   reciprocity,
   portable,
   seedStatus,
+  help,
   onRedeemPortable,
   onChange,
 }: ShareDonateProps) {
@@ -119,6 +123,7 @@ export function ShareDonate({
   };
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const seedView = describeSeedStatus(seedStatus);
+  const helpView = settings.sharedMode ? describeHelp(help, new Date()) : null;
   const stateLabel = !settings.sharedMode
     ? seedStatus?.state === 'seeding'
       ? `Local inference · sharing ${seedStatus.seeding}`
@@ -206,6 +211,19 @@ export function ShareDonate({
           {stateLabel}
         </div>
       </header>
+
+      {helpView && (
+        <section
+          className={`card notice-card help-status-card${help?.state === 'helping' ? ' is-helping' : ''}`}
+          role="status"
+        >
+          <div className="notice-icon"><Icon name="heart" size={20} /></div>
+          <div>
+            <strong>{helpView.title}</strong>
+            {helpView.detail && <p>{helpView.detail}</p>}
+          </div>
+        </section>
+      )}
 
       {sandbox && sandbox.mode !== 'enforced' && (
         <section className="card notice-card" role="status">
@@ -349,7 +367,6 @@ export function ShareDonate({
                 <div className="toggle-copy">
                   <div className="toggle-label-line">
                     <span className="toggle-label">Share this PC's computing power</span>
-                    <span className="pill pill-quiet">Phase 3</span>
                   </div>
                   <p className="toggle-description">
                     {settings.sharedMode
@@ -380,7 +397,7 @@ export function ShareDonate({
                 <p className="fine-print">
                   {shareDraft === 0
                     ? 'Nothing is shared.'
-                    : `Up to ${shareDraft}% of CPU and GPU time, memory and graphics memory. Raising it asks you to confirm; lowering takes effect at once. Computing work starts in Phase 3; this setting is kept until then.`}
+                    : `Up to ${shareDraft}% of CPU and GPU time, memory and graphics memory. Raising it asks you to confirm; lowering takes effect at once.`}
                 </p>
               </div>
             </div>

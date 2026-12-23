@@ -1585,6 +1585,54 @@ h3 {
 .seed-status-off .status-dot { background: #8a9b92; box-shadow: 0 0 0 3px rgba(138, 155, 146, 0.14); }
 .seed-status-error .status-dot { background: #e0736a; box-shadow: 0 0 0 3px rgba(224, 115, 106, 0.18); }
 
+.shared-availability {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 9px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.shared-availability.is-ready {
+  color: var(--accent-ink);
+}
+
+.shared-chat-status {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.shared-project-label {
+  display: inline-block;
+  margin-top: 7px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11px;
+}
+
+.shared-chat-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--red, #d25c52) 40%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--red, #d25c52) 8%, transparent);
+  font-size: 12px;
+}
+
+.shared-retry-btn {
+  margin-top: 8px;
+}
+
 .notice-card {
   display: flex;
   gap: 13px;

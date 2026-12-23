@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ApiTrustLabels } from '../lib/daemon';
 import { downloadChatExport } from '../lib/export';
 import { detectSensitiveContent, sensitiveCategoryLabel } from '../lib/sensitive';
+import { describeWaiting } from '../lib/sharedModels';
 import type { ChatMessage, Model } from '../types';
 import { Icon } from './Icons';
 
@@ -13,8 +14,12 @@ interface ChatViewProps {
   messages: ChatMessage[];
   labels?: ApiTrustLabels;
   sharedMode?: boolean;
+  /** Largest catalogue model that fits this PC, offered when Shared mode is full. */
+  localFallback?: Model | null;
   streaming: boolean;
   onSend: (text: string) => void;
+  onRetry?: (assistantId: string) => void;
+  onUseLocal?: (modelId: string) => void;
   onStop: () => void;
   onClear: () => void;
   onOpenModel: (modelId: string) => void;
@@ -60,7 +65,7 @@ const suggestions = [
   'Help me plan a simple weeknight dinner',
 ];
 
-export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, streaming, onSend, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
+export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, localFallback = null, streaming, onSend, onRetry, onUseLocal, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -215,7 +220,40 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                   <div className="assistant-mark" aria-hidden="true">Q</div>
                 )}
                 <div className={`message-bubble${message.streaming ? ' is-streaming' : ''}`}>
+                  {message.role === 'assistant' && message.streaming && sharedMode && (
+                    <span className="shared-chat-status" role="status">
+                      {typeof message.waitingPosition === 'number' && message.waitingPosition > 0
+                        ? describeWaiting(message.waitingPosition)
+                        : 'Connecting to donors…'}
+                    </span>
+                  )}
                   <p>{message.content}</p>
+                  {message.role === 'assistant' && message.projectServers && (
+                    <span className="shared-project-label">helped by project servers</span>
+                  )}
+                  {message.role === 'assistant' && message.error && (
+                    <div className="shared-chat-error" role="alert">
+                      <span>{message.error}</span>
+                      {message.errorCode === 'full' && localFallback && onUseLocal && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onUseLocal(localFallback.id)}
+                        >
+                          Use {localFallback.name} in Local mode
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {message.role === 'assistant' && !message.streaming && message.retryable && onRetry && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm shared-retry-btn"
+                      onClick={() => onRetry(message.id)}
+                    >
+                      Try again
+                    </button>
+                  )}
                   {message.role === 'assistant' && message.answeredByDraft && (
                     <span className="answered-by">Answered by {message.answeredByDraft} (smaller draft model)</span>
                   )}

@@ -55,6 +55,18 @@ export interface ChatMessage {
   streaming?: boolean;
   /** Set when a smaller draft model answered instead of the chosen model. */
   answeredByDraft?: string;
+  /** Shared mode: this reply's place in the waiting line. */
+  waitingPosition?: number;
+  /** Shared mode: waiting for the donor chain to load. */
+  connecting?: boolean;
+  /** Shared mode: the reply used project servers. */
+  projectServers?: boolean;
+  /** Shared mode: plain-language failure shown with the reply. */
+  error?: string;
+  errorCode?: string;
+  needed?: number;
+  partial?: boolean;
+  retryable?: boolean;
 }
 
 export interface DonationSettings {

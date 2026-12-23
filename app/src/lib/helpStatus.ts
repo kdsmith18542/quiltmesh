@@ -1,0 +1,89 @@
+import type { ApiHelpStatus } from './daemon';
+
+const MODEL_NAMES: Record<string, string> = {
+  'qwen3-8b-q4km': 'Qwen3 8B',
+  'qwen3-0.6b-q8': 'Qwen3 0.6B',
+  'nomic-embed-text-v1.5-q4km': 'nomic-embed-text v1.5',
+};
+
+function modelName(id: string | undefined): string {
+  if (!id) return 'a model';
+  return MODEL_NAMES[id] ?? id;
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+function ago(iso: string | undefined, now: Date): string | undefined {
+  if (!iso) return undefined;
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return undefined;
+  const minutes = Math.max(0, Math.round((now.getTime() - at) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${plural(minutes, 'minute')} ago`;
+  return `${plural(Math.round(minutes / 60), 'hour')} ago`;
+}
+
+const UNSEEN_REASONS: Record<string, string> = {
+  tracker: "The tracker didn't list this PC yet.",
+  refused: "The tracker refused this PC's layers.",
+};
+
+const PAUSED_REASONS: Record<string, string> = {
+  idle: 'Paused while you use your PC',
+  battery: 'Paused while on battery',
+  metered: 'Paused while on a metered connection',
+};
+
+export interface HelpStatusView {
+  title: string;
+  detail?: string;
+}
+
+/** Words the daemon's donor help status for the Share & donate screen. */
+export function describeHelp(
+  help: ApiHelpStatus | null | undefined,
+  now = new Date(),
+): HelpStatusView | null {
+  if (!help || help.state === 'off') return null;
+  switch (help.state) {
+    case 'waiting':
+      return { title: 'Shared mode on · waiting for work' };
+    case 'fetching': {
+      const name = modelName(help.model);
+      const percent =
+        help.bytes && help.bytes > 0 && help.fetchedBytes !== undefined
+          ? ` · ${Math.max(0, Math.min(100, Math.round((help.fetchedBytes / help.bytes) * 100)))}%`
+          : '';
+      return { title: `Getting a piece of ${name}${percent}` };
+    }
+    case 'helping': {
+      const name = modelName(help.model);
+      const layers =
+        help.layerStart !== undefined && help.layerEnd !== undefined
+          ? `, layers ${help.layerStart}–${help.layerEnd}`
+          : '';
+      const title = `Helping with ${name}${layers}`;
+      const seen = ago(help.seenAt, now);
+      return seen ? { title, detail: `Seen by the network ${seen}` } : { title };
+    }
+    case 'unseen':
+      return {
+        title: "The network can't see this PC yet",
+        detail: help.reason
+          ? UNSEEN_REASONS[help.reason] ?? `Reason: ${help.reason}.`
+          : undefined,
+      };
+    case 'paused':
+      return { title: PAUSED_REASONS[help.reason ?? ''] ?? 'Paused while you use your PC' };
+    case 'too_small':
+      return { title: "At this level your PC can't hold a model piece yet" };
+    case 'no_disk':
+      return { title: 'Not enough free disk for a model piece' };
+    case 'unsupported':
+      return { title: "Helping isn't available on this system yet. You can still use Shared mode models." };
+    default:
+      return null;
+  }
+}

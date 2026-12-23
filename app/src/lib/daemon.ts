@@ -242,6 +242,50 @@ export interface ApiPortableRedeemOutcome {
   };
 }
 
+export type ApiHelpState =
+  | 'off'
+  | 'waiting'
+  | 'fetching'
+  | 'helping'
+  | 'paused'
+  | 'too_small'
+  | 'no_disk'
+  | 'unsupported'
+  | 'unseen'
+  | (string & {});
+
+export interface ApiHelpStatus {
+  state: ApiHelpState;
+  model?: string;
+  layerStart?: number;
+  layerEnd?: number;
+  bytes?: number;
+  fetchedBytes?: number;
+  reason?: string;
+  seenAt?: string;
+}
+
+export interface ApiCapacityModel {
+  manifest: string;
+  layers: number;
+  covered: number;
+  free: boolean;
+  waiting: number;
+  needed: number;
+}
+
+export interface ApiCapacityDonors {
+  helping: number;
+  busy: number;
+  fetching: number;
+  waiting: number;
+}
+
+export interface ApiCapacity {
+  models: ApiCapacityModel[];
+  donors: ApiCapacityDonors;
+}
+
 export interface ApiStatus {
   version: string;
   mode?: 'local' | 'shared';
@@ -263,6 +307,7 @@ export interface ApiStatus {
   reciprocity?: ApiReciprocitySummary | null;
   portable?: ApiPortableStatus | null;
   seedStatus?: ApiSeedStatus | null;
+  help?: ApiHelpStatus | null;
 }
 
 /** What the daemon is really seeding (not just the settings). */
@@ -348,6 +393,30 @@ export interface ApiSharedChatResult {
   labels?: ApiTrustLabels;
 }
 
+export interface ApiSharedChatStreamResult extends Partial<ApiSharedChatResult> {
+  projectServers: boolean;
+}
+
+export interface SharedChatHandlers {
+  onLabels?: (labels: ApiTrustLabels) => void;
+  onWaiting?: (position: number) => void;
+  onConnecting?: () => void;
+  onDelta?: (delta: string) => void;
+}
+
+function isTrustLabels(value: unknown): value is ApiTrustLabels {
+  if (!value || typeof value !== 'object') return false;
+  const labels = value as Partial<ApiTrustLabels>;
+  return Boolean(
+    labels.verification &&
+      typeof labels.operatorProvenance === 'string' &&
+      typeof labels.contentReadability === 'string' &&
+      typeof labels.verification.manifest === 'string' &&
+      typeof labels.verification.operatorRole === 'boolean' &&
+      typeof labels.verification.spotCheck === 'string',
+  );
+}
+
 export interface ApiEmbeddingsResult {
   model: string;
   dim: number;
@@ -427,6 +496,18 @@ export class DaemonError extends Error {
     super(message);
     this.name = 'DaemonError';
     this.status = status;
+  }
+}
+
+export class SharedChatError extends DaemonError {
+  code: string;
+  needed?: number;
+
+  constructor(message: string, code = 'failed', needed?: number) {
+    super(message);
+    this.name = 'SharedChatError';
+    this.code = code;
+    this.needed = needed;
   }
 }
 
@@ -581,14 +662,96 @@ export const daemonApi = {
     id: string,
     messages: ApiChatMessage[],
     signal?: AbortSignal,
-  ): Promise<ApiSharedChatResult> => {
+    handlers: SharedChatHandlers = {},
+  ): Promise<ApiSharedChatStreamResult> => {
     const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/shared-chat`, {
       method: 'POST',
-      body: JSON.stringify({ messages }),
+      body: JSON.stringify({ messages, stream: true }),
       signal,
     });
-    return (await res.json()) as ApiSharedChatResult;
+    const contentType = res.headers?.get?.('content-type') ?? '';
+    const isSse =
+      contentType.includes('text/event-stream') ||
+      (!contentType && Boolean(res.body && typeof res.body.getReader === 'function'));
+    if (!isSse) {
+      const body = (await res.json()) as ApiSharedChatResult & { projectServers?: boolean };
+      return { ...body, projectServers: Boolean(body.projectServers) };
+    }
+    if (!res.body) throw new DaemonError('streaming response unavailable');
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const outcome: ApiSharedChatStreamResult = { projectServers: false };
+    let buffer = '';
+    const handleEvent = (event: string): boolean => {
+      for (const line of event.split(/\r?\n/)) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload) continue;
+        if (payload === '[DONE]') return true;
+        let parsed: {
+          labels?: unknown;
+          waiting?: { position?: unknown };
+          connecting?: unknown;
+          delta?: unknown;
+          done?: unknown;
+          projectServers?: unknown;
+          error?: unknown;
+          code?: unknown;
+          needed?: unknown;
+        };
+        try {
+          parsed = JSON.parse(payload) as typeof parsed;
+        } catch {
+          continue;
+        }
+        if (isTrustLabels(parsed.labels)) {
+          outcome.labels = parsed.labels;
+          handlers.onLabels?.(parsed.labels);
+          continue;
+        }
+        if (parsed.waiting && typeof parsed.waiting.position === 'number') {
+          handlers.onWaiting?.(parsed.waiting.position);
+          continue;
+        }
+        if (parsed.connecting === true) {
+          handlers.onConnecting?.();
+          continue;
+        }
+        if (typeof parsed.delta === 'string') {
+          if (parsed.delta) handlers.onDelta?.(parsed.delta);
+          continue;
+        }
+        if (parsed.done === true) {
+          outcome.projectServers = Boolean(parsed.projectServers);
+          return true;
+        }
+        if (typeof parsed.error === 'string') {
+          throw new SharedChatError(
+            parsed.error,
+            typeof parsed.code === 'string' ? parsed.code : 'failed',
+            typeof parsed.needed === 'number' ? parsed.needed : undefined,
+          );
+        }
+      }
+      return false;
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split(/\r?\n\r?\n/);
+      buffer = events.pop() ?? '';
+      for (const event of events) {
+        if (handleEvent(event)) {
+          await reader.cancel?.();
+          return outcome;
+        }
+      }
+    }
+    if (buffer.trim()) handleEvent(buffer);
+    return outcome;
   },
+  sharedCapacity: () => getJson<ApiCapacity>('/api/shared/capacity'),
   embed: async (
     id: string,
     body: { input: string[]; truncate?: boolean },
