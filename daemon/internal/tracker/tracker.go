@@ -246,7 +246,18 @@ type Tracker struct {
 	chainModels []chainplan.Model
 	donors      map[string]*donorRecord
 	maxDonors   int
-	assignMu    sync.Mutex // held over a whole assignment; taken before mu
+	// reservedDonors of maxDonors are for verified maintainers only.
+	reservedDonors int
+	assignMu       sync.Mutex // held over a whole assignment; taken before mu
+
+	trustProxy    bool
+	newDonors     *allowance // donor records added per address
+	chainRequests *allowance // requests to /v0/chain per address
+
+	chainMu sync.Mutex                // held over a whole chain request; taken before mu
+	tickets map[string]*chainTicket   // by ticket
+	lines   map[string][]*chainTicket // by manifest, first in line first
+	holds   map[string]*chainTicket   // by donor
 
 	capacityMu sync.Mutex // taken before mu
 	capacity   Capacity
@@ -310,6 +321,12 @@ func New(ttl time.Duration, intervalSeconds int) *Tracker {
 		maxManifests:             10000,
 		donors:                   map[string]*donorRecord{},
 		maxDonors:                maxDonorRecords,
+		reservedDonors:           reservedDonorRecords,
+		newDonors:                newAllowance(newDonorRate, newDonorBurst),
+		chainRequests:            newAllowance(chainRequestRate, chainRequestBurst),
+		tickets:                  map[string]*chainTicket{},
+		lines:                    map[string][]*chainTicket{},
+		holds:                    map[string]*chainTicket{},
 	}
 }
 
@@ -389,6 +406,8 @@ func (t *Tracker) Handler() http.Handler {
 	mux.HandleFunc("GET /v0/routes", t.handleRoutes)
 	mux.HandleFunc("POST /v0/assign", t.handleAssign)
 	mux.HandleFunc("GET /v0/capacity", t.handleCapacity)
+	mux.HandleFunc("GET /v0/chain", t.handleChain)
+	mux.HandleFunc("DELETE /v0/chain", t.handleLeaveChain)
 	return mux
 }
 

@@ -19,8 +19,8 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 )
 
-// ChainStage is the route stage id of a donor that runs a range of layers.
-const ChainStage = "chain"
+// ChainStageID is the route stage id of a donor that runs a range of layers.
+const ChainStageID = "chain"
 
 const (
 	chainTTL    = 45 * time.Second // a chain listing without renewal
@@ -29,10 +29,11 @@ const (
 	askedTTL    = 35 * time.Minute // a donor that only waits for work
 	assignRetry = 30 * time.Minute
 
-	maxDonorRecords  = 10000
-	maxAssignBytes   = 4 << 10
-	assignMemoryStep = 256 << 20
-	maxAssignMemory  = 1 << 40
+	maxDonorRecords      = 10000
+	reservedDonorRecords = 100 // of those, for verified maintainers
+	maxAssignBytes       = 4 << 10
+	assignMemoryStep     = 256 << 20
+	maxAssignMemory      = 1 << 40
 )
 
 var assignRuntimeRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
@@ -179,9 +180,16 @@ func chainRun(models []chainplan.Model, man string, start, end uint32) (chainpla
 }
 
 // checkChainHint refuses a chain hint that does not name part of a chain model.
-// Without models only validateRouteHint applies.
+// Without models only the donor ID is checked.
 func checkChainHint(models []chainplan.Model, h RouteHint) error {
-	if h.Stage != ChainStage || len(models) == 0 {
+	if h.Stage != ChainStageID {
+		return nil
+	}
+	// Donors are held and excluded by ID, so a key may have only one.
+	if !canonicalNodeID(h.DonorID) {
+		return errors.New("invalid donor id")
+	}
+	if len(models) == 0 {
 		return nil
 	}
 	run, err := chainRun(models, h.Manifest, h.LayerStart, h.LayerEnd)
@@ -217,6 +225,7 @@ type donorRecord struct {
 	promiseEnded   bool     // the last answer was no run
 	busy           donorRun // withdrawn to serve a reply
 	busyMaintainer bool
+	busyRelay      string
 	// The last accepted chain announcement or withdrawal. Announcements are
 	// public, so an older or repeated one may come from anyone.
 	signedTS  int64
@@ -271,7 +280,8 @@ type chainDonor struct {
 	run        chainplan.Run // held while helping or busy
 	promise    chainplan.Run // assigned; a helping or busy donor may move to it
 	maintainer bool
-	relayURL   string // set while helping
+	relayURL   string // set while helping or busy
+	held       bool   // chosen for a requester
 }
 
 // chainDonorsLocked drops what has expired and returns every live donor.
@@ -282,14 +292,14 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 		t.pruneRoutesLocked(m.Manifest, now)
 		for _, e := range t.routes[m.Manifest] {
 			h := e.req.Hint
-			if h.Stage != ChainStage {
+			if h.Stage != ChainStageID {
 				continue
 			}
 			run, err := chainRun(t.chainModels, h.Manifest, h.LayerStart, h.LayerEnd)
 			if err != nil {
 				continue
 			}
-			d := chainDonor{id: h.DonorID, state: donorHelping, run: run, maintainer: e.maintainer, relayURL: h.RelayURL}
+			d := chainDonor{id: h.DonorID, state: donorHelping, run: run, maintainer: e.maintainer, relayURL: h.RelayURL, held: t.heldLocked(h.DonorID, now)}
 			if r := t.donors[h.DonorID]; r != nil && r.promised(now) {
 				d.promise = r.promise.run
 			}
@@ -310,7 +320,7 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 			d.state, d.promise = donorFetching, r.promise.run
 		}
 		if r.busy.live(busyTTL, now) {
-			d.state, d.run, d.maintainer = donorBusy, r.busy.run, r.busyMaintainer
+			d.state, d.run, d.maintainer, d.relayURL = donorBusy, r.busy.run, r.busyMaintainer, r.busyRelay
 		}
 		if d.state == donorWaiting && now.Sub(r.asked) > askedTTL {
 			continue
@@ -320,29 +330,48 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 	return out
 }
 
-// roomForDonorLocked reports whether the donor has a record or can get one,
-// dropping dead records when there is no room.
-func (t *Tracker) roomForDonorLocked(id string, now time.Time) bool {
-	if t.donors[id] == nil && len(t.donors) >= t.maxDonors {
+// admitDonorLocked reports whether the donor has a record or may get one, and
+// says why not. A try to add one counts against the address, also when there is
+// no room, because looking for room is slow. Dead records are dropped then.
+func (t *Tracker) admitDonorLocked(id string, from clientAddr, maintainer bool, now time.Time) (refusal string) {
+	if t.donors[id] != nil {
+		return ""
+	}
+	if !from.loopback && !t.newDonors.allow(from.key, now) {
+		return "too many new donors from this address"
+	}
+	room := t.maxDonors
+	if !maintainer {
+		room -= t.reservedDonors
+	}
+	if len(t.donors) >= room {
 		t.chainDonorsLocked(now)
 	}
-	return t.donors[id] != nil || len(t.donors) < t.maxDonors
+	if len(t.donors) >= room {
+		return "donor capacity reached"
+	}
+	return ""
 }
 
-// donorRecordLocked returns the donor's record, adding one if there is room.
+// donorRecordLocked returns the record of an admitted donor.
 func (t *Tracker) donorRecordLocked(id string) *donorRecord {
 	r := t.donors[id]
-	if r == nil && len(t.donors) < t.maxDonors {
+	if r == nil {
 		r = &donorRecord{}
 		t.donors[id] = r
 	}
 	return r
 }
 
+func refuseDonor(w http.ResponseWriter, refusal string) {
+	w.Header().Set("Retry-After", "60")
+	writeError(w, http.StatusTooManyRequests, refusal)
+}
+
 // chainAnnouncedLocked ends Busy, and the promise when it is the listed run.
 // A promise of another run stays: the donor renews its old run until it moves.
 func (t *Tracker) chainAnnouncedLocked(r *donorRecord, h RouteHint) {
-	r.busy, r.busyMaintainer = donorRun{}, false
+	r.busy, r.busyMaintainer, r.busyRelay = donorRun{}, false, ""
 	if run, err := chainRun(t.chainModels, h.Manifest, h.LayerStart, h.LayerEnd); err == nil && run == r.promise.run {
 		r.promise = donorRun{}
 	}
@@ -353,7 +382,7 @@ func (t *Tracker) chainAnnouncedLocked(r *donorRecord, h RouteHint) {
 func (t *Tracker) chainWithdrawnLocked(r *donorRecord, req RouteWithdrawRequest, was *storedRoute, now time.Time) {
 	if !req.Serving {
 		if r.busy.run.Manifest == req.Manifest {
-			r.busy, r.busyMaintainer = donorRun{}, false
+			r.busy, r.busyMaintainer, r.busyRelay = donorRun{}, false, ""
 		}
 		return
 	}
@@ -365,7 +394,7 @@ func (t *Tracker) chainWithdrawnLocked(r *donorRecord, req RouteWithdrawRequest,
 	if err != nil {
 		return
 	}
-	r.busy, r.busyMaintainer = donorRun{run, now}, was.maintainer
+	r.busy, r.busyMaintainer, r.busyRelay = donorRun{run, now}, was.maintainer, h.RelayURL
 }
 
 // holdsRunLocked reports whether the donor is listed with run or serving it.
@@ -374,7 +403,7 @@ func (t *Tracker) holdsRunLocked(id string, run chainplan.Run, now time.Time) bo
 		return true
 	}
 	t.pruneRoutesLocked(run.Manifest, now)
-	e, ok := t.routes[run.Manifest][routeKey(id, ChainStage)]
+	e, ok := t.routes[run.Manifest][routeKey(id, ChainStageID)]
 	if !ok {
 		return false
 	}
@@ -399,6 +428,7 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid assign request")
 		return
 	}
+	from := t.clientAddr(r)
 	models := t.enabledChainModels()
 	var held *chainplan.Run
 	if h := req.Held; h != nil {
@@ -420,6 +450,11 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 	now := t.now().UTC()
 
 	t.mu.Lock()
+	if refusal := t.admitDonorLocked(req.DonorID, from, false, now); refusal != "" {
+		t.mu.Unlock()
+		refuseDonor(w, refusal)
+		return
+	}
 	if len(t.buckets) > 1024 {
 		t.pruneBucketsLocked(now)
 	}
@@ -431,12 +466,6 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	donors := t.chainDonorsLocked(now)
 	rec := t.donorRecordLocked(req.DonorID)
-	if rec == nil {
-		t.mu.Unlock()
-		w.Header().Set("Retry-After", "60")
-		writeError(w, http.StatusTooManyRequests, "donor capacity reached")
-		return
-	}
 	if now.Sub(rec.asked) > askedTTL && !rec.promised(now) {
 		rec.promise = donorRun{}
 	}

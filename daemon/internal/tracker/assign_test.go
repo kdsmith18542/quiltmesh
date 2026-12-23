@@ -64,7 +64,7 @@ func (c *chainTest) restart() {
 
 func (c *chainTest) hint(start, end uint32) RouteHint {
 	return RouteHint{
-		Manifest: testMan(), Stage: ChainStage, LayerStart: start, LayerEnd: end,
+		Manifest: testMan(), Stage: ChainStageID, LayerStart: start, LayerEnd: end,
 		RelayURL: testRelayURL, RelayTicket: testRelayTicket, SessionID: "session-donor-0001",
 		MemoryBytes: 4096, ContextMax: 4096, MaxBatch: 1,
 		LeaseExpiresMs: c.now.Add(time.Hour).UnixMilli(), ExpiresAtMs: c.now.Add(time.Hour).UnixMilli(),
@@ -106,7 +106,7 @@ func (c *chainTest) signWithdraw(key ed25519.PrivateKey, serving bool) RouteWith
 	if serving {
 		sign = SignRouteWithdrawServing
 	}
-	req, err := sign(testMan(), ChainStage, key, c.signingTime())
+	req, err := sign(testMan(), ChainStageID, key, c.signingTime())
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestOldAnnouncementsKeepTheirSignature(t *testing.T) {
 		t.Fatalf("withdrawal bytes = %s err=%v", raw, err)
 	}
 
-	h.Stage, h.LayerStart, h.LayerEnd = ChainStage, 0, 18
+	h.Stage, h.LayerStart, h.LayerEnd = ChainStageID, 0, 18
 	if ctx := string(RoutePossessionContext(h)); !strings.Contains(ctx, `"layer_end":18`) {
 		t.Fatalf("possession context lacks the run: %s", ctx)
 	}
@@ -231,7 +231,7 @@ func TestOldAnnouncementsKeepTheirSignature(t *testing.T) {
 
 func TestServingIsSigned(t *testing.T) {
 	now := time.Now()
-	req, err := SignRouteWithdrawServing(testMan(), ChainStage, testKey(t), now)
+	req, err := SignRouteWithdrawServing(testMan(), ChainStageID, testKey(t), now)
 	if err != nil || !req.Serving || VerifyRouteWithdraw(req, now) != nil {
 		t.Fatalf("serving withdrawal = %+v err=%v", req, err)
 	}
@@ -488,7 +488,7 @@ func TestOnlyOneListedDonorMovesToAGap(t *testing.T) {
 
 func TestDonorRecordsAreCapped(t *testing.T) {
 	c := newChainTest(t)
-	c.tr.maxDonors = 2
+	c.tr.maxDonors, c.tr.reservedDonors = 2, 0
 	known := testKey(t)
 	c.assignRun(known, testAssignRequest())
 	c.assignRun(testKey(t), testAssignRequest())

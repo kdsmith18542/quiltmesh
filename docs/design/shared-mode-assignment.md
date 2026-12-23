@@ -156,8 +156,10 @@ settings.
 - The line holds at most 20 per model and a requester waits at most 5
   minutes. Beyond either, the app shows "Shared mode is full right now, try
   again soon" and offers a model that fits this PC for Local mode.
-- One address holds at most 2 places. Addresses are kept in memory only while
-  a ticket is live.
+- One address holds at most 2 places and 2 held routes. Addresses are kept in
+  memory only while a ticket is live. Rate limits use a keyed digest of the
+  address, with a key made when the tracker starts, and forget it after 20
+  idle minutes.
 - A relay that refuses a session because it is full is treated the same as no
   free route.
 - When no full route exists at all, there is no line: the app shows how many

@@ -70,12 +70,14 @@ func main() {
 		}
 		return nil
 	})
+	trustProxy := flag.Bool("trust-proxy", false, "take client addresses from the last X-Forwarded-For entry; only behind a reverse proxy that sets it")
 	flag.Parse()
 
 	tr, err := buildTracker(*ttl, *interval, *operatorRoots, operatorRevocations)
 	if err != nil {
 		log.Fatal(err)
 	}
+	tr.SetTrustProxy(*trustProxy)
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatal(err)
@@ -88,6 +90,18 @@ func main() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
+	}()
+	go func() {
+		tick := time.NewTicker(15 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				tr.DropExpired()
+			}
+		}
 	}()
 	log.Printf("qm-tracker ready at http://%s", ln.Addr())
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

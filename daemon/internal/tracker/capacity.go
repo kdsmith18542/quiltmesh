@@ -16,7 +16,7 @@ type CapacityModel struct {
 	Manifest string `json:"manifest"`
 	Layers   int    `json:"layers"`
 	Covered  int    `json:"covered"` // layers held by a helping or busy donor
-	Free     bool   `json:"free"`    // helping donors can answer now
+	Free     bool   `json:"free"`    // donors nobody holds can answer now
 	Waiting  int    `json:"waiting"` // people in line
 	Needed   int    `json:"needed"`  // estimate of donors still missing
 }
@@ -47,12 +47,16 @@ func (t *Tracker) currentCapacity() Capacity {
 	t.mu.Lock()
 	models := t.chainModels
 	donors := t.chainDonorsLocked(now)
+	waiting := map[string]int{}
+	for man := range t.lines {
+		waiting[man] = t.waitingLocked(man, now)
+	}
 	t.mu.Unlock()
-	t.capacity, t.capacityAt = countCapacity(models, donors), now
+	t.capacity, t.capacityAt = countCapacity(models, donors, waiting), now
 	return t.capacity
 }
 
-func countCapacity(models []chainplan.Model, donors []chainDonor) Capacity {
+func countCapacity(models []chainplan.Model, donors []chainDonor, waiting map[string]int) Capacity {
 	out := Capacity{Models: make([]CapacityModel, 0, len(models))}
 	helping := map[string]bool{}
 	for _, d := range donors {
@@ -80,13 +84,11 @@ func countCapacity(models []chainplan.Model, donors []chainDonor) Capacity {
 			for i := d.run.Start; i < d.run.End; i++ {
 				layers[i] = true
 			}
-			if d.state == donorHelping {
-				listed = append(listed, chainplan.Donor{
-					ID: d.id, RelayURL: d.relayURL, Start: d.run.Start, End: d.run.End, Maintainer: d.maintainer,
-				})
+			if d.free() {
+				listed = append(listed, d.planned())
 			}
 		}
-		c := CapacityModel{Manifest: m.Manifest, Layers: m.Layers, Needed: chainplan.Needed(m, held)}
+		c := CapacityModel{Manifest: m.Manifest, Layers: m.Layers, Waiting: waiting[m.Manifest], Needed: chainplan.Needed(m, held)}
 		for _, ok := range layers {
 			if ok {
 				c.Covered++

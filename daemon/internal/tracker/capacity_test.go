@@ -22,7 +22,7 @@ func (c *chainTest) capacity() Capacity {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	if len(got.Models) != 1 || got.Models[0].Manifest != testMan() || got.Models[0].Layers != 36 || got.Models[0].Waiting != 0 {
+	if len(got.Models) != 1 || got.Models[0].Manifest != testMan() || got.Models[0].Layers != 36 {
 		c.t.Fatalf("models = %+v", got.Models)
 	}
 	return got
