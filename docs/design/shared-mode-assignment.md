@@ -1,0 +1,289 @@
+# Shared mode assignment and routing
+
+Status: approved. Implements [06 #46](../../06-decisions.md) (assigned
+slices), #52 (the tracker plans) and #59 (availability) for the donor chain
+in [skippy-chain](skippy-chain.md) and the downloads in
+[slice-downloads](slice-downloads.md). Covers C1 and C2 of
+[speed-and-capacity](speed-and-capacity.md).
+
+## Intent
+
+A person turns on Shared mode, picks a share, and their PC starts helping
+with no configuration file. Another person picks a model they have not
+downloaded and chats with it.
+
+**Goals**
+
+- The tracker decides which donor holds which layers, and proposes the donors
+  for each reply.
+- Qwen3 8B works from the app, start to finish, before any other model.
+- Maintainer nodes cover missing layers, so a route exists with few or no
+  volunteers.
+- The app says plainly what this PC is helping with and which models are
+  ready.
+
+**Non-goals (first version)**
+
+- Donating from Windows or macOS: the chain worker is Linux only. Asking
+  works on every platform.
+- Keeping stages loaded between replies. Each reply loads its layers again.
+- Donor-to-donor slice downloads; slices come from the mirror and the
+  manifest's sources.
+- Other catalog chat models, which first need signed tokenizer data.
+- Several replies at once on one donor.
+
+**Must not happen**
+
+- A donor runs or downloads anything outside its own signed catalog, its
+  share, or its disk limit because a tracker said so.
+- A volunteer holds or runs a whole model.
+- The app says "helping" when no verified slice is held and announced.
+- The tracker stores prompts, requester identity or donor history.
+
+## Approaches
+
+| Approach | For | Against |
+|---|---|---|
+| **A. Tracker assigns layer runs** (chosen) | Overlapping runs back each other up; a leaving donor rarely breaks a model | The most tracker work |
+| B. Fixed teams of donors | Simple to keep loaded | One donor leaving stops the team |
+| C. Donors choose from a coverage list | The least tracker work | Donors rush to the same gap and download again |
+
+## Shape
+
+```
+donor ──1 what can I hold?──▶ tracker      requester ──4 who can answer?──▶ tracker
+donor ◀─2 layers 12–20────── tracker       requester ◀─5 donors + ranges── tracker
+donor ──3 slice from mirror, verify, announce
+requester ══6 chain through the relay══ donor 0 ▶ donor 1 ▶ … ▶ donor 0
+```
+
+## Donor: getting layers
+
+1. When Shared mode is on and the share is above 0, the daemon asks each
+   configured tracker in turn for an assignment. The request is signed by
+   the node key and carries only: memory it can give (rounded down to
+   256 MiB), CPU or GPU, runtime version, and the run it already holds.
+2. The tracker answers with a manifest digest and a layer range, or with a
+   reason for none: `too_small`, `no_need` or `unsupported`.
+3. The daemon checks the answer against its **own** signed catalog: the
+   manifest is known and allowed for Shared mode, the range is valid and not
+   the whole model, and its memory and disk need fit the donor's limits. A
+   failed check is refused and shown as "no work right now".
+4. It downloads and verifies the slice, then announces its range. A donor
+   that already has the full file serves the range from that.
+5. It asks again every 30 minutes and whenever the share changes. Losing the
+   tracker changes nothing: it keeps its run and keeps trying.
+
+No configuration file is needed. `-shared-donor-config` stays for tests and
+maintainer nodes, and wins when both are present.
+
+The daemon gives each chain session a fresh session ID, as other donor
+sessions already do, and announces it. A donor is unlisted while it serves a
+reply and listed again afterwards.
+
+## Tracker: choosing layers
+
+The tracker reads per-layer sizes from the signed manifests, whose tiles are
+already labelled by layer, and a short ordered list of models enabled for
+Shared mode. It keeps live state in memory only; entries expire.
+
+- **Order of models:** fill the first model until every layer has two
+  volunteers, then the next. Maintainer nodes do not count toward the two.
+- **Choice of run:** the longest run that fits the donor's memory, never the
+  whole model, placed where the least-covered layers are. The first and last
+  runs are costed with the embedding and output head they also load.
+- **Smallest run:** the layer count divided by 8, rounded up (5 of Qwen3
+  8B's 36), because a chain has at most 8 stages. A donor that cannot hold
+  that gets `too_small`. Runs start on multiples of that size where the donor's
+  memory allows, so that short runs still join up within 8 stages.
+- **Promised runs count.** An assignment counts as coverage for one hour
+  while the donor downloads, so simultaneous joiners get different layers.
+- **Stay put.** A donor keeps its run unless its share no longer fits it, or
+  its layers have at least three volunteers while others have none. That
+  second kind of move happens at most once a day per donor. The donor
+  enforces the limit itself, so the tracker needs no history.
+
+The assignment is a suggestion. A false memory claim gains nothing but a
+larger slice to download. A donor that announces layers and fails to serve
+them is skipped by the requester (below).
+
+## Knowing the capacity
+
+Capacity is counted from what donors sign and keep renewing, never from
+settings.
+
+- **Heartbeat.** A listed donor renews its announcement every 15 seconds and
+  the tracker drops it 45 seconds after the last one, as for other donor
+  routes. A PC that sleeps or loses its connection stops counting within a
+  minute. A clean stop withdraws at once. A PC that only waits for work counts
+  until its next assignment request is overdue, 35 minutes at most.
+- **Every Shared mode PC with a share is counted**, including one that cannot
+  help yet. The assignment request tells the tracker it is there, and
+  `/v0/capacity` reports totals of helping, busy, getting a piece and waiting
+  PCs, with no list of who they are.
+- **The donor checks that it is seen.** After announcing, the daemon looks
+  itself up in the tracker's donor list. The app shows "Seen by the network"
+  with the time of the last check only when it found itself there; otherwise
+  it shows the reason.
+
+## Requester: getting a route
+
+1. The app sends a chat to its own daemon. The daemon asks the tracker for a
+   route for that manifest. The request carries no prompt and no identity.
+2. The tracker returns an ordered list of donors' **signed** announcements,
+   each with the layers to run. It prefers the fewest stages, then volunteers
+   over maintainer nodes, and holds the chosen donors for 30 seconds so two
+   requesters are not given the same ones.
+3. The daemon verifies every signature, that each range lies inside what its
+   donor announced, that the ranges cover the model with no gaps, and that no
+   donor appears twice or is on the denylist. All donors must be on one
+   relay.
+4. It runs the existing chain request and streams the reply to the app.
+5. If a donor fails before any text arrives, the daemon retries once, leaving
+   out the donors that failed. After text has arrived, the partial reply stays
+   and the app offers "Try again".
+6. If no tracker can plan, the daemon plans from the plain donor list with the
+   same code, which lives in a shared package.
+
+### When everything is busy
+
+- If a model has full coverage but no free route, the tracker gives the
+  requester a place in a waiting line: a random ticket, a position and when
+  to ask again. The app shows "Busy, you're number 4 in line" and asks every
+  5 seconds; a ticket not renewed for 15 seconds is dropped.
+- The line holds at most 20 per model and a requester waits at most 5
+  minutes. Beyond either, the app shows "Shared mode is full right now, try
+  again soon" and offers a model that fits this PC for Local mode.
+- One address holds at most 2 places. Addresses are kept in memory only while
+  a ticket is live.
+- A relay that refuses a session because it is full is treated the same as no
+  free route.
+- When no full route exists at all, there is no line: the app shows how many
+  more donors are needed.
+- Donors going ahead of others uses the priority tokens of
+  [12](../../12-identity-reciprocity-credits.md) and comes later.
+
+First version limits: 4,096 tokens of context and 1,024 tokens per reply.
+
+## Maintainer nodes
+
+A volunteer chain needs at least two donors, and one maintainer node may not
+hold a large model whole. Two maintainer donors therefore each hold half of
+Qwen3 8B and announce like any other donor, with their role certificate. The
+25% limit (06 #45) applies to both together. The app labels a reply that used
+them "helped by project servers".
+
+Maintainer nodes serve one reply at a time and stay inside their operating
+system limit however many people ask, so demand lengthens the line and never
+the load. Volunteers are used first.
+
+Both halves run under one operator, so such a reply gives no split exposure.
+The Shared mode warning already says donors can read prompts.
+
+## Messages
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /v0/assign` | Signed donor request; returns a range or a reason |
+| `POST /v0/routes/announce` | Existing; gains `layer_start` and `layer_end` for stage `chain` |
+| `GET /v0/chain?man=` | A proposed route (signed announcements with the range each runs), or a place in line, or a reason for neither |
+| `GET /v0/capacity` | Per model: layers covered, whether a route is free now, people waiting, donors still needed; totals of donor PCs by state |
+
+Both new announcement fields are left out when empty, so signatures from
+existing donors stay valid. The tracker rejects unknown fields, so it is
+updated before any donor. Rate limits follow the existing announce limits, and
+`/v0/chain` is limited per address to stop one client holding every donor.
+
+"Donors still needed" is an estimate from a typical 1.5 GiB contribution.
+
+## What people see
+
+```
+Shared mode   [on]     Share: 25%
+Helping with: Qwen3 8B, layers 12–20 (0.9 GB)
+
+Qwen3 8B       Ready in Shared mode
+GLM-4.7 Flash  Needs 4 more donors
+```
+
+| State | Text |
+|---|---|
+| Asking or no need | "Shared mode on · waiting for work" |
+| Downloading | "Getting a piece of Qwen3 8B · 40%" |
+| Verified and announced | "Helping with Qwen3 8B, layers 12–20" · "Seen by the network 1 minute ago" |
+| Announced but not found | "The network can't see this PC yet" and the reason |
+| Guard active | "Paused while you use your PC" (or on battery, or metered) |
+| `too_small` | "At this level your PC can't hold a model piece yet" |
+| Disk limit | "Not enough free disk for a model piece" |
+| Windows or macOS | "Helping isn't available on this system yet. You can still use Shared mode models." |
+
+In chat, a model not on this PC but ready in Shared mode can be opened
+directly, with the existing Shared mode warning. A reply shows "Connecting to
+donors…" while the chain loads.
+
+Asking does not require donating: a share of 0 is allowed.
+
+## Installers
+
+Linux installers gain the pinned Skippy binary and its CPU and Vulkan
+runtime, checked by hash. The app passes them and the tracker address to the
+daemon. The governor opens the donor sandbox only while Shared mode is on. GPU
+donation uses Vulkan, and falls back to asking for a CPU assignment when the
+GPU cannot be used.
+
+## Constraints
+
+- **Release gate.** 06 #10 requires a legal review, an 18+ confirmation to
+  donate and an abuse report button on Shared mode answers before Shared mode
+  inference opens. Development builds can use all of this; public builds keep
+  it switched off until those are done.
+- **Speed.** 06 #59 offers a model only when it is estimated to meet its
+  speed targets. No estimate exists yet, and loading layers for each reply
+  took about 20 s in a one-machine GPU test, over the 10 s target. The first
+  version therefore shows "Ready" when a route is free and marks it "may be
+  slow". This needs a dated amendment to #59.
+
+## Tests
+
+- **Assignment:** gaps filled first, simultaneous joiners get different runs,
+  staying put, `too_small`, and first and last runs costed with their extra
+  tensors.
+- **Donor checks:** an unknown manifest, a whole-model range, and a range over
+  the memory or disk limit are each refused.
+- **Routes:** full coverage with overlaps, no repeated donor, over 8 stages
+  refused, forged or widened announcements refused, and the same result from
+  the tracker and the local fallback.
+- **Failure:** a donor killed before the first token leads to one retry
+  without it; one killed later leaves the partial reply.
+- **Capacity:** a donor that stops renewing is gone after 45 seconds; a PC that
+  cannot help is still counted as waiting; a donor not found on the tracker is
+  not shown as seen.
+- **Busy:** positions are in order, an abandoned place is freed, the line and
+  per-address limits hold, and a full relay gives "busy".
+- **Load:** 1,000 simulated requesters against a tracker, a relay and two
+  slow stand-in donors on one machine: one reply at a time per route, bounded
+  memory, and everyone else gets a place in line or a clear "full".
+- **End to end:** a tracker, a relay, three donors with no configuration files
+  and one requester on one machine; the reply matches the full model on
+  greedy sampling.
+- **By hand:** the same from the installed app, with a second PC asking.
+
+## Order of work
+
+1. Tracker: assignment, chain planning and the capacity list.
+2. Daemon donor: automatic assignment, session rotation and status.
+3. Daemon requester: planned chains with streaming in the chat API.
+4. App: donor status, model availability and Shared mode chat.
+5. Maintainer nodes and Linux installers.
+
+Each step is usable in tests without the next.
+
+## Next projects
+
+Windows donors; keeping stages loaded between replies; tokenizer data for the
+other catalog models; a measured speed estimate.
+
+## Left to the builder
+
+Field names, exact retry timing, how the tracker is given its model list, and
+whether the app polls or is notified of donor status.
