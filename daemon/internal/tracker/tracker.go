@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
@@ -241,6 +242,15 @@ type Tracker struct {
 	maxRouteHintsPerManifest int
 	maxManifests             int
 	operatorVerifier         *rolecert.RouteVerifier
+
+	chainModels []chainplan.Model
+	donors      map[string]*donorRecord
+	maxDonors   int
+	assignMu    sync.Mutex // held over a whole assignment; taken before mu
+
+	capacityMu sync.Mutex // taken before mu
+	capacity   Capacity
+	capacityAt time.Time
 }
 
 // SetOperatorVerifier configures optional pinned operator trust for verifying
@@ -298,6 +308,8 @@ func New(ttl time.Duration, intervalSeconds int) *Tracker {
 		maxPeersPerManifest:      1024,
 		maxRouteHintsPerManifest: maxRouteHintsPerMan,
 		maxManifests:             10000,
+		donors:                   map[string]*donorRecord{},
+		maxDonors:                maxDonorRecords,
 	}
 }
 
@@ -375,6 +387,8 @@ func (t *Tracker) Handler() http.Handler {
 	mux.HandleFunc("POST /v0/routes/announce", t.handleRouteAnnounce)
 	mux.HandleFunc("POST /v0/routes/withdraw", t.handleRouteWithdraw)
 	mux.HandleFunc("GET /v0/routes", t.handleRoutes)
+	mux.HandleFunc("POST /v0/assign", t.handleAssign)
+	mux.HandleFunc("GET /v0/capacity", t.handleCapacity)
 	return mux
 }
 

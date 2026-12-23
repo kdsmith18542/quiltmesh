@@ -1,0 +1,479 @@
+package tracker
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+)
+
+// ChainStage is the route stage id of a donor that runs a range of layers.
+const ChainStage = "chain"
+
+const (
+	chainTTL    = 45 * time.Second // a chain listing without renewal
+	busyTTL     = 15 * time.Minute // a donor serving a reply
+	promiseTTL  = time.Hour        // an assigned run not announced yet
+	askedTTL    = 35 * time.Minute // a donor that only waits for work
+	assignRetry = 30 * time.Minute
+
+	maxDonorRecords  = 10000
+	maxAssignBytes   = 4 << 10
+	assignMemoryStep = 256 << 20
+	maxAssignMemory  = 1 << 40
+)
+
+var assignRuntimeRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+
+// AssignRequest is a donor's signed request for layers to hold.
+type AssignRequest struct {
+	DonorID     string     `json:"donor_id"`
+	MemoryBytes uint64     `json:"memory_bytes"` // multiple of 256 MiB
+	Resource    string     `json:"resource"`     // "cpu" or "gpu"
+	Runtime     string     `json:"runtime"`      // "" when this PC cannot run a stage
+	Held        *AssignRun `json:"held,omitempty"`
+	TS          int64      `json:"ts"`
+	Sig         string     `json:"sig"`
+}
+
+// AssignRun is the layers [LayerStart, LayerEnd) of a model.
+type AssignRun struct {
+	Manifest   string `json:"manifest"`
+	LayerStart uint32 `json:"layer_start"`
+	LayerEnd   uint32 `json:"layer_end"`
+}
+
+// AssignResponse is returned by POST /v0/assign: a run, or the
+// chainplan.Reason there is none.
+type AssignResponse struct {
+	Run          *AssignRun `json:"run,omitempty"`
+	Reason       string     `json:"reason,omitempty"`
+	RetrySeconds int        `json:"retry_seconds"`
+}
+
+type assignPayload struct {
+	DonorID     string     `json:"donor_id"`
+	MemoryBytes uint64     `json:"memory_bytes"`
+	Resource    string     `json:"resource"`
+	Runtime     string     `json:"runtime"`
+	Held        *AssignRun `json:"held,omitempty"`
+	TS          int64      `json:"ts"`
+}
+
+func assignSigningBytes(req AssignRequest) ([]byte, error) {
+	return manifest.CanonicalJSON(assignPayload{
+		DonorID: req.DonorID, MemoryBytes: req.MemoryBytes, Resource: req.Resource,
+		Runtime: req.Runtime, Held: req.Held, TS: req.TS,
+	})
+}
+
+func validateAssign(req AssignRequest) error {
+	if req.Resource != "cpu" && req.Resource != "gpu" {
+		return errors.New("invalid assign resource")
+	}
+	if req.Runtime != "" && !assignRuntimeRE.MatchString(req.Runtime) {
+		return errors.New("invalid assign runtime")
+	}
+	if req.MemoryBytes%assignMemoryStep != 0 || req.MemoryBytes > maxAssignMemory ||
+		req.MemoryBytes == 0 && req.Runtime != "" {
+		return errors.New("invalid assign memory")
+	}
+	if h := req.Held; h != nil && (!routeManRE.MatchString(h.Manifest) || h.LayerStart >= h.LayerEnd) {
+		return errors.New("invalid assign held run")
+	}
+	return nil
+}
+
+// SignAssign fills DonorID/TS/Sig on an assignment request using the donor
+// node key.
+func SignAssign(req AssignRequest, priv ed25519.PrivateKey, now time.Time) (AssignRequest, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return AssignRequest{}, errors.New("missing donor signing key")
+	}
+	if err := validateAssign(req); err != nil {
+		return AssignRequest{}, err
+	}
+	req.DonorID = identity.NodeID(priv.Public().(ed25519.PublicKey))
+	req.TS = now.UTC().Unix()
+	raw, err := assignSigningBytes(req)
+	if err != nil {
+		return AssignRequest{}, err
+	}
+	req.Sig = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw))
+	return req, nil
+}
+
+// VerifyAssign checks the bounds, timestamp window and donor node signature
+// of an assignment request.
+func VerifyAssign(req AssignRequest, now time.Time) error {
+	if err := validateAssign(req); err != nil {
+		return err
+	}
+	pub, err := identity.ParseNodeID(req.DonorID)
+	if err != nil {
+		return errors.New("invalid assign donor id")
+	}
+	if req.TS == 0 {
+		return errors.New("missing assign timestamp")
+	}
+	skew := now.UTC().Sub(time.Unix(req.TS, 0))
+	if skew > maxRouteAnnounceSkew || skew < -maxRouteAnnounceSkew {
+		return errors.New("stale assign timestamp")
+	}
+	sig, err := base64.StdEncoding.DecodeString(req.Sig)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return errors.New("bad assign signature encoding")
+	}
+	raw, err := assignSigningBytes(req)
+	if err != nil {
+		return err
+	}
+	if !ed25519.Verify(pub, raw, sig) {
+		return errors.New("bad assign signature")
+	}
+	return nil
+}
+
+// SetChainModels sets the models whose layers are assigned, in fill order.
+func (t *Tracker) SetChainModels(ms []chainplan.Model) {
+	t.mu.Lock()
+	t.chainModels = slices.Clone(ms)
+	t.mu.Unlock()
+}
+
+// enabledChainModels returns the chain models. The slice is never modified.
+func (t *Tracker) enabledChainModels() []chainplan.Model {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.chainModels
+}
+
+var (
+	errUnknownModel = errors.New("not a chain model")
+	errBadRun       = errors.New("invalid layer run")
+)
+
+// chainRun converts layers from the network to a run of one of models. The
+// range is checked before it is converted or used in arithmetic.
+func chainRun(models []chainplan.Model, man string, start, end uint32) (chainplan.Run, error) {
+	i := slices.IndexFunc(models, func(m chainplan.Model) bool { return m.Manifest == man })
+	if i < 0 {
+		return chainplan.Run{}, errUnknownModel
+	}
+	if start >= end || uint64(end) > uint64(models[i].Layers) {
+		return chainplan.Run{}, errBadRun
+	}
+	return chainplan.Run{Manifest: man, Start: int(start), End: int(end)}, nil
+}
+
+// checkChainHint refuses a chain hint that does not name part of a chain model.
+// Without models only validateRouteHint applies.
+func checkChainHint(models []chainplan.Model, h RouteHint) error {
+	if h.Stage != ChainStage || len(models) == 0 {
+		return nil
+	}
+	run, err := chainRun(models, h.Manifest, h.LayerStart, h.LayerEnd)
+	if err != nil {
+		return err
+	}
+	for _, m := range models {
+		if m.Manifest == run.Manifest && run.End-run.Start == m.Layers {
+			return errBadRun
+		}
+	}
+	return nil
+}
+
+// donorRun is a run a donor has had since at.
+type donorRun struct {
+	run chainplan.Run
+	at  time.Time
+}
+
+func (r donorRun) live(ttl time.Duration, now time.Time) bool {
+	return r.run != (chainplan.Run{}) && now.Sub(r.at) < ttl
+}
+
+// donorRecord is what the tracker remembers about a donor besides its
+// listings.
+type donorRecord struct {
+	asked          time.Time // last assignment request
+	promise        donorRun  // assigned and not announced yet
+	busy           donorRun  // withdrawn to serve a reply
+	busyMaintainer bool
+}
+
+func (r *donorRecord) live(now time.Time) bool {
+	return now.Sub(r.asked) <= askedTTL || r.promise.live(promiseTTL, now) || r.busy.live(busyTTL, now)
+}
+
+type donorState int
+
+const (
+	donorHelping  donorState = iota // listed
+	donorBusy                       // serving a reply
+	donorFetching                   // promised a run
+	donorWaiting                    // asked recently
+)
+
+// chainDonor is one donor's current state. A donor listed for several models
+// appears once for each.
+type chainDonor struct {
+	id         string
+	state      donorState
+	run        chainplan.Run // held while helping or busy
+	promise    chainplan.Run // assigned; a helping or busy donor may move to it
+	maintainer bool
+	relayURL   string // set while helping
+}
+
+// chainDonorsLocked drops what has expired and returns every live donor.
+func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
+	out := make([]chainDonor, 0, len(t.donors))
+	listed := map[string]bool{}
+	for _, m := range t.chainModels {
+		t.pruneRoutesLocked(m.Manifest, now)
+		for _, e := range t.routes[m.Manifest] {
+			h := e.req.Hint
+			if h.Stage != ChainStage {
+				continue
+			}
+			run, err := chainRun(t.chainModels, h.Manifest, h.LayerStart, h.LayerEnd)
+			if err != nil {
+				continue
+			}
+			d := chainDonor{id: h.DonorID, state: donorHelping, run: run, maintainer: e.maintainer, relayURL: h.RelayURL}
+			if r := t.donors[h.DonorID]; r != nil && r.promise.live(promiseTTL, now) {
+				d.promise = r.promise.run
+			}
+			listed[h.DonorID] = true
+			out = append(out, d)
+		}
+	}
+	for id, r := range t.donors {
+		if !r.live(now) {
+			delete(t.donors, id)
+			continue
+		}
+		if listed[id] {
+			continue
+		}
+		d := chainDonor{id: id, state: donorWaiting}
+		if r.promise.live(promiseTTL, now) {
+			d.state, d.promise = donorFetching, r.promise.run
+		}
+		if r.busy.live(busyTTL, now) {
+			d.state, d.run, d.maintainer = donorBusy, r.busy.run, r.busyMaintainer
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// donorRecordLocked returns the donor's record, adding one if there is room.
+// Call it after chainDonorsLocked, which drops dead records.
+func (t *Tracker) donorRecordLocked(id string) *donorRecord {
+	r := t.donors[id]
+	if r == nil && len(t.donors) < t.maxDonors {
+		r = &donorRecord{}
+		t.donors[id] = r
+	}
+	return r
+}
+
+// chainAnnouncedLocked ends Busy, and the promise when it is the listed run.
+// A promise of another run stays: the donor renews its old run until it moves.
+func (t *Tracker) chainAnnouncedLocked(h RouteHint) {
+	r := t.donors[h.DonorID]
+	if r == nil {
+		return
+	}
+	r.busy, r.busyMaintainer = donorRun{}, false
+	if run, err := chainRun(t.chainModels, h.Manifest, h.LayerStart, h.LayerEnd); err == nil && run == r.promise.run {
+		r.promise = donorRun{}
+	}
+}
+
+// chainWithdrawnLocked records a donor that serves a reply. was is its live
+// listing, or nil when it had none.
+func (t *Tracker) chainWithdrawnLocked(req RouteWithdrawRequest, was *storedRoute, now time.Time) {
+	if !req.Serving {
+		if r := t.donors[req.DonorID]; r != nil && r.busy.run.Manifest == req.Manifest {
+			r.busy, r.busyMaintainer = donorRun{}, false
+		}
+		return
+	}
+	if was == nil {
+		return
+	}
+	h := was.req.Hint
+	run, err := chainRun(t.chainModels, h.Manifest, h.LayerStart, h.LayerEnd)
+	if err != nil {
+		return
+	}
+	if t.donors[req.DonorID] == nil && len(t.donors) >= t.maxDonors {
+		t.chainDonorsLocked(now)
+	}
+	if r := t.donorRecordLocked(req.DonorID); r != nil {
+		r.busy, r.busyMaintainer = donorRun{run, now}, was.maintainer
+	}
+}
+
+// holdsRunLocked reports whether the donor is listed with run or serving it.
+func (t *Tracker) holdsRunLocked(id string, run chainplan.Run, now time.Time) bool {
+	if r := t.donors[id]; r != nil && r.busy.live(busyTTL, now) && r.busy.run == run {
+		return true
+	}
+	t.pruneRoutesLocked(run.Manifest, now)
+	e, ok := t.routes[run.Manifest][routeKey(id, ChainStage)]
+	if !ok {
+		return false
+	}
+	listed, err := chainRun(t.chainModels, run.Manifest, e.req.Hint.LayerStart, e.req.Hint.LayerEnd)
+	return err == nil && listed == run
+}
+
+func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
+	now := t.now().UTC()
+	var req AssignRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAssignBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad assign JSON")
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad assign JSON")
+		return
+	}
+	if err := VerifyAssign(req, now); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid assign request")
+		return
+	}
+	models := t.enabledChainModels()
+	var held *chainplan.Run
+	if h := req.Held; h != nil {
+		run, err := chainRun(models, h.Manifest, h.LayerStart, h.LayerEnd)
+		if errors.Is(err, errBadRun) {
+			writeError(w, http.StatusBadRequest, "invalid assign request")
+			return
+		}
+		// A run of a model that is not shared any more counts as none.
+		if err == nil {
+			held = &run
+		}
+	}
+
+	// One assignment at a time, so that the next one counts this promise.
+	// Planning runs without t.mu.
+	t.assignMu.Lock()
+	defer t.assignMu.Unlock()
+
+	t.mu.Lock()
+	if len(t.buckets) > 1024 {
+		t.pruneBucketsLocked(now)
+	}
+	if !t.allowAnnounceLocked(req.DonorID, now) {
+		t.mu.Unlock()
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusTooManyRequests, "assign rate limit exceeded")
+		return
+	}
+	donors := t.chainDonorsLocked(now)
+	rec := t.donorRecordLocked(req.DonorID)
+	if rec == nil {
+		t.mu.Unlock()
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusTooManyRequests, "donor capacity reached")
+		return
+	}
+	rec.asked = now
+	if req.Runtime == "" {
+		rec.promise = donorRun{}
+	}
+	t.mu.Unlock()
+
+	resp := AssignResponse{RetrySeconds: int(assignRetry / time.Second)}
+	if req.Runtime == "" {
+		resp.Reason = string(chainplan.Unsupported)
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	if len(models) == 0 {
+		resp.Reason = string(chainplan.NoNeed)
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	covered, own := assignCoverage(donors, req.DonorID)
+	if held == nil {
+		held = own
+	}
+	run, reason := chainplan.Assign(models, covered, req.MemoryBytes, held)
+
+	t.mu.Lock()
+	if reason != "" || t.holdsRunLocked(req.DonorID, run, now) {
+		rec.promise = donorRun{}
+	} else {
+		rec.promise = donorRun{run, now}
+	}
+	t.mu.Unlock()
+	if reason != "" {
+		resp.Reason = string(reason)
+	} else {
+		resp.Run = &AssignRun{Manifest: run.Manifest, LayerStart: uint32(run.Start), LayerEnd: uint32(run.End)}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// assignCoverage lists the runs other donors hold or are promised, and the run
+// the tracker last knew the asking donor to have, or nil. A donor told to move
+// counts in both places, so that a gap draws one donor.
+func assignCoverage(donors []chainDonor, asking string) (covered []chainplan.Coverage, own *chainplan.Run) {
+	for _, d := range donors {
+		if d.id == asking {
+			switch {
+			case own != nil:
+			case d.run != (chainplan.Run{}):
+				own = &d.run
+			case d.promise != (chainplan.Run{}):
+				own = &d.promise
+			}
+			continue
+		}
+		if d.run != (chainplan.Run{}) {
+			covered = append(covered, chainplan.Coverage{Run: d.run, Volunteer: !d.maintainer})
+		}
+		if d.promise != (chainplan.Run{}) && d.promise != d.run {
+			covered = append(covered, chainplan.Coverage{Run: d.promise, Volunteer: !d.maintainer})
+		}
+	}
+	return covered, own
+}
+
+// Assign asks the tracker which layers this donor should hold.
+func (c *Client) Assign(ctx context.Context, req AssignRequest) (AssignResponse, error) {
+	var resp AssignResponse
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return resp, err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/v0/assign", bytes.NewReader(raw))
+	if err != nil {
+		return resp, err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	return resp, c.doJSON(hreq, &resp)
+}

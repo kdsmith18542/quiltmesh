@@ -63,6 +63,8 @@ type RouteHint struct {
 	QueuePosition      uint64  `json:"queue_position,omitempty"`
 	LeaseExpiresMs     int64   `json:"lease_expires_ms"`
 	ExpiresAtMs        int64   `json:"expires_at_ms"`
+	LayerStart         uint32  `json:"layer_start,omitempty"`         // first layer of a chain donor's run
+	LayerEnd           uint32  `json:"layer_end,omitempty"`           // one past the last layer of that run
 	OperatorCert       string  `json:"operator_cert,omitempty"`       // base64 DSSE role certificate envelope
 	OperatorPossession string  `json:"operator_possession,omitempty"` // base64 Ed25519 session possession proof
 }
@@ -85,7 +87,8 @@ func (h RouteHint) WarmRouteEntry() warmroute.RouteEntry {
 // RoutePossessionContext is the canonical session-bound context signed by a
 // donor node key to prove possession of the key certified by its optional
 // operator role certificate. It binds manifest/stage, donor id, relay path and
-// session id so proofs cannot be replayed on another route or session.
+// session id, and the layers when set, so proofs cannot be replayed on another
+// route or session.
 func RoutePossessionContext(h RouteHint) []byte {
 	raw, _ := manifest.CanonicalJSON(struct {
 		V           int    `json:"v"`
@@ -95,9 +98,12 @@ func RoutePossessionContext(h RouteHint) []byte {
 		RelayURL    string `json:"relay_url"`
 		RelayTicket string `json:"relay_ticket"`
 		SessionID   string `json:"session_id"`
+		LayerStart  uint32 `json:"layer_start,omitempty"`
+		LayerEnd    uint32 `json:"layer_end,omitempty"`
 	}{
 		V: 0, Manifest: h.Manifest, Stage: h.Stage, DonorID: h.DonorID,
 		RelayURL: h.RelayURL, RelayTicket: h.RelayTicket, SessionID: h.SessionID,
+		LayerStart: h.LayerStart, LayerEnd: h.LayerEnd,
 	})
 	return raw
 }
@@ -121,6 +127,13 @@ func routeAnnounceSigningBytes(req RouteAnnounceRequest) ([]byte, error) {
 func validateRouteHint(h RouteHint, now time.Time) error {
 	if !routeManRE.MatchString(h.Manifest) || !routeStageRE.MatchString(h.Stage) {
 		return errors.New("invalid route manifest/stage")
+	}
+	if h.Stage == ChainStage {
+		if h.LayerStart >= h.LayerEnd {
+			return errors.New("invalid route layers")
+		}
+	} else if h.LayerStart != 0 || h.LayerEnd != 0 {
+		return errors.New("route layers without a chain stage")
 	}
 	if _, err := identity.ParseNodeID(h.DonorID); err != nil {
 		return errors.New("invalid route donor id")
@@ -229,6 +242,7 @@ type RouteWithdrawRequest struct {
 	Manifest string `json:"manifest"`
 	Stage    string `json:"stage"`
 	DonorID  string `json:"donor_id"`
+	Serving  bool   `json:"serving,omitempty"` // unlisted because it is serving a reply
 	TS       int64  `json:"ts"`
 	Sig      string `json:"sig"`
 }
@@ -237,23 +251,35 @@ type routeWithdrawPayload struct {
 	Manifest string `json:"manifest"`
 	Stage    string `json:"stage"`
 	DonorID  string `json:"donor_id"`
+	Serving  bool   `json:"serving,omitempty"`
 	TS       int64  `json:"ts"`
 }
 
 func routeWithdrawSigningBytes(req RouteWithdrawRequest) ([]byte, error) {
 	return manifest.CanonicalJSON(routeWithdrawPayload{
-		Manifest: req.Manifest, Stage: req.Stage, DonorID: req.DonorID, TS: req.TS,
+		Manifest: req.Manifest, Stage: req.Stage, DonorID: req.DonorID, Serving: req.Serving, TS: req.TS,
 	})
 }
 
 // SignRouteWithdraw signs a withdrawal request for one donor/stage hint.
 func SignRouteWithdraw(man, stage string, priv ed25519.PrivateKey, now time.Time) (RouteWithdrawRequest, error) {
+	return signRouteWithdraw(man, stage, false, priv, now)
+}
+
+// SignRouteWithdrawServing signs a withdrawal by a donor that starts serving a
+// reply and will be listed again.
+func SignRouteWithdrawServing(man, stage string, priv ed25519.PrivateKey, now time.Time) (RouteWithdrawRequest, error) {
+	return signRouteWithdraw(man, stage, true, priv, now)
+}
+
+func signRouteWithdraw(man, stage string, serving bool, priv ed25519.PrivateKey, now time.Time) (RouteWithdrawRequest, error) {
 	if len(priv) != ed25519.PrivateKeySize || !routeManRE.MatchString(man) || !routeStageRE.MatchString(stage) {
 		return RouteWithdrawRequest{}, errors.New("invalid route withdraw request")
 	}
 	req := RouteWithdrawRequest{
 		Manifest: man, Stage: stage,
 		DonorID: identity.NodeID(priv.Public().(ed25519.PublicKey)),
+		Serving: serving,
 		TS:      now.UTC().Unix(),
 	}
 	raw, err := routeWithdrawSigningBytes(req)
@@ -311,8 +337,9 @@ type RouteResponse struct {
 }
 
 type storedRoute struct {
-	req      RouteAnnounceRequest
-	lastSeen time.Time
+	req        RouteAnnounceRequest
+	lastSeen   time.Time
+	maintainer bool // its operator certificate was verified against configured roots
 }
 
 func routeKey(donorID, stage string) string { return donorID + "\x00" + stage }
@@ -324,7 +351,11 @@ func (t *Tracker) pruneRoutesLocked(man string, now time.Time) {
 	}
 	nowMs := now.UnixMilli()
 	for key, e := range routes {
-		if now.Sub(e.lastSeen) > t.ttl || e.req.Hint.ExpiresAtMs <= nowMs || e.req.Hint.LeaseExpiresMs <= nowMs {
+		ttl := t.ttl
+		if e.req.Hint.Stage == ChainStage {
+			ttl = min(ttl, chainTTL)
+		}
+		if now.Sub(e.lastSeen) > ttl || e.req.Hint.ExpiresAtMs <= nowMs || e.req.Hint.LeaseExpiresMs <= nowMs {
 			delete(routes, key)
 		}
 	}
@@ -364,12 +395,18 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "whole-model routes are maintainer-only")
 		return
 	}
+	if err := checkChainHint(t.enabledChainModels(), req.Hint); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid route announce")
+		return
+	}
+	maintainer := false
 	if req.Hint.OperatorCert != "" {
 		if tr := t.operatorTrust(); tr != nil {
 			if err := verifyOperatorCredential(tr, req.Hint.OperatorCert, req.Hint.OperatorPossession, RoutePossessionContext(req.Hint), now); err != nil {
 				writeError(w, http.StatusBadRequest, "invalid route operator credentials")
 				return
 			}
+			maintainer = true
 		}
 	}
 	t.mu.Lock()
@@ -407,7 +444,10 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "route hint capacity reached")
 		return
 	}
-	routes[key] = storedRoute{req: req, lastSeen: now}
+	routes[key] = storedRoute{req: req, lastSeen: now, maintainer: maintainer}
+	if req.Hint.Stage == ChainStage {
+		t.chainAnnouncedLocked(req.Hint)
+	}
 	interval := t.interval
 	t.mu.Unlock()
 	writeJSON(w, http.StatusOK, RouteAnnounceResponse{Interval: interval})
@@ -433,15 +473,21 @@ func (t *Tracker) handleRouteWithdraw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.mu.Lock()
+	t.pruneRoutesLocked(req.Manifest, now)
 	withdrawn := false
+	var was *storedRoute
 	if routes := t.routes[req.Manifest]; routes != nil {
-		if _, ok := routes[routeKey(req.DonorID, req.Stage)]; ok {
+		if e, ok := routes[routeKey(req.DonorID, req.Stage)]; ok {
+			was = &e
 			delete(routes, routeKey(req.DonorID, req.Stage))
 			withdrawn = true
 		}
 		if len(routes) == 0 {
 			delete(t.routes, req.Manifest)
 		}
+	}
+	if req.Stage == ChainStage {
+		t.chainWithdrawnLocked(req, was, now)
 	}
 	t.mu.Unlock()
 	writeJSON(w, http.StatusOK, RouteWithdrawResponse{Withdrawn: withdrawn})

@@ -1,15 +1,39 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
+
+func TestBuildTrackerSharesTheEnabledModels(t *testing.T) {
+	tr, err := buildTracker(time.Hour, 1800, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, err := chainplan.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(tr.Handler())
+	defer srv.Close()
+	got, err := tracker.NewClient(srv.URL, srv.Client()).Capacity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Models) != len(models) || got.Models[0].Manifest != models[0].Manifest || got.Models[0].Layers != models[0].Layers {
+		t.Fatalf("capacity = %+v", got)
+	}
+}
 
 func TestBuildTrackerOperatorTrustConfig(t *testing.T) {
 	if _, err := buildTracker(time.Hour, 1800, "", nil); err != nil {

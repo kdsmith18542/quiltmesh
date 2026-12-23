@@ -17,12 +17,18 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
 func buildTracker(ttl time.Duration, interval int, operatorRoots string, operatorRevocations []string) (*tracker.Tracker, error) {
+	models, err := chainplan.Models()
+	if err != nil {
+		return nil, fmt.Errorf("shared models: %w", err)
+	}
 	tr := tracker.New(ttl, interval)
+	tr.SetChainModels(models)
 	operatorRoots = strings.TrimSpace(operatorRoots)
 	if operatorRoots == "" {
 		if len(operatorRevocations) > 0 {
