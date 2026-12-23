@@ -72,6 +72,10 @@ type sharedDonorFile struct {
 	// "embedding" (one pooled embed forward, SPEC §10.4) or "chain" (a range of
 	// layers in a Skippy chain). Incompatible with Stage.
 	Mode string `json:"mode,omitempty"`
+	// LayerStart and LayerEnd name the layers a chain donor holds; both zero
+	// means no range.
+	LayerStart uint64 `json:"layer_start,omitempty"`
+	LayerEnd   uint64 `json:"layer_end,omitempty"`
 	// ExecutionProvider optionally pins the stage provider policy; only
 	// "cpu" is accepted (GPU/accelerator requests fail closed).
 	ExecutionProvider string `json:"execution_provider,omitempty"`
@@ -193,6 +197,15 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	default:
 		return nil, errors.New("shared donor mode must be gen, embedding or chain")
 	}
+	ranged := cfg.LayerStart != 0 || cfg.LayerEnd != 0
+	if ranged {
+		if cfg.Mode != "chain" {
+			return nil, errors.New("shared donor layer_start and layer_end need chain mode")
+		}
+		if cfg.LayerStart >= cfg.LayerEnd || cfg.LayerEnd > cfg.KVLayers || cfg.LayerEnd-cfg.LayerStart == cfg.KVLayers {
+			return nil, errors.New("shared donor layer range must name some of the model's layers, not all of them")
+		}
+	}
 	if cfg.Stage == "" {
 		if !sha256HashRE.MatchString(cfg.TemplateHash) {
 			return nil, errors.New("invalid shared donor config fields")
@@ -216,12 +229,21 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		return nil, errors.New("shared donor model is not in the catalogue")
 	}
 	local, ok := st.LocalModel(cfg.ModelID)
+	var localErr error
 	if !ok || strings.TrimSpace(local.Path) == "" {
-		return nil, errors.New("shared donor model is not downloaded locally")
+		localErr = errors.New("shared donor model is not downloaded locally")
+	} else if info, err := os.Stat(local.Path); err != nil || !info.Mode().IsRegular() {
+		localErr = errors.New("shared donor local model file is unavailable")
 	}
-	modelInfo, err := os.Stat(local.Path)
-	if err != nil || !modelInfo.Mode().IsRegular() {
-		return nil, errors.New("shared donor local model file is unavailable")
+	// A chain donor with a layer range can do without the whole model.
+	if localErr != nil {
+		if !ranged {
+			return nil, localErr
+		}
+		if len(entry.Manifest.Files) != 1 {
+			return nil, errors.New("shared donor layer range needs a single-file model")
+		}
+		local = store.LocalModel{}
 	}
 	digest, err := manifest.Digest(&entry.Manifest)
 	if err != nil || !strings.HasPrefix(digest, "man:") {
@@ -420,7 +442,10 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 			return nil, errors.New("shared donor chain mode needs at least two layers")
 		}
 		// Offers are admitted by their own range; this is the smallest one.
-		chain = &chainPlan{TotalWeights: weights}
+		chain = &chainPlan{TotalWeights: weights, HeldStart: cfg.LayerStart, HeldEnd: cfg.LayerEnd}
+		if local.Path == "" {
+			chain.file = entry.Manifest.Files[0].Path
+		}
 		weights = max(1, weights/cfg.KVLayers)
 		kv.Layers = cfg.KVLayers
 	}

@@ -97,3 +97,36 @@ func TestChainLeaseReportsGuardsBeforeRenewing(t *testing.T) {
 		t.Fatalf("%d renewals without a fresh guard report", gov.stale.Load())
 	}
 }
+
+func TestChainRequestRefusesLayersOutsideTheHeldRange(t *testing.T) {
+	plan := testChainPlan()
+	plan.Chain.HeldStart, plan.Chain.HeldEnd = 4, 12
+	for _, c := range []struct {
+		start, end uint64
+		code       sharedproto.ErrorCode
+	}{
+		{4, 12, ""},
+		{4, 8, ""},
+		{2, 6, sharedproto.ErrCodeUnsupportedOp},
+		{8, 16, sharedproto.ErrCodeUnsupportedOp},
+	} {
+		offer := &sharedproto.Message{LayerStart: c.start, LayerEnd: c.end, ContextLen: 512, MaxSteps: 16}
+		if _, code := plan.chainRequest("lease-1", offer); code != c.code {
+			t.Errorf("layers %d..%d: code %q, want %q", c.start, c.end, code, c.code)
+		}
+	}
+}
+
+// A share per layer undercounts the first and last stages, so any offer inside
+// the held range is admitted for the whole range's tensors.
+func TestChainRequestUsesRangeWeights(t *testing.T) {
+	plan := testChainPlan()
+	plan.Chain.HeldStart, plan.Chain.HeldEnd, plan.Chain.RangeWeights = 4, 12, 1000
+	for _, end := range []uint64{12, 8} {
+		offer := &sharedproto.Message{LayerStart: 4, LayerEnd: end, ContextLen: 512, MaxSteps: 16}
+		req, code := plan.chainRequest("lease-1", offer)
+		if code != "" || req.WeightsBytes != 1000 || req.KV.Layers != end-4 {
+			t.Errorf("layers 4..%d: code %q, request %+v", end, code, req)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,8 +37,18 @@ type chainPlan struct {
 	// TotalWeights is the whole model file; each offer is admitted for its
 	// own share of the layers.
 	TotalWeights uint64
-	options      skippy.Options
-	tracker      processMeter
+	// HeldStart and HeldEnd are the configured layer range; offers outside it
+	// are refused. Both are zero when no range is configured.
+	HeldStart, HeldEnd uint64
+	// Slice is the partial model file for the held range, empty when the full
+	// model is served.
+	Slice string
+	// RangeWeights is the size of the held range's tensors, 0 if unknown.
+	RangeWeights uint64
+	// file is the model's signed file name.
+	file    string
+	options skippy.Options
+	tracker processMeter
 }
 
 // processMeter is the governor's metering of donor processes.
@@ -70,6 +81,11 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 		return err
 	}
 	tracker, _ := ctl.(processMeter)
+	// Without the full model, the range is served from a partial file.
+	if p.ModelPath == "" {
+		p.Chain.Slice = filepath.Join(state, "slices", strings.TrimPrefix(p.Manifest, "man:"), p.Chain.file)
+		p.ModelPath = p.Chain.Slice
+	}
 	o := skippy.Options{
 		Binary: binary, RuntimeDir: bundle, Selection: "cpu", Model: p.ModelPath, ModelID: p.ModelID,
 		WorkDir: filepath.Join(state, "chain"), PortBase: uint16(f.PortBase),
@@ -94,6 +110,8 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeCap
 	case offer.LayerEnd > layers || offer.LayerStart >= offer.LayerEnd:
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeUnsupportedOp
+	case p.Chain.HeldEnd > 0 && (offer.LayerStart < p.Chain.HeldStart || offer.LayerEnd > p.Chain.HeldEnd):
+		return governor.AdmissionRequest{}, sharedproto.ErrCodeUnsupportedOp
 	}
 	count := offer.LayerEnd - offer.LayerStart
 	if count == layers {
@@ -101,6 +119,9 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 	}
 	req := p.specFor(lease, offer.MaxSteps).Request
 	req.WeightsBytes = p.Chain.TotalWeights / layers * count
+	if p.Chain.RangeWeights > 0 {
+		req.WeightsBytes = p.Chain.RangeWeights
+	}
 	req.KV.Layers = count
 	req.ContextTokens = offer.ContextLen
 	req.BatchTokens = min(req.BatchTokens, offer.ContextLen)

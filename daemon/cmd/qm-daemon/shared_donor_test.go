@@ -337,3 +337,151 @@ type nopStageTracker struct{}
 
 func (nopStageTracker) TrackProcess(string, int) error { return nil }
 func (nopStageTracker) UntrackProcess(int)             {}
+
+// chainDonorFixture is a catalogue model, an empty library and a chain donor
+// config for a 16-layer model.
+type chainDonorFixture struct {
+	dir     string
+	st      *store.Store
+	entries []catalog.Entry
+	entry   catalog.Entry
+	cfg     map[string]any
+}
+
+func newChainDonorFixture(t *testing.T) *chainDonorFixture {
+	t.Helper()
+	entries, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := chatCatalogEntry(t, entries)
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &chainDonorFixture{dir: dir, st: st, entries: entries, entry: entry, cfg: map[string]any{
+		"schema": 0, "mode": "chain",
+		"relay_url": "https://relay.example:443", "relay_ticket": "relay-ticket-0123456789",
+		"session_id": "session-donor-0001", "model_id": entry.ID,
+		"template_hash":      "sha256:" + strings.Repeat("ab", 32),
+		"max_context_tokens": 1024, "max_batch_tokens": 64, "max_output_tokens": 256,
+		"max_first_quantum_ms": 50, "first_quantum_ms": 2,
+		"kv_layers": 16, "kv_heads": 2, "kv_head_dim": 32, "kv_dtype": "f16",
+	}}
+}
+
+func (f *chainDonorFixture) download(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(f.dir, "model.gguf")
+	if err := os.WriteFile(path, []byte("fake model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.MarkDownloaded(store.LocalModel{ID: f.entry.ID, Path: path, Size: 10}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func (f *chainDonorFixture) load(t *testing.T) (*sharedDonorPlan, error) {
+	t.Helper()
+	path := filepath.Join(f.dir, "donor.json")
+	writeSharedDonorTestConfig(t, path, f.cfg)
+	return loadSharedDonorConfig(path, f.entries, f.st, stageexec.Config{}, nil)
+}
+
+func (f *chainDonorFixture) setup(t *testing.T, plan *sharedDonorPlan) {
+	t.Helper()
+	binary := filepath.Join(f.dir, "skippy")
+	if err := os.WriteFile(binary, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	flags := chainFlags{Skippy: binary, Runtime: f.dir, PortBase: 20000}
+	if err := plan.setupChain(flags, filepath.Join(f.dir, "state"), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChainDonorWithoutTheModelNeedsARange(t *testing.T) {
+	f := newChainDonorFixture(t)
+	if _, err := f.load(t); err == nil {
+		t.Fatal("accepted a chain donor with neither the model nor a range")
+	}
+}
+
+func TestChainDonorWithARangeLoadsWithoutTheModel(t *testing.T) {
+	f := newChainDonorFixture(t)
+	f.cfg["layer_start"], f.cfg["layer_end"] = 4, 12
+	plan, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ModelPath != "" || plan.Chain.HeldStart != 4 || plan.Chain.HeldEnd != 12 {
+		t.Fatalf("plan = %+v chain = %+v", plan, plan.Chain)
+	}
+	f.setup(t, plan)
+	want := filepath.Join(f.dir, "state", "slices", strings.TrimPrefix(plan.Manifest, "man:"), f.entry.Manifest.Files[0].Path)
+	if plan.Chain.Slice != want || plan.ModelPath != want || plan.Chain.options.Model != want {
+		t.Fatalf("slice %q, model %q, worker model %q, want %q",
+			plan.Chain.Slice, plan.ModelPath, plan.Chain.options.Model, want)
+	}
+}
+
+func TestChainDonorWithTheModelAndARangeServesTheFullFile(t *testing.T) {
+	f := newChainDonorFixture(t)
+	path := f.download(t)
+	f.cfg["layer_start"], f.cfg["layer_end"] = 4, 12
+	plan, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setup(t, plan)
+	if plan.Chain.Slice != "" || plan.ModelPath != path || plan.Chain.options.Model != path ||
+		plan.Chain.HeldStart != 4 || plan.Chain.HeldEnd != 12 {
+		t.Fatalf("plan = %+v chain = %+v", plan, plan.Chain)
+	}
+	offer := &sharedproto.Message{LayerStart: 0, LayerEnd: 4, ContextLen: 512, MaxSteps: 16}
+	if _, code := plan.chainRequest("lease-1", offer); code != sharedproto.ErrCodeUnsupportedOp {
+		t.Fatalf("code %q for layers outside the configured range", code)
+	}
+}
+
+func TestChainDonorRefusesAWholeModelRange(t *testing.T) {
+	for name, r := range map[string][2]int{
+		"the whole model": {0, 16}, "past the model": {8, 17}, "empty": {8, 8},
+		"reversed": {12, 4}, "no end": {4, 0},
+	} {
+		f := newChainDonorFixture(t)
+		f.download(t)
+		f.cfg["layer_start"], f.cfg["layer_end"] = r[0], r[1]
+		if _, err := f.load(t); err == nil {
+			t.Errorf("accepted range %q", name)
+		}
+	}
+}
+
+func TestChainDonorSliceNeedsASingleFileModel(t *testing.T) {
+	f := newChainDonorFixture(t)
+	f.cfg["layer_start"], f.cfg["layer_end"] = 4, 12
+	for i := range f.entries {
+		if f.entries[i].ID == f.entry.ID {
+			files := f.entries[i].Manifest.Files
+			f.entries[i].Manifest.Files = append(files[:len(files):len(files)], files[0])
+		}
+	}
+	if _, err := f.load(t); err == nil {
+		t.Fatal("accepted a slice of a model in several files")
+	}
+}
+
+func TestRangeIsOnlyForChainDonors(t *testing.T) {
+	for _, field := range []string{"layer_start", "layer_end"} {
+		f := newChainDonorFixture(t)
+		f.download(t)
+		f.cfg["mode"] = "gen"
+		f.cfg[field] = 4
+		if _, err := f.load(t); err == nil {
+			t.Errorf("accepted %s on a gen donor", field)
+		}
+	}
+}
