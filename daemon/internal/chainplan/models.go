@@ -27,9 +27,18 @@ type Model struct {
 	ID, Manifest          string
 	Layers                int
 	LayerBytes            []uint64
-	EmbedBytes, HeadBytes uint64 // HeadBytes is 0 when the head is tied to the embedding
+	EmbedBytes, HeadBytes uint64 // HeadBytes is the head role's tiles, output norm included
 	KVHeads, KVHeadDim    uint64 // f16
 }
+
+// tiedHead reports whether the head reuses the embedding. The head role always
+// holds the output norm, so a tied head is small rather than empty.
+func (m Model) tiedHead() bool {
+	return m.HeadBytes*64 < m.EmbedBytes
+}
+
+// maxOtherBytes bounds the other/ tiles a model may leave uncosted.
+const maxOtherBytes = 64 << 20
 
 // enabled lists the shared models in fill order.
 var enabled = []struct {
@@ -65,7 +74,7 @@ func Models() ([]Model, error) {
 var roleRE = regexp.MustCompile(`^(?:layer/(\d+)(?:/\d+)?|experts/(\d+)(?:/r?\d+)?|(embed)(?:/\d+)?|(head)(?:/\d+)?)(?:/p\d+)?$`)
 
 // FromEntry sums a catalog entry's tiles by role. Header and other/ tiles are
-// not counted, so a model that keeps tensors under other/ is under-costed.
+// not counted; a model with more than maxOtherBytes under other/ is refused.
 func FromEntry(e catalog.Entry, kvHeads, kvHeadDim uint64) (Model, error) {
 	digest, err := manifest.Digest(&e.Manifest)
 	if err != nil {
@@ -73,8 +82,13 @@ func FromEntry(e catalog.Entry, kvHeads, kvHeadDim uint64) (Model, error) {
 	}
 	m := Model{ID: e.ID, Manifest: digest, KVHeads: kvHeads, KVHeadDim: kvHeadDim}
 	layers := map[int]uint64{}
+	var other uint64
 	for _, t := range e.Manifest.Tiles {
-		if t.Role == "header" || strings.HasPrefix(t.Role, "other/") {
+		if t.Role == "header" {
+			continue
+		}
+		if strings.HasPrefix(t.Role, "other/") {
+			other += t.Length
 			continue
 		}
 		g := roleRE.FindStringSubmatch(t.Role)
@@ -93,6 +107,9 @@ func FromEntry(e catalog.Entry, kvHeads, kvHeadDim uint64) (Model, error) {
 			layers[n] += t.Length
 		}
 	}
+	if other > maxOtherBytes {
+		return Model{}, fmt.Errorf("chainplan: %s: %d bytes under other/ are not costed", e.ID, other)
+	}
 	if len(layers) == 0 || m.EmbedBytes == 0 {
 		return Model{}, fmt.Errorf("chainplan: %s: no layer or embedding tiles", e.ID)
 	}
@@ -109,15 +126,15 @@ func FromEntry(e catalog.Entry, kvHeads, kvHeadDim uint64) (Model, error) {
 }
 
 // RunDisk is the tensor bytes a donor of layers [start, end) stores: the
-// layers, the embedding for the first run and the head for the last. A tied
-// head is the embedding, stored once. It needs 0 <= start <= end <= Layers.
+// layers, the embedding for the first run and the head for the last. A last run
+// with a tied head stores the embedding too, once in all. It needs 0 <= start <= end <= Layers.
 func (m Model) RunDisk(start, end int) uint64 {
 	var n uint64
 	for _, b := range m.LayerBytes[start:end] {
 		n += b
 	}
 	first, last := start == 0, end == m.Layers
-	if first || (last && m.HeadBytes == 0) {
+	if first || (last && m.tiedHead()) {
 		n += m.EmbedBytes
 	}
 	if last {

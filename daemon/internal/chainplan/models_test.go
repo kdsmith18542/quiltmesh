@@ -125,3 +125,42 @@ func TestFromEntryRefusesMissingLayers(t *testing.T) {
 		}
 	}
 }
+
+// qwen3-0.6b ties its head: the head role holds only the output norm.
+func TestTiedHeadFromTheCatalog(t *testing.T) {
+	e, ok := catalog.Get("qwen3-0.6b-q8")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, 8, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.HeadBytes != 4096 || m.EmbedBytes != 165306368 {
+		t.Fatalf("embedding %d, head %d", m.EmbedBytes, m.HeadBytes)
+	}
+	last := m.Layers - 1
+	if got, want := m.RunDisk(last, m.Layers), m.LayerBytes[last]+m.EmbedBytes+m.HeadBytes; got != want {
+		t.Errorf("last run %d, want %d", got, want)
+	}
+	want := m.EmbedBytes + m.HeadBytes
+	for _, b := range m.LayerBytes {
+		want += b
+	}
+	if got := m.RunDisk(0, m.Layers); got != want {
+		t.Errorf("all layers %d, want %d", got, want)
+	}
+}
+
+func TestFromEntryRefusesLargeOtherTiles(t *testing.T) {
+	e := entry("embed", "layer/0", "other/0", "other/1/p0")
+	e.Manifest.Tiles[2].Length = 32 << 20
+	e.Manifest.Tiles[3].Length = 32 << 20
+	if _, err := FromEntry(e, 8, 128); err != nil {
+		t.Fatalf("64 MiB of other tiles: %v", err)
+	}
+	e.Manifest.Tiles[3].Length++
+	if _, err := FromEntry(e, 8, 128); err == nil {
+		t.Fatal("accepted more than 64 MiB of other tiles")
+	}
+}
