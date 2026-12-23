@@ -65,6 +65,9 @@ type chainPlan struct {
 	checkedFile fs.FileInfo
 	options     skippy.Options
 	tracker     processMeter
+	// state and stamps are shared by the donor's sessions.
+	state  donorState
+	stamps routeStamps
 }
 
 // processMeter is the governor's metering of donor processes.
@@ -115,6 +118,7 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 		}
 	}
 	pruneSlices(p.Chain.sliceDir)
+	p.Chain.stamps.path = filepath.Join(state, routeStampFile)
 	o := skippy.Options{
 		Binary: binary, RuntimeDir: bundle, Selection: "cpu", Model: p.ModelPath, ModelID: p.ModelID,
 		WorkDir: filepath.Join(state, "chain"), PortBase: uint16(f.PortBase),
@@ -238,6 +242,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	if err := plan.prepareSlice(sessionCtx, deps); err != nil {
 		return &slicePrepareError{err}
 	}
+	plan.Chain.state.set(phaseReady)
 	peer, err := openSharedDonorPeer(sessionCtx, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline, HTTP: httpClient,
@@ -274,6 +279,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 				return nil, code
 			}
 			lease.hold(granted.ID, req.Resource)
+			plan.Chain.state.set(phaseServing)
 			return &sharednode.DonorGrant{
 				LeaseID: granted.ID, ContextLen: offer.ContextLen,
 				Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},

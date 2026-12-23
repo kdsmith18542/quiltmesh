@@ -1,12 +1,21 @@
 package main
 
 import (
+	"context"
+	"net/http/httptest"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
 func testChainPlan() *sharedDonorPlan {
@@ -129,4 +138,235 @@ func TestChainRequestUsesRangeWeights(t *testing.T) {
 			t.Errorf("layers 4..%d: code %q, request %+v", end, code, req)
 		}
 	}
+}
+
+func TestChainDonorIsListedOnlyWhenReady(t *testing.T) {
+	rt := newRouteTracker(t)
+	a := chainAnnouncer(t, rt, listedChainPlan(), newTestClock(time.Now()))
+	a.start(t)
+	for _, phase := range []donorPhase{phaseWaiting, phaseFetching} {
+		a.plan.Chain.state.set(phase)
+		time.Sleep(50 * time.Millisecond)
+		if msgs := rt.sent(); len(msgs) != 0 {
+			t.Fatalf("phase %d sent %+v", phase, msgs)
+		}
+	}
+	a.plan.Chain.state.set(phaseReady)
+	h := waitTrackerRoutes(t, rt.cli, a.plan.Manifest, "", 1).Routes[0].Hint
+	if h.Stage != tracker.ChainStageID || h.LayerStart != 4 || h.LayerEnd != 12 || h.SessionID != a.plan.SessionID {
+		t.Fatalf("hint = %+v", h)
+	}
+	a.plan.Chain.state.set(phaseFetching)
+	waitTrackerRoutes(t, rt.cli, a.plan.Manifest, "", 0)
+	if w := rt.withdrawals(); !slices.Equal(w, []bool{false}) {
+		t.Fatalf("serving flags of the withdrawals = %v", w)
+	}
+}
+
+func TestChainDonorIsUnlistedWhileServing(t *testing.T) {
+	rt := newRouteTracker(t)
+	a := chainAnnouncer(t, rt, listedChainPlan(), newTestClock(time.Now()))
+	state := &a.plan.Chain.state
+	state.set(phaseReady)
+	a.start(t)
+	waitTrackerRoutes(t, rt.cli, a.plan.Manifest, "", 1)
+	state.set(phaseServing)
+	waitTrackerRoutes(t, rt.cli, a.plan.Manifest, "", 0)
+	time.Sleep(30 * time.Millisecond)
+	if w := rt.withdrawals(); !slices.Equal(w, []bool{true}) {
+		t.Fatalf("serving flags of the withdrawals = %v", w)
+	}
+	state.set(phaseReady)
+	waitTrackerRoutes(t, rt.cli, a.plan.Manifest, "", 1)
+	rt.checkOrder(t)
+}
+
+// The tracker counts a donor that left to serve as busy, so one that stops
+// sharing meanwhile withdraws again, plainly.
+func TestChainDonorWithdrawsPlainlyWhenItStops(t *testing.T) {
+	for name, stop := range map[string]func(*sharedRouteAnnouncer, *atomic.Bool, func()){
+		"Shared mode off": func(a *sharedRouteAnnouncer, _ *atomic.Bool, _ func()) {
+			env := chainEnvelope()
+			env.SharedMode = false
+			_ = a.gov.SyncEnvelope(env, time.Now())
+		},
+		"share of 0": func(a *sharedRouteAnnouncer, _ *atomic.Bool, _ func()) {
+			env := chainEnvelope()
+			env.SharePct = 0
+			_ = a.gov.SyncEnvelope(env, time.Now())
+		},
+		"in use":   func(_ *sharedRouteAnnouncer, inUse *atomic.Bool, _ func()) { inUse.Store(true) },
+		"shutdown": func(_ *sharedRouteAnnouncer, _ *atomic.Bool, shutdown func()) { shutdown() },
+	} {
+		for _, phase := range []donorPhase{phaseReady, phaseServing} {
+			rt := newRouteTracker(t)
+			a := chainAnnouncer(t, rt, listedChainPlan(), newTestClock(time.Now()))
+			env := chainEnvelope()
+			env.Guards.IdleOnly, env.Guards.IdleThresholdSec = true, 60
+			if err := a.gov.SyncEnvelope(env, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			var inUse atomic.Bool
+			a.guards = func() governor.GuardState {
+				g := activeGuards()
+				if inUse.Load() {
+					g.IdleFor = 0
+				}
+				return g
+			}
+			a.plan.Chain.state.set(phaseReady)
+			shutdown := a.start(t)
+			waitTrackerRoutes(t, rt.cli, a.plan.Manifest, "", 1)
+			want := []bool{false}
+			if phase == phaseServing {
+				a.plan.Chain.state.set(phaseServing)
+				waitTrackerRoutes(t, rt.cli, a.plan.Manifest, "", 0)
+				want = []bool{true, false}
+			}
+			stop(a, &inUse, shutdown)
+			waitUntil(t, name+": the donor withdraws", func() bool { return len(rt.withdrawals()) >= len(want) })
+			if w := rt.withdrawals(); !slices.Equal(w, want) {
+				t.Errorf("%s in phase %d: serving flags of the withdrawals = %v, want %v", name, phase, w, want)
+			}
+		}
+	}
+}
+
+// chainLoop is the donor loop of listedChainPlan against a relay and a tracker.
+type chainLoop struct {
+	t     *testing.T
+	rt    *routeTracker
+	relay *httptest.Server
+	plan  *sharedDonorPlan
+}
+
+func startChainLoop(t *testing.T, plan *sharedDonorPlan) *chainLoop {
+	t.Helper()
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 200 * time.Millisecond})
+	srv := httptest.NewTLSServer(relay.Handler())
+	t.Cleanup(func() { relay.Close(); srv.Close() })
+	l := &chainLoop{t: t, rt: newRouteTracker(t), relay: srv, plan: plan}
+	plan.RelayURL = srv.URL
+	plan.MaxFirstQuantum, plan.FirstQuantum = 50*time.Millisecond, 2*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	startSharedDonor(ctx, plan, nil, newTestGovernor(t, chainEnvelope()), activeGuards, newDonorKey(t), nil, nil,
+		srv.Client(), []string{l.rt.srv.URL}, nil)
+	return l
+}
+
+// listed waits for a listing of a session other than last.
+func (l *chainLoop) listed(last string) tracker.RouteHint {
+	l.t.Helper()
+	var h tracker.RouteHint
+	waitUntil(l.t, "a new session is listed", func() bool {
+		got, err := l.rt.cli.Routes(context.Background(), l.plan.Manifest, "")
+		if err != nil || len(got.Routes) != 1 {
+			return false
+		}
+		h = got.Routes[0].Hint
+		return h.SessionID != last
+	})
+	return h
+}
+
+// join opens the donor's session as a requester and offers it layers 4..end.
+func (l *chainLoop) join(h tracker.RouteHint, end uint64) (*sharednet.Peer, *sharedproto.Message) {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	l.t.Cleanup(cancel)
+	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
+		RelayURL: h.RelayURL, RelayTicket: h.RelayTicket, SessionID: h.SessionID,
+		Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: l.relay.Client(),
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.t.Cleanup(func() { peer.Close() })
+	digest := sharedproto.HashBytes([]byte("tokens"))
+	if err := peer.SendMessage(ctx, &sharedproto.Message{
+		Type: sharedproto.TypeStageOffer, Man: l.plan.Manifest, Stage: sharednode.ChainStage, Req: "request-0001",
+		MaxSteps: 16, DeadlineMs: 30000, InputSpecDigest: digest, OutputSpecDigest: digest,
+		ContextLen: 64, Batch: 1, Session: h.SessionID, RelayTicket: h.RelayTicket,
+		Chain: "chain-0001", StageIndex: 1, StageCount: 3, LayerStart: 4, LayerEnd: end, ChainSplits: []uint64{4, end},
+	}); err != nil {
+		l.t.Fatal(err)
+	}
+	answer, err := peer.RecvMessage(ctx)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return peer, answer
+}
+
+func TestChainDonorRotatesItsSession(t *testing.T) {
+	l := startChainLoop(t, listedChainPlan())
+	first := l.listed("")
+	// Layers outside the held range are declined, which ends the session.
+	if _, answer := l.join(first, 14); answer.Type != sharedproto.TypeStageDecline {
+		t.Fatalf("answer = %+v", answer)
+	}
+	second := l.listed(first.SessionID)
+	if second.RelayTicket == first.RelayTicket || second.RelayTicket == "" {
+		t.Fatalf("relay ticket %q after %q", second.RelayTicket, first.RelayTicket)
+	}
+	if w := l.rt.withdrawals(); !slices.Equal(w, []bool{false}) {
+		t.Fatalf("serving flags of the withdrawals = %v", w)
+	}
+	// The listed session is the one the donor waits in.
+	if _, answer := l.join(second, 12); answer.Type != sharedproto.TypeStageAccept {
+		t.Fatalf("answer = %+v", answer)
+	}
+	l.rt.checkOrder(t)
+}
+
+func TestServingChainDonorIsReadyAfterAFailedSession(t *testing.T) {
+	l := startChainLoop(t, listedChainPlan())
+	first := l.listed("")
+	peer, answer := l.join(first, 12)
+	if answer.Type != sharedproto.TypeStageAccept {
+		t.Fatalf("answer = %+v", answer)
+	}
+	if p := l.plan.Chain.state.get(); p != phaseServing {
+		t.Fatalf("phase = %d after a grant", p)
+	}
+	waitUntil(t, "the donor is unlisted", func() bool { return slices.Equal(l.rt.withdrawals(), []bool{true}) })
+	if err := peer.SendMessage(context.Background(), &sharedproto.Message{
+		Type: sharedproto.TypeStageCancel, Lease: answer.Lease, Reason: "relay_lost",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The loop waits a second before the next session, whose phases would hide
+	// this one.
+	waitUntil(t, "the session ends", func() bool { return slices.Equal(l.rt.withdrawals(), []bool{true, false}) })
+	time.Sleep(100 * time.Millisecond)
+	if p := l.plan.Chain.state.get(); p != phaseReady {
+		t.Fatalf("phase = %d after a failed session", p)
+	}
+	l.listed(first.SessionID)
+	if w := l.rt.withdrawals(); !slices.Equal(w, []bool{true, false}) {
+		t.Fatalf("serving flags of the withdrawals = %v", w)
+	}
+	l.rt.checkOrder(t)
+}
+
+func TestChainDonorIsNotListedBeforeItsSliceIsReady(t *testing.T) {
+	plan := listedChainPlan()
+	preparing, prepared := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	plan.Chain.sliceDir = t.TempDir()
+	plan.Chain.slicePath = plan.Chain.sliceDir + "/model.gguf"
+	plan.Chain.deps = sliceDeps{localModel: func(string) (string, bool) {
+		once.Do(func() { close(preparing) })
+		<-prepared
+		return "model.gguf", true
+	}}
+	l := startChainLoop(t, plan)
+	<-preparing
+	time.Sleep(2 * sharedRouteTick)
+	if msgs := l.rt.sent(); len(msgs) != 0 || plan.Chain.state.get() != phaseFetching {
+		t.Fatalf("phase %d, messages %+v", plan.Chain.state.get(), msgs)
+	}
+	close(prepared)
+	l.listed("")
 }

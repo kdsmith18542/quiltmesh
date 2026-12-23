@@ -34,6 +34,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
 const maxSharedDonorConfigBytes = 1 << 20
@@ -149,6 +150,9 @@ func (p *sharedDonorPlan) capsClass() string {
 func (p *sharedDonorPlan) routeStage() string {
 	if p != nil && p.Stage != "" {
 		return p.Stage
+	}
+	if p != nil && p.Mode == "chain" {
+		return tracker.ChainStageID
 	}
 	return "model"
 }
@@ -769,8 +773,12 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				return
 			}
 			current := plan
-			if !first && trackerEnabled && plan.Mode != "chain" {
+			if !first && trackerEnabled {
 				sessionID, err := randomDonorSessionID()
+				ticket := plan.RelayTicket
+				if err == nil && plan.Mode == "chain" {
+					ticket, err = randomDonorTicket()
+				}
 				if err != nil {
 					log.Printf("shared donor session id unavailable")
 					select {
@@ -784,10 +792,15 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 					continue
 				}
 				copyPlan := *plan
-				copyPlan.SessionID = sessionID
-				current = &copyPlan
+				copyPlan.SessionID, copyPlan.RelayTicket = sessionID, ticket
+				// Preparing a slice changes the plan, so the next session starts
+				// from this one.
+				plan, current = &copyPlan, &copyPlan
 			}
 			first = false
+			if current.Chain != nil {
+				current.Chain.state.set(phaseFetching)
+			}
 			sessionCtx, cancel := context.WithCancel(ctx)
 			var watcher sync.WaitGroup
 			watcher.Add(1)
@@ -811,12 +824,8 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			announcer.Add(1)
 			go func() {
 				defer announcer.Done()
-				// Trackers do not list chain donors yet.
-				if current.Mode == "chain" {
-					return
-				}
 				(&sharedRouteAnnouncer{
-					plan: current, gov: gov, nodeKey: donorKey,
+					plan: current, gov: gov, guards: guards, nodeKey: donorKey,
 					trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
 					operator: operatorTrust,
 				}).run(sessionCtx)
@@ -827,6 +836,11 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			cancel()
 			watcher.Wait()
 			announcer.Wait()
+			// Not before the announcer has stopped: it would list the ended
+			// session again.
+			if current.Chain != nil && current.Chain.state.get() == phaseServing {
+				current.Chain.state.set(phaseReady)
+			}
 			if ctx.Err() != nil {
 				return
 			}
