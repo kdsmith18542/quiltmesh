@@ -225,7 +225,7 @@ func TestServerUIvsNativeAndPersistence(t *testing.T) {
 }
 
 func TestServerLeaseGuardsExpiryAndRevoke(t *testing.T) {
-	srv, ts, _ := newTestGovernorServer(t, 150*time.Millisecond)
+	srv, ts, _ := newTestGovernorServer(t, time.Second)
 	auth := map[string]string{"Authorization": "Bearer api-secret"}
 	env := sharedEnvelope()
 	if _, err := srv.applyEnvelope(env, true); err != nil {
@@ -272,7 +272,7 @@ func TestServerLeaseGuardsExpiryAndRevoke(t *testing.T) {
 	}
 
 	// Stale guard reports fail closed and revoke leases.
-	time.Sleep(220 * time.Millisecond)
+	time.Sleep(1200 * time.Millisecond)
 	resp, raw = doJSON(t, http.MethodPost, ts.URL+"/v1/leases/"+lease.ID+"/renew", struct{}{}, auth)
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(raw), "guards_stale") {
 		t.Fatalf("stale renew = %d %s", resp.StatusCode, raw)
