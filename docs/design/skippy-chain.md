@@ -56,9 +56,8 @@ requester ──control── donor 0 ──link──▶ donor 1 ──link─�
 - **Planning.** Stage configs come from Skippy's planner, run on each donor.
   The offer carries every split point and the chain ID, so all donors plan the
   same split, and a donor refuses a plan that differs from its offer.
-- **Model files.** A donor needs the whole model file and loads only its
-  layers. Donating slices alone needs the planner to work from layer
-  packages.
+- **Model files.** A donor loads only its layers. With a layer range it
+  downloads only what they need, as a [sparse file](slice-downloads.md).
 
 ## Link setup and authentication
 

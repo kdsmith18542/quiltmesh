@@ -101,8 +101,8 @@ Shared mode. It keeps live state in memory only; entries expire.
 - **Promised runs count.** An assignment counts as coverage for one hour
   while the donor downloads, so simultaneous joiners get different layers.
 - **Stay put.** A donor keeps its run unless its share no longer fits it, or
-  its layers have at least three volunteers while others have none. That
-  second kind of move happens at most once a day per donor. The donor
+  its layers have at least three volunteers while others have none and the
+  new run covers some of those. That second kind of move happens at most once a day per donor. The donor
   enforces the limit itself, so the tracker needs no history.
 
 The assignment is a suggestion. A false memory claim gains nothing but a
@@ -192,12 +192,17 @@ The Shared mode warning already says donors can read prompts.
 | `POST /v0/assign` | Signed donor request; returns a range or a reason |
 | `POST /v0/routes/announce` | Existing; gains `layer_start` and `layer_end` for stage `chain` |
 | `GET /v0/chain?man=` | A proposed route (signed announcements with the range each runs), or a place in line, or a reason for neither |
+| `DELETE /v0/chain?man=&ticket=` | Gives up a place in line or a held route |
 | `GET /v0/capacity` | Per model: layers covered, whether a route is free now, people waiting, donors still needed; totals of donor PCs by state |
 
 Both new announcement fields are left out when empty, so signatures from
 existing donors stay valid. The tracker rejects unknown fields, so it is
 updated before any donor. Rate limits follow the existing announce limits, and
 `/v0/chain` is limited per address to stop one client holding every donor.
+
+The tracker accepts a donor's chain announcements and withdrawals only in the
+order they were signed. New donor records are limited per address (a burst of
+16, then one a minute), and places are reserved for verified project nodes.
 
 "Donors still needed" is an estimate from a typical 1.5 GiB contribution.
 
@@ -274,6 +279,9 @@ GPU cannot be used.
 - **By hand:** the same from the installed app, with a second PC asking.
 
 ## Order of work
+
+Steps 1 and 2 are built; the daemon side is off unless `-shared-inference` and
+`-shared-relay` are given. Steps 3 to 5 are not.
 
 1. Tracker: assignment, chain planning and the capacity list.
 2. Daemon donor: automatic assignment, session rotation and status.

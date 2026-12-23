@@ -17,8 +17,9 @@ layer range needs, so that a small share of an ordinary PC is useful.
 
 **Not covered**
 
-- Choosing which donor holds which layers (tracker assignment). Until that
-  exists, the donor configuration names the range.
+- Choosing which donor holds which layers: see
+  [shared-mode-assignment](shared-mode-assignment.md). A donor configuration
+  file can still name the range.
 - Requesting a chain from the daemon or the app.
 - Models split across several GGUF files, MoE expert groups and Windows or
   macOS donors (the chain worker is Linux only).

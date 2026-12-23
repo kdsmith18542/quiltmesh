@@ -21,8 +21,8 @@ ggml layer ranges instead (06 #50; [stage chains](#532-stage-chains-ggml-slices)
 Qwen3 0.6B, default 10% envelopes) are in
 [P3b](spikes/results/P3b.md)–[P3o](spikes/results/P3o.md) and summarised in
 [05 Phase 3](05-roadmap-kill-gates.md#phase-3--shared-mode-inference-v2).
-Not yet built or measured: public relay/rendezvous deployment, route and
-operator UI, GPU-provider execution at real model scale, long-context state
+Not yet built or measured: chain requests from the app, measurements over the
+public relay, route and operator UI, GPU-provider execution at real model scale, long-context state
 beyond 512 slots, and DeepSeek-class MoE placement.
 
 ## 1. Scope and invariants
@@ -455,9 +455,10 @@ requester holds a control session with every donor. Activations travel over
 their own relay sessions, `i → i+1` and `last → 0`, end to end encrypted
 between neighbours.
 
-The built path still needs the whole GGUF file on each donor, although each
-loads only its own layers. Per-layer downloads are required before release
-(06 #45, #46).
+A donor with a layer range downloads only the tiles that range needs
+([slice downloads](docs/design/slice-downloads.md), 06 #45, #46). Layer
+assignment, donor selection and the waiting line are in the
+[assignment design](docs/design/shared-mode-assignment.md).
 
 - `stage_offer`: stage `chain`, plus `chain`, `stage_index`, `stage_count`,
   `layer_start`, `layer_end`, `splits` (the first layer of every stage after
