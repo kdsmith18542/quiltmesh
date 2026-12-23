@@ -68,7 +68,9 @@ Not verified:
   slice under the daemon's sandbox.
 - A chain through three daemons, each with only its slice, against full-file
   donors.
-- Other architectures and larger models.
+- Other architectures and larger models, including ones with next-token
+  prediction blocks: whether the worker reads tensors of those blocks that the
+  planner does not name.
 - Downloads from the mirror and the model sources over a real connection,
   including how long re-verification takes on a large slice.
 
@@ -123,6 +125,8 @@ delete them.
 - The donor configuration gains the layer range it holds. An offer for layers
   outside that range is refused.
 - The planner and worker take the slice file as their model.
+- The layer count is the one Skippy splits: the header's `block_count` without
+  its `nextn_predict_layers` blocks.
 - Admission estimates weights from the sizes of the tensors in the range, in
   place of an equal share per layer, which undercounts the first and last
   stages.
@@ -137,16 +141,29 @@ delete them.
 | Filesystem without sparse files | Refuse the slice instead of writing the full size |
 | Download or verification fails | Retry, waiting longer each time, up to ten minutes |
 | Shared mode off, or a guard such as a metered connection | Stop the download or check; resume when allowed |
-| Configured layer count differs from the model's | Refuse the slice |
+| Configured layer count differs from the model's, or the header names none | Refuse the slice |
 
 ## Tests
 
-- Tile selection for first, middle and last stages from a header fixture.
-- A slice download fetches only the selected ranges from a test mirror.
-- A corrupted tile is rejected and never announced.
-- A slice does not appear in the model library or in seeding.
+The daemon tests use a small generated model, a test server as the mirror and a
+stand-in for the planner.
+
+- Tile selection from a header: only the tiles the named tensors overlap,
+  including the embedding, the output head and next-token blocks.
+- A slice download requests only its tiles, resumes, and tries the next source
+  when one returns wrong bytes.
+- A damaged tile is fetched again, and a donor with a slice that fails
+  verification does not join the relay.
+- A slice gets no download job and no local-model record.
 - An offer outside the held range is refused.
-- A chain through three daemons, each with only its slice, returns the same
+- The disk limit and the free-space floor, the guards, a change of range, and
+  switching between the slice and a downloaded full model.
+
+Not covered by tests:
+
+- That a slice is left out of seeding. It has no local-model record, and no
+  test asserts it on the seeding side.
+- A chain through three daemons, each with only its slice, returning the same
   tokens as full-file donors.
 
 ## Left to the builder

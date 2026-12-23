@@ -46,8 +46,10 @@ Go daemon behind the Tauri UI.
   Without the full model, a Linux donor of a single-file GGUF model downloads
   only the tiles the range needs into `slices/` in the state directory and
   verifies them before joining the relay. Slices count against the Shared
-  mode disk limit, and are never listed, used for Local chat or seeded. A
-  slice is deleted once the full model is downloaded.
+  mode disk limit, keep the disk's free-space floor, and are never listed,
+  used for Local chat or seeded. A slice is deleted once the full model is
+  downloaded, and fetched again if that model is deleted; slices of other
+  manifests are deleted when the donor is set up.
 - Streams OpenAI-compatible chat completions from llama-server over SSE to
   the UI. Prompts are never logged. Privacy hygiene: `llama-server` runs
   with `--log-disable`, runtime stdout/stderr is discarded after startup,
