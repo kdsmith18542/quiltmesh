@@ -32,11 +32,16 @@ and `return_token_ids` adds `prompt_token_ids` and each choice's
 `token_ids`, streaming included. IDs outside the vocabulary are refused.
 
 On a debug build of the patched fork, through the chain with every link
-forwarded (Vulkan): the IDs of a prompt give the same output IDs as its
+forwarded (run on CPU, see below): the IDs of a prompt give the same output IDs as its
 text, streamed and unstreamed, and the chain matches the unsplit server.
 
 A local build of the fork, patched or not, differs from the v0.80.18
-release bundle on two of the three prompts. The cause is not known.
+release bundle on two of the three prompts.
+
+Correction: a plain `cargo build` of the fork links a CPU-only llama.cpp into
+the binary. It accepts a runtime bundle but does not load it, so every run
+on a debug build in this record used the CPU, and the difference above
+compares two different llama.cpp builds.
 
 ## What a daemon has to provide
 
@@ -58,7 +63,7 @@ baseline.
 
 Three daemons under `qm-governor`, each with a 50% share on the same GTX 1080,
 a local relay, Qwen3 0.6B Q8_0 from the mirror split 0–8, 8–20 and 20–28, and
-the fork's debug build with its Vulkan runtime. Every Skippy process ran under
+the fork's debug build, which ran on the CPU. Every Skippy process ran under
 Landlock and seccomp inside the daemon's sandbox.
 
 | Prompt | Tokens | Setup and first token | Total | Same IDs as unsplit |
@@ -69,3 +74,18 @@ Landlock and seccomp inside the daemon's sandbox.
 
 Each donor's receipt was accepted. The requester was a test program: the
 tracker does not yet list chain donors, so routes were built by hand.
+
+## Release bundle on the GPU
+
+The same three-daemon run with the fork's `qm-v0.80.18-3` Vulkan bundle,
+which loads its own native libraries, on the GTX 1080.
+
+| Prompt | Tokens | Setup and first token | Total | Same IDs as unsplit |
+|---|---|---|---|---|
+| 1 | 32 | 6.8 s | 8.6 s | no, differs from the sixth token |
+| 2 | 32 | 8.0 s | 9.7 s | yes |
+| 3 | 32 | 6.9 s | 8.8 s | yes |
+
+At the token where prompt 1 differs, the unsplit server's two best choices are
+0.05 apart in log probability, and the chain picks the second. Unsplit output
+was the same on GPU and CPU and repeated exactly.
