@@ -17,17 +17,12 @@ import (
 // when the helper is configured for an accelerator provider.
 func stageGPUDevicePaths() []string {
 	patterns := []string{
-		"/dev/nvidiactl",
-		"/dev/nvidia-uvm",
-		"/dev/nvidia-uvm-tools",
-		"/dev/nvidia-modeset",
-		"/dev/nvidia[0-9]*",
 		"/dev/nvidia-caps/*",
 		"/dev/dri/renderD*",
 		"/dev/kfd",
 	}
+	out := nvidiaDeviceFiles("/dev")
 	seen := map[string]bool{}
-	var out []string
 	for _, pattern := range patterns {
 		matches, _ := filepath.Glob(pattern)
 		for _, m := range matches {

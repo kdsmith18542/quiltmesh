@@ -705,16 +705,8 @@ func buildRules(cfg innerConfig, daemonPath, selfPath string) ([]landlock.Rule, 
 			// other process's entries become writable.
 			landlock.PathAccess(llsyscall.AccessFSWriteFile|llsyscall.AccessFSTruncate, "/proc/self/task").IgnoreIfMissing(),
 		)
-		if nodes, _ := filepath.Glob("/dev/nvidia*"); len(nodes) > 0 {
-			var files []string
-			for _, n := range nodes {
-				if st, err := os.Stat(n); err == nil && !st.IsDir() {
-					files = append(files, n)
-				}
-			}
-			if len(files) > 0 {
-				pathRules = append(pathRules, landlock.RWFiles(files...).WithIoctlDev().IgnoreIfMissing())
-			}
+		if files := nvidiaDeviceFiles("/dev"); len(files) > 0 {
+			pathRules = append(pathRules, landlock.RWFiles(files...).WithIoctlDev().IgnoreIfMissing())
 		}
 	}
 	var netRules []landlock.Rule
