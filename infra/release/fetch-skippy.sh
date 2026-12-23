@@ -9,9 +9,9 @@ TAG=qm-v0.80.18-3
 VARIANT=${1:?variant}
 OUT=${2:?output folder}
 case "$VARIANT" in
-  cpu)    SHA= ;;
-  vulkan) SHA= ;;
-  cuda)   SHA= ;;
+  cpu)    SHA=ee6cbb79fac052baf9425a2b3cf1dccb79eb5b310c1cd0789aa217846ff87311 ;;
+  vulkan) SHA=515065dc57e53e94ab623870bc1ef21afd54cc41035e250d3bccb3410c67c513 ;;
+  cuda)   SHA=a4622a18f92ee02a0231e3b85ab30834384a8f53c1d765afc610a19a47479318 ;;
   *) echo "unknown variant $VARIANT" >&2; exit 2 ;;
 esac
 [ -n "$SHA" ] || { echo "no pinned hash for $VARIANT yet" >&2; exit 1; }
