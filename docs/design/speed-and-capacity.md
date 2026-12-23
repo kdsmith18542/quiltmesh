@@ -6,7 +6,25 @@ executor and discovery. MoE specifics are in [moe-pipeline](moe-pipeline.md);
 longer-running research is in [rnd-tracks](rnd-tracks.md); open
 decisions are in [design-gaps](design-gaps.md).
 
-## Where a pipeline hop's time goes today
+## What stage chains change (22 Dec 2026)
+
+New Shared mode work runs on ggml layer ranges as
+[stage chains](skippy-chain.md) (06 #50). The hop analysis below was made on
+the ONNX pipeline, which still opens a session per stage per step. Against
+the changes listed here, chains stand as follows:
+
+| # | In stage chains |
+|---|---|
+| S0 | Not built |
+| S1, S5 | One session, lease and receipt per donor per reply |
+| S2 | Not built: a chain lasts one reply |
+| S3, B5 | Activations pass donor to donor through the relay and the last donor returns to the first |
+| S4 | Not built as a single stream; links keep several frames in flight over HTTP/2 |
+| S7 | Not built |
+| S11 | Each donor keeps its layers' KV for one reply |
+| C1, C2 | Not built |
+
+## Where an ONNX pipeline hop's time goes
 
 Lab pipelines measured about 0.96 s per stage hop
 ([P3e](../../spikes/results/P3e.md), [P3n](../../spikes/results/P3n.md)).
@@ -158,7 +176,8 @@ off the network.
 | L2 | **Local speculative decoding** with a small draft model from the catalog | 1.5–2.5× faster replies on the same hardware |
 | L3 | **Flash attention and a quantised KV cache** | More context in VRAM, so more layers stay on the GPU |
 
-Automatic GPU offload with a CPU fallback shipped first (06 #3).
+Automatic GPU offload with a CPU fallback shipped first (06 #3). The daemon
+sets none of L1–L3 itself; it leaves placement to llama.cpp's `--fit`.
 
 ## How the network knows its capacity
 
@@ -177,8 +196,8 @@ Today:
 - **Donors do not get slices automatically.** An inference donor needs a
   hand-written `-shared-donor-config` naming its model and stage. The app
   cannot donate inference: in Shared mode it seeds the models the user
-  downloaded and reports "donating", which is not what Shared mode is for
-  (06 #46).
+  downloaded ("Shared mode on · sharing N"), which is not what Shared mode
+  is for (06 #46).
 
 Live tracker on 21 Dec 2026: 10 models seeded by one node (the project
 seeder), no inference route hints.

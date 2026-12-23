@@ -118,7 +118,12 @@ certified maintainer node (CPU-only, 25% cap, sandboxed).
 ### 3b — Pipeline across donors
 
 Stage/expert slices sized to each donor's cap, coordinated by the
-requester over iroh. Lab results: real Qwen3 0.6B in 9 ONNX stages
+requester over iroh. New slice work runs on ggml layer ranges as stage
+chains (06 #50, [design](docs/design/skippy-chain.md)); a three-donor run on
+one machine matched unsplit output
+([T1-S2](spikes/results/T1-S2-chain.md)). Each donor still needs the whole
+model file, and the app cannot request a chain. Earlier lab results: real
+Qwen3 0.6B in 9 ONNX stages
 matching the reference across relay donors up to a 512-slot cache
 ([P3b](spikes/results/P3b.md)–[P3k](spikes/results/P3k.md)), sandboxed
 stage helpers on all three OSes ([P3d](spikes/results/P3d.md),

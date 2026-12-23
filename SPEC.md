@@ -539,7 +539,8 @@ the Phase 3 spike plan are in
   envelope (or on an operator boost/premium node). Receipts and spot
   checks as below, with steps = output tokens; a spot check re-runs the
   prompt on another donor and compares top-k logprobs on sampled steps.
-- **ONNX stage variants (3b, including DeepSeek-class MoE):** a
+- **ONNX stage variants (3b; new slice work uses the stage chains below,
+  06 #50):** a
   tiler-produced variant with `format: "onnx"`: one graph file per
   stage/expert slice (no weights; op allowlist = standard `ai.onnx`
   ops without control flow or I/O ops, plus a named list of ONNX

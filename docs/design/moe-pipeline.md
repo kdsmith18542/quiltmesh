@@ -4,6 +4,15 @@ Status: plan, 21 Dec 2026. Extends [09 §2.2](../../09-shared-inference-routing.
 (slicing), §7 (performance) and §9 item 7 (MoE partitions); evidence goes
 to [05 Phase 3b](../../05-roadmap-kill-gates.md#3b--pipeline-across-donors).
 
+**Runtime change (06 #50, 22 Dec 2026):** slices are layer ranges of the
+GGUF run on ggml, so the ONNX work below (W1–W4, W6, the 4-bit slice and
+`TopK` proposals) is not needed for new work. W5 and W7–W10 still apply.
+Stage chains take contiguous layers only, so expert-group splits (W10) have
+no design yet, and no MoE model has been run through a chain. In a chain the
+first donor receives token IDs; the requester kit (06 #57) is not built. The
+donor counts below assume ONNX runtime overhead and have not been
+re-measured on ggml.
+
 The catalog's starter MoE models run in Local inference today as single
 GGUF files. None has a pipeline variant, so none can run as Shared mode
 slices. Expert routing, fan-out and combine exist and pass relay tests on

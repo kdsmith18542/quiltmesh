@@ -123,7 +123,9 @@ while typing.
    others show "needs N more donors" and "tell me when ready"; maintainer
    nodes cover small models; the launch model list is chosen for the
    donors expected.
-3. **Long context.** Slice state is fixed-shape and tested to 512 slots.
+3. **Long context.** ONNX slice state is fixed-shape and tested to 512
+   slots; stage chains take a context size per reply, with long contexts
+   untested.
    Needed: per-route context limits advertised by routes (moe-pipeline
    proposal), dynamic KV in the slice runtime, and targets of 8k, then
    32k tokens.

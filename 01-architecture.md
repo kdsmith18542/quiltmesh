@@ -78,8 +78,8 @@ visible). Governor is a separate process above the daemon/executors
    17 Dec 2026). Local inference runs the whole model in a sandboxed
    `llama-server` subprocess at whatever rate/settings the user chooses;
    it is never donation. Shared mode runs requester-coordinated
-   pipelines of **slices**: ONNX Runtime raw sessions, one signed
-   subgraph per stage, explicit hidden-state + KV tensors, with each
+   pipelines of **slices**: contiguous layer ranges of the catalog GGUF
+   run on ggml (06 #50; the earlier ONNX subgraph path remains built), each
    stage/expert slice sized to fit inside a donor's chosen share of its
    own CPU/GPU time and RAM/VRAM (0 to 100%, 06 #60). A volunteer donor never loads
    a whole model, even one it has downloaded for Local use (06 #45).

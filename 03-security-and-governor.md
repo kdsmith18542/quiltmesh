@@ -6,7 +6,8 @@ clients as an AI/crypto farm. Donation exists only in **Shared mode**
 swarm traffic, no tracker announce, no listener or port mapping. In
 Shared mode donation is opt-in per resource type, with hard caps the
 user can lower; when enabled, even a hijacked client loses at most the
-capped slice (~10% of each enabled resource) over the metering window,
+capped slice (the share the user chose of CPU, GPU and memory, 06 #60, and
+at most 10% of bandwidth) over the metering window,
 never the whole machine. The caps are sliding-window duty/throughput
 ceilings with bounded bursts and foreground eviction, not an
 instantaneous per-moment claim (06 #34); they are ceilings, not usage

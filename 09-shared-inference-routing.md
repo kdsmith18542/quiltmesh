@@ -16,7 +16,8 @@ implemented in the daemon and tested on loopback and in the lab; what each
 package does is listed in [daemon/README.md](daemon/README.md). Pipeline
 stages run as signed ONNX slices in a separate CPU ONNX Runtime process under
 governor admission, duty and leases, including branching DAGs, MoE expert
-groups and fixed-shape KV state across decode steps. Lab measurements (real
+groups and fixed-shape KV state across decode steps. New slice work runs on
+ggml layer ranges instead (06 #50; [stage chains](#532-stage-chains-ggml-slices)). Lab measurements (real
 Qwen3 0.6B, default 10% envelopes) are in
 [P3b](spikes/results/P3b.md)–[P3o](spikes/results/P3o.md) and summarised in
 [05 Phase 3](05-roadmap-kill-gates.md#phase-3--shared-mode-inference-v2).
@@ -454,6 +455,10 @@ requester holds a control session with every donor. Activations travel over
 their own relay sessions, `i → i+1` and `last → 0`, end to end encrypted
 between neighbours.
 
+The built path still needs the whole GGUF file on each donor, although each
+loads only its own layers. Per-layer downloads are required before release
+(06 #45, #46).
+
 - `stage_offer`: stage `chain`, plus `chain`, `stage_index`, `stage_count`,
   `layer_start`, `layer_end`, `splits` (the first layer of every stage after
   the first) and `sampling`. `max_steps` is the most output tokens and
@@ -613,7 +618,7 @@ the session with a content-free error and not count receipts.
 - **DeepSeek-class MoE:** start with DeepSeek distills/smaller MoE to validate
   stage protocol, routing and warm routes. Full 671B-class MoE has huge
   active-parameter bandwidth and per-token all-to-all expert traffic; on home
-  connections with 10% caps expect low throughput/high latency. Prove it first
+  connections with the 10% bandwidth cap expect low throughput/high latency. Prove it first
   on co-located high-bandwidth boost nodes, then extend volunteer slices only
   where measured bandwidth/latency targets are met. Stage sizes must respect
   per-donor memory caps; no stage spills over the cap. Hops per token equal
@@ -784,5 +789,5 @@ KV-state wire/memory profiling and compact-state experiments, explicit
 per-envelope context/state budgets, verified public-prefix caches on operator
 mirrors, optional app-layer long-document map-reduce/RAG orchestration, and
 operator-tier speculative/teacher-assisted experiments. These do not relax
-the relay-only, privacy, 10%-cap or spot-check rules, and do not replace the
+the relay-only, privacy, donor share and bandwidth cap or spot-check rules, and do not replace the
 Phase 3 gates above.

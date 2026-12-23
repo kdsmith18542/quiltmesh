@@ -197,7 +197,7 @@ Maintainer review (`under_review`):
 2. **Upstream/provenance:** allowlisted HTTPS source (Hugging Face/mirror per
    SPEC §5), pinned commit, expected SHA-256/LFS hash; reject unverifiable,
    mutable or non-allowlisted sources; check file names/format (GGUF v1;
-   ONNX stage variant later).
+   Shared mode slices are layer ranges of the same GGUF, 06 #50).
 3. **Quality/tiling fit:** representative quant/variant, known quantizer,
    size/hardware fit and mirror capacity; run tiler/validator determinism
    checks (`qm-tile` validates + emits the manifest; `qm-sign` signs it);
