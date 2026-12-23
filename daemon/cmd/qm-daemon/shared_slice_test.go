@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -65,8 +66,13 @@ type sliceFixture struct {
 	gov  *sliceGov
 	deps sliceDeps
 
-	mu      sync.Mutex
-	fetches [][]manifest.Tile
+	mu       sync.Mutex
+	fetches  [][]manifest.Tile
+	requests []string       // byte ranges asked of the server
+	planned  int            // planner runs
+	hashed   map[uint64]int // full hashes of each tile, by offset
+	// onHash, if set, runs before each tile is hashed.
+	onHash func()
 }
 
 func newSliceFixture(t *testing.T) *sliceFixture {
@@ -75,7 +81,13 @@ func newSliceFixture(t *testing.T) *sliceFixture {
 		t.Skip("slices are written on Linux only")
 	}
 	data, m := slicetest.Model(4)
+	f := &sliceFixture{data: data, hashed: map[uint64]int{}}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rng := r.Header.Get("Range"); rng != "" {
+			f.mu.Lock()
+			f.requests = append(f.requests, rng)
+			f.mu.Unlock()
+		}
 		http.ServeContent(w, r, "model.gguf", time.Time{}, bytes.NewReader(data))
 	}))
 	t.Cleanup(srv.Close)
@@ -95,7 +107,7 @@ func newSliceFixture(t *testing.T) *sliceFixture {
 	env := governor.DefaultEnvelope()
 	env.SharedMode = true
 	env.Resources.Disk.MaxBytes = 1 << 30
-	f := &sliceFixture{chainDonorFixture: base, data: data, man: m, gov: &sliceGov{env: env}}
+	f.chainDonorFixture, f.man, f.gov = base, m, &sliceGov{env: env}
 	f.plan, err = base.load(t)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +121,24 @@ func newSliceFixture(t *testing.T) *sliceFixture {
 			return mgr.FetchSliceTiles(ctx, id, path, tiles)
 		},
 		tensors: func(_ context.Context, _ skippy.Options, _, start, end uint64) ([]string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.planned++
 			return tensorsOf(start, end), nil
+		},
+		verify: func(ctx context.Context, path string, tiles []manifest.Tile) ([]manifest.Tile, error) {
+			if f.onHash != nil {
+				f.onHash()
+			}
+			bad, err := download.VerifySliceTiles(ctx, path, tiles)
+			if err == nil {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				for _, tile := range tiles {
+					f.hashed[tile.Offset]++
+				}
+			}
+			return bad, err
 		},
 		gov: f.gov, guards: f.gov.guards,
 		localModel: func(id string) (string, bool) { return usableLocalModel(base.st, id) },
@@ -420,5 +449,114 @@ func TestDonorLoopResumesASliceWhenTheGuardsClear(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the donor did not try again")
 		}
+	}
+}
+
+// hashedOnce checks that each of the tiles, and nothing else, was hashed once
+// since the last call.
+func (f *sliceFixture) hashedOnce(t *testing.T, tiles []manifest.Tile) {
+	t.Helper()
+	want := map[uint64]int{}
+	for _, tile := range tiles {
+		want[tile.Offset] = 1
+	}
+	if !maps.Equal(f.hashed, want) {
+		t.Fatalf("hashes by offset = %v, want %v", f.hashed, want)
+	}
+	f.hashed = map[uint64]int{}
+}
+
+// Each join hashes the slice once; a later one neither plans nor downloads.
+func TestSecondJoinHashesEachTileOnceWithoutThePlanner(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	tiles := f.calls()[1]
+	f.hashedOnce(t, tiles)
+	requests := len(f.requests)
+	weights := f.plan.Chain.RangeWeights
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	f.hashedOnce(t, tiles)
+	if f.planned != 1 || len(f.requests) != requests || f.plan.Chain.RangeWeights != weights {
+		t.Fatalf("%d planner runs, requests %v, range weights %d", f.planned, f.requests[requests:], f.plan.Chain.RangeWeights)
+	}
+}
+
+func TestResumeAfterAPauseRedoesNothing(t *testing.T) {
+	f := newSliceFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hashes := 0
+	f.onHash = func() {
+		// Stop after the header and one more tile have been hashed.
+		if hashes++; hashes == 3 {
+			cancel()
+		}
+	}
+	if err := f.plan.prepareSlice(ctx, f.deps); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.hashed) != 2 {
+		t.Fatalf("hashes by offset = %v", f.hashed)
+	}
+	requests := len(f.requests)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls()
+	f.hashedOnce(t, calls[len(calls)-1])
+	if f.planned != 1 || len(f.requests) != requests {
+		t.Fatalf("%d planner runs, requests %v", f.planned, f.requests[requests:])
+	}
+}
+
+func TestLaterJoinRefetchesADamagedTile(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	tiles := f.calls()[1]
+	victim := tiles[len(tiles)-1]
+	file, err := os.OpenFile(f.plan.Chain.Slice, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteAt([]byte{f.data[victim.Offset] ^ 0xff}, int64(victim.Offset))
+	if err := errors.Join(err, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	requests := len(f.requests)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requests[requests:]; len(got) != 1 || !f.holds(t, victim) || f.planned != 1 {
+		t.Fatalf("%d planner runs, requests %v", f.planned, got)
+	}
+}
+
+func TestSliceThatIsGoneIsPlannedAgain(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	tiles := f.calls()[1]
+	if err := os.Remove(f.plan.Chain.Slice); err != nil {
+		t.Fatal(err)
+	}
+	f.hashed = map[uint64]int{}
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	f.hashedOnce(t, tiles)
+	for _, tile := range tiles {
+		if !f.holds(t, tile) {
+			t.Fatalf("tile %s is not in the slice", tile.ID)
+		}
+	}
+	if f.planned != 2 {
+		t.Fatalf("%d planner runs", f.planned)
 	}
 }

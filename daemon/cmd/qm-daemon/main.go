@@ -964,6 +964,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			sharedDonor.Chain.deps = sliceDeps{
 				fetch:      dl.FetchSliceTiles,
 				tensors:    skippy.ResidentTensors,
+				verify:     download.VerifySliceTiles,
 				localModel: func(id string) (string, bool) { return usableLocalModel(st, id) },
 			}
 		}

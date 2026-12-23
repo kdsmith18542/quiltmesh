@@ -39,6 +39,26 @@ type slicePrepareError struct{ err error }
 func (e *slicePrepareError) Error() string { return e.err.Error() }
 func (e *slicePrepareError) Unwrap() error { return e.err }
 
+// sliceSelection is what a range needs, kept so that the planner runs once for
+// a slice.
+type sliceSelection struct {
+	start, end uint64
+	tiles      []manifest.Tile
+	weights    uint64
+	// file is the slice the selection was made for.
+	file fs.FileInfo
+}
+
+// current reports whether the selection is for this range and the slice it was
+// made for is still at path.
+func (s *sliceSelection) current(path string, start, end uint64) bool {
+	if s == nil || s.start != start || s.end != end {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && os.SameFile(info, s.file) && info.Size() == s.file.Size()
+}
+
 // sliceDeps is what preparing a slice needs from the rest of the daemon.
 type sliceDeps struct {
 	fetch      func(ctx context.Context, modelID, path string, tiles []manifest.Tile) error
@@ -46,6 +66,7 @@ type sliceDeps struct {
 	gov        governor.Controller
 	guards     func() governor.GuardState
 	localModel func(id string) (path string, ok bool)
+	verify     func(ctx context.Context, path string, tiles []manifest.Tile) (bad []manifest.Tile, err error)
 }
 
 // usableLocalModel returns the file of a fully downloaded model.
@@ -69,11 +90,12 @@ func (p *sharedDonorPlan) prepareSlice(ctx context.Context, deps sliceDeps) erro
 	if p.Chain == nil || p.Chain.Slice == "" {
 		return nil
 	}
-	if deps.localModel == nil || deps.fetch == nil || deps.tensors == nil || deps.gov == nil || deps.guards == nil {
+	if deps.localModel == nil || deps.fetch == nil || deps.verify == nil || deps.tensors == nil || deps.gov == nil || deps.guards == nil {
 		return errors.New("slice preparation misconfigured")
 	}
 	if path, ok := deps.localModel(p.ModelID); ok {
 		p.ModelPath, p.Chain.options.Model, p.Chain.Slice = path, path, ""
+		p.Chain.selection, p.Chain.checked = nil, nil
 		return os.RemoveAll(p.Chain.sliceDir)
 	}
 	if err := sliceAllowed(deps.gov, deps.guards); err != nil {
@@ -135,16 +157,56 @@ func waitForSliceGuards(ctx context.Context, gov governor.Controller, guards fun
 	}
 }
 
-// fillSlice fetches the header, asks the planner what the range needs, and
-// fetches and verifies the tiles that hold it.
+// fillSlice fetches what the range needs and verifies it. Every join hashes
+// each tile of the slice once, and a tile hashed before an interrupted attempt
+// is not hashed again. The planner runs once for a slice.
 func (p *sharedDonorPlan) fillSlice(ctx context.Context, deps sliceDeps) error {
 	c := p.Chain
 	c.RangeWeights = 0
+	if !c.selection.current(c.Slice, c.HeldStart, c.HeldEnd) {
+		if err := p.selectSlice(ctx, deps); err != nil {
+			return err
+		}
+	}
+	tiles := c.selection.tiles
+
+	held := download.SliceRecord(c.Slice)
+	var missing uint64
+	for _, t := range tiles {
+		if !held[t.ID] {
+			missing += t.Length
+		}
+	}
+	used, err := slicesSize(filepath.Dir(c.sliceDir))
+	if err != nil {
+		return err
+	}
+	if limit := deps.gov.Envelope().Resources.Disk.MaxBytes; missing > 0 && (used > limit || missing > limit-used) {
+		const mib = 1 << 20
+		return fmt.Errorf("not enough disk space in your Shared mode limit: layers %d to %d need %d MiB more, and model slices already use %d MiB of %d MiB",
+			c.HeldStart, c.HeldEnd, (missing+mib-1)/mib, used/mib, limit/mib)
+	}
+	if missing > 0 {
+		log.Printf("shared donor: downloading %d MiB for layers %d to %d of %s", (missing+(1<<20)-1)>>20, c.HeldStart, c.HeldEnd, p.ModelID)
+	}
+
+	if err := p.fetchVerified(ctx, deps, tiles); err != nil {
+		return err
+	}
+	c.RangeWeights = c.selection.weights
+	c.checked = nil // the next join reads the slice again
+	return nil
+}
+
+// selectSlice fetches the header and asks the planner what the range needs.
+func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error {
+	c := p.Chain
+	c.selection, c.checked = nil, nil
 	header, err := slice.HeaderTile(c.tiles)
 	if err != nil {
 		return err
 	}
-	if err := deps.fetch(ctx, p.ModelID, c.Slice, []manifest.Tile{header}); err != nil {
+	if err := p.fetchVerified(ctx, deps, []manifest.Tile{header}); err != nil {
 		return err
 	}
 	model, err := parseSliceHeader(c.Slice)
@@ -175,51 +237,57 @@ func (p *sharedDonorPlan) fillSlice(ctx context.Context, deps sliceDeps) error {
 	for _, t := range tiles {
 		wanted[t.ID] = true
 	}
-	held := download.SliceRecord(c.Slice)
-	for id := range held {
+	for id := range download.SliceRecord(c.Slice) {
 		if !wanted[id] {
 			if err := os.RemoveAll(c.sliceDir); err != nil {
 				return err
 			}
-			held = nil
+			c.checked = nil
+			if err := p.fetchVerified(ctx, deps, []manifest.Tile{header}); err != nil {
+				return err
+			}
 			break
 		}
 	}
 
-	var missing uint64
-	for _, t := range tiles {
-		if !held[t.ID] {
-			missing += t.Length
-		}
-	}
-	used, err := slicesSize(filepath.Dir(c.sliceDir))
+	info, err := os.Stat(c.Slice)
 	if err != nil {
 		return err
 	}
-	if limit := deps.gov.Envelope().Resources.Disk.MaxBytes; missing > 0 && (used > limit || missing > limit-used) {
-		const mib = 1 << 20
-		return fmt.Errorf("not enough disk space in your Shared mode limit: layers %d to %d need %d MiB more, and model slices already use %d MiB of %d MiB",
-			c.HeldStart, c.HeldEnd, (missing+mib-1)/mib, used/mib, limit/mib)
-	}
-	if missing > 0 {
-		log.Printf("shared donor: downloading %d MiB for layers %d to %d of %s", (missing+(1<<20)-1)>>20, c.HeldStart, c.HeldEnd, p.ModelID)
-	}
+	c.selection = &sliceSelection{start: c.HeldStart, end: c.HeldEnd, tiles: tiles, weights: weights, file: info}
+	return nil
+}
 
-	// Verification reads the file again just before it is served. A tile that
-	// fails is fetched once more.
+// fetchVerified fetches the tiles and hashes those not yet checked. A tile that
+// fails is fetched once more.
+func (p *sharedDonorPlan) fetchVerified(ctx context.Context, deps sliceDeps, tiles []manifest.Tile) error {
+	c := p.Chain
 	for range 2 {
 		if err := deps.fetch(ctx, p.ModelID, c.Slice, tiles); err != nil {
 			return err
 		}
-		bad, err := download.VerifySliceTiles(ctx, c.Slice, tiles)
-		if err != nil {
-			return err
+		bad := 0
+		for _, t := range tiles {
+			if c.checked[t.Offset] {
+				continue
+			}
+			failed, err := deps.verify(ctx, c.Slice, []manifest.Tile{t})
+			if err != nil {
+				return err
+			}
+			if len(failed) > 0 {
+				bad++
+				continue
+			}
+			if c.checked == nil {
+				c.checked = map[uint64]bool{}
+			}
+			c.checked[t.Offset] = true
 		}
-		if len(bad) == 0 {
-			c.RangeWeights = weights
+		if bad == 0 {
 			return nil
 		}
-		log.Printf("shared donor: %d slice tiles failed verification", len(bad))
+		log.Printf("shared donor: %d slice tiles failed verification", bad)
 	}
 	return errors.New("the model slice failed verification twice")
 }

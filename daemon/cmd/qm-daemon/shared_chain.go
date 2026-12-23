@@ -52,8 +52,13 @@ type chainPlan struct {
 	// sliceDir holds the slice and everything kept beside it.
 	sliceDir string
 	deps     sliceDeps
-	options  skippy.Options
-	tracker  processMeter
+	// selection and checked carry a slice's preparation from one attempt to the
+	// next: what the range needs, and the offsets of the tiles already hashed
+	// for the next join.
+	selection *sliceSelection
+	checked   map[uint64]bool
+	options   skippy.Options
+	tracker   processMeter
 }
 
 // processMeter is the governor's metering of donor processes.

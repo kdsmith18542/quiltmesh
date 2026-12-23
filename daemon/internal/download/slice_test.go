@@ -360,3 +360,54 @@ func TestVerifySliceTilesStopsWhenCancelled(t *testing.T) {
 		t.Fatalf("record = %v", got)
 	}
 }
+
+// Rehashing is left to VerifySliceTiles, which forgets what fails.
+func TestFetchSliceTrustsTheRecordUntilVerified(t *testing.T) {
+	rs := &rangeServer{}
+	f := newSliceFixture(t, serving(rs), false, nil)
+	if err := f.fetch(f.tiles...); err != nil {
+		t.Fatal(err)
+	}
+	victim := f.tiles[1]
+	file, err := os.OpenFile(f.path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteAt([]byte{f.data[victim.Offset] ^ 0xff}, int64(victim.Offset))
+	if err := errors.Join(err, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	rs.ranges = nil
+	if err := f.fetch(f.tiles...); err != nil {
+		t.Fatal(err)
+	}
+	if len(rs.ranges) != 0 {
+		t.Fatalf("ranges = %v", rs.ranges)
+	}
+	if _, err := VerifySliceTiles(context.Background(), f.path, f.tiles); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(recordedTiles(t, f.path), victim.ID) {
+		t.Fatal("record still names the damaged tile")
+	}
+}
+
+// A record without its file says nothing about the new one.
+func TestFetchSliceRefillsAFileThatIsGone(t *testing.T) {
+	rs := &rangeServer{}
+	f := newSliceFixture(t, serving(rs), false, nil)
+	if err := f.fetch(f.tiles...); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.path); err != nil {
+		t.Fatal(err)
+	}
+	rs.ranges = nil
+	if err := f.fetch(f.tiles...); err != nil {
+		t.Fatal(err)
+	}
+	if want := rangesOf(f.tiles...); !slices.Equal(rs.ranges, want) {
+		t.Fatalf("ranges = %v, want %v", rs.ranges, want)
+	}
+	assertSlice(t, f, f.tiles...)
+}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,11 +29,15 @@ var ErrNoSparseFiles = errors.New("this disk cannot hold a partial model file")
 func sliceRecordPath(path string) string { return path + ".tiles" }
 
 // FetchSliceTiles puts the given tiles of a single-file model into the slice
-// at path, creating it if absent. Tiles the slice already holds intact are not
+// at path, creating it if absent. Tiles the slice's record names are not
 // fetched again, so a call can follow an interrupted or narrower one. Bytes
-// reach the file only after they match their tile ID. Calls for one path must
-// not overlap.
+// reach the file only after they match their tile ID, but the call does not
+// reread what the file already held: nothing in the slice is to be used until
+// VerifySliceTiles has passed it. Calls for one path must not overlap.
 func (m *Manager) FetchSliceTiles(ctx context.Context, modelID, path string, tiles []manifest.Tile) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	e, ok := m.entry(modelID)
 	if !ok {
 		return fmt.Errorf("download: unknown model %q", modelID)
@@ -49,26 +54,22 @@ func (m *Manager) FetchSliceTiles(ctx context.Context, modelID, path string, til
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := openSlice(path, int64(size))
+	f, fresh, err := openSlice(path, int64(size))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	// The record is not trusted until the tiles it names have been rehashed.
-	// A damaged tile is dropped from it before anything is fetched.
-	recorded := SliceRecord(path)
-	verified := map[string]bool{}
-	for _, t := range e.Manifest.Tiles {
-		if recorded[t.ID] && !verified[t.ID] && tileIntact(ctx, f, t) {
-			verified[t.ID] = true
-		}
-		// A tile cut short by cancellation is not a damaged one.
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	// A new file holds none of what an old record names.
+	var held map[string]bool
+	if !fresh {
+		held = SliceRecord(path)
 	}
-	if err := saveSliceRecord(path, e.Manifest.Tiles, verified); err != nil {
+	recorded := maps.Clone(held)
+	if recorded == nil {
+		recorded = map[string]bool{}
+	}
+	if err := saveSliceRecord(path, e.Manifest.Tiles, recorded); err != nil {
 		return err
 	}
 
@@ -85,8 +86,9 @@ func (m *Manager) FetchSliceTiles(ctx context.Context, modelID, path string, til
 
 	sources := m.sliceSources(e, modelID, parts)
 	for _, t := range tiles {
-		// Identical tiles share an ID, so check this one's own bytes.
-		if verified[t.ID] && tileIntact(ctx, f, t) {
+		// Identical tiles share an ID, so only what was held on entry is
+		// skipped: each of them is written where it belongs.
+		if held[t.ID] {
 			continue
 		}
 		temp, err := m.fetchFromSources(ctx, sources, t)
@@ -97,8 +99,8 @@ func (m *Manager) FetchSliceTiles(ctx context.Context, modelID, path string, til
 			return err
 		}
 		_ = os.Remove(temp)
-		verified[t.ID] = true
-		if err := saveSliceRecord(path, e.Manifest.Tiles, verified); err != nil {
+		recorded[t.ID] = true
+		if err := saveSliceRecord(path, e.Manifest.Tiles, recorded); err != nil {
 			return err
 		}
 	}
@@ -106,7 +108,8 @@ func (m *Manager) FetchSliceTiles(ctx context.Context, modelID, path string, til
 }
 
 // VerifySliceTiles rehashes each tile from the slice at path and returns those
-// whose bytes do not match their ID. It stops when ctx is done.
+// whose bytes do not match their ID, dropping them from the record so that the
+// next fetch replaces them. It stops when ctx is done.
 func VerifySliceTiles(ctx context.Context, path string, tiles []manifest.Tile) (bad []manifest.Tile, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -122,7 +125,20 @@ func VerifySliceTiles(ctx context.Context, path string, tiles []manifest.Tile) (
 			bad = append(bad, t)
 		}
 	}
+	if len(bad) > 0 {
+		if err := dropFromSliceRecord(path, bad); err != nil {
+			return nil, err
+		}
+	}
 	return bad, nil
+}
+
+func dropFromSliceRecord(path string, tiles []manifest.Tile) error {
+	held := SliceRecord(path)
+	for _, t := range tiles {
+		delete(held, t.ID)
+	}
+	return writeSliceRecord(path, slices.Sorted(maps.Keys(held)))
 }
 
 // contextReader fails once its context is done, so that a long hash can stop.
@@ -148,27 +164,22 @@ func hashMatches(ctx context.Context, f *os.File, t manifest.Tile) (bool, error)
 	return uint64(n) == t.Length && hex.EncodeToString(h.Sum(nil)) == strings.TrimPrefix(t.ID, "tile:"), nil
 }
 
-// tileIntact treats an unreadable tile as one to fetch again.
-func tileIntact(ctx context.Context, f *os.File, t manifest.Tile) bool {
-	ok, err := hashMatches(ctx, f, t)
-	return err == nil && ok
-}
-
 // openSlice opens the slice at path. A missing file, or one of the wrong size,
 // is replaced by an empty sparse file that appears at path only once it has its
-// full size and the disk is known to keep it sparse. An existing slice is not
+// full size and the disk is known to keep it sparse; fresh reports that. An existing slice is not
 // checked for sparseness, as its fetched tiles take up disk.
-func openSlice(path string, size int64) (*os.File, error) {
+func openSlice(path string, size int64) (file *os.File, fresh bool, err error) {
 	info, err := os.Stat(path)
 	if err == nil && info.Size() == size {
-		return os.OpenFile(path, os.O_RDWR, 0o600)
+		f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+		return f, false, err
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, false, err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".new-*")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	err = f.Truncate(size)
 	if err == nil {
@@ -180,9 +191,9 @@ func openSlice(path string, size int64) (*os.File, error) {
 	if err != nil {
 		_ = f.Close()
 		_ = os.Remove(f.Name())
-		return nil, err
+		return nil, false, err
 	}
-	return f, nil
+	return f, true, nil
 }
 
 // sliceSources returns one download state per source, in the order to try
@@ -262,6 +273,11 @@ func saveSliceRecord(path string, tiles []manifest.Tile, verified map[string]boo
 			ids = append(ids, t.ID)
 		}
 	}
+	return writeSliceRecord(path, ids)
+}
+
+// writeSliceRecord replaces the record in one step.
+func writeSliceRecord(path string, ids []string) error {
 	raw, err := json.Marshal(ids)
 	if err != nil {
 		return err
