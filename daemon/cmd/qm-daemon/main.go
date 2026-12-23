@@ -978,6 +978,30 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	log.Printf("device: %s/%s, %d CPU cores, %.1f GiB RAM, GPU %q, %.1f GiB VRAM",
 		device.OS, device.Arch, device.CPUCores, float64(device.RAMTotalBytes)/(1<<30), device.GPU, device.VRAMGb)
 
+	var autoD *autoDonor
+	if auto.wanted(sharedDonorConfig) {
+		donor, err := newAutoDonor(auto, chain, autoWiring{
+			stateDir: stateDir, entries: entries, store: st, dl: dl, cache: donorCache, exec: exec,
+			gov: govController, guards: guardState, key: nodeKey, ledger: ledger, portable: portableSvc,
+			http: sharedClient, trackers: trackerURLs, operator: operatorVerifier,
+		})
+		if err != nil {
+			log.Printf("shared inference off: %v", err)
+		} else {
+			autoD = donor
+		}
+	}
+	helpStatus := func() api.HelpStatus {
+		if autoD == nil {
+			return api.HelpStatus{State: "off"}
+		}
+		st := autoD.Status()
+		if st.State == "" {
+			st.State = "off"
+		}
+		return st
+	}
+
 	token, err := randomToken()
 	if err != nil {
 		return err
@@ -1024,6 +1048,10 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		Denylist:         denyStore,
 		SharedRequester:  sharedService,
 		SharedTokenizer:  sharedTokenizer,
+		SharedInference:  auto.Enabled,
+		SharedTrackers:   append([]string(nil), trackerURLs...),
+		SharedHTTP:       sharedClient,
+		Help:             helpStatus,
 		SpotChecks:       spotRuntime,
 		StageSpotChecks:  stageSpotRuntime,
 		EmbedSpotChecks:  embedSpotRuntime,
@@ -1053,22 +1081,13 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	if sharedDonor != nil {
 		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, portableSvc, sharedClient, trackerURLs, operatorVerifier)
 	}
-	if auto.wanted(sharedDonorConfig) {
-		donor, err := newAutoDonor(auto, chain, autoWiring{
-			stateDir: stateDir, entries: entries, store: st, dl: dl, cache: donorCache, exec: exec,
-			gov: govController, guards: guardState, key: nodeKey, ledger: ledger, portable: portableSvc,
-			http: sharedClient, trackers: trackerURLs, operator: operatorVerifier,
-		})
-		if err != nil {
-			log.Printf("shared inference off: %v", err)
-		} else {
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				donor.run(ctx)
-			}()
-			defer func() { stop(); <-done }()
-		}
+	if autoD != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			autoD.run(ctx)
+		}()
+		defer func() { stop(); <-done }()
 	}
 	if watchStdin {
 		go func() {

@@ -33,6 +33,9 @@ type fakeSharedRequester struct {
 	embedReq     sharedrequester.EmbedRequest
 	embedResp    *sharedrequester.EmbedResponse
 	embedErr     error
+	plannedReq   sharedrequester.PlannedRequest
+	plannedResp  *sharedrequester.PipelineResponse
+	plannedErr   error
 }
 
 func (f *fakeSharedRequester) RequestShared(_ context.Context, req sharedrequester.Request) (*sharedrequester.Response, error) {
@@ -48,6 +51,11 @@ func (f *fakeSharedRequester) RequestPipelineShared(_ context.Context, req share
 func (f *fakeSharedRequester) RequestEmbedShared(_ context.Context, req sharedrequester.EmbedRequest) (*sharedrequester.EmbedResponse, error) {
 	f.embedReq = req
 	return f.embedResp, f.embedErr
+}
+
+func (f *fakeSharedRequester) RequestPlannedChain(_ context.Context, req sharedrequester.PlannedRequest) (*sharedrequester.PipelineResponse, error) {
+	f.plannedReq = req
+	return f.plannedResp, f.plannedErr
 }
 
 func TestSharedChatAPIGateAndValidation(t *testing.T) {

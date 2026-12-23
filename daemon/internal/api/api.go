@@ -42,6 +42,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tokenizer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/update"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
@@ -199,6 +200,7 @@ type SharedRequester interface {
 	RequestShared(ctx context.Context, req sharedrequester.Request) (*sharedrequester.Response, error)
 	RequestPipelineShared(ctx context.Context, req sharedrequester.PipelineRequest) (*sharedrequester.PipelineResponse, error)
 	RequestEmbedShared(ctx context.Context, req sharedrequester.EmbedRequest) (*sharedrequester.EmbedResponse, error)
+	RequestPlannedChain(ctx context.Context, req sharedrequester.PlannedRequest) (*sharedrequester.PipelineResponse, error)
 }
 
 // SharedTokenizer tokenizes prompts (including signed-manifest chat-template
@@ -274,6 +276,15 @@ type Config struct {
 	// for POST /api/models/{id}/shared-chat when signed manifest tokenizer
 	// assets are present.
 	SharedTokenizer SharedTokenizer
+	// SharedInference enables planned Shared-mode chains, their streaming
+	// chat API and /api/shared/capacity (the daemon's -shared-inference flag).
+	SharedInference bool
+	// SharedTrackers are the tracker base URLs used for /api/shared/capacity.
+	SharedTrackers []string
+	// SharedHTTP is the HTTP client for tracker requests (CA trust).
+	SharedHTTP *http.Client
+	// Help reports what this PC is doing as a Shared-mode donor; nil means off.
+	Help func() HelpStatus
 	// SpotChecks is the optional metadata-only runtime spot-check reporter.
 	SpotChecks SpotCheckReporter
 	// StageSpotChecks is the optional pipeline-stage spot-check reporter.
@@ -315,6 +326,14 @@ type Server struct {
 	denylist        DenylistController
 	sharedRequester SharedRequester
 	sharedTokenizer SharedTokenizer
+	sharedInference bool
+	sharedTrackers  []string
+	sharedHTTP      *http.Client
+	help            func() HelpStatus
+	capacityMu      sync.Mutex
+	capacity        tracker.Capacity
+	capacityAt      time.Time
+	capacityOK      bool
 	spotChecks      SpotCheckReporter
 	stageSpotChecks StageSpotCheckReporter
 	embedSpotChecks EmbedSpotCheckReporter
@@ -359,6 +378,10 @@ func New(cfg Config) (*Server, error) {
 		denylist:        cfg.Denylist,
 		sharedRequester: cfg.SharedRequester,
 		sharedTokenizer: cfg.SharedTokenizer,
+		sharedInference: cfg.SharedInference,
+		sharedTrackers:  append([]string(nil), cfg.SharedTrackers...),
+		sharedHTTP:      cfg.SharedHTTP,
+		help:            cfg.Help,
 		spotChecks:      cfg.SpotChecks,
 		stageSpotChecks: cfg.StageSpotChecks,
 		embedSpotChecks: cfg.EmbedSpotChecks,
@@ -408,6 +431,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/spot-checks", s.handleSpotChecks)
 	mux.HandleFunc("POST /api/shared/chat", s.handleSharedChat)
 	mux.HandleFunc("POST /api/shared/embeddings", s.handleSharedEmbeddings)
+	mux.HandleFunc("GET /api/shared/capacity", s.handleSharedCapacity)
 	mux.HandleFunc("GET /api/denylist", s.handleDenylistList)
 	mux.HandleFunc("POST /api/denylist", s.handleDenylistAdd)
 	mux.HandleFunc("POST /api/denylist/bundle", s.handleDenylistAddBundle)
@@ -631,6 +655,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"idle":            s.idleState(),
 		"power":           s.powerState(),
 		"labels":          s.routeLabelsFor(!settings.SharedMode, false, false, rolecert.SpotCheckNone),
+		"help":            s.currentHelpStatus(),
 	}
 	if s.downloadMeter != nil {
 		resp["downloadBytes"] = s.downloadMeter.DownloadBytes()
@@ -1015,6 +1040,7 @@ type sharedChatTextRequest struct {
 	EnableThinking *bool                    `json:"enableThinking,omitempty"`
 	Routes         []warmroute.RouteEntry   `json:"routes,omitempty"`
 	DecodeSteps    uint64                   `json:"decodeSteps,omitempty"`
+	Stream         bool                     `json:"stream,omitempty"`
 }
 
 type sharedChatTextResponse struct {
@@ -1040,13 +1066,18 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "shared requester not enabled")
 		return
 	}
+	id := r.PathValue("id")
+	entry, found := s.entries[id]
+	planned, isPlanned := s.plannedChainModel(entry)
+	if found && isPlanned && !s.sharedInference {
+		writeError(w, http.StatusNotFound, "shared inference not enabled")
+		return
+	}
 	if !s.store.Donation().SharedMode {
 		writeError(w, http.StatusConflict, "Shared mode is not enabled")
 		return
 	}
-	id := r.PathValue("id")
-	entry, ok := s.entries[id]
-	if !ok {
+	if !found {
 		writeError(w, http.StatusNotFound, "model not found")
 		return
 	}
@@ -1143,6 +1174,10 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 		deadlineMs = 60000
 	}
 	manifestSigned := strings.HasPrefix(entry.Trust, "Signed manifest")
+	if isPlanned {
+		s.handlePlannedChainChat(w, r, entry, planned, req, promptTokens, maxTokens, maxContext, deadlineMs, manifestSigned)
+		return
+	}
 	if entry.Manifest.Pipeline != nil {
 		sizes := make(map[string]uint64, len(entry.Manifest.Files))
 		for _, f := range entry.Manifest.Files {
