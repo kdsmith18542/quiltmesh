@@ -140,8 +140,10 @@ layers was reflected in capacity in 45 s. A follow-up live development
 rollout exercised the public relay and cross-network asking: ordinary
 volunteer stages and maintainer fallback stages served chats, with
 ordinary-donor labels on the volunteer route and project-server labels on the
-maintainer route. Not covered: GPU chains, Windows/macOS donors, long
-context, MoE models or the speed targets.
+maintainer route. A GPU follow-up on one Linux host with one Vulkan donor and
+two CPU donors passed the same P6 checks, with GPU maximum 35 °C. Not covered:
+cross-host GPU chains, Windows/macOS donors, long context, MoE models or the
+speed targets.
 
 Earlier lab results: real
 Qwen3 0.6B in 9 ONNX stages

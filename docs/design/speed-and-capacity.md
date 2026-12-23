@@ -225,8 +225,10 @@ Times were 18.7–20.6 s to first text and 3.9–4.0 tokens/s; a second chat
 waited in line and then answered, and a killed donor left capacity in 45 s
 ([P6](../../spikes/results/P6.md)). In the follow-up live development rollout,
 ordinary volunteer chain stages and maintainer fallback stages served chats
-through the public relay, including a requester on another network; GPU,
-long-context and MoE measurements remain open.
+through the public relay, including a requester on another network. A GPU
+follow-up passed the same P6 checks on one Linux host with one Vulkan donor
+and two CPU donors (GPU maximum 35 °C); cross-host GPU, long-context and MoE
+measurements remain open.
 
 Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has active ordinary
 and maintainer chain route hints and reported full coverage with a free

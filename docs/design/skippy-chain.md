@@ -145,6 +145,11 @@ across hardware, so a mismatch is judged with a tolerance.
   relay, Windows/macOS donors, maintainer labels, long context, MoE models or
   the speed targets.
 
+GPU follow-up (23 Dec 2026): the same P6 checks passed on a remote Linux host
+with one Vulkan donor (RTX 3090, layers 5–19) and two CPU donors (layers
+18–36 and 0–30): 3/3 greedy matches, waiting line, capacity expiry in 45.1 s
+and GPU maximum 35.0 °C.
+
 Live development rollout (23 Dec 2026): a requester on a separate network
 received a greedy Qwen3 8B reply through the public relay from two ordinary
 volunteer stages (ordinary-donor labels, `projectServers` false), and
@@ -163,4 +168,4 @@ reply.
 - The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
   first and last stages to work on hidden states instead of tokens.
 - Speculative decoding (06 #53) and hedging (06 #55).
-- Keeping stages loaded between replies and GPU chain measurements.
+- Keeping stages loaded between replies and cross-host GPU chain measurements.

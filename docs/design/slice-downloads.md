@@ -83,8 +83,8 @@ Still not verified:
   planner does not name.
 - Models split across several GGUF files, MoE expert groups, and cross-host
   or NAT chains.
-- GPU/Vulkan chains, Windows or macOS donors, and long contexts or speed
-  targets.
+- Cross-host GPU/Vulkan chains, Windows or macOS donors, and long contexts or
+  speed targets.
 - Failure paths over real connections (retries, source changes and
   re-verification after a damaged or changing slice).
 

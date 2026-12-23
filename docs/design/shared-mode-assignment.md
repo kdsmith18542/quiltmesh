@@ -313,8 +313,10 @@ Three greedy replies matched the full model at 18.7–20.6 s to first text and
 a killed donor left capacity in 45 s. A follow-up live development rollout
 covered cross-host/public-relay asking through ordinary volunteer and
 maintainer stages with ordinary-donor labels and `projectServers` false on the
-volunteer route. Not measured: GPU chains, Windows/macOS donors, long context,
-MoE models or the speed targets.
+volunteer route. A GPU follow-up on one Linux host with one Vulkan donor and
+two CPU donors passed the same P6 checks (3/3 greedy matches, waiting line,
+capacity expiry in 45.1 s, GPU maximum 35 °C). Not measured: cross-host GPU
+chains, Windows/macOS donors, long context, MoE models or the speed targets.
 
 Each step is usable in tests without the next.
 
