@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -208,14 +209,49 @@ func (r donorRun) live(ttl time.Duration, now time.Time) bool {
 // donorRecord is what the tracker remembers about a donor besides its
 // listings.
 type donorRecord struct {
-	asked          time.Time // last assignment request
-	promise        donorRun  // assigned and not announced yet
-	busy           donorRun  // withdrawn to serve a reply
+	asked time.Time // last assignment request
+	// promise is the last run assigned and not announced since. It stays here
+	// after its hour while the donor keeps asking, so that being given the same
+	// run again starts no new hour.
+	promise        donorRun
+	promiseEnded   bool     // the last answer was no run
+	busy           donorRun // withdrawn to serve a reply
 	busyMaintainer bool
+	// The last accepted chain announcement or withdrawal. Announcements are
+	// public, so an older or repeated one may come from anyone.
+	signedTS  int64
+	signedSum [sha256.Size]byte
+}
+
+func (r *donorRecord) promised(now time.Time) bool {
+	return !r.promiseEnded && r.promise.live(promiseTTL, now)
 }
 
 func (r *donorRecord) live(now time.Time) bool {
-	return now.Sub(r.asked) <= askedTTL || r.promise.live(promiseTTL, now) || r.busy.live(busyTTL, now)
+	return now.Sub(r.asked) <= askedTTL || r.promised(now) || r.busy.live(busyTTL, now) ||
+		!signedTooOld(r.signedTS, now)
+}
+
+// signedTooOld reports whether the skew check refuses messages signed at ts or
+// before. Until then the last one accepted must be remembered.
+func signedTooOld(ts int64, now time.Time) bool {
+	return now.Sub(time.Unix(ts, 0)) > maxRouteAnnounceSkew
+}
+
+// chainOrderLocked checks a verified chain announcement or withdrawal against
+// the last one accepted from the donor. An exact repeat of that one is to be
+// answered without any effect; ok is false for anything else not newer. now
+// must be read under t.mu: a record may have been dropped since the skew check.
+func (t *Tracker) chainOrderLocked(id string, ts int64, sum [sha256.Size]byte, now time.Time) (repeat, ok bool) {
+	if signedTooOld(ts, now) {
+		return false, false
+	}
+	r := t.donors[id]
+	if r == nil || ts > r.signedTS {
+		return false, true
+	}
+	repeat = ts == r.signedTS && sum == r.signedSum
+	return repeat, repeat
 }
 
 type donorState int
@@ -254,7 +290,7 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 				continue
 			}
 			d := chainDonor{id: h.DonorID, state: donorHelping, run: run, maintainer: e.maintainer, relayURL: h.RelayURL}
-			if r := t.donors[h.DonorID]; r != nil && r.promise.live(promiseTTL, now) {
+			if r := t.donors[h.DonorID]; r != nil && r.promised(now) {
 				d.promise = r.promise.run
 			}
 			listed[h.DonorID] = true
@@ -270,19 +306,30 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 			continue
 		}
 		d := chainDonor{id: id, state: donorWaiting}
-		if r.promise.live(promiseTTL, now) {
+		if r.promised(now) {
 			d.state, d.promise = donorFetching, r.promise.run
 		}
 		if r.busy.live(busyTTL, now) {
 			d.state, d.run, d.maintainer = donorBusy, r.busy.run, r.busyMaintainer
+		}
+		if d.state == donorWaiting && now.Sub(r.asked) > askedTTL {
+			continue
 		}
 		out = append(out, d)
 	}
 	return out
 }
 
+// roomForDonorLocked reports whether the donor has a record or can get one,
+// dropping dead records when there is no room.
+func (t *Tracker) roomForDonorLocked(id string, now time.Time) bool {
+	if t.donors[id] == nil && len(t.donors) >= t.maxDonors {
+		t.chainDonorsLocked(now)
+	}
+	return t.donors[id] != nil || len(t.donors) < t.maxDonors
+}
+
 // donorRecordLocked returns the donor's record, adding one if there is room.
-// Call it after chainDonorsLocked, which drops dead records.
 func (t *Tracker) donorRecordLocked(id string) *donorRecord {
 	r := t.donors[id]
 	if r == nil && len(t.donors) < t.maxDonors {
@@ -294,11 +341,7 @@ func (t *Tracker) donorRecordLocked(id string) *donorRecord {
 
 // chainAnnouncedLocked ends Busy, and the promise when it is the listed run.
 // A promise of another run stays: the donor renews its old run until it moves.
-func (t *Tracker) chainAnnouncedLocked(h RouteHint) {
-	r := t.donors[h.DonorID]
-	if r == nil {
-		return
-	}
+func (t *Tracker) chainAnnouncedLocked(r *donorRecord, h RouteHint) {
 	r.busy, r.busyMaintainer = donorRun{}, false
 	if run, err := chainRun(t.chainModels, h.Manifest, h.LayerStart, h.LayerEnd); err == nil && run == r.promise.run {
 		r.promise = donorRun{}
@@ -307,9 +350,9 @@ func (t *Tracker) chainAnnouncedLocked(h RouteHint) {
 
 // chainWithdrawnLocked records a donor that serves a reply. was is its live
 // listing, or nil when it had none.
-func (t *Tracker) chainWithdrawnLocked(req RouteWithdrawRequest, was *storedRoute, now time.Time) {
+func (t *Tracker) chainWithdrawnLocked(r *donorRecord, req RouteWithdrawRequest, was *storedRoute, now time.Time) {
 	if !req.Serving {
-		if r := t.donors[req.DonorID]; r != nil && r.busy.run.Manifest == req.Manifest {
+		if r.busy.run.Manifest == req.Manifest {
 			r.busy, r.busyMaintainer = donorRun{}, false
 		}
 		return
@@ -322,12 +365,7 @@ func (t *Tracker) chainWithdrawnLocked(req RouteWithdrawRequest, was *storedRout
 	if err != nil {
 		return
 	}
-	if t.donors[req.DonorID] == nil && len(t.donors) >= t.maxDonors {
-		t.chainDonorsLocked(now)
-	}
-	if r := t.donorRecordLocked(req.DonorID); r != nil {
-		r.busy, r.busyMaintainer = donorRun{run, now}, was.maintainer
-	}
+	r.busy, r.busyMaintainer = donorRun{run, now}, was.maintainer
 }
 
 // holdsRunLocked reports whether the donor is listed with run or serving it.
@@ -345,7 +383,6 @@ func (t *Tracker) holdsRunLocked(id string, run chainplan.Run, now time.Time) bo
 }
 
 func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
-	now := t.now().UTC()
 	var req AssignRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAssignBytes))
 	dec.DisallowUnknownFields()
@@ -358,7 +395,7 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad assign JSON")
 		return
 	}
-	if err := VerifyAssign(req, now); err != nil {
+	if err := VerifyAssign(req, t.now().UTC()); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid assign request")
 		return
 	}
@@ -380,6 +417,7 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 	// Planning runs without t.mu.
 	t.assignMu.Lock()
 	defer t.assignMu.Unlock()
+	now := t.now().UTC()
 
 	t.mu.Lock()
 	if len(t.buckets) > 1024 {
@@ -399,9 +437,12 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "donor capacity reached")
 		return
 	}
+	if now.Sub(rec.asked) > askedTTL && !rec.promised(now) {
+		rec.promise = donorRun{}
+	}
 	rec.asked = now
 	if req.Runtime == "" {
-		rec.promise = donorRun{}
+		rec.promiseEnded = true
 	}
 	t.mu.Unlock()
 
@@ -424,10 +465,15 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 	run, reason := chainplan.Assign(models, covered, req.MemoryBytes, held)
 
 	t.mu.Lock()
-	if reason != "" || t.holdsRunLocked(req.DonorID, run, now) {
-		rec.promise = donorRun{}
-	} else {
-		rec.promise = donorRun{run, now}
+	switch {
+	case reason != "":
+		rec.promiseEnded = true
+	case t.holdsRunLocked(req.DonorID, run, now):
+		rec.promise, rec.promiseEnded = donorRun{}, false
+	case run == rec.promise.run:
+		rec.promiseEnded = false // the hour it started with still counts
+	default:
+		rec.promise, rec.promiseEnded = donorRun{run, now}, false
 	}
 	t.mu.Unlock()
 	if reason != "" {

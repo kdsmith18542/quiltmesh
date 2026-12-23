@@ -35,6 +35,12 @@ func TestBuildTrackerSharesTheEnabledModels(t *testing.T) {
 	}
 }
 
+func TestServerLimitsRequestReads(t *testing.T) {
+	if srv := newServer(nil); srv.ReadTimeout <= 0 || srv.ReadHeaderTimeout <= 0 {
+		t.Fatalf("read timeouts = %v, %v", srv.ReadTimeout, srv.ReadHeaderTimeout)
+	}
+}
+
 func TestBuildTrackerOperatorTrustConfig(t *testing.T) {
 	if _, err := buildTracker(time.Hour, 1800, "", nil); err != nil {
 		t.Fatalf("plain tracker: %v", err)

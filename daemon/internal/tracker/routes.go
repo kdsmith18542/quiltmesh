@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -371,7 +372,6 @@ func (t *Tracker) pruneAllRoutesLocked(now time.Time) {
 }
 
 func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
-	now := t.now().UTC()
 	body := http.MaxBytesReader(w, r.Body, maxRouteHintBytes)
 	var req RouteAnnounceRequest
 	dec := json.NewDecoder(body)
@@ -385,6 +385,7 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad route announce JSON")
 		return
 	}
+	now := t.now().UTC()
 	if err := VerifyRouteAnnounce(req, now); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid route announce")
 		return
@@ -409,7 +410,30 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 			maintainer = true
 		}
 	}
+	var sum [sha256.Size]byte
+	if req.Hint.Stage == ChainStage {
+		raw, err := routeAnnounceSigningBytes(req)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid route announce")
+			return
+		}
+		sum = sha256.Sum256(raw)
+	}
 	t.mu.Lock()
+	if req.Hint.Stage == ChainStage {
+		now = t.now().UTC()
+		repeat, ok := t.chainOrderLocked(req.Hint.DonorID, req.TS, sum, now)
+		if repeat || !ok {
+			interval := t.interval
+			t.mu.Unlock()
+			if repeat {
+				writeJSON(w, http.StatusOK, RouteAnnounceResponse{Interval: interval})
+			} else {
+				writeError(w, http.StatusConflict, "route announce is not newer than the last one")
+			}
+			return
+		}
+	}
 	if len(t.buckets) > 1024 {
 		t.pruneBucketsLocked(now)
 	}
@@ -417,6 +441,12 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 		t.mu.Unlock()
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusTooManyRequests, "route announce rate limit exceeded")
+		return
+	}
+	if req.Hint.Stage == ChainStage && !t.roomForDonorLocked(req.Hint.DonorID, now) {
+		t.mu.Unlock()
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusTooManyRequests, "donor capacity reached")
 		return
 	}
 	if len(t.routes) >= t.maxManifests && t.routes[req.Hint.Manifest] == nil {
@@ -446,7 +476,9 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 	}
 	routes[key] = storedRoute{req: req, lastSeen: now, maintainer: maintainer}
 	if req.Hint.Stage == ChainStage {
-		t.chainAnnouncedLocked(req.Hint)
+		rec := t.donorRecordLocked(req.Hint.DonorID)
+		rec.signedTS, rec.signedSum = req.TS, sum
+		t.chainAnnouncedLocked(rec, req.Hint)
 	}
 	interval := t.interval
 	t.mu.Unlock()
@@ -454,7 +486,6 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 }
 
 func (t *Tracker) handleRouteWithdraw(w http.ResponseWriter, r *http.Request) {
-	now := t.now().UTC()
 	body := http.MaxBytesReader(w, r.Body, maxRouteHintBytes)
 	var req RouteWithdrawRequest
 	dec := json.NewDecoder(body)
@@ -468,11 +499,40 @@ func (t *Tracker) handleRouteWithdraw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad route withdraw JSON")
 		return
 	}
+	now := t.now().UTC()
 	if err := VerifyRouteWithdraw(req, now); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid route withdraw")
 		return
 	}
+	var sum [sha256.Size]byte
+	if req.Stage == ChainStage {
+		raw, err := routeWithdrawSigningBytes(req)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid route withdraw")
+			return
+		}
+		sum = sha256.Sum256(raw)
+	}
 	t.mu.Lock()
+	if req.Stage == ChainStage {
+		now = t.now().UTC()
+		repeat, ok := t.chainOrderLocked(req.DonorID, req.TS, sum, now)
+		if repeat || !ok {
+			t.mu.Unlock()
+			if repeat {
+				writeJSON(w, http.StatusOK, RouteWithdrawResponse{})
+			} else {
+				writeError(w, http.StatusConflict, "route withdraw is not newer than the last message")
+			}
+			return
+		}
+		if !t.roomForDonorLocked(req.DonorID, now) {
+			t.mu.Unlock()
+			w.Header().Set("Retry-After", "60")
+			writeError(w, http.StatusTooManyRequests, "donor capacity reached")
+			return
+		}
+	}
 	t.pruneRoutesLocked(req.Manifest, now)
 	withdrawn := false
 	var was *storedRoute
@@ -487,7 +547,9 @@ func (t *Tracker) handleRouteWithdraw(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Stage == ChainStage {
-		t.chainWithdrawnLocked(req, was, now)
+		rec := t.donorRecordLocked(req.DonorID)
+		rec.signedTS, rec.signedSum = req.TS, sum
+		t.chainWithdrawnLocked(rec, req, was, now)
 	}
 	t.mu.Unlock()
 	writeJSON(w, http.StatusOK, RouteWithdrawResponse{Withdrawn: withdrawn})

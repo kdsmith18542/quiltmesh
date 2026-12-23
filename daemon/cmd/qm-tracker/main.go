@@ -44,6 +44,15 @@ func buildTracker(ttl time.Duration, interval int, operatorRoots string, operato
 	return tr, nil
 }
 
+func newServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       2 * time.Minute, // otherwise ReadTimeout applies between requests
+	}
+}
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8787", "listen address")
 	ttl := flag.Duration("ttl", time.Hour, "peer announce TTL")
@@ -71,10 +80,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{
-		Handler:           tr.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	srv := newServer(tr.Handler())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {

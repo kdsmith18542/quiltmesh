@@ -42,6 +42,7 @@ type chainTest struct {
 	tr  *Tracker
 	srv *httptest.Server
 	cli *Client
+	ts  int64 // of the last signed announcement or withdrawal
 }
 
 func newChainTest(t *testing.T) *chainTest {
@@ -70,13 +71,25 @@ func (c *chainTest) hint(start, end uint32) RouteHint {
 	}
 }
 
-func (c *chainTest) announce(key ed25519.PrivateKey, h RouteHint) error {
+// signingTime is now, or a second after the last one when that is later.
+func (c *chainTest) signingTime() time.Time {
+	c.ts = max(c.ts+1, c.now.Unix())
+	return time.Unix(c.ts, 0)
+}
+
+func (c *chainTest) signAnnounce(key ed25519.PrivateKey, h RouteHint) RouteAnnounceRequest {
 	c.t.Helper()
-	req, err := SignRouteAnnounce(h, key, c.now)
+	req, err := SignRouteAnnounce(h, key, c.signingTime())
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	_, err = c.cli.AnnounceRoute(context.Background(), req)
+	return req
+}
+
+func (c *chainTest) announce(key ed25519.PrivateKey, h RouteHint) error {
+	c.t.Helper()
+	req := c.signAnnounce(key, h)
+	_, err := c.cli.AnnounceRoute(context.Background(), req)
 	return err
 }
 
@@ -87,16 +100,22 @@ func (c *chainTest) list(key ed25519.PrivateKey, start, end uint32) {
 	}
 }
 
-func (c *chainTest) withdraw(key ed25519.PrivateKey, serving bool) {
+func (c *chainTest) signWithdraw(key ed25519.PrivateKey, serving bool) RouteWithdrawRequest {
 	c.t.Helper()
 	sign := SignRouteWithdraw
 	if serving {
 		sign = SignRouteWithdrawServing
 	}
-	req, err := sign(testMan(), ChainStage, key, c.now)
+	req, err := sign(testMan(), ChainStage, key, c.signingTime())
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	return req
+}
+
+func (c *chainTest) withdraw(key ed25519.PrivateKey, serving bool) {
+	c.t.Helper()
+	req := c.signWithdraw(key, serving)
 	if _, err := c.cli.WithdrawRoute(context.Background(), req); err != nil {
 		c.t.Fatal(err)
 	}
@@ -309,7 +328,11 @@ func TestTwoJoinersGetDifferentRuns(t *testing.T) {
 func TestSimultaneousJoinersGetDifferentRuns(t *testing.T) {
 	c := newChainTest(t)
 	const n = 3
-	runs := make(chan AssignRun, n)
+	type result struct {
+		resp AssignResponse
+		err  error
+	}
+	results := make(chan result, n)
 	for range n {
 		req, err := SignAssign(testAssignRequest(), testKey(t), c.now)
 		if err != nil {
@@ -317,21 +340,22 @@ func TestSimultaneousJoinersGetDifferentRuns(t *testing.T) {
 		}
 		go func() {
 			resp, err := c.cli.Assign(context.Background(), req)
-			if err != nil || resp.Run == nil {
-				t.Errorf("assign = %+v err=%v", resp, err)
-				runs <- AssignRun{}
-				return
-			}
-			runs <- *resp.Run
+			results <- result{resp, err}
 		}()
 	}
-	seen := map[AssignRun]bool{}
+	var got []result
 	for range n {
-		r := <-runs
-		if seen[r] {
-			t.Fatalf("two donors got %+v", r)
+		got = append(got, <-results)
+	}
+	seen := map[AssignRun]bool{}
+	for _, r := range got {
+		if r.err != nil || r.resp.Run == nil {
+			t.Fatalf("assign = %+v err=%v", r.resp, r.err)
 		}
-		seen[r] = true
+		if seen[*r.resp.Run] {
+			t.Fatalf("two donors got %+v", *r.resp.Run)
+		}
+		seen[*r.resp.Run] = true
 	}
 }
 
@@ -475,10 +499,12 @@ func TestDonorRecordsAreCapped(t *testing.T) {
 	c.wantStatus("/v0/assign", fresh, http.StatusTooManyRequests)
 	c.assignRun(known, testAssignRequest())
 
-	// A donor without a record can still withdraw while serving.
-	listed := testKey(t)
-	c.list(listed, 0, 18)
-	c.withdraw(listed, true)
+	// Announcements and withdrawals that cannot be remembered are refused.
+	unknown := testKey(t)
+	c.wantStatus("/v0/routes/announce", c.signAnnounce(unknown, c.hint(0, 18)), http.StatusTooManyRequests)
+	c.wantStatus("/v0/routes/withdraw", c.signWithdraw(unknown, true), http.StatusTooManyRequests)
+	c.list(known, 0, 18)
+	c.withdraw(known, true)
 	if len(c.tr.donors) != 2 {
 		t.Fatalf("%d records", len(c.tr.donors))
 	}
@@ -555,6 +581,238 @@ func TestOnlyAVerifiedMaintainerIsOne(t *testing.T) {
 		whole := testKey(t)
 		if err := c.announce(whole, c.maintainerHint(signer, whole, 0, 36)); err == nil {
 			t.Fatal("a maintainer listed the whole model")
+		}
+	}
+}
+
+func TestAskingAgainDoesNotRenewAPromise(t *testing.T) {
+	c := newChainTest(t)
+	key := testKey(t)
+	first := c.assignRun(key, testAssignRequest())
+	for asked := 30 * time.Minute; asked <= 3*time.Hour; asked += 30 * time.Minute {
+		c.now = c.now.Add(30 * time.Minute)
+		if got := c.assignRun(key, testAssignRequest()); got != first {
+			t.Fatalf("after %v: got %+v, want %+v", asked, got, first)
+		}
+		want := CapacityDonors{Waiting: 1}
+		if asked < time.Hour {
+			want = CapacityDonors{Fetching: 1}
+		}
+		if got := c.capacity().Donors; got != want {
+			t.Fatalf("after %v: %+v, want %+v", asked, got, want)
+		}
+	}
+	if got := c.assignRun(testKey(t), testAssignRequest()); got != first {
+		t.Fatalf("second donor got %+v, want the gap %+v", got, first)
+	}
+}
+
+func TestNoRunInBetweenDoesNotRenewAPromise(t *testing.T) {
+	c := newChainTest(t)
+	key := testKey(t)
+	first := c.assignRun(key, testAssignRequest())
+	small := testAssignRequest()
+	small.MemoryBytes = assignMemoryStep
+	for range 2 {
+		c.now = c.now.Add(30 * time.Minute)
+		c.assign(key, small)
+		if got := c.capacity().Donors; got != (CapacityDonors{Waiting: 1}) {
+			t.Fatalf("without a run: %+v", got)
+		}
+		if got := c.assignRun(key, testAssignRequest()); got != first {
+			t.Fatalf("got %+v, want %+v", got, first)
+		}
+	}
+	if got := c.capacity().Donors; got != (CapacityDonors{Waiting: 1}) {
+		t.Fatalf("after the hour: %+v", got)
+	}
+}
+
+func TestDonorBackAfterAPauseGetsANewPromise(t *testing.T) {
+	c := newChainTest(t)
+	key := testKey(t)
+	c.assignRun(key, testAssignRequest())
+	c.now = c.now.Add(50 * time.Minute)
+	c.list(key, 0, 5) // keeps the record
+	c.now = c.now.Add(11 * time.Minute)
+	req := testAssignRequest()
+	c.assignRun(key, req)
+	if got := c.capacity().Donors; got != (CapacityDonors{Fetching: 1}) {
+		t.Fatalf("donors = %+v", got)
+	}
+}
+
+func TestRefusedMoveStopsHidingTheGap(t *testing.T) {
+	c := newChainTest(t)
+	keys := []ed25519.PrivateKey{testKey(t), testKey(t), testKey(t)}
+	held := AssignRun{testMan(), 0, 19}
+	req := testAssignRequest()
+	req.Held = &held
+	var gap AssignRun
+	for asked := time.Duration(0); asked <= 3*time.Hour; asked += 30 * time.Minute {
+		for _, k := range keys {
+			c.list(k, 0, 19)
+		}
+		got := c.assignRun(keys[0], req)
+		if asked == 0 {
+			gap = got
+		}
+		if got == held || got != gap {
+			t.Fatalf("after %v: got %+v, want %+v", asked, got, gap)
+		}
+		if asked < time.Hour {
+			if got := c.assignRun(keys[1], req); got != held {
+				t.Fatalf("after %v: second donor moved to %+v", asked, got)
+			}
+		}
+		c.now = c.now.Add(30 * time.Minute)
+	}
+	for _, k := range keys {
+		c.list(k, 0, 19)
+	}
+	if got := c.assignRun(keys[1], req); got != gap {
+		t.Fatalf("second donor got %+v, want the gap %+v", got, gap)
+	}
+}
+
+func TestLateRenewalLeavesTheDonorBusy(t *testing.T) {
+	c := newChainTest(t)
+	key := testKey(t)
+	c.list(key, 0, 18)
+	late := c.signAnnounce(key, c.hint(0, 18))
+	withdrawal := c.signWithdraw(key, true)
+	c.wantStatus("/v0/routes/withdraw", withdrawal, http.StatusOK)
+	c.wantStatus("/v0/routes/announce", late, http.StatusConflict)
+	c.wantStatus("/v0/routes/withdraw", withdrawal, http.StatusOK)
+	if got := c.capacity().Donors; got != (CapacityDonors{Busy: 1}) {
+		t.Fatalf("donors = %+v", got)
+	}
+	// The same second is not newer.
+	same, err := SignRouteAnnounce(c.hint(0, 18), key, time.Unix(withdrawal.TS, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.wantStatus("/v0/routes/announce", same, http.StatusConflict)
+	// A late withdrawal does not end a newer listing.
+	old := c.signWithdraw(key, false)
+	c.list(key, 0, 18)
+	c.wantStatus("/v0/routes/withdraw", old, http.StatusConflict)
+	if got := c.capacity().Donors; got != (CapacityDonors{Helping: 1}) {
+		t.Fatalf("donors = %+v", got)
+	}
+}
+
+func TestReplayAfterExpiryDoesNotRelist(t *testing.T) {
+	c := newChainTest(t)
+	key := testKey(t)
+	h := c.hint(0, 18)
+	older := c.signAnnounce(key, h)
+	c.wantStatus("/v0/routes/announce", older, http.StatusOK)
+	// Signed by a clock 10 minutes fast, so it stays acceptable for 25.
+	start := c.now
+	last, err := SignRouteAnnounce(h, key, start.Add(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.wantStatus("/v0/routes/announce", last, http.StatusOK)
+	for _, step := range []struct {
+		after       time.Duration
+		older, last int
+	}{
+		{46 * time.Second, http.StatusConflict, http.StatusOK},
+		{25 * time.Minute, http.StatusBadRequest, http.StatusOK},
+		{25*time.Minute + time.Second, http.StatusBadRequest, http.StatusBadRequest},
+	} {
+		c.now = start.Add(step.after)
+		c.capacity() // prunes
+		c.wantStatus("/v0/routes/announce", older, step.older)
+		c.wantStatus("/v0/routes/announce", last, step.last)
+		if got := c.capacity(); got.Donors != (CapacityDonors{}) || got.Models[0].Covered != 0 {
+			t.Fatalf("after %v: %+v", step.after, got)
+		}
+	}
+	if len(c.tr.donors) != 0 {
+		t.Fatalf("%d records left", len(c.tr.donors))
+	}
+}
+
+func TestReplaysDoNotUseTheDonorsRateLimit(t *testing.T) {
+	c := newChainTest(t)
+	c.tr.announceBurst = 3
+	key := testKey(t)
+	older, last := c.signAnnounce(key, c.hint(0, 18)), c.signAnnounce(key, c.hint(0, 18))
+	c.wantStatus("/v0/routes/announce", older, http.StatusOK)
+	c.wantStatus("/v0/routes/announce", last, http.StatusOK)
+	for range 10 {
+		c.wantStatus("/v0/routes/announce", older, http.StatusConflict)
+		c.wantStatus("/v0/routes/announce", last, http.StatusOK)
+	}
+	c.list(key, 0, 18)
+}
+
+func TestRefusedAnnouncementIsNotRemembered(t *testing.T) {
+	c := newChainTest(t)
+	c.tr.announceBurst = 1
+	key := testKey(t)
+	c.list(key, 0, 18)
+	next := c.signAnnounce(key, c.hint(0, 18))
+	c.wantStatus("/v0/routes/announce", next, http.StatusTooManyRequests)
+	c.now = c.now.Add(10 * time.Second)
+	c.wantStatus("/v0/routes/announce", next, http.StatusOK)
+	c.now = c.now.Add(chainTTL)
+	if got := c.capacity().Donors; got.Helping != 1 {
+		t.Fatalf("the retry was not accepted: %+v", got)
+	}
+}
+
+func TestExactRepeatDoesNotExtendAListing(t *testing.T) {
+	c := newChainTest(t)
+	req := c.signAnnounce(testKey(t), c.hint(0, 18))
+	c.wantStatus("/v0/routes/announce", req, http.StatusOK)
+	c.now = c.now.Add(30 * time.Second)
+	c.wantStatus("/v0/routes/announce", req, http.StatusOK)
+	c.now = c.now.Add(16 * time.Second)
+	if got := c.capacity().Donors; got != (CapacityDonors{}) {
+		t.Fatalf("donors = %+v", got)
+	}
+}
+
+// slowBody moves the clock when the handler starts to read it.
+type slowBody struct {
+	io.Reader
+	read func()
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if b.read != nil {
+		b.read()
+		b.read = nil
+	}
+	return b.Reader.Read(p)
+}
+
+func TestTimestampsAreCheckedAfterTheBodyArrives(t *testing.T) {
+	c := newChainTest(t)
+	key := testKey(t)
+	for _, path := range []string{"/v0/assign", "/v0/routes/announce", "/v0/routes/withdraw"} {
+		var v any
+		switch path {
+		case "/v0/assign":
+			v = signAssignUnchecked(t, testAssignRequest(), key, c.now)
+		case "/v0/routes/announce":
+			v = c.signAnnounce(key, c.hint(0, 18))
+		default:
+			v = c.signWithdraw(key, false)
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := &slowBody{bytes.NewReader(raw), func() { c.now = c.now.Add(16 * time.Minute) }}
+		w := httptest.NewRecorder()
+		c.tr.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, body))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status %d", path, w.Code)
 		}
 	}
 }
