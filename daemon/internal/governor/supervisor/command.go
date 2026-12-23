@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
 // Config is the fully derived launch configuration shared by platform
@@ -120,7 +122,7 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 	valueFlags := map[string]bool{
 		"state-dir": true, "addr": true, "llama-server": true, "sidecar": true,
 		"requests-url": true, "governor-config": true, "signed-catalog": true,
-		"trust-roots": true, "tracker": true, "relay-url": true,
+		"trust-roots": true, "tracker": true, "relay-url": true, "shared-relay": true,
 		"uplink-mbit": true, "p2p-port": true, "context": true,
 		"allow-origin": true, "native-approval-token-file": true,
 		"sandbox-cpu-pct": true, "sandbox-memory-mib": true, "sandbox-tasks": true,
@@ -128,7 +130,7 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 		"skippy": true, "skippy-runtime": true, "chain-port-base": true,
 	}
 	boolFlags := map[string]bool{
-		"gpu": true, "watch-stdin": true, "assume-idle": true, "version": true,
+		"gpu": true, "shared-inference": true, "watch-stdin": true, "assume-idle": true, "version": true,
 	}
 	for i := 0; i < len(args); i++ {
 		tok := args[i]
@@ -178,7 +180,7 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 			p.requestsURL, p.requestsSet = val, true
 		case "tracker":
 			p.trackers = append(p.trackers, val)
-		case "relay-url":
+		case "relay-url", "shared-relay":
 			p.relays = append(p.relays, val)
 		case "llama-server":
 			p.llamaServer = val
@@ -553,4 +555,14 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		TasksMax:          opts.TasksMax,
 		Env:               append([]string(nil), env...),
 	}, nil
+}
+
+// OffersGPU reports whether the daemon command runs chain stages and env offers
+// them a GPU.
+func OffersGPU(command []string, env governor.Envelope) bool {
+	if len(command) == 0 || !env.SharedMode || !env.Resources.GPU.Enabled || env.Resources.GPU.VRAMBytes == 0 {
+		return false
+	}
+	p, err := parseDaemonArgs(command[1:])
+	return err == nil && p.skippy != ""
 }

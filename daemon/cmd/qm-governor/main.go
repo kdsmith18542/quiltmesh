@@ -197,6 +197,10 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, monitor
 			_ = httpSrv.Close()
 			return fmt.Errorf("supervise daemon: %w", err)
 		}
+		// A chain donor's stage may use the GPU that the envelope offers.
+		if supervisor.OffersGPU(command, srv.Envelope()) {
+			supCfg.GPU = true
+		}
 		sup, err = supervisor.Start(supCfg)
 		if err != nil {
 			srv.RevokeAllLeases()

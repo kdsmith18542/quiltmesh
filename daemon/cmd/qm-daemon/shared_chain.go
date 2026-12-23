@@ -71,6 +71,8 @@ type chainPlan struct {
 	// offerWait is how long a requester that joined has to send its offer; 0
 	// uses the default.
 	offerWait time.Duration
+	// startFailed, if set, is called when a stage does not start.
+	startFailed func()
 }
 
 // processMeter is the governor's metering of donor processes.
@@ -292,7 +294,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 		Start: func(runCtx context.Context, offer *sharedproto.Message) (sharednode.ChainWorker, error) {
 			o := plan.Chain.options
 			o.Threads = gov.Envelope().CPUWorkerThreads(hardware.EffectiveCPUs())
-			return skippy.Start(runCtx, o, skippy.Job{
+			worker, err := skippy.Start(runCtx, o, skippy.Job{
 				Chain: offer.Chain, Stage: int(offer.StageIndex), Count: int(offer.StageCount),
 				Splits: offer.ChainSplits, LayerStart: offer.LayerStart, LayerEnd: offer.LayerEnd,
 				Context: offer.ContextLen, MaxTokens: offer.MaxSteps,
@@ -310,6 +312,13 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 					return func() { lease.setPID(0); meter.UntrackProcess(pid) }, nil
 				},
 			})
+			if err != nil {
+				if plan.Chain.startFailed != nil && runCtx.Err() == nil {
+					plan.Chain.startFailed()
+				}
+				return nil, err
+			}
+			return worker, nil
 		},
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
 			if ledger != nil {

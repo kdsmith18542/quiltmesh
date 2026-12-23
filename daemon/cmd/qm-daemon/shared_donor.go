@@ -182,6 +182,11 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("trailing data after shared donor config")
 	}
+	return buildSharedDonorPlan(cfg, entries, st, stageCfg, priorityVerifier)
+}
+
+// buildSharedDonorPlan checks a donor's settings against the catalogue.
+func buildSharedDonorPlan(cfg sharedDonorFile, entries []catalog.Entry, st *store.Store, stageCfg stageexec.Config, priorityVerifier sharednode.PriorityVerifier) (*sharedDonorPlan, error) {
 	cfg.Stage = strings.TrimSpace(cfg.Stage)
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if cfg.Schema != 0 || strings.TrimSpace(cfg.ModelID) == "" {
@@ -739,11 +744,14 @@ func runSharedEmbedDonorSession(ctx context.Context, plan *sharedDonorPlan, mana
 
 func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer.Manager, gov governor.Controller,
 	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, portable *portableReceipts, httpClient *http.Client,
-	trackerURLs []string, operatorTrust *rolecert.RouteVerifier) {
+	trackerURLs []string, operatorTrust *rolecert.RouteVerifier) <-chan struct{} {
+	done := make(chan struct{})
 	if plan == nil {
-		return
+		close(done)
+		return done
 	}
 	go func() {
+		defer close(done)
 		trackerEnabled := false
 		for _, raw := range trackerURLs {
 			if strings.TrimSpace(raw) != "" {
@@ -918,6 +926,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			}
 		}
 	}()
+	return done
 }
 
 func sharedHTTPClient(caPath string) (*http.Client, error) {

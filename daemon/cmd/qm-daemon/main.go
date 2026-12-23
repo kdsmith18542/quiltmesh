@@ -138,6 +138,8 @@ func main() {
 	sharedDonorConfig := flag.String("shared-donor-config", os.Getenv("QUILTMESH_SHARED_DONOR_CONFIG"), "optional strict JSON config to run one production Shared donor session (whole model or pipeline stage) through the shared executor")
 	stageExecutor := flag.String("stage-executor", os.Getenv("QUILTMESH_STAGE_EXECUTOR"), "path to qm-stage-exec ONNX stage executor helper (default: QUILTMESH_STAGE_EXECUTOR or PATH; required when shared donor config has a stage)")
 	stageOnnxRuntime := flag.String("stage-onnxruntime", os.Getenv("QUILTMESH_ONNXRUNTIME"), "optional path to ONNX Runtime shared library loaded by qm-stage-exec")
+	sharedInference := flag.Bool("shared-inference", false, "in Shared mode, hold the model layers the tracker assigns (needs -tracker and -shared-relay)")
+	sharedRelay := flag.String("shared-relay", "", "relay URL for the assigned layers")
 	skippyPath := flag.String("skippy", "", "path to the fork's skippy binary, for a chain donor")
 	skippyRuntime := flag.String("skippy-runtime", "", "skippy native runtime bundle directory")
 	chainPortBase := flag.Int("chain-port-base", 0, "first of three loopback ports a chain donor uses")
@@ -205,7 +207,7 @@ func main() {
 	if *localGPUFlag != "auto" && *localGPUFlag != "off" {
 		log.Fatalf("-local-gpu must be auto or off, got %q", *localGPUFlag)
 	}
-	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer, chainFlags{Skippy: *skippyPath, Runtime: *skippyRuntime, PortBase: *chainPortBase}); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer, chainFlags{Skippy: *skippyPath, Runtime: *skippyRuntime, PortBase: *chainPortBase}, autoFlags{Enabled: *sharedInference, Relay: *sharedRelay}); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -519,7 +521,7 @@ func (b watchdogGovernorBackend) UpdateNative(next governor.Envelope, approvalHe
 	return b.client.UpdateNative(next, approvalHeader)
 }
 
-func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue, sharedSpotChecks bool, sharedPriorityIssuers, portableIssuer string, chain chainFlags) error {
+func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRoots string, uplinkMbit, downlinkMbit float64, contextSize int, gpu, watchStdin bool, extraOrigins, trackerURLs, relayURLs []string, p2pPort int, assumeIdle bool, requestsURL, governorConfig, tilePlanPath, operatorRoots, operatorCert string, operatorRevocations []string, transparencyRoots, updateState, updateKeys, auditorKeys, denylistState string, activityRetention time.Duration, sharedDonorConfig, sharedCAFile, relayConfig, stageExecutor, onnxRuntime string, sharedRequestQueue, sharedSpotChecks bool, sharedPriorityIssuers, portableIssuer string, chain chainFlags, auto autoFlags) error {
 	if err := privacy.DisableCoreDumps(); err != nil {
 		log.Printf("privacy: core dumps could not be disabled: %v", err)
 	}
@@ -1050,6 +1052,23 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	apiSrv.ResumeProgressive()
 	if sharedDonor != nil {
 		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, portableSvc, sharedClient, trackerURLs, operatorVerifier)
+	}
+	if auto.wanted(sharedDonorConfig) {
+		donor, err := newAutoDonor(auto, chain, autoWiring{
+			stateDir: stateDir, entries: entries, store: st, dl: dl, cache: donorCache, exec: exec,
+			gov: govController, guards: guardState, key: nodeKey, ledger: ledger, portable: portableSvc,
+			http: sharedClient, trackers: trackerURLs, operator: operatorVerifier,
+		})
+		if err != nil {
+			log.Printf("shared inference off: %v", err)
+		} else {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				donor.run(ctx)
+			}()
+			defer func() { stop(); <-done }()
+		}
 	}
 	if watchStdin {
 		go func() {
