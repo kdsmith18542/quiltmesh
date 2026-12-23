@@ -28,6 +28,8 @@ const (
 	chainSetupTimeout = 3 * time.Minute
 	// chainWorkerReady bounds each link's wait for the worker to listen.
 	chainWorkerReady = 2 * time.Minute
+	// chainOfferWait bounds the wait for the offer of a requester that joined.
+	chainOfferWait = 15 * time.Second
 	// chainReceiptWait bounds how long a finished donor holds its slot for a
 	// receipt.
 	chainReceiptWait = 30 * time.Second
@@ -85,6 +87,8 @@ type ChainDonor struct {
 	DonorKey ed25519.PrivateKey
 	RelayURL string
 	HTTP     *http.Client
+	// OfferWait bounds the wait for the stage_offer; 0 uses 15 s.
+	OfferWait time.Duration
 	// LinkWait is the links' relay long-poll; 0 uses the default.
 	LinkWait time.Duration
 	// ReceiptWait bounds the wait for the receipt; 0 uses 30 s.
@@ -203,8 +207,18 @@ func ServeChainDonor(ctx context.Context, control Link, cfg ChainDonor) error {
 		len(cfg.DonorKey) != ed25519.PrivateKeySize {
 		return ErrInvalidConfig
 	}
-	offer, err := control.RecvMessage(ctx)
+	wait := cfg.OfferWait
+	if wait <= 0 {
+		wait = chainOfferWait
+	}
+	offerCtx, cancelOffer := context.WithTimeout(ctx, wait)
+	offer, err := control.RecvMessage(offerCtx)
+	late := errors.Is(offerCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	cancelOffer()
 	if err != nil {
+		if late {
+			return ErrNoOffer
+		}
 		return fmt.Errorf("%w: receive stage_offer: %v", ErrProtocol, err)
 	}
 	if offer.Type != sharedproto.TypeStageOffer {

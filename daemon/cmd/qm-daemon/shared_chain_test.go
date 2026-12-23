@@ -240,7 +240,8 @@ type chainLoop struct {
 	plan  *sharedDonorPlan
 }
 
-func startChainLoop(t *testing.T, plan *sharedDonorPlan) *chainLoop {
+// before are trackers configured ahead of the working one.
+func startChainLoop(t *testing.T, plan *sharedDonorPlan, before ...string) *chainLoop {
 	t.Helper()
 	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 200 * time.Millisecond})
 	srv := httptest.NewTLSServer(relay.Handler())
@@ -251,7 +252,7 @@ func startChainLoop(t *testing.T, plan *sharedDonorPlan) *chainLoop {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	startSharedDonor(ctx, plan, nil, newTestGovernor(t, chainEnvelope()), activeGuards, newDonorKey(t), nil, nil,
-		srv.Client(), []string{l.rt.srv.URL}, nil)
+		srv.Client(), append(before, l.rt.srv.URL), nil)
 	return l
 }
 
@@ -270,11 +271,11 @@ func (l *chainLoop) listed(last string) tracker.RouteHint {
 	return h
 }
 
-// join opens the donor's session as a requester and offers it layers 4..end.
-func (l *chainLoop) join(h tracker.RouteHint, end uint64) (*sharednet.Peer, *sharedproto.Message) {
+// open joins the donor's session as a requester.
+func (l *chainLoop) open(h tracker.RouteHint) *sharednet.Peer {
 	l.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	l.t.Cleanup(cancel)
+	defer cancel()
 	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 		RelayURL: h.RelayURL, RelayTicket: h.RelayTicket, SessionID: h.SessionID,
 		Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: l.relay.Client(),
@@ -283,6 +284,14 @@ func (l *chainLoop) join(h tracker.RouteHint, end uint64) (*sharednet.Peer, *sha
 		l.t.Fatal(err)
 	}
 	l.t.Cleanup(func() { peer.Close() })
+	return peer
+}
+
+// offer offers layers 4..end to the donor behind peer and returns its answer.
+func (l *chainLoop) offer(peer *sharednet.Peer, h tracker.RouteHint, end uint64) *sharedproto.Message {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	digest := sharedproto.HashBytes([]byte("tokens"))
 	if err := peer.SendMessage(ctx, &sharedproto.Message{
 		Type: sharedproto.TypeStageOffer, Man: l.plan.Manifest, Stage: sharednode.ChainStage, Req: "request-0001",
@@ -296,7 +305,13 @@ func (l *chainLoop) join(h tracker.RouteHint, end uint64) (*sharednet.Peer, *sha
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	return peer, answer
+	return answer
+}
+
+func (l *chainLoop) join(h tracker.RouteHint, end uint64) (*sharednet.Peer, *sharedproto.Message) {
+	l.t.Helper()
+	peer := l.open(h)
+	return peer, l.offer(peer, h, end)
 }
 
 func TestChainDonorRotatesItsSession(t *testing.T) {
@@ -369,4 +384,51 @@ func TestChainDonorIsNotListedBeforeItsSliceIsReady(t *testing.T) {
 	}
 	close(prepared)
 	l.listed("")
+}
+
+// A requester that joins and leaves without an offer uses up the session.
+func TestChainDonorRotatesWhenNoOfferArrives(t *testing.T) {
+	plan := listedChainPlan()
+	plan.Chain.offerWait = 300 * time.Millisecond
+	l := startChainLoop(t, plan)
+	first := l.listed("")
+	l.open(first)
+	start := time.Now()
+	second := l.listed(first.SessionID)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("a new session was listed after %v", took)
+	}
+	if _, answer := l.join(second, 12); answer.Type != sharedproto.TypeStageAccept {
+		t.Fatalf("answer = %+v", answer)
+	}
+}
+
+// The limit covers the offer only, not what follows it.
+func TestChainDonorTakesASlowOffer(t *testing.T) {
+	plan := listedChainPlan()
+	plan.Chain.offerWait = 2 * time.Second
+	l := startChainLoop(t, plan)
+	first := l.listed("")
+	peer := l.open(first)
+	time.Sleep(500 * time.Millisecond)
+	if answer := l.offer(peer, first, 12); answer.Type != sharedproto.TypeStageAccept {
+		t.Fatalf("answer = %+v", answer)
+	}
+	time.Sleep(plan.Chain.offerWait + 200*time.Millisecond)
+	if p := l.plan.Chain.state.get(); p != phaseServing {
+		t.Fatalf("phase = %d once the offer's time had passed", p)
+	}
+}
+
+func TestHungTrackerDoesNotDelayTheNextSession(t *testing.T) {
+	hung := newHungTracker(t)
+	l := startChainLoop(t, listedChainPlan(), hung.srv.URL)
+	first := l.listed("")
+	start := time.Now()
+	l.join(first, 14) // declined
+	l.listed(first.SessionID)
+	// The old listing is withdrawn at once and the next is due on a tick.
+	if took := time.Since(start); took > 1500*time.Millisecond {
+		t.Errorf("the next session was listed after %v", took)
+	}
 }

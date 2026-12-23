@@ -43,6 +43,8 @@ var (
 	ErrInvalidConfig = errors.New("sharednode: invalid config")
 	ErrDeclined      = errors.New("sharednode: request declined")
 	ErrProtocol      = errors.New("sharednode: protocol failure")
+	// ErrNoOffer reports a peer that joined and then asked for nothing.
+	ErrNoOffer = errors.New("sharednode: no offer arrived")
 )
 
 var (

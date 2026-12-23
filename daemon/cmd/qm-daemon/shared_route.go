@@ -183,7 +183,64 @@ type sharedRouteAnnouncer struct {
 	tick        time.Duration
 	ttl         time.Duration
 	refresh     time.Duration
+	// outbox, if set, is shared by the donor's sessions, and its owner waits for
+	// it. Without one, run makes its own.
+	outbox *routeOutbox
 }
+
+// routeOutbox sends a donor's messages to its trackers, to each on its own, so
+// that one that hangs delays neither the others nor the donor. A tracker gets
+// one message at a time, and a newer one replaces one it has not answered.
+// Only one goroutine at a time may use it.
+type routeOutbox struct {
+	trackers []*trackerQueue
+	pending  sync.WaitGroup
+}
+
+type trackerQueue struct {
+	cli    *tracker.Client
+	cancel context.CancelFunc // stops the last message
+	done   chan struct{}      // closed once it has ended
+}
+
+func newRouteOutbox(urls []string, httpClient *http.Client) *routeOutbox {
+	o := &routeOutbox{}
+	for _, raw := range urls {
+		if base := strings.TrimSpace(raw); base != "" {
+			o.trackers = append(o.trackers, &trackerQueue{cli: tracker.NewClient(base, httpClient)})
+		}
+	}
+	return o
+}
+
+// send runs call for every tracker and does not wait for it. call must limit
+// its own time.
+func (o *routeOutbox) send(call func(ctx context.Context, cli *tracker.Client)) {
+	for _, q := range o.trackers {
+		if q.cancel != nil {
+			q.cancel()
+		}
+		// A withdrawal is sent although the session has ended.
+		ctx, cancel := context.WithCancel(context.Background())
+		last, done := q.done, make(chan struct{})
+		q.cancel, q.done = cancel, done
+		o.pending.Add(1)
+		go func() {
+			defer o.pending.Done()
+			defer close(done)
+			defer cancel()
+			if last != nil {
+				<-last
+			}
+			if ctx.Err() == nil {
+				call(ctx, q.cli)
+			}
+		}()
+	}
+}
+
+// wait returns once every message has been answered or has timed out.
+func (o *routeOutbox) wait() { o.pending.Wait() }
 
 // chain returns the plan's chain part, nil for other donors.
 func (a *sharedRouteAnnouncer) chain() *chainPlan {
@@ -345,10 +402,11 @@ func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (
 	return hint, true
 }
 
-// announce lists hint and reports whether any tracker accepted it.
-func (a *sharedRouteAnnouncer) announce(ctx context.Context, hint tracker.RouteHint, now time.Time) bool {
+// announce lists hint on every tracker. A tracker that accepts it is then asked
+// whether it lists it, if a lookup is due.
+func (a *sharedRouteAnnouncer) announce(out *routeOutbox, hint tracker.RouteHint, now time.Time) {
 	if a == nil || len(a.nodeKey) != ed25519.PrivateKeySize {
-		return false
+		return
 	}
 	ts := a.signingTime(now)
 	if ts.After(now) {
@@ -358,50 +416,44 @@ func (a *sharedRouteAnnouncer) announce(ctx context.Context, hint tracker.RouteH
 	}
 	signed, err := tracker.SignRouteAnnounce(hint, a.nodeKey, ts)
 	if err != nil {
-		return false
+		return
 	}
-	accepted := false
-	for _, raw := range a.trackerURLs {
-		base := strings.TrimSpace(raw)
-		if base == "" {
-			continue
-		}
+	c := a.chain()
+	// The first tracker to accept decides for all, so that together they count
+	// as one lookup.
+	due := sync.OnceValue(func() bool { return c != nil && c.state.lookupDue(now) })
+	out.send(func(ctx context.Context, cli *tracker.Client) {
 		callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		_, err := tracker.NewClient(base, a.httpClient).AnnounceRoute(callCtx, signed)
+		_, err := cli.AnnounceRoute(callCtx, signed)
 		cancel()
-		accepted = accepted || err == nil
-	}
-	return accepted
+		if err == nil && due() && listedBy(ctx, cli, hint) {
+			c.state.setSeen(now)
+		}
+	})
 }
 
-// listedBy reports whether some tracker's own list holds hint: the same donor,
+// listedBy reports whether the tracker's own list holds hint: the same donor,
 // run and session.
-func (a *sharedRouteAnnouncer) listedBy(ctx context.Context, hint tracker.RouteHint) bool {
-	for _, raw := range a.trackerURLs {
-		base := strings.TrimSpace(raw)
-		if base == "" {
-			continue
-		}
-		callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		got, err := tracker.NewClient(base, a.httpClient).Routes(callCtx, hint.Manifest, hint.Stage)
-		cancel()
-		if err != nil {
-			continue
-		}
-		for _, r := range got.Routes {
-			h := r.Hint
-			if h.DonorID == hint.DonorID && h.Manifest == hint.Manifest && h.Stage == hint.Stage &&
-				h.LayerStart == hint.LayerStart && h.LayerEnd == hint.LayerEnd && h.SessionID == hint.SessionID {
-				return true
-			}
+func listedBy(ctx context.Context, cli *tracker.Client, hint tracker.RouteHint) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	got, err := cli.Routes(ctx, hint.Manifest, hint.Stage)
+	if err != nil {
+		return false
+	}
+	for _, r := range got.Routes {
+		h := r.Hint
+		if h.DonorID == hint.DonorID && h.Manifest == hint.Manifest && h.Stage == hint.Stage &&
+			h.LayerStart == hint.LayerStart && h.LayerEnd == hint.LayerEnd && h.SessionID == hint.SessionID {
+			return true
 		}
 	}
 	return false
 }
 
-// withdraw ends the listing. serving says that it ends because the donor serves
-// a reply.
-func (a *sharedRouteAnnouncer) withdraw(ctx context.Context, now time.Time, serving bool) {
+// withdraw ends the listing on every tracker. serving says that it ends because
+// the donor serves a reply.
+func (a *sharedRouteAnnouncer) withdraw(out *routeOutbox, now time.Time, serving bool) {
 	if a == nil || a.plan == nil || len(a.nodeKey) != ed25519.PrivateKeySize {
 		return
 	}
@@ -413,15 +465,11 @@ func (a *sharedRouteAnnouncer) withdraw(ctx context.Context, now time.Time, serv
 	if err != nil {
 		return
 	}
-	for _, raw := range a.trackerURLs {
-		base := strings.TrimSpace(raw)
-		if base == "" {
-			continue
-		}
-		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, _ = tracker.NewClient(base, a.httpClient).WithdrawRoute(callCtx, req)
-		cancel()
-	}
+	out.send(func(ctx context.Context, cli *tracker.Client) {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, _ = cli.WithdrawRoute(ctx, req)
+	})
 }
 
 func (a *sharedRouteAnnouncer) run(ctx context.Context) {
@@ -436,9 +484,14 @@ func (a *sharedRouteAnnouncer) run(ctx context.Context) {
 	if refresh <= 0 {
 		refresh = sharedRouteRefresh
 	}
+	out := a.outbox
+	if out == nil {
+		out = newRouteOutbox(a.trackerURLs, a.httpClient)
+		defer out.wait()
+	}
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
-	// known is what trackers were last told: nothing or a plain withdrawal
+	// known is what trackers were last sent: nothing or a plain withdrawal
 	// (phaseWaiting), an announcement (phaseReady) or a withdrawal to serve
 	// (phaseServing).
 	known := phaseWaiting
@@ -447,9 +500,7 @@ func (a *sharedRouteAnnouncer) run(ctx context.Context) {
 		if known == phaseWaiting || known == to {
 			return
 		}
-		wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		a.withdraw(wctx, a.clock(), to == phaseServing)
-		cancel()
+		a.withdraw(out, a.clock(), to == phaseServing)
 		known = to
 		lastAnnounce = time.Time{}
 	}
@@ -466,12 +517,9 @@ func (a *sharedRouteAnnouncer) run(ctx context.Context) {
 		switch phase {
 		case phaseReady:
 			if lastAnnounce.IsZero() || elapsed(lastAnnounce, now, refresh) {
-				accepted := a.announce(ctx, hint, now)
+				a.announce(out, hint, now)
 				known = phaseReady
 				lastAnnounce = now
-				if c := a.chain(); c != nil && accepted && c.state.lookupDue(now) && a.listedBy(ctx, hint) {
-					c.state.setSeen(now)
-				}
 			}
 		case phaseServing:
 			withdraw(phaseServing)

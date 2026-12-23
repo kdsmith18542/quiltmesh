@@ -381,3 +381,26 @@ func testSplits(count uint64) []uint64 {
 	}
 	return out
 }
+
+func TestChainDonorGivesUpWithoutAnOffer(t *testing.T) {
+	r := newChainRig(t)
+	n := r.node(0, 2, func(cfg *ChainDonor) { cfg.OfferWait = 100 * time.Millisecond })
+	select {
+	case err := <-n.done:
+		if !errors.Is(err, ErrNoOffer) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the donor still waits for an offer")
+	}
+}
+
+// A donor that is stopped while it waits was not left by its requester.
+func TestChainDonorStoppedBeforeAnOffer(t *testing.T) {
+	r := newChainRig(t)
+	n := r.node(0, 2, nil)
+	n.stop()
+	if err := <-n.done; err == nil || errors.Is(err, ErrNoOffer) {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -765,6 +765,8 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				}
 			}
 		}
+		outbox := newRouteOutbox(trackerURLs, httpClient)
+		defer outbox.wait()
 		first := true
 		backoff := time.Second
 		sliceWait := sliceRetryFirst
@@ -827,7 +829,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				(&sharedRouteAnnouncer{
 					plan: current, gov: gov, guards: guards, nodeKey: donorKey,
 					trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
-					operator: operatorTrust,
+					operator: operatorTrust, outbox: outbox,
 				}).run(sessionCtx)
 			}()
 			log.Printf("shared donor session starting for model %s", current.ModelID)

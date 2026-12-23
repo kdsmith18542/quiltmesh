@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -180,6 +181,7 @@ type trackerMessage struct {
 	ts       int64
 	hint     tracker.RouteHint
 	status   int
+	raw      string
 }
 
 // routeTracker is a real tracker that records what donors send it.
@@ -253,7 +255,7 @@ func (rt *routeTracker) serve(w http.ResponseWriter, r *http.Request) {
 	defer rt.mu.Unlock()
 	rt.messages = append(rt.messages, trackerMessage{
 		announce: strings.HasSuffix(r.URL.Path, "/announce"), serving: body.Serving,
-		ts: body.TS, hint: body.Hint, status: rec.status,
+		ts: body.TS, hint: body.Hint, status: rec.status, raw: string(raw),
 	})
 }
 
@@ -624,5 +626,84 @@ func TestMaintainerChainDonorIsListedWithItsCertificate(t *testing.T) {
 	a.start(t)
 	if h := waitTrackerRoutes(t, rt.cli, a.plan.Manifest, "", 1).Routes[0].Hint; h.OperatorCert == "" || h.LayerEnd != 12 {
 		t.Fatalf("hint = %+v", h)
+	}
+}
+
+// hungTracker takes requests and never answers them.
+type hungTracker struct {
+	srv *httptest.Server
+
+	mu   sync.Mutex
+	sent []string
+}
+
+func newHungTracker(t *testing.T) *hungTracker {
+	t.Helper()
+	h := &hungTracker{}
+	release := make(chan struct{})
+	h.srv = httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		h.mu.Lock()
+		h.sent = append(h.sent, string(raw))
+		h.mu.Unlock()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); h.srv.Close() })
+	return h
+}
+
+func (h *hungTracker) bodies() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.sent...)
+}
+
+func TestHungTrackerDoesNotDelayTheOthers(t *testing.T) {
+	hung, rt := newHungTracker(t), newRouteTracker(t)
+	a := chainAnnouncer(t, rt, listedChainPlan(), newTestClock(time.Now()))
+	a.trackerURLs = []string{hung.srv.URL, rt.srv.URL}
+	state := &a.plan.Chain.state
+	within := func(what string, ok func() bool) {
+		t.Helper()
+		start := time.Now()
+		waitUntil(t, what, ok)
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("%s only after %v", what, took)
+		}
+	}
+	messages := func(n int) func() bool { return func() bool { return len(rt.sent()) == n && len(hung.bodies()) == n } }
+	state.set(phaseReady)
+	stop := a.start(t)
+	within("the donor is listed", messages(1))
+	within("the donor is seen", func() bool { return !a.lastSeen().IsZero() })
+	state.set(phaseServing)
+	within("the donor leaves to serve", messages(2))
+	state.set(phaseReady)
+	within("the donor is listed again", messages(3))
+	state.set(phaseFetching)
+	within("the donor withdraws", messages(4))
+	state.set(phaseReady)
+	within("the donor is listed again", messages(5))
+	// A stop reaches every tracker, and waits for the hung one no longer than
+	// one call may take.
+	start := time.Now()
+	stop()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("stopping took %v", took)
+	}
+	if !messages(6)() {
+		t.Fatalf("%d and %d messages", len(rt.sent()), len(hung.bodies()))
+	}
+	if w := rt.withdrawals(); !slices.Equal(w, []bool{true, false, false}) {
+		t.Errorf("serving flags of the withdrawals = %v", w)
+	}
+	rt.checkOrder(t)
+	for i, m := range rt.sent() {
+		if raw := hung.bodies()[i]; raw != m.raw {
+			t.Errorf("message %d differs between trackers:\n%s\n%s", i, raw, m.raw)
+		}
 	}
 }

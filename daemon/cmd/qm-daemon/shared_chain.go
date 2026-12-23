@@ -68,6 +68,9 @@ type chainPlan struct {
 	// state and stamps are shared by the donor's sessions.
 	state  donorState
 	stamps routeStamps
+	// offerWait is how long a requester that joined has to send its offer; 0
+	// uses the default.
+	offerWait time.Duration
 }
 
 // processMeter is the governor's metering of donor processes.
@@ -254,9 +257,9 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 
 	lease := &chainLease{gov: gov, cancel: cancelSession, guards: guards}
 	defer lease.release()
-	return sharednode.ServeChainDonor(sessionCtx, peer, sharednode.ChainDonor{
+	err = sharednode.ServeChainDonor(sessionCtx, peer, sharednode.ChainDonor{
 		Manifest: plan.Manifest, LayerCount: plan.KV.Layers, DonorKey: donorKey,
-		RelayURL: plan.RelayURL, HTTP: httpClient,
+		RelayURL: plan.RelayURL, HTTP: httpClient, OfferWait: plan.Chain.offerWait,
 		Admit: func(offer *sharedproto.Message) (*sharednode.DonorGrant, sharedproto.ErrorCode) {
 			if err := gov.ReportGuards(guards()); err != nil {
 				return nil, sharedproto.ErrCodeNotShared
@@ -315,4 +318,9 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			portable.Add(sr)
 		},
 	})
+	if errors.Is(err, sharednode.ErrNoOffer) {
+		// The requester left: the session is used up, though nothing failed.
+		return errSharedDonorIdleSession
+	}
+	return err
 }
