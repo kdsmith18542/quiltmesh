@@ -199,7 +199,8 @@ func EnvelopeFromDonation(settings DonationSettings, uploadCapBytes uint64) gove
 		downPct = 10
 	}
 	env.Resources.Network.DownPct = float64(downPct)
-	env.Resources.Network.Enabled = settings.SharedMode && settings.Seeding
+	env.Resources.Network.Enabled = settings.Seeding
+	env.ShareDownloads = settings.Seeding
 	env.Guards.IdleOnly = settings.IdleOnly
 	env.Guards.IdleThresholdSec = 300
 	env.Resources.CPU.Enabled = settings.SharedMode && settings.CPU
@@ -265,11 +266,11 @@ func DonationFromEnvelope(env governor.Envelope, paused bool) DonationSettings {
 	if diskGb > maxDiskGb {
 		diskGb = maxDiskGb
 	}
-	seeding := shared && env.Resources.Network.Enabled
+	seeding := env.Resources.Network.Enabled
 	storage := shared && env.Resources.Disk.Enabled
 	cpu := shared && env.Resources.CPU.Enabled
 	gpu := shared && env.Resources.GPU.Enabled
-	pausedOut := paused && shared && (seeding || storage || cpu || gpu)
+	pausedOut := paused && (seeding || storage || cpu || gpu)
 	return DonationSettings{
 		SharedMode:   shared,
 		Seeding:      seeding,
@@ -476,7 +477,11 @@ func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) 
 	req := curEnv.Clone()
 	req.V = governor.EnvelopeVersion
 	req.SharedMode = next.SharedMode
-	req.Resources.Network.Enabled = next.SharedMode && next.Seeding
+	// Leaving Shared mode stops all serving; sharing downloads in Local mode
+	// is switched on again separately (06 #47).
+	seeding := next.Seeding && !(curEnv.SharedMode && !next.SharedMode)
+	req.Resources.Network.Enabled = seeding
+	req.ShareDownloads = seeding
 	req.Resources.Network.UpPct = float64(next.UploadCapPct)
 	req.Resources.Network.DownPct = float64(next.DownCapPct)
 	req.Resources.Disk.Enabled = next.SharedMode && next.StorageCache
@@ -543,7 +548,7 @@ func (s *Store) UpdateDonation(next DonationSettings) (DonationSettings, error) 
 		return curDonation, err
 	}
 	paused := false
-	if out.SharedMode {
+	if out.Active() {
 		paused = next.Paused
 	}
 	prevEnv := s.state.Governor

@@ -341,7 +341,8 @@ describe('Quiltmesh app with daemon API', () => {
     expect(sharedSwitch.getAttribute('aria-checked')).toBe('false');
     const seedSwitch = screen.getByRole('switch', { name: 'Share models I downloaded' });
     expect(seedSwitch.getAttribute('aria-checked')).toBe('false');
-    expect((seedSwitch as HTMLButtonElement).disabled).toBe(true);
+    // Its own switch: usable in Local inference (06 #47).
+    expect((seedSwitch as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(sharedSwitch);
     await waitFor(() => expect(settings.sharedMode).toBe(true));
@@ -624,7 +625,7 @@ describe('Quiltmesh app with daemon API', () => {
     });
     const offSeedSwitch = await screen.findByRole('switch', { name: 'Share models I downloaded' });
     expect(offSeedSwitch.getAttribute('aria-checked')).toBe('false');
-    expect((offSeedSwitch as HTMLButtonElement).disabled).toBe(true);
+    expect((offSeedSwitch as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('P2: keeps local chat in memory only and clears it from memory', async () => {

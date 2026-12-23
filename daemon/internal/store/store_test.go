@@ -146,12 +146,12 @@ func TestSharedModeIsExplicitAndLocalClearsContribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Seeding/a contribution request in Local inference must not survive.
+	// The webview cannot switch sharing on in Local inference (06 #47).
 	local := s.Donation()
 	local.Seeding = true
 	got, err := s.UpdateDonation(local)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("UI share downloads error = %v", err)
 	}
 	if got.SharedMode || got.Seeding {
 		t.Fatalf("Local inference kept donation state: %+v", got)

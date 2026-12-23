@@ -77,7 +77,7 @@ function waitingReason(
   idle?: ApiIdleState | null,
   power?: ApiPowerState | null,
 ): string | null {
-  if (!settings.sharedMode || !settings.seeding || settings.paused) return null;
+  if (!settings.seeding || settings.paused) return null;
   if (power?.onBattery) {
     return power.known
       ? 'Seeding is waiting: this PC is running on battery power.'
@@ -120,7 +120,9 @@ export function ShareDonate({
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const seedView = describeSeedStatus(seedStatus);
   const stateLabel = !settings.sharedMode
-    ? 'Local inference'
+    ? seedStatus?.state === 'seeding'
+      ? `Local inference · sharing ${seedStatus.seeding}`
+      : 'Local inference'
     : settings.paused
       ? 'Shared mode paused'
       : seedStatus?.state === 'seeding'
@@ -195,7 +197,7 @@ export function ShareDonate({
           <span className="eyebrow">Local inference / Shared mode</span>
           <h1>Local by default. Shared only if you choose.</h1>
           <p className="page-lead">
-            Local inference is private and shares nothing. Shared mode is an explicit opt-in for shared inference
+            Local inference is private and shares nothing unless you choose to share your downloads. Shared mode is an explicit opt-in for shared inference
             and/or capped donation.
           </p>
         </div>
@@ -240,7 +242,7 @@ export function ShareDonate({
             checked={settings.sharedMode}
             onChange={setSharedMode}
             label="Enable Shared mode"
-            description="Off: Local inference — private, no donation, no peer-to-peer traffic. On: opt in to Shared mode shared inference and/or contribution; ordinary donors can read prompts, answers and embedding inputs they compute, and you can lower every limit or leave anytime. Enabling Shared mode or raising limits opens a native confirmation dialog."
+            description="Off: Local inference — private, no donation, and no peer-to-peer traffic unless you share your downloads below. On: opt in to Shared mode shared inference and/or contribution; ordinary donors can read prompts, answers and embedding inputs they compute, and you can lower every limit or leave anytime. Enabling Shared mode or raising limits opens a native confirmation dialog."
           />
         </div>
         {settings.sharedMode && (
@@ -259,7 +261,7 @@ export function ShareDonate({
         <section className="card">
           <div className="card-title-row">
             <h2 className="card-title">Ways to help</h2>
-            {settings.sharedMode && anyEnabled && (
+            {anyEnabled && (
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -274,15 +276,12 @@ export function ShareDonate({
           <div className="toggle-card-list">
             <div className="toggle-card">
               <Toggle
-                checked={settings.sharedMode && settings.seeding && !settings.paused}
+                checked={settings.seeding && !settings.paused}
                 onChange={(next) => update({ seeding: next, paused: false })}
                 label="Share models I downloaded"
-                description={settings.sharedMode
-                  ? 'Help other people download files you already chose to keep on this PC. Only these files — never other models.'
-                  : 'Available in Shared mode. Local inference shares nothing.'}
-                disabled={!settings.sharedMode}
+                description="Help other people download files you already chose to keep on this PC. Only these files, never other models. Works in Local inference too. The people downloading and the tracker can see your IP address and which models you share."
               />
-              {settings.sharedMode && settings.seeding && !settings.paused && (
+              {settings.seeding && !settings.paused && (
                 <div className="cap-control">
                   <label htmlFor="upload-cap">Upload limit</label>
                   <div className="range-row">
@@ -355,7 +354,7 @@ export function ShareDonate({
                   <p className="toggle-description">
                     {settings.sharedMode
                       ? 'Choose how much of your CPU time, GPU time, memory and graphics memory Shared mode may use while your PC is idle. Your PC only ever holds pieces of a model. People whose requests run on your PC may be readable by you, and yours by them.'
-                      : 'Available in Shared mode. Local inference shares nothing.'}
+                      : 'Available in Shared mode.'}
                   </p>
                 </div>
               </div>

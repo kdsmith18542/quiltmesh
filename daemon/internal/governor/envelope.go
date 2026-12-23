@@ -58,6 +58,9 @@ var ErrNativeApprovalRequired = errors.New("change requires governor native appr
 type Envelope struct {
 	V          int  `json:"v"`
 	SharedMode bool `json:"sharedMode"`
+	// ShareDownloads keeps the network resource on outside Shared mode, to
+	// serve the user's own downloads and nothing else.
+	ShareDownloads bool `json:"shareDownloads,omitempty"`
 	// Operator marks an operator/boost node envelope governed by its own
 	// explicit caps rather than the volunteer 10%/50 GiB profile. The profile
 	// is set in the governor-owned state file at startup and cannot be changed
@@ -170,15 +173,22 @@ func DefaultEnvelope() Envelope {
 	}
 }
 
+// Active reports whether anything may leave this PC: Shared mode, or sharing
+// the user's own downloads, which is a separate switch (06 #47).
+func (e Envelope) Active() bool {
+	return e.SharedMode || (e.ShareDownloads && e.Resources.Network.Enabled)
+}
+
 // Normalized clears contribution toggles whenever Shared mode is off so
-// leaving Shared mode stops all donated work immediately.
+// leaving Shared mode stops all donated work immediately. Network stays only
+// for the share-downloads switch.
 func (e Envelope) Normalized() Envelope {
 	if !e.SharedMode {
 		e.Resources.CPU.Enabled = false
 		e.Resources.GPU.Enabled = false
 		e.Resources.RAM.Enabled = false
 		e.Resources.Disk.Enabled = false
-		e.Resources.Network.Enabled = false
+		e.Resources.Network.Enabled = e.Resources.Network.Enabled && e.ShareDownloads
 	}
 	return e
 }
@@ -382,6 +392,10 @@ func ApplyUIUpdate(cur, next Envelope) (Envelope, error) {
 
 	if err := requireNoIncreaseFloat("sharePct", cur.SharePct, next.SharePct); err != nil {
 		return Envelope{}, err
+	}
+	// Already-approved seeding may stay on as the user leaves Shared mode.
+	if next.ShareDownloads && !cur.ShareDownloads && !cur.Resources.Network.Enabled {
+		return Envelope{}, fmt.Errorf("%w: sharing downloads requires native confirmation", ErrNativeApprovalRequired)
 	}
 	// Resources: UI may switch a resource off, never on.
 	for name, pair := range map[string][2]bool{

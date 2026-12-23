@@ -532,8 +532,14 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
     let disk_bytes = json_number_at(env, &["resources", "disk", "maxBytes"])?;
     let lease_ms = json_number_at(env, &["leaseMs"])?;
     let gib = 1024.0 * 1024.0 * 1024.0;
+    // Sharing exposes this PC's address, in either mode (06 #47).
+    let ip_line = if net {
+        "Sharing your downloads lets the people downloading them and the tracker see your IP address and which models you share.\n\n"
+    } else {
+        ""
+    };
     Ok(format!(
-        "Shared mode: {}\n\n{}Network seeding donation: {} (up to {:.1}% of upload)\nCPU donation: {} (up to {:.1}% duty)\nGPU donation: {} (up to {:.1}% duty)\nRAM allowance: {:.1} GiB\nGraphics memory allowance: {:.1} GiB\nDisk cache allowance: {:.1} GiB\nLease: {:.0} ms\n\nShared mode can run work on other people's machines and lets donors read the prompts and answers they compute; a malicious host can inspect its machine. Local inference remains private. You can lower limits, disable resources or leave Shared mode at any time.",
+        "Shared mode: {}\n\n{}Network seeding donation: {} (up to {:.1}% of upload)\nCPU donation: {} (up to {:.1}% duty)\nGPU donation: {} (up to {:.1}% duty)\nRAM allowance: {:.1} GiB\nGraphics memory allowance: {:.1} GiB\nDisk cache allowance: {:.1} GiB\nLease: {:.0} ms\n\n{}Shared mode can run work on other people's machines and lets donors read the prompts and answers they compute; a malicious host can inspect its machine. Local inference remains private. You can lower limits, disable resources or leave Shared mode at any time.",
         on_off(shared),
         share_line,
         on_off(net),
@@ -545,7 +551,8 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
         ram_bytes / gib,
         vram_bytes / gib,
         disk_bytes / gib,
-        lease_ms
+        lease_ms,
+        ip_line
     ))
 }
 
@@ -943,6 +950,7 @@ mod tests {
         let summary = governor_confirmation_text(&sample_envelope()).unwrap();
         assert!(summary.contains("Shared mode: ON"));
         assert!(summary.contains("Network seeding donation: ON"));
+        assert!(summary.contains("see your IP address"));
         assert!(summary.contains("donors read the prompts"));
         // An envelope without a share shows 0%.
         assert!(summary.contains("Share of this PC: 0%"));

@@ -3,7 +3,7 @@ import { DaemonError, isTauriRuntime, type ApiDonationSettings, type ApiGovernor
 /** True when a UI settings change would enable Shared work or raise a cap. */
 export function requiresNativeApproval(current: ApiDonationSettings, next: ApiDonationSettings): boolean {
   if (!current.sharedMode && next.sharedMode) return true;
-  if (next.sharedMode && !current.seeding && next.seeding) return true;
+  if (!current.seeding && next.seeding) return true;
   if (next.storageCache && !current.storageCache) return true;
   if (next.cpu && !current.cpu) return true;
   if (next.gpu && !current.gpu) return true;
@@ -30,7 +30,9 @@ export function envelopeForSettings(
   const out = JSON.parse(JSON.stringify(env)) as ApiGovernorEnvelope;
   out.v = 0;
   out.sharedMode = next.sharedMode;
-  out.resources.network.enabled = next.sharedMode && next.seeding;
+  out.resources.network.enabled = next.seeding;
+  // Sharing downloads is its own switch in both modes (06 #47).
+  out.shareDownloads = next.seeding;
   out.resources.network.upPct = next.uploadCapPct;
   out.resources.network.downPct = next.downCapPct;
   out.resources.disk.enabled = next.sharedMode && next.storageCache;

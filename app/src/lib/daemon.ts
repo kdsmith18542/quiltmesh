@@ -303,6 +303,8 @@ export interface ApiGovernorDutyResource {
 export interface ApiGovernorEnvelope {
   v: number;
   sharedMode: boolean;
+  /** Network stays on outside Shared mode, for the user's own downloads. */
+  shareDownloads?: boolean;
   operator?: boolean;
   /** Volunteer share 0-100 (06 #60); absent in older envelopes means 0. */
   sharePct?: number;

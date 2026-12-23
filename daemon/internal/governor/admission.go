@@ -62,7 +62,7 @@ type GuardState struct {
 // EvaluateGuards checks envelope guards before donor work. Unknown idle/power
 // state fails closed; foreground/battery/metered pause work when guarded.
 func EvaluateGuards(env Envelope, guards GuardState) (bool, DenyReason) {
-	if !env.SharedMode {
+	if !env.Active() {
 		return false, DenySharedModeOff
 	}
 	if env.Guards.IdleOnly {

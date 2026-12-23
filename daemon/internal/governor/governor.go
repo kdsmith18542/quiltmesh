@@ -99,7 +99,9 @@ func (g *Governor) applyLocked(next Envelope, now time.Time) error {
 		return err
 	}
 	leaseTTL := time.Duration(next.LeaseMs) * time.Millisecond
-	if !next.SharedMode {
+	// Leaving Shared mode ends every lease, including when downloads stay
+	// shared; the seeder takes a new one.
+	if !next.Active() || (g.env.SharedMode && !next.SharedMode) {
 		g.leases.RevokeAll()
 	}
 	if err := g.leases.SetTTL(leaseTTL); err != nil {
@@ -144,7 +146,7 @@ func (g *Governor) ApplyNativeUpdate(next Envelope, now time.Time) (Envelope, er
 func (g *Governor) GrantLease(now time.Time) (Lease, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.env.SharedMode {
+	if !g.env.Active() {
 		return Lease{}, ErrSharedModeOff
 	}
 	return g.leases.Grant(now)
@@ -154,7 +156,7 @@ func (g *Governor) GrantLease(now time.Time) (Lease, error) {
 func (g *Governor) RenewLease(id string, now time.Time) (Lease, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.env.SharedMode {
+	if !g.env.Active() {
 		return Lease{}, ErrSharedModeOff
 	}
 	return g.leases.Renew(id, now)
@@ -193,7 +195,7 @@ func (g *Governor) Leases(now time.Time) []Lease {
 // resourceGateLocked performs Shared mode, resource toggle, memory toggle,
 // guard and lease checks common to admission and per-quantum continuation.
 func (g *Governor) resourceGateLocked(resource ResourceKind, leaseID string, guards GuardState, now time.Time) (DenyReason, bool) {
-	if !g.env.SharedMode {
+	if !g.env.SharedMode && !(resource == ResourceNetwork && g.env.Active()) {
 		return DenySharedModeOff, false
 	}
 	switch resource {
@@ -313,7 +315,7 @@ func (g *Governor) Admit(req AdmissionRequest, limits AdmissionLimits, guards Gu
 func (g *Governor) GuardsAllowed(guards GuardState) (bool, DenyReason) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.env.SharedMode {
+	if !g.env.Active() {
 		return false, DenySharedModeOff
 	}
 	return EvaluateGuards(g.env, guards)

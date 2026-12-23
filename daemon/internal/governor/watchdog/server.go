@@ -483,7 +483,7 @@ func (s *Server) handleLeaseGrant(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	now := s.now()
 	allowed, reason := s.guardsAllowedLocked(now)
-	if !s.gov.Envelope().SharedMode {
+	if !s.gov.Envelope().Active() {
 		writeErr(w, http.StatusForbidden, string(governor.DenySharedModeOff))
 		return
 	}
@@ -505,7 +505,7 @@ func (s *Server) handleLeaseRenew(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	if !s.gov.Envelope().SharedMode {
+	if !s.gov.Envelope().Active() {
 		s.gov.RevokeAllLeases()
 		writeErr(w, http.StatusForbidden, string(governor.DenySharedModeOff))
 		return

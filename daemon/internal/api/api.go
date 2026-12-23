@@ -1948,7 +1948,7 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 			writeGovernorError(w, err)
 			return
 		}
-		paused := updated.SharedMode && next.Paused
+		paused := updated.Active() && next.Paused
 		mirrorErr := s.store.MirrorGovernorEnvelope(updated, paused)
 		s.applyEnvelopeHook(updated)
 		if mirrorErr != nil {

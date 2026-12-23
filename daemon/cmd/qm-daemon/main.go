@@ -479,6 +479,7 @@ func applyPendingGovernorEnvelope(stateDir string, client *watchdog.Client) erro
 	if errors.Is(updateErr, governor.ErrNativeApprovalRequired) {
 		leave := client.Envelope().Clone()
 		leave.SharedMode = false
+		leave.Resources.Network.Enabled = false
 		leave = leave.Normalized()
 		if _, err := client.UpdateUI(leave); err != nil {
 			return err

@@ -384,7 +384,7 @@ func (s *Service) shouldSeedLockedWithGuardLocked(guard governor.GuardState, now
 	if s.gov == nil {
 		return false
 	}
-	if !s.settings.SharedMode || !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 {
+	if !s.settings.Seeding || s.settings.Paused || s.settings.UploadCapPct <= 0 {
 		return false
 	}
 	s.refreshUploadLocked(now)
@@ -452,11 +452,14 @@ func (s *Service) pushSidecarRate(settings store.DonationSettings) {
 	if s.gov != nil {
 		env := s.gov.Envelope()
 		net := env.Resources.Network
-		if env.SharedMode && net.Enabled {
-			if settings.SharedMode && settings.Seeding && !settings.Paused {
+		if env.Active() && net.Enabled {
+			if settings.Seeding && !settings.Paused {
 				upMbit = effectiveRateMbitFor(net.UpPct, net.UpKbpsOverride, s.uplink, env.Operator)
 			}
-			downMbit = effectiveRateMbitFor(net.DownPct, net.DownKbpsOverride, s.downlink, env.Operator)
+			// Local downloads are never rate-limited by donation caps.
+			if env.SharedMode {
+				downMbit = effectiveRateMbitFor(net.DownPct, net.DownKbpsOverride, s.downlink, env.Operator)
+			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -521,6 +524,14 @@ func (s *Service) sharedModeEnabled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.settings.SharedMode
+}
+
+// sharingEnabled reports whether anything may be served: Shared mode or the
+// separate switch for the user's own downloads (06 #47).
+func (s *Service) sharingEnabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings.SharedMode || s.settings.Seeding
 }
 
 // handleUploadBytes accumulates seeding upload bytes reported by the
@@ -601,17 +612,17 @@ func (s *Service) guardTick() {
 		s.mu.Unlock()
 		return
 	}
-	shared := s.settings.SharedMode
+	enabled := s.settings.SharedMode || s.settings.Seeding
 	before := s.uploadMonth
 	s.refreshUploadLocked(now)
 	monthChanged := s.uploadMonth != before
 	wasGuardPaused := s.guardPaused
 	guardOK := false
-	if shared {
+	if enabled {
 		guardOK, _ = s.gov.GuardsAllowed(guard)
 	}
-	paused := !shared || !guardOK
-	s.guardPaused = shared && paused
+	paused := !enabled || !guardOK
+	s.guardPaused = enabled && paused
 	active := len(s.seeds) > 0
 	if paused {
 		s.revokeLeaseLocked()
@@ -619,7 +630,7 @@ func (s *Service) guardTick() {
 		if active {
 			pauseReason := "guard"
 			switch {
-			case !shared:
+			case !enabled:
 				pauseReason = "shared_off"
 				s.logf("transfer: Shared mode disabled; stopping seeding")
 			case guard.Foreground:
@@ -727,19 +738,19 @@ func (s *Service) applySettingsWithEnvelope(settings store.DonationSettings, env
 		s.logf("transfer: governor envelope update failed: %v", err)
 	}
 	s.uploadCapBytes = effectiveUploadCapBytes(env, s.uploadCapFallback)
-	shared := settings.SharedMode
+	enabled := settings.SharedMode || settings.Seeding
 	guardOK := false
-	if shared {
+	if enabled {
 		guardOK, _ = s.gov.GuardsAllowed(guard)
 	}
-	s.guardPaused = shared && !guardOK
+	s.guardPaused = enabled && !guardOK
 	s.refreshUploadLocked(now)
-	if !shared {
+	if !enabled {
 		s.revokeLeaseLocked()
 		s.mu.Unlock()
-		// Local inference: stop all Shared mode work and the sidecar
+		// Nothing shared: stop all Shared mode work and the sidecar
 		// (seeding, P2P fetch, listeners and port mappings) immediately.
-		// Do not start or talk to the sidecar in this mode.
+		// Do not start or talk to the sidecar in this state.
 		s.stopAllSeeds()
 		if s.sidecar != nil {
 			s.sidecar.Stop()
@@ -786,7 +797,7 @@ func (s *Service) applySettingsWithEnvelope(settings store.DonationSettings, env
 }
 
 func (s *Service) startMissingSeeds() {
-	if !s.sharedModeEnabled() {
+	if !s.sharingEnabled() {
 		return
 	}
 	locals := s.store.LocalModels()

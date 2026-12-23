@@ -1735,7 +1735,6 @@ printf 'exit\n' >> "` + logPath + `"
 	})
 	defer svc.Close()
 	settings := st.Donation() // default Local inference
-	settings.Seeding = true   // even a stray seeding flag must not act in Local
 	svc.ApplySettings(settings)
 	svc.ModelDownloaded(entry.ID)
 	if peers := svc.DiscoverPeers(context.Background(), "man:test"); len(peers) != 0 {
@@ -1754,6 +1753,7 @@ printf 'exit\n' >> "` + logPath + `"
 
 	// Enabling Shared mode starts the sidecar and seeds; leaving stops both.
 	settings.SharedMode = true
+	settings.Seeding = true
 	svc.ApplySettings(settings)
 	deadline := time.Now().Add(4 * time.Second)
 	for {
@@ -1767,7 +1767,7 @@ printf 'exit\n' >> "` + logPath + `"
 		time.Sleep(20 * time.Millisecond)
 	}
 	settings.SharedMode = false
-	settings.Seeding = true
+	settings.Seeding = false // leaving Shared mode switches sharing off
 	svc.ApplySettings(settings)
 	deadline = time.Now().Add(4 * time.Second)
 	for {
@@ -1826,7 +1826,8 @@ func TestEnvelopeFromDonationMapsGovernorPolicy(t *testing.T) {
 	local := settings
 	local.SharedMode = false
 	env = envelopeFromDonation(local, 0)
-	if env.SharedMode || env.Resources.Network.Enabled || env.Resources.CPU.Enabled || env.Resources.GPU.Enabled ||
+	// Sharing downloads is its own switch (06 #47); nothing else survives.
+	if env.SharedMode || !env.ShareDownloads || !env.Resources.Network.Enabled || env.Resources.CPU.Enabled || env.Resources.GPU.Enabled ||
 		env.Resources.Disk.Enabled || env.Resources.RAM.Enabled {
 		t.Fatalf("Local inference envelope kept Shared resources: %+v", env)
 	}
@@ -1969,7 +1970,7 @@ printf 'exit\n' >> "` + logPath + `"
 	// Shared -> Local mode boundary stops the sidecar and revokes leases.
 	left := settings
 	left.SharedMode = false
-	left.Seeding = true // stray toggle must be normalized away
+	left.Seeding = false
 	svc.ApplySettings(left)
 	deadline := time.Now().Add(5 * time.Second)
 	for {

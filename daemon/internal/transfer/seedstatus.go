@@ -7,7 +7,7 @@ import (
 
 // Seed status states reported to the app.
 const (
-	SeedStateOff      = "off"      // Shared mode, seeding or sharing is switched off
+	SeedStateOff      = "off"      // seeding or sharing is switched off
 	SeedStateWaiting  = "waiting"  // switched on but nothing is being seeded; Reason says why
 	SeedStateStarting = "starting" // a model's files are being prepared for seeding
 	SeedStateSeeding  = "seeding"  // at least one model is being served to peers
@@ -15,7 +15,6 @@ const (
 
 // Seed status reasons (machine codes; the app words them).
 const (
-	SeedReasonSharedModeOff    = "shared_mode_off"
 	SeedReasonSeedingOff       = "seeding_off"
 	SeedReasonPaused           = "paused"
 	SeedReasonNoHelper         = "no_transfer_helper"
@@ -103,8 +102,6 @@ func (s *Service) SeedStatus() SeedStatus {
 		}
 	}
 	switch {
-	case !s.settings.SharedMode:
-		st.State, st.Reason = SeedStateOff, SeedReasonSharedModeOff
 	case !s.settings.Seeding:
 		st.State, st.Reason = SeedStateOff, SeedReasonSeedingOff
 	case s.settings.Paused:

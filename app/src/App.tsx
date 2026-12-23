@@ -314,7 +314,7 @@ export default function App() {
         setStatus((current) =>
           current ? { ...current, sharing: saved, mode: saved.sharedMode ? 'shared' : 'local' } : current,
         );
-        setNotice('Native approval granted. Shared mode settings updated.');
+        setNotice('Native approval granted. Sharing settings updated.');
         return;
       }
       const saved = await daemonApi.updateSettings(next);

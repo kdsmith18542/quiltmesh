@@ -114,10 +114,10 @@ func okTracker(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"peers":[],"interval":1800}`))
 }
 
-func TestSeedStatusOffUntilSharedModeAndSeeding(t *testing.T) {
+func TestSeedStatusOffUntilSeeding(t *testing.T) {
 	svc, st := newSeedStatusService(t, okTracker, true)
-	if got := svc.SeedStatus(); got.State != SeedStateOff || got.Reason != SeedReasonSharedModeOff {
-		t.Fatalf("default status = %+v, want off/shared_mode_off", got)
+	if got := svc.SeedStatus(); got.State != SeedStateOff || got.Reason != SeedReasonSeedingOff {
+		t.Fatalf("default status = %+v, want off/seeding_off", got)
 	}
 	settings := st.Donation()
 	settings.SharedMode = true
@@ -172,3 +172,15 @@ func TestStatusErrorTruncates(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestSharesDownloadsInLocalMode(t *testing.T) {
+	svc, st := newSeedStatusService(t, okTracker, true)
+	settings := st.Donation()
+	settings.Seeding = true
+	svc.ApplySettings(settings)
+	waitSeedStatus(t, svc, func(s SeedStatus) bool { return s.State == SeedStateSeeding })
+
+	settings.Seeding = false
+	svc.ApplySettings(settings)
+	waitSeedStatus(t, svc, func(s SeedStatus) bool { return s.State == SeedStateOff && s.Seeding == 0 })
+}
