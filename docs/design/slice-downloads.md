@@ -94,9 +94,14 @@ mirror first. Each tile is checked against its BLAKE3 ID before it is written
 into place. There is no whole-file SHA-256 check, because the file is partial
 by design. A record beside the file lists the verified tile IDs.
 
-Before the donor announces the slice, the listed tiles are hashed again from
-the file. A missing or mismatched tile is fetched again, and the slice is not
-served until all pass.
+Before the donor announces the slice, the selected tiles are hashed again from
+the file: on the first join in a daemon process, after any fetch, and whenever
+the slice file's identity (inode), size or modification time has changed.
+Otherwise a later join does not hash them again, so idle sessions that rotate
+cost no work outside the donor's share. A change that keeps all three, such as
+damage on the disk itself, is not noticed until the daemon restarts. A missing
+or mismatched tile is fetched again, and the slice is not served until all
+pass.
 
 ### Storage
 

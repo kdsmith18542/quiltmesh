@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,6 +58,11 @@ func (s *sliceSelection) current(path string, start, end uint64) bool {
 	}
 	info, err := os.Stat(path)
 	return err == nil && os.SameFile(info, s.file) && info.Size() == s.file.Size()
+}
+
+// unchanged reports whether now is the file was describes, unwritten since.
+func unchanged(was, now fs.FileInfo) bool {
+	return was != nil && os.SameFile(was, now) && was.Size() == now.Size() && was.ModTime().Equal(now.ModTime())
 }
 
 // sliceDeps is what preparing a slice needs from the rest of the daemon.
@@ -157,9 +163,8 @@ func waitForSliceGuards(ctx context.Context, gov governor.Controller, guards fun
 	}
 }
 
-// fillSlice fetches what the range needs and verifies it. Every join hashes
-// each tile of the slice once, and a tile hashed before an interrupted attempt
-// is not hashed again. The planner runs once for a slice.
+// fillSlice fetches what the range needs and verifies it. The planner runs once
+// for a slice.
 func (p *sharedDonorPlan) fillSlice(ctx context.Context, deps sliceDeps) error {
 	c := p.Chain
 	c.RangeWeights = 0
@@ -194,7 +199,6 @@ func (p *sharedDonorPlan) fillSlice(ctx context.Context, deps sliceDeps) error {
 		return err
 	}
 	c.RangeWeights = c.selection.weights
-	c.checked = nil // the next join reads the slice again
 	return nil
 }
 
@@ -263,12 +267,27 @@ func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error
 
 // fetchVerified fetches the tiles and hashes those not yet checked. A tile that
 // fails is fetched once more.
+//
+// A tile stays checked, across joins, until something is fetched or the slice
+// file's identity, size or modification time changes: rehashing on every join
+// would be work outside the donor's share, as idle sessions rotate.
 func (p *sharedDonorPlan) fetchVerified(ctx context.Context, deps sliceDeps, tiles []manifest.Tile) error {
 	c := p.Chain
 	for range 2 {
+		held := download.SliceRecord(c.Slice)
+		fetching := slices.ContainsFunc(tiles, func(t manifest.Tile) bool { return !held[t.ID] })
 		if err := deps.fetch(ctx, p.ModelID, c.Slice, tiles); err != nil {
 			return err
 		}
+		// Taken before hashing, so that a write during it is noticed later.
+		info, err := os.Stat(c.Slice)
+		if err != nil {
+			return err
+		}
+		if fetching || !unchanged(c.checkedFile, info) {
+			c.checked = nil
+		}
+		c.checkedFile = info
 		bad := 0
 		for _, t := range tiles {
 			if c.checked[t.Offset] {

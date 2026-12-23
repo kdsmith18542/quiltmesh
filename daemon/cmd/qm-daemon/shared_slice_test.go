@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -471,9 +472,24 @@ func TestDonorLoopResumesASliceWhenTheGuardsClear(t *testing.T) {
 // since the last call.
 func (f *sliceFixture) hashedOnce(t *testing.T, tiles []manifest.Tile) {
 	t.Helper()
+	f.hashedTimes(t, tiles, 1)
+}
+
+// hashedAfterFetch is hashedOnce, except that the header was hashed before it
+// was parsed and again once the fetch had written the other tiles.
+func (f *sliceFixture) hashedAfterFetch(t *testing.T, tiles []manifest.Tile) {
+	t.Helper()
+	f.hashedTimes(t, tiles, 2)
+}
+
+func (f *sliceFixture) hashedTimes(t *testing.T, tiles []manifest.Tile, header int) {
+	t.Helper()
 	want := map[uint64]int{}
 	for _, tile := range tiles {
 		want[tile.Offset] = 1
+		if tile.Role == "header" {
+			want[tile.Offset] = header
+		}
 	}
 	if !maps.Equal(f.hashed, want) {
 		t.Fatalf("hashes by offset = %v, want %v", f.hashed, want)
@@ -481,23 +497,106 @@ func (f *sliceFixture) hashedOnce(t *testing.T, tiles []manifest.Tile) {
 	f.hashed = map[uint64]int{}
 }
 
-// Each join hashes the slice once; a later one neither plans nor downloads.
-func TestSecondJoinHashesEachTileOnceWithoutThePlanner(t *testing.T) {
+// Idle sessions rotate, so a join of an untouched slice must cost nothing.
+func TestLaterJoinOfAnUntouchedSliceDoesNotHashIt(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	f.hashedAfterFetch(t, f.calls()[1])
+	requests := len(f.requests)
+	weights := f.plan.Chain.RangeWeights
+	for range 3 {
+		if err := f.prepare(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.hashed) != 0 {
+		t.Fatalf("hashes by offset = %v", f.hashed)
+	}
+	if f.planned != 1 || len(f.requests) != requests || f.plan.Chain.RangeWeights != weights {
+		t.Fatalf("%d planner runs, requests %v, range weights %d", f.planned, f.requests[requests:], f.plan.Chain.RangeWeights)
+	}
+}
+
+func TestChangedSliceFileIsHashedAgain(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, path string, info os.FileInfo){
+		"modification time": func(t *testing.T, path string, info os.FileInfo) {
+			later := info.ModTime().Add(time.Second)
+			if err := os.Chtimes(path, later, later); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another file of the same size and time": func(t *testing.T, path string, info os.FileInfo) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path+".copy", data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path+".copy", info.ModTime(), info.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path+".copy", path); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSliceFixture(t)
+			if err := f.prepare(); err != nil {
+				t.Fatal(err)
+			}
+			tiles := f.calls()[1]
+			f.hashed = map[uint64]int{}
+			info, err := os.Stat(f.plan.Chain.Slice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			change(t, f.plan.Chain.Slice, info)
+			if err := f.prepare(); err != nil {
+				t.Fatal(err)
+			}
+			f.hashedOnce(t, tiles)
+		})
+	}
+}
+
+// A fetch is followed by a full hash even if the file looks unchanged.
+func TestSliceIsHashedAgainAfterAFetch(t *testing.T) {
 	f := newSliceFixture(t)
 	if err := f.prepare(); err != nil {
 		t.Fatal(err)
 	}
 	tiles := f.calls()[1]
-	f.hashedOnce(t, tiles)
-	requests := len(f.requests)
-	weights := f.plan.Chain.RangeWeights
+	f.hashed = map[uint64]int{}
+	path := f.plan.Chain.Slice
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Forget one tile, so that the next join fetches it.
+	var ids []string
+	for _, tile := range tiles[:len(tiles)-1] {
+		ids = append(ids, tile.ID)
+	}
+	record, err := json.Marshal(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".tiles", record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fetch := f.deps.fetch
+	f.deps.fetch = func(ctx context.Context, id, path string, tiles []manifest.Tile) error {
+		err := fetch(ctx, id, path, tiles)
+		return errors.Join(err, os.Chtimes(path, info.ModTime(), info.ModTime()))
+	}
 	if err := f.prepare(); err != nil {
 		t.Fatal(err)
 	}
 	f.hashedOnce(t, tiles)
-	if f.planned != 1 || len(f.requests) != requests || f.plan.Chain.RangeWeights != weights {
-		t.Fatalf("%d planner runs, requests %v, range weights %d", f.planned, f.requests[requests:], f.plan.Chain.RangeWeights)
-	}
 }
 
 func TestResumeAfterAPauseRedoesNothing(t *testing.T) {
@@ -506,8 +605,8 @@ func TestResumeAfterAPauseRedoesNothing(t *testing.T) {
 	defer cancel()
 	hashes := 0
 	f.onHash = func() {
-		// Stop after the header and one more tile have been hashed.
-		if hashes++; hashes == 3 {
+		// Stop after the header, twice, and one more tile have been hashed.
+		if hashes++; hashes == 4 {
 			cancel()
 		}
 	}
@@ -522,7 +621,7 @@ func TestResumeAfterAPauseRedoesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := f.calls()
-	f.hashedOnce(t, calls[len(calls)-1])
+	f.hashedAfterFetch(t, calls[len(calls)-1])
 	if f.planned != 1 || len(f.requests) != requests {
 		t.Fatalf("%d planner runs, requests %v", f.planned, f.requests[requests:])
 	}
@@ -565,7 +664,7 @@ func TestSliceThatIsGoneIsPlannedAgain(t *testing.T) {
 	if err := f.prepare(); err != nil {
 		t.Fatal(err)
 	}
-	f.hashedOnce(t, tiles)
+	f.hashedAfterFetch(t, tiles)
 	for _, tile := range tiles {
 		if !f.holds(t, tile) {
 			t.Fatalf("tile %s is not in the slice", tile.ID)

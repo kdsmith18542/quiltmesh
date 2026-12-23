@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -52,13 +53,14 @@ type chainPlan struct {
 	// sliceDir holds the slice and everything kept beside it.
 	sliceDir string
 	deps     sliceDeps
-	// selection and checked carry a slice's preparation from one attempt to the
-	// next: what the range needs, and the offsets of the tiles already hashed
-	// for the next join.
-	selection *sliceSelection
-	checked   map[uint64]bool
-	options   skippy.Options
-	tracker   processMeter
+	// selection, checked and checkedFile carry a slice's preparation from one
+	// join to the next: what the range needs, the offsets of the tiles hashed
+	// since the last fetch, and the file as it was when they were.
+	selection   *sliceSelection
+	checked     map[uint64]bool
+	checkedFile fs.FileInfo
+	options     skippy.Options
+	tracker     processMeter
 }
 
 // processMeter is the governor's metering of donor processes.
