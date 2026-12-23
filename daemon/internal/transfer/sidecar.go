@@ -187,6 +187,21 @@ func (s *sidecar) nextIDLocked() uint64 {
 	return s.nextID
 }
 
+// write sends one command line. Stop may run at any time, so the pipe is read
+// under startMu and a stopped sidecar is an error.
+func (s *sidecar) write(raw []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.startMu.Lock()
+	in := s.stdin
+	s.startMu.Unlock()
+	if in == nil {
+		return errors.New("transfer sidecar is stopped")
+	}
+	_, err := in.Write(raw)
+	return err
+}
+
 func (s *sidecar) begin(ctx context.Context, command map[string]any) (uint64, chan sidecarEvent, chan struct{}, error) {
 	done, err := s.ensureStarted()
 	if err != nil {
@@ -204,10 +219,7 @@ func (s *sidecar) begin(ctx context.Context, command map[string]any) (uint64, ch
 		return 0, nil, nil, err
 	}
 	raw = append(raw, '\n')
-	s.writeMu.Lock()
-	_, werr := s.stdin.Write(raw)
-	s.writeMu.Unlock()
-	if werr != nil {
+	if werr := s.write(raw); werr != nil {
 		s.unregister(id)
 		return 0, nil, nil, werr
 	}
@@ -448,9 +460,7 @@ func (s *sidecar) FetchWithParity(
 			s.subsMu.Unlock()
 			raw, _ := json.Marshal(map[string]any{"cmd": "cancel", "id": cid, "fetch_id": id})
 			raw = append(raw, '\n')
-			s.writeMu.Lock()
-			_, _ = s.stdin.Write(raw)
-			s.writeMu.Unlock()
+			_ = s.write(raw)
 			cancelTimer = time.After(3 * time.Second)
 		case <-cancelTimer:
 			return nil, ctx.Err()
