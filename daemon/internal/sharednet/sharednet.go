@@ -53,9 +53,19 @@ var (
 	ErrInvalidConfig = errors.New("sharednet: invalid config")
 	ErrInvalidFrame  = errors.New("sharednet: invalid frame")
 	ErrRelayRejected = errors.New("sharednet: relay rejected request")
-	ErrPeerRejected  = errors.New("sharednet: peer handshake rejected")
-	ErrNotRelayOnly  = errors.New("sharednet: relay-only https path required")
+	// ErrRelayFull reports a relay that refused a new session because it is
+	// at its session limit. Callers treat it as busy, not as a failed donor.
+	ErrRelayFull    = errors.New("sharednet: relay session limit reached")
+	ErrPeerRejected = errors.New("sharednet: peer handshake rejected")
+	ErrNotRelayOnly = errors.New("sharednet: relay-only https path required")
 )
+
+func relayHTTPError(status int, body []byte) error {
+	if status == http.StatusServiceUnavailable && strings.Contains(string(body), "relay session limit reached") {
+		return fmt.Errorf("%w: HTTP %d", ErrRelayFull, status)
+	}
+	return fmt.Errorf("%w: HTTP %d", ErrRelayRejected, status)
+}
 
 var (
 	sessionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$`)
@@ -478,14 +488,14 @@ func (e *Endpoint) Send(ctx context.Context, frame []byte) error {
 			}
 			return fmt.Errorf("%w: %v", ErrRelayRejected, err)
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		status := resp.StatusCode
 		resp.Body.Close()
 		if status == http.StatusAccepted || status == http.StatusOK {
 			return nil
 		}
 		if status != http.StatusTooManyRequests {
-			return fmt.Errorf("%w: HTTP %d", ErrRelayRejected, status)
+			return relayHTTPError(status, body)
 		}
 		if _, hasDeadline := ctx.Deadline(); !hasDeadline && time.Since(start) >= maxRelayBackpressureWait {
 			return fmt.Errorf("%w: HTTP 429", ErrRelayRejected)
@@ -549,9 +559,9 @@ func (e *Endpoint) recvOnce(ctx context.Context, waitMS string) ([]byte, error) 
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, fmt.Errorf("%w: HTTP %d", ErrRelayRejected, resp.StatusCode)
+		return nil, relayHTTPError(resp.StatusCode, body)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, relaywire.MaxFrameBytes+1))
 	resp.Body.Close()

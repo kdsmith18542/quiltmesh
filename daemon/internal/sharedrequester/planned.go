@@ -1,0 +1,593 @@
+package sharedrequester
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
+)
+
+var (
+	// ErrSharedFull reports that Shared mode is full right now: the tracker's
+	// line is full, an address already holds its limit, or the wait timed out.
+	ErrSharedFull = errors.New("sharedrequester: shared mode is full")
+	// ErrPartialReply wraps a reply that failed after tokens had arrived. The
+	// tokens already streamed stay with the caller; no retry is attempted.
+	ErrPartialReply = errors.New("sharedrequester: partial reply")
+)
+
+const (
+	plannedMaxWait       = 5 * time.Minute
+	plannedRetryDefault  = 5 * time.Second
+	plannedRelayFullWait = 5 * time.Second
+)
+
+// NoRouteError reports that even all helping and busy donors cannot run the
+// model. Needed is the estimated number of donors still missing.
+type NoRouteError struct{ Needed int }
+
+func (e *NoRouteError) Error() string {
+	if e == nil || e.Needed < 1 {
+		return "sharedrequester: no eligible relay-only route"
+	}
+	return fmt.Sprintf("sharedrequester: no route, %d more donors needed", e.Needed)
+}
+
+func (e *NoRouteError) Unwrap() error { return ErrNoRoute }
+
+// DonorError names the donor whose stage failed. Chain failures wrap it so a
+// planned request can retry without that donor before any text arrives.
+type DonorError struct {
+	DonorID string
+	Err     error
+}
+
+func (e *DonorError) Error() string {
+	if e == nil {
+		return "sharedrequester: donor failed"
+	}
+	if e.DonorID == "" {
+		return fmt.Sprintf("sharedrequester: donor failed: %v", e.Err)
+	}
+	return fmt.Sprintf("sharedrequester: donor %s: %v", e.DonorID, e.Err)
+}
+
+func (e *DonorError) Unwrap() error { return e.Err }
+
+// PlannedRequest is a reply on a chain of donors the tracker planned.
+type PlannedRequest struct {
+	Model        chainplan.Model
+	TemplateHash string
+	PromptTokens []uint64
+	MaxTokens    uint64
+	DeadlineMs   uint64
+	Sampling     Sampling
+	OnTokens     func([]uint64)
+	OnWait       func(position int)
+	// OnConnect is called once a route has been verified and the chain is
+	// about to connect to its donors.
+	OnConnect func()
+}
+
+type plannedHop struct {
+	ann        tracker.RouteAnnounceRequest
+	start, end int
+	maintainer *rolecert.VerifiedCertificate
+}
+
+type plannedAsk struct {
+	stages       []plannedHop
+	ticket       string
+	trackerURL   string
+	position     int
+	retrySeconds int
+	reason       string
+	needed       int
+}
+
+// validatePlanned checks the request and fills in first-version defaults.
+func (s *Service) validatePlanned(req PlannedRequest) (maxTokens, deadlineMs uint64, err error) {
+	if s == nil || s.Ledger == nil || req.Model.Layers <= 0 ||
+		!manifestRE.MatchString(req.Model.Manifest) || !templateHashRE.MatchString(req.TemplateHash) ||
+		len(req.PromptTokens) == 0 || len(req.PromptTokens) > sharedproto.MaxTokensPerFrame ||
+		len(req.PromptTokens) > chainplan.ContextTokens {
+		return 0, 0, ErrInvalidRequest
+	}
+	for _, tok := range req.PromptTokens {
+		if tok > math.MaxUint32 {
+			return 0, 0, ErrInvalidRequest
+		}
+	}
+	maxTokens = req.MaxTokens
+	if maxTokens == 0 {
+		maxTokens = sharednode.DefaultMaxTokens
+	}
+	if maxTokens > chainplan.MaxReplyTokens {
+		return 0, 0, ErrInvalidRequest
+	}
+	deadlineMs = req.DeadlineMs
+	if deadlineMs == 0 {
+		deadlineMs = sharednode.DefaultDeadlineMs
+	}
+	if deadlineMs > sharedproto.MaxDeadlineMs ||
+		req.Sampling.TemperatureMilli > 10000 || req.Sampling.TopPMilli > 1000 || req.Sampling.TopK > 10000 {
+		return 0, 0, ErrInvalidRequest
+	}
+	return maxTokens, deadlineMs, nil
+}
+
+// RequestPlannedChain asks trackers for a chain that runs req.Model, verifies
+// every signed announcement and stage range, and runs the existing chain
+// request. It joins the waiting line when everything is busy, treats a full
+// relay as busy, and retries once without a donor that fails before text
+// arrives. Without a planner endpoint it plans from the plain donor list.
+func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (*PipelineResponse, error) {
+	maxTokens, deadlineMs, err := s.validatePlanned(req)
+	if err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	nowFn := s.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	start := nowFn()
+	var exclude []string
+	var ticket, ticketURL string
+	retried := false
+	for {
+		if err := ctx.Err(); err != nil {
+			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
+			return nil, err
+		}
+		if nowFn().Sub(start) >= plannedMaxWait {
+			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
+			return nil, ErrSharedFull
+		}
+		ask, err := s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, exclude, nowFn().UTC())
+		if err != nil {
+			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
+			return nil, err
+		}
+		ticket, ticketURL = ask.ticket, ask.trackerURL
+		switch {
+		case ask.reason == "full":
+			return nil, ErrSharedFull
+		case ask.reason == "no_route":
+			needed := ask.needed
+			if needed < 1 {
+				needed = 1
+			}
+			return nil, &NoRouteError{Needed: needed}
+		case len(ask.stages) == 0 && ask.position > 0:
+			if req.OnWait != nil {
+				req.OnWait(ask.position)
+			}
+			d := time.Duration(ask.retrySeconds) * time.Second
+			if d <= 0 {
+				d = plannedRetryDefault
+			}
+			if err := s.pause(ctx, d); err != nil {
+				s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, err
+			}
+			continue
+		case len(ask.stages) > 0:
+			if req.OnConnect != nil {
+				req.OnConnect()
+			}
+			chainReq := plannedChainRequest(req, ask.stages, maxTokens, deadlineMs)
+			var sawToken bool
+			var streamed []uint64
+			chainReq.OnTokens = func(tokens []uint64) {
+				if len(tokens) > 0 {
+					sawToken = true
+					streamed = append(streamed, tokens...)
+				}
+				if req.OnTokens != nil {
+					req.OnTokens(tokens)
+				}
+			}
+			resp, err := s.RequestChainShared(ctx, chainReq)
+			if err == nil {
+				s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
+				markPlannedMaintainer(resp, ask.stages)
+				return resp, nil
+			}
+			if ctx.Err() != nil {
+				s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
+				return nil, ctx.Err()
+			}
+			if errors.Is(err, sharednet.ErrRelayFull) && !sawToken {
+				// A full relay is busy, not a failed donor: release the held
+				// route, wait, and ask again.
+				s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
+				ticket, ticketURL = "", ""
+				if werr := s.pause(ctx, plannedRelayFullWait); werr != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return nil, werr
+				}
+				continue
+			}
+			if sawToken {
+				s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
+				partial := &PipelineResponse{Manifest: req.Model.Manifest, OutputTokens: append([]uint64(nil), streamed...)}
+				return partial, fmt.Errorf("%w: %w", ErrPartialReply, err)
+			}
+			var donorErr *DonorError
+			if !retried && errors.As(err, &donorErr) && donorErr.DonorID != "" {
+				retried = true
+				if !slices.Contains(exclude, donorErr.DonorID) {
+					exclude = append(exclude, donorErr.DonorID)
+				}
+				// Keep the ticket: asking again with it releases its hold and
+				// plans without the failed donor (tracker allows two grants).
+				continue
+			}
+			s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
+			return nil, err
+		default:
+			s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
+			return nil, ErrNoRoute
+		}
+	}
+}
+
+func (s *Service) pause(ctx context.Context, d time.Duration) error {
+	if s.wait != nil {
+		return s.wait(ctx, d)
+	}
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (s *Service) leavePlannedTicket(trackerURL, manifest, ticket string) {
+	if s == nil || trackerURL == "" || ticket == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = tracker.NewClient(trackerURL, s.HTTP).LeaveChain(ctx, manifest, ticket)
+}
+
+func plannedChainRequest(req PlannedRequest, stages []plannedHop, maxTokens, deadlineMs uint64) ChainRequest {
+	ranges := make([][2]uint64, len(stages))
+	routes := make([]warmroute.RouteEntry, len(stages))
+	for i, st := range stages {
+		ranges[i] = [2]uint64{uint64(st.start), uint64(st.end)}
+		routes[i] = st.ann.Hint.WarmRouteEntry()
+	}
+	return ChainRequest{
+		Manifest: req.Model.Manifest, TemplateHash: req.TemplateHash,
+		PromptTokens: append([]uint64(nil), req.PromptTokens...),
+		LayerCount:   uint64(req.Model.Layers), Ranges: ranges, Routes: routes,
+		MaxContext: chainplan.ContextTokens, MaxTokens: maxTokens, DeadlineMs: deadlineMs,
+		Sampling: req.Sampling,
+	}
+}
+
+func markPlannedMaintainer(resp *PipelineResponse, stages []plannedHop) {
+	if resp == nil {
+		return
+	}
+	for i := range resp.Stages {
+		if i >= len(stages) || stages[i].maintainer == nil {
+			continue
+		}
+		labels, err := rolecert.DeriveLabels(rolecert.LabelInput{
+			Operator: stages[i].maintainer, SpotCheck: rolecert.SpotCheckNone,
+		})
+		if err == nil {
+			resp.Stages[i].Labels = &labels
+		}
+	}
+}
+
+// MaintainerUsed reports whether any stage ran on a verified maintainer node.
+func (r *PipelineResponse) MaintainerUsed() bool {
+	if r == nil {
+		return false
+	}
+	for _, st := range r.Stages {
+		if st.Labels != nil && st.Labels.Verification.OperatorRole {
+			return true
+		}
+	}
+	return false
+}
+
+// fetchPlannedRoute asks configured trackers for a route, a line place or a
+// reason, and falls back to planning from the plain donor list when no tracker
+// can plan.
+func (s *Service) fetchPlannedRoute(ctx context.Context, m chainplan.Model, ticket, ticketURL string, exclude []string, now time.Time) (plannedAsk, error) {
+	var urls []string
+	if ticketURL != "" {
+		urls = append(urls, ticketURL)
+	}
+	for _, raw := range s.TrackerURLs {
+		base := strings.TrimSpace(raw)
+		if base == "" {
+			continue
+		}
+		if ticketURL != "" && strings.TrimRight(base, "/") == strings.TrimRight(ticketURL, "/") {
+			continue
+		}
+		urls = append(urls, base)
+	}
+	var lastErr error
+	for _, base := range urls {
+		cli := tracker.NewClient(base, s.HTTP)
+		tk := ""
+		if ticketURL != "" && strings.TrimRight(base, "/") == strings.TrimRight(ticketURL, "/") {
+			tk = ticket
+		}
+		resp, err := cli.Chain(ctx, m.Manifest, tk, exclude)
+		if err != nil {
+			if ctx.Err() != nil {
+				return plannedAsk{}, ctx.Err()
+			}
+			lastErr = err
+			continue
+		}
+		switch {
+		case len(resp.Stages) > 0:
+			stages, err := s.checkChainStages(m, resp.Stages, exclude, now)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			return plannedAsk{stages: stages, ticket: resp.Ticket, trackerURL: base}, nil
+		case resp.Ticket != "" && resp.Position > 0:
+			return plannedAsk{ticket: resp.Ticket, trackerURL: base, position: resp.Position, retrySeconds: resp.RetrySeconds}, nil
+		case resp.Reason == "full":
+			return plannedAsk{reason: "full"}, nil
+		case resp.Reason == "no_route":
+			return plannedAsk{reason: "no_route", needed: resp.Needed}, nil
+		default:
+			lastErr = errors.New("tracker returned neither a chain, a line place nor a reason")
+		}
+	}
+	stages, needed, err := s.localPlannedRoute(ctx, m, exclude, now)
+	if err == nil {
+		return plannedAsk{stages: stages}, nil
+	}
+	if errors.Is(err, ErrNoRoute) {
+		return plannedAsk{reason: "no_route", needed: needed}, nil
+	}
+	if lastErr != nil && errors.Is(err, ErrDiscoveryUnavailable) {
+		return plannedAsk{}, fmt.Errorf("%w: %v", err, lastErr)
+	}
+	return plannedAsk{}, err
+}
+
+// checkChainStages verifies the tracker's proposed stages against the signed
+// announcements they carry and the model being requested.
+func (s *Service) checkChainStages(m chainplan.Model, stages []tracker.ChainStage, exclude []string, now time.Time) ([]plannedHop, error) {
+	if len(stages) < 2 || len(stages) > sharedproto.MaxChainStages || m.Layers <= 0 {
+		return nil, errors.New("chain has an invalid number of stages")
+	}
+	out := make([]plannedHop, 0, len(stages))
+	seen := map[string]bool{}
+	next := 0
+	relay := ""
+	for _, st := range stages {
+		if err := tracker.VerifyRouteAnnounce(st.Announce, now); err != nil {
+			return nil, err
+		}
+		h := st.Announce.Hint
+		if h.Manifest != m.Manifest || h.Stage != tracker.ChainStageID {
+			return nil, errors.New("stage announcement is for another model or stage")
+		}
+		if s.Denied != nil && s.Denied(h.DonorID) {
+			return nil, errors.New("stage donor is denied")
+		}
+		if slices.Contains(exclude, h.DonorID) {
+			return nil, errors.New("stage donor is excluded")
+		}
+		if seen[h.DonorID] {
+			return nil, errors.New("donor appears twice in a chain")
+		}
+		seen[h.DonorID] = true
+		hs, he := int(h.LayerStart), int(h.LayerEnd)
+		ss, se := int(st.LayerStart), int(st.LayerEnd)
+		if hs < 0 || he > m.Layers || hs >= he || (hs == 0 && he == m.Layers) {
+			return nil, errors.New("invalid donor layer range")
+		}
+		if ss < hs || se > he || ss >= se || se > m.Layers || ss != next {
+			return nil, errors.New("stage range is outside its announcement or leaves a gap")
+		}
+		next = se
+		if relay == "" {
+			relay = h.RelayURL
+		} else if h.RelayURL != relay {
+			return nil, errors.New("chain stages use more than one relay")
+		}
+		var cert *rolecert.VerifiedCertificate
+		if h.OperatorCert != "" {
+			cert = s.verifiedMaintainerHint(h, now)
+		}
+		out = append(out, plannedHop{ann: st.Announce, start: ss, end: se, maintainer: cert})
+	}
+	if next != m.Layers {
+		return nil, errors.New("chain does not cover every layer")
+	}
+	if s.RelayAllowed != nil && !s.RelayAllowed(relay, now) {
+		return nil, errors.New("relay is not allowed")
+	}
+	return out, nil
+}
+
+// verifiedMaintainerHint verifies a maintainer's operator certificate against
+// the signed hint, including layer fields bound into the possession proof.
+func (s *Service) verifiedMaintainerHint(h tracker.RouteHint, now time.Time) *rolecert.VerifiedCertificate {
+	if s == nil || s.OperatorTrust == nil || h.OperatorCert == "" || h.OperatorPossession == "" {
+		return nil
+	}
+	rawCert, certErr := base64.StdEncoding.DecodeString(h.OperatorCert)
+	rawSig, sigErr := base64.StdEncoding.DecodeString(h.OperatorPossession)
+	if certErr != nil || sigErr != nil {
+		return nil
+	}
+	env, err := rolecert.DecodeEnvelope(rawCert)
+	if err != nil {
+		return nil
+	}
+	v, err := s.OperatorTrust.VerifyRouteOperator(env, tracker.RoutePossessionContext(h), rawSig, now)
+	if err != nil || v.NodeKeyID() != h.DonorID ||
+		(v.Certificate.Role != rolecert.RoleBoost && v.Certificate.Role != rolecert.RolePremium) {
+		return nil
+	}
+	return v
+}
+
+// localPlannedRoute plans from the signed chain hints the trackers list,
+// using the same chainplan.Route as the tracker. It returns ErrNoRoute with
+// the number of donors still needed when no full route exists.
+func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, exclude []string, now time.Time) ([]plannedHop, int, error) {
+	if len(s.TrackerURLs) == 0 {
+		return nil, 0, ErrInvalidRequest
+	}
+	queried, responded := false, false
+	var lastErr error
+	var candidates []plannedHop
+	seen := map[string]bool{}
+	for _, raw := range s.TrackerURLs {
+		base := strings.TrimSpace(raw)
+		if base == "" {
+			continue
+		}
+		queried = true
+		resp, err := tracker.NewClient(base, s.HTTP).Routes(ctx, m.Manifest, tracker.ChainStageID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			lastErr = err
+			continue
+		}
+		responded = true
+		for _, ann := range resp.Routes {
+			if err := tracker.VerifyRouteAnnounce(ann, now); err != nil {
+				continue
+			}
+			h := ann.Hint
+			if h.Manifest != m.Manifest || h.Stage != tracker.ChainStageID {
+				continue
+			}
+			if s.Denied != nil && s.Denied(h.DonorID) || slices.Contains(exclude, h.DonorID) {
+				continue
+			}
+			hs, he := int(h.LayerStart), int(h.LayerEnd)
+			if hs < 0 || he > m.Layers || hs >= he || (hs == 0 && he == m.Layers) {
+				continue
+			}
+			if s.RelayAllowed != nil && !s.RelayAllowed(h.RelayURL, now) {
+				continue
+			}
+			var cert *rolecert.VerifiedCertificate
+			if h.OperatorCert != "" {
+				cert = s.verifiedMaintainerHint(h, now)
+			}
+			key := strings.Join([]string{h.DonorID, h.RelayURL, fmt.Sprint(hs), fmt.Sprint(he), h.SessionID, h.RelayTicket}, "\x00")
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			candidates = append(candidates, plannedHop{ann: ann, start: hs, end: he, maintainer: cert})
+		}
+	}
+	if !queried {
+		return nil, 0, ErrInvalidRequest
+	}
+	if !responded {
+		if lastErr != nil {
+			return nil, 0, fmt.Errorf("%w: %v", ErrDiscoveryUnavailable, lastErr)
+		}
+		return nil, 0, ErrDiscoveryUnavailable
+	}
+	if len(candidates) == 0 {
+		return nil, max(1, chainplan.Needed(m, nil)), ErrNoRoute
+	}
+	donors := make([]chainplan.Donor, 0, len(candidates))
+	for _, c := range candidates {
+		h := c.ann.Hint
+		donors = append(donors, chainplan.Donor{
+			ID: h.DonorID, RelayURL: h.RelayURL, Start: c.start, End: c.end, Maintainer: c.maintainer != nil,
+		})
+	}
+	stages, ok := chainplan.Route(m.Layers, donors)
+	if !ok {
+		covered := make([]chainplan.Coverage, 0, len(candidates))
+		for _, c := range candidates {
+			covered = append(covered, chainplan.Coverage{
+				Run:       chainplan.Run{Manifest: m.Manifest, Start: c.start, End: c.end},
+				Volunteer: c.maintainer == nil,
+			})
+		}
+		return nil, max(1, chainplan.Needed(m, covered)), ErrNoRoute
+	}
+	byDonorRelay := map[string][]plannedHop{}
+	triedRelay := map[string]bool{}
+	for _, c := range candidates {
+		key := c.ann.Hint.DonorID + "\x00" + c.ann.Hint.RelayURL
+		byDonorRelay[key] = append(byDonorRelay[key], c)
+	}
+	for _, c := range candidates {
+		if c.ann.Hint.DonorID != stages[0].DonorID {
+			continue
+		}
+		relay := c.ann.Hint.RelayURL
+		if triedRelay[relay] {
+			continue
+		}
+		triedRelay[relay] = true
+		mapped := make([]plannedHop, 0, len(stages))
+		good := true
+		for _, st := range stages {
+			found := false
+			for _, cand := range byDonorRelay[st.DonorID+"\x00"+relay] {
+				if cand.start <= st.Start && cand.end >= st.End {
+					mapped = append(mapped, plannedHop{ann: cand.ann, start: st.Start, end: st.End, maintainer: cand.maintainer})
+					found = true
+					break
+				}
+			}
+			if !found {
+				good = false
+				break
+			}
+		}
+		if good {
+			return mapped, 0, nil
+		}
+	}
+	return nil, 1, ErrNoRoute
+}

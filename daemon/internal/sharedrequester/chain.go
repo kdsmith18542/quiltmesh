@@ -226,12 +226,13 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 	}
 	digest := sharedproto.HashBytes([]byte("chain tokens i64"))
 	err = each(ctx, donors, func(ctx context.Context, i int, d *chainDonorState) error {
+		donorErr := func(err error) error { return &DonorError{DonorID: d.route.DonorID, Err: err} }
 		peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 			RelayURL: d.route.RelayURL, RelayTicket: d.route.RelayTicket, SessionID: d.session,
 			Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: now,
 		})
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrChainFailed, err)
+			return donorErr(fmt.Errorf("%w: %w", ErrChainFailed, err))
 		}
 		d.peer = peer
 		if err := peer.SendMessage(ctx, &sharedproto.Message{
@@ -245,27 +246,27 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 				TopK: req.Sampling.TopK, Seed: req.Sampling.Seed,
 			},
 		}); err != nil {
-			return fmt.Errorf("%w: offer: %w", ErrChainFailed, err)
+			return donorErr(fmt.Errorf("%w: offer: %w", ErrChainFailed, err))
 		}
 		accept, err := d.recv(ctx, sharedproto.TypeStageAccept)
 		if err != nil {
-			return err
+			return donorErr(err)
 		}
 		d.lease, d.keys = accept.Lease, map[string]sharedproto.ChainKey{}
 		send, receive := sharednode.ChainLinkNames(uint64(i), count)
 		for _, k := range accept.LinkKeys {
 			if (k.Link != send || !k.Send) && (k.Link != receive || k.Send) {
-				return fmt.Errorf("%w: unexpected link %s", ErrChainFailed, k.Link)
+				return donorErr(fmt.Errorf("%w: unexpected link %s", ErrChainFailed, k.Link))
 			}
 			if err := chain.VerifyLinkKey(d.route.DonorID, chain.LinkKey{
 				Manifest: req.Manifest, Chain: chainID, Link: k.Link, Stage: uint32(i), Send: k.Send, PublicKey: k.PublicKey,
 			}, k.Signature); err != nil {
-				return fmt.Errorf("%w: donor %d: %w", ErrChainFailed, i, err)
+				return donorErr(fmt.Errorf("%w: donor %d: %w", ErrChainFailed, i, err))
 			}
 			d.keys[k.Link] = k
 		}
 		if len(d.keys) != 2 {
-			return fmt.Errorf("%w: donor %d offered %d link keys", ErrChainFailed, i, len(d.keys))
+			return donorErr(fmt.Errorf("%w: donor %d offered %d link keys", ErrChainFailed, i, len(d.keys)))
 		}
 		return nil
 	})
@@ -303,10 +304,13 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			})
 		}
 		if err := d.peer.SendMessage(ctx, msg); err != nil {
-			return fmt.Errorf("%w: chain_link: %w", ErrChainFailed, err)
+			return &DonorError{DonorID: d.route.DonorID, Err: fmt.Errorf("%w: chain_link: %w", ErrChainFailed, err)}
 		}
 		_, err := d.recv(ctx, sharedproto.TypeChainReady)
-		return err
+		if err != nil {
+			return &DonorError{DonorID: d.route.DonorID, Err: err}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -319,7 +323,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 	}
 	for i, d := range donors {
 		if next := donors[(i+1)%len(donors)]; d.closed.OutputDigest != next.closed.InputDigest {
-			return nil, fmt.Errorf("%w: from donor %d", ErrLinkDigest, i)
+			return nil, &DonorError{DonorID: d.route.DonorID, Err: fmt.Errorf("%w: from donor %d", ErrLinkDigest, i)}
 		}
 	}
 
@@ -333,11 +337,11 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			Start: start.UnixMilli(), End: now().UnixMilli(),
 		}, reqKey)
 		if err != nil {
-			return nil, fmt.Errorf("%w: donor %d: %w", ErrReceiptRejected, i, err)
+			return nil, &DonorError{DonorID: d.route.DonorID, Err: fmt.Errorf("%w: donor %d: %w", ErrReceiptRejected, i, err)}
 		}
 		applied, err := s.Ledger.ApplyAsRequester(*signed, requester, now())
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
+			return nil, &DonorError{DonorID: d.route.DonorID, Err: fmt.Errorf("%w: %w", ErrReceiptRejected, err)}
 		}
 		resp.Stages = append(resp.Stages, PipelineStageResult{
 			Stage: sharednode.ChainStage, SessionID: d.session, RequestID: requestID, LeaseID: d.lease,
@@ -362,7 +366,7 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 			defer readers.Done()
 			msg, err := d.recv(ctx, sharedproto.TypeChainClosed)
 			if err != nil {
-				fail(err)
+				fail(&DonorError{DonorID: d.route.DonorID, Err: err})
 				return
 			}
 			d.closed = msg
@@ -376,11 +380,12 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 	}
 
 	first := donors[0]
+	firstErr := func(err error) error { return &DonorError{DonorID: first.route.DonorID, Err: err} }
 	spec, data := sharednode.ChainTokens(req.PromptTokens)
 	if err := first.peer.SendMessage(ctx, &sharedproto.Message{
 		Type: sharedproto.TypeStageInput, Lease: first.lease, Tensor: spec, Data: data, SHA256: sharedproto.HashBytes(data),
 	}); err != nil {
-		return nil, failure(fmt.Errorf("%w: send prompt: %w", ErrChainFailed, err))
+		return nil, failure(firstErr(fmt.Errorf("%w: send prompt: %w", ErrChainFailed, err)))
 	}
 	stall := time.Duration(req.StallTimeoutMs) * time.Millisecond
 	if stall == 0 {
@@ -396,15 +401,15 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 		case err != nil && context.Cause(ctx) != nil:
 			return nil, context.Cause(ctx)
 		case err != nil && stalled:
-			return nil, fmt.Errorf("%w: the reply stopped arriving", ErrTimeout)
+			return nil, firstErr(fmt.Errorf("%w: the reply stopped arriving", ErrTimeout))
 		case err != nil:
-			return nil, fmt.Errorf("%w: %w", ErrChainFailed, err)
+			return nil, firstErr(fmt.Errorf("%w: %w", ErrChainFailed, err))
 		case msg.Type == sharedproto.TypeChainClosed:
 			first.closed = msg
 		case msg.Type == sharedproto.TypeStageOutput:
 			tokens, err := sharednode.TokensFromChain(msg.Tensor, msg.Data)
 			if err != nil || uint64(len(out)+len(tokens)) > maxTokens {
-				return nil, fmt.Errorf("%w: bad output", ErrChainFailed)
+				return nil, firstErr(fmt.Errorf("%w: bad output", ErrChainFailed))
 			}
 			out = append(out, tokens...)
 			if req.OnTokens != nil {
@@ -412,9 +417,9 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 			}
 			continue
 		case msg.Type == sharedproto.TypeStageError:
-			return nil, fmt.Errorf("%w: donor reported %s", ErrChainFailed, msg.Code)
+			return nil, firstErr(fmt.Errorf("%w: donor reported %s", ErrChainFailed, msg.Code))
 		default:
-			return nil, fmt.Errorf("%w: unexpected %s", ErrChainFailed, msg.Type)
+			return nil, firstErr(fmt.Errorf("%w: unexpected %s", ErrChainFailed, msg.Type))
 		}
 		break
 	}
@@ -422,7 +427,7 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 		if err := d.peer.SendMessage(ctx, &sharedproto.Message{
 			Type: sharedproto.TypeChainClose, Lease: d.lease, Chain: chainID,
 		}); err != nil {
-			return nil, failure(fmt.Errorf("%w: chain_close: %w", ErrChainFailed, err))
+			return nil, failure(&DonorError{DonorID: d.route.DonorID, Err: fmt.Errorf("%w: chain_close: %w", ErrChainFailed, err)})
 		}
 	}
 	closing, cancel := context.WithTimeout(context.Background(), stall)

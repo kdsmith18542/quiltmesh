@@ -133,6 +133,10 @@ type Service struct {
 	// wholeRouteAllowed overrides the maintainer check for whole-model
 	// routes (unit tests only); nil means verifiedMaintainer.
 	wholeRouteAllowed func(entry warmroute.RouteEntry, now time.Time) bool
+
+	// wait pauses for a duration or until ctx ends; nil uses a timer. Tests
+	// replace it to step a stubbed clock without sleeping.
+	wait func(ctx context.Context, d time.Duration) error
 }
 
 // maintainerRoute reports whether a whole-model route may be used: only a
