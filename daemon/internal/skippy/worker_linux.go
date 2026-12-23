@@ -166,8 +166,8 @@ func (w *worker) launch(ctx context.Context) {
 	<-w.loaded
 }
 
-// prepare runs the planner and returns the serving command.
-func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
+// plan runs the planner for the job and returns each stage's config.
+func (w *worker) plan(ctx context.Context) ([][]byte, error) {
 	pctx, cancel := context.WithTimeout(ctx, planTimeout)
 	defer cancel()
 	out := filepath.Join(w.dir, "plan")
@@ -185,6 +185,47 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 		if configs[i], err = os.ReadFile(filepath.Join(out, "stage-"+strconv.Itoa(i)+".json")); err != nil {
 			return nil, fmt.Errorf("skippy: planner output: %w", err)
 		}
+	}
+	return configs, nil
+}
+
+// ResidentTensors runs the planner on o.Model, a model of the given number of
+// layers, and returns the tensors that layers start to end load. The whole model
+// is refused. Only the header of the model has to be there.
+func ResidentTensors(ctx context.Context, o Options, layers, start, end uint64) ([]string, error) {
+	j, err := rangeJob(layers, start, end)
+	if err != nil {
+		return nil, err
+	}
+	if o.Binary == "" || o.RuntimeDir == "" || o.Model == "" || o.ModelID == "" || o.WorkDir == "" {
+		return nil, errors.New("skippy: invalid stage")
+	}
+	if o.confine == nil {
+		o.confine = supervisor.ConfinedCommand
+	}
+	if err := os.MkdirAll(o.WorkDir, 0o700); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(o.WorkDir, "plan-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	// Pdeathsig follows the thread that started the child.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	configs, err := (&worker{opts: o, job: j, dir: dir}).plan(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return residentTensors(configs[j.Stage], j)
+}
+
+// prepare runs the planner and returns the serving command.
+func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
+	configs, err := w.plan(ctx)
+	if err != nil {
+		return nil, err
 	}
 	config, topology, err := localize(configs, w.job, w.opts.PortBase)
 	if err != nil {

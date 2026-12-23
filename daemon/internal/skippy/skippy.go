@@ -95,6 +95,43 @@ func numberIs(v any, want uint64) bool {
 	return ok && n.String() == strconv.FormatUint(want, 10)
 }
 
+// rangeJob describes a layer range of a model as one stage of the shortest chain
+// that has it. The planner needs a run ID and a context size, neither of which
+// changes which tensors a stage holds.
+func rangeJob(layers, start, end uint64) (Job, error) {
+	if start >= end || end > layers || (start == 0 && end == layers) {
+		return Job{}, fmt.Errorf("skippy: layers %d-%d are not a part of %d", start, end, layers)
+	}
+	j := Job{Chain: "slice", LayerStart: start, LayerEnd: end, Context: 512}
+	if start > 0 {
+		j.Stage, j.Splits = 1, []uint64{start}
+	}
+	if end < layers {
+		j.Splits = append(j.Splits, end)
+	}
+	j.Count = len(j.Splits) + 1
+	return j, nil
+}
+
+// residentTensors checks a stage config against the range and returns the
+// tensors the stage loads.
+func residentTensors(raw []byte, j Job) ([]string, error) {
+	var cfg struct {
+		Stage json.Number `json:"stage_index"`
+		Start json.Number `json:"layer_start"`
+		End   json.Number `json:"layer_end"`
+		Names []string    `json:"resident_tensor_names"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("skippy: planner output: %w", err)
+	}
+	if !numberIs(cfg.Stage, uint64(j.Stage)) || !numberIs(cfg.Start, j.LayerStart) ||
+		!numberIs(cfg.End, j.LayerEnd) || len(cfg.Names) == 0 {
+		return nil, errPlan
+	}
+	return cfg.Names, nil
+}
+
 // localize checks the planner's stage configs against the job and returns this
 // stage's config and the topology, with every address rewritten: the stage
 // listens on its own port and reaches each neighbour through the daemon's

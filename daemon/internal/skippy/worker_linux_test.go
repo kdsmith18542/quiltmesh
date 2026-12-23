@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,10 +43,31 @@ func fakeSkippy(args []string) int {
 	if slices.Contains(args, "plan-split") {
 		out := flagValue(args, "--output-dir")
 		os.Mkdir(out, 0o700)
-		for i, end := range []string{`"layer_start":0,"layer_end":4`, `"layer_start":4,"layer_end":8`} {
+		// The fake model has 8 layers, or 20 under the name layers20.gguf.
+		layers := 8
+		if filepath.Base(flagValue(args, "--model-path")) == "layers20.gguf" {
+			layers = 20
+		}
+		bounds := []int{0}
+		for i, a := range args {
+			if a == "--split-at" {
+				n, _ := strconv.Atoi(args[i+1])
+				bounds = append(bounds, n)
+			}
+		}
+		bounds = append(bounds, layers)
+		for i := range len(bounds) - 1 {
+			var names []string
+			// A model named nameless.gguf gets a plan without tensor names.
+			if filepath.Base(flagValue(args, "--model-path")) != "nameless.gguf" {
+				for l := bounds[i]; l < bounds[i+1]; l++ {
+					names = append(names, fmt.Sprintf("blk.%d.w", l))
+				}
+			}
+			list, _ := json.Marshal(names)
 			os.WriteFile(filepath.Join(out, fmt.Sprintf("stage-%d.json", i)), fmt.Appendf(nil,
-				`{"topology_id":"c","model_id":"m","stage_id":"stage-%d","stage_index":%d,%s,"load_mode":"runtime-slice","bind_addr":"x"}`,
-				i, i, end), 0o600)
+				`{"topology_id":"c","model_id":"m","stage_id":"stage-%d","stage_index":%d,"layer_start":%d,"layer_end":%d,"resident_tensor_names":%s,"load_mode":"runtime-slice","bind_addr":"x"}`,
+				i, i, bounds[i], bounds[i+1], list), 0o600)
 		}
 		return 0
 	}
@@ -200,7 +222,7 @@ func TestWorkerRefusesABusyPort(t *testing.T) {
 
 func TestReadyReportsAPlanThatDoesNotMatch(t *testing.T) {
 	var seen []supervisor.Config
-	job := Job{Chain: "c", Stage: 0, Count: 2, Splits: []uint64{5}, LayerEnd: 5, Context: 512, MaxTokens: 16}
+	job := Job{Chain: "c", Stage: 0, Count: 2, Splits: []uint64{4}, LayerEnd: 5, Context: 512, MaxTokens: 16}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	w, err := Start(ctx, testOptions(t, &seen), job)
@@ -210,5 +232,92 @@ func TestReadyReportsAPlanThatDoesNotMatch(t *testing.T) {
 	defer w.Close()
 	if err := w.Ready(ctx); err == nil || ctx.Err() != nil {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestResidentTensorsPlansTheRangeAsOneStage(t *testing.T) {
+	for _, tc := range []struct {
+		start, end uint64
+		splits     []string
+	}{
+		{0, 8, []string{"8"}},
+		{8, 12, []string{"8", "12"}},
+		{12, 20, []string{"12"}},
+	} {
+		var seen []supervisor.Config
+		opts := testOptions(t, &seen)
+		opts.Model, opts.PortBase = "/models/layers20.gguf", 0
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		got, err := ResidentTensors(ctx, opts, 20, tc.start, tc.end)
+		if err != nil {
+			t.Fatalf("%d-%d: %v", tc.start, tc.end, err)
+		}
+		var want []string
+		for l := tc.start; l < tc.end; l++ {
+			want = append(want, fmt.Sprintf("blk.%d.w", l))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%d-%d: tensors %v", tc.start, tc.end, got)
+		}
+		if len(seen) != 1 {
+			t.Fatalf("%d-%d: %d confined commands", tc.start, tc.end, len(seen))
+		}
+		cfg := seen[0]
+		var splits []string
+		for i, a := range cfg.Command {
+			if a == "--split-at" {
+				splits = append(splits, cfg.Command[i+1])
+			}
+		}
+		if !slices.Equal(splits, tc.splits) {
+			t.Errorf("%d-%d: splits %v", tc.start, tc.end, splits)
+		}
+		if cfg.BindPort != 0 || len(cfg.ExtraBindPorts) != 0 || len(cfg.ConnectPorts) != 0 {
+			t.Errorf("the planner got ports: %+v", cfg)
+		}
+		if !cfg.StreamSocketsOnly || !strings.HasPrefix(cfg.DaemonStateDir, opts.WorkDir) ||
+			!slices.Contains(cfg.ExtraROFiles, opts.Model) {
+			t.Errorf("loose confinement: %+v", cfg)
+		}
+		if left, _ := os.ReadDir(opts.WorkDir); len(left) != 0 {
+			t.Errorf("work files left behind: %v", left)
+		}
+	}
+}
+
+func TestResidentTensorsRefusesTheWholeModel(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	opts.Model = "/models/layers20.gguf"
+	for _, r := range [][2]uint64{{0, 20}, {8, 8}, {12, 8}, {12, 21}} {
+		if _, err := ResidentTensors(context.Background(), opts, 20, r[0], r[1]); err == nil {
+			t.Errorf("range %d-%d accepted", r[0], r[1])
+		}
+	}
+	if len(seen) != 0 {
+		t.Fatalf("the planner ran %d times", len(seen))
+	}
+}
+
+func TestResidentTensorsRefusesAPlanItCannotUse(t *testing.T) {
+	for name, tc := range map[string]struct {
+		model  string
+		layers uint64
+	}{
+		"another layer range": {"/models/layers20.gguf", 24},
+		"no tensor names":     {"/models/nameless.gguf", 8},
+	} {
+		var seen []supervisor.Config
+		opts := testOptions(t, &seen)
+		opts.Model = tc.model
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if got, err := ResidentTensors(ctx, opts, tc.layers, 4, tc.layers); err == nil {
+			t.Errorf("%s: tensors %v", name, got)
+		}
+		if left, _ := os.ReadDir(opts.WorkDir); len(left) != 0 {
+			t.Errorf("%s: work files left behind: %v", name, left)
+		}
 	}
 }
