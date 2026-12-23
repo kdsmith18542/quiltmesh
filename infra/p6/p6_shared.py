@@ -127,11 +127,12 @@ def port_free(port):
 
 
 def reserve_port_base(used):
-    for base in range(20000, 60000):
-        if base in used:
+    for base in range(20000, 59990):
+        ports = [base, base + 1, base + 2]
+        if any(p in used for p in ports):
             continue
-        if all(port_free(base + i) for i in range(3)):
-            used.add(base)
+        if all(port_free(p) for p in ports):
+            used.update(ports)
             return base
     raise RuntimeError("no three consecutive free loopback ports")
 
@@ -398,6 +399,7 @@ class LocalMirror:
                     pass
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.load_cert_chain(cert, key)
@@ -587,11 +589,41 @@ def start_requester(procs, work, tracker_url, relay_url, cert):
     return info
 
 
+def enable_shared_requester(requester):
+    """Mirror the governor envelope into the daemon store through its native path."""
+    for path, body in (("/api/idle", {"idleSeconds": 600}), ("/api/power", {"onBattery": False})):
+        st, resp = daemon_api(requester, "PUT", path, body)
+        if st != 200:
+            raise RuntimeError(f"requester {path} -> {st} {str(resp)[:200]}")
+    token_file = os.path.join(requester["gov"]["gov_dir"], "native-approval.token")
+    native = open(token_file).read().strip()
+    st, env = daemon_api(requester, "GET", "/api/governor")
+    if st != 200 or not isinstance(env, dict):
+        raise RuntimeError(f"requester governor -> {st} {str(env)[:200]}")
+    st, resp = http_json("PUT", requester["url"] + "/api/governor/native", env,
+                         {"Authorization": "Bearer " + requester["token"],
+                          "X-QM-Native-Approval": native})
+    if st != 200:
+        raise RuntimeError(f"requester native Shared enable -> {st} {str(resp)[:200]}")
+    st, status = daemon_api(requester, "GET", "/api/status")
+    sharing = (status or {}).get("sharing") or {}
+    if st != 200 or not sharing.get("sharedMode"):
+        raise RuntimeError("requester Shared mode was not enabled in its store")
+
+
 def capacity(tracker_url):
     st, body = http_json("GET", tracker_url + "/v0/capacity", timeout=10)
     if st != 200 or not isinstance(body, dict):
         return None
     return body
+
+
+def help_range(h):
+    start = h.get("layerStart") or 0
+    end = h.get("layerEnd")
+    if not isinstance(start, int) or not isinstance(end, int):
+        return None
+    return max(0, start), min(LAYERS, end)
 
 
 def donor_status(donor):
@@ -614,8 +646,9 @@ def model_capacity(cap):
 
 
 class LlamaReference:
-    def __init__(self, url):
+    def __init__(self, url, proc=None):
         self.url = url
+        self.proc = proc
 
     def reply(self, prompt):
         body = {
@@ -647,7 +680,7 @@ def start_reference(procs, llama, model):
         except OSError:
             return False
     wait_for(healthy, 180, "reference llama-server")
-    return LlamaReference(f"http://127.0.0.1:{port}")
+    return LlamaReference(f"http://127.0.0.1:{port}", proc)
 
 
 def stream_shared_chat(requester, prompt, on_event=None, timeout=900):
@@ -744,7 +777,8 @@ class TempMonitor(threading.Thread):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--skippy", required=True, help="directory with the Skippy fork's skippy binary and runtime/")
+    ap.add_argument("--skippy", required=True, help="CPU Skippy install directory (skippy binary and runtime/)")
+    ap.add_argument("--skippy-gpu", default=None, help="Vulkan Skippy install directory for --gpu")
     ap.add_argument("--model", default=None, help="full Qwen3 8B Q4_K_M GGUF (or set QUILTMESH_QWEN3_8B)")
     ap.add_argument("--llama", default=None, help="llama-server path (default: PATH or QUILTMESH_LLAMA_SERVER)")
     ap.add_argument("--work", default=None, help="work directory for state and logs")
@@ -762,6 +796,12 @@ def main():
             not os.path.isdir(os.path.join(skippy_dir, "runtime")):
         print("FAIL setup: --skippy must contain skippy and runtime/", flush=True)
         return 1
+    skippy_gpu_dir = os.path.abspath(a.skippy_gpu) if a.skippy_gpu else None
+    if a.gpu:
+        if not skippy_gpu_dir or not os.path.isfile(os.path.join(skippy_gpu_dir, "skippy")) or \
+                not os.path.isdir(os.path.join(skippy_gpu_dir, "runtime")):
+            print("FAIL setup: --gpu needs --skippy-gpu pointing at the Vulkan Skippy install", flush=True)
+            return 1
     model_path = a.model or os.environ.get("QUILTMESH_QWEN3_8B") or os.path.join(
         REPO, "models", "Qwen3-8B-Q4_K_M.gguf")
     if not os.path.isfile(model_path):
@@ -844,7 +884,8 @@ def main():
         donors = []
         for i in range(3):
             gpu_on = bool(a.gpu and i == 0)
-            donor = start_donor(procs, work, skippy_dir, tracker_url, relay_url, cert, mirror.url,
+            donor = start_donor(procs, work, skippy_gpu_dir if gpu_on else skippy_dir,
+                                tracker_url, relay_url, cert, mirror.url,
                                 i, shares[i], caps[i], gpu_on, caps[i] if gpu_on else 0, used_ports)
             donors.append(donor)
             log(f"started donor{i} share {shares[i]}% ram cap {caps[i] >> 20} MiB"
@@ -874,11 +915,13 @@ def main():
             return bool(m and m.get("covered") == LAYERS and (cap.get("donors") or {}).get("helping") == 3)
 
         try:
-            wait_for(all_helping, 420, "three helping donors and full layer coverage", 1)
+            wait_for(all_helping, 240, "three helping donors and full layer coverage", 1)
         except RuntimeError:
             pass
         if gpu_hot.is_set():
             raise RuntimeError("GPU temperature limit reached")
+        if not all_helping():
+            raise RuntimeError("donors did not all become helping with full layer coverage")
 
         for d in donors:
             d["help"] = donor_help(d)
@@ -897,7 +940,7 @@ def main():
         seen_ok = all(h.get("state") == "helping" and h.get("seenAt") for h in helps)
         gov_shares = [((d.get("gov_env") or {}).get("sharePct")) for d in donors]
         distinct = len(set(gov_shares)) == 3 and None not in gov_shares
-        ranges = [f"{h.get('layerStart')}-{h.get('layerEnd')}" for h in helps]
+        ranges = [f"{help_range(h)[0]}-{help_range(h)[1]}" if help_range(h) else "None" for h in helps]
         checks.add("donors_helping_and_seen", seen_ok and distinct,
                    f"states={[h.get('state') for h in helps]} seen={[bool(h.get('seenAt')) for h in helps]} "
                    f"shares={gov_shares} ranges={ranges}")
@@ -919,6 +962,7 @@ def main():
 
         # Requester with no model file and Shared mode on (share 0).
         requester = start_requester(procs, work, tracker_url, relay_url, cert)
+        enable_shared_requester(requester)
         models_dir = os.path.join(requester["state_dir"], "models")
         report["requester_model_files"] = os.path.isdir(models_dir) and len(os.listdir(models_dir)) > 0
 
@@ -1001,21 +1045,30 @@ def main():
             "b_total_s": rb["total_s"] if rb else None,
         }
 
+        # Let every donor settle back to listed/helping before the kill test.
+        def all_helping_again():
+            cap = capacity(tracker_url) or {}
+            m = model_capacity(cap) or {}
+            return (cap.get("donors") or {}).get("helping") == 3 and m.get("covered") == LAYERS
+        try:
+            wait_for(all_helping_again, 60, "donors to settle back to helping", 1)
+        except RuntimeError:
+            pass
+
         # Kill a donor that holds a unique layer when possible, then watch capacity.
         coverage = [0] * LAYERS
         for h in helps:
-            start, end = h.get("layerStart"), h.get("layerEnd")
-            if isinstance(start, int) and isinstance(end, int):
-                for layer in range(max(0, start), min(LAYERS, end)):
+            span = help_range(h)
+            if span:
+                for layer in range(span[0], span[1]):
                     coverage[layer] += 1
         victim_idx = 0
         victim_unique = False
         for i, h in enumerate(helps):
-            start, end = h.get("layerStart"), h.get("layerEnd")
-            if isinstance(start, int) and isinstance(end, int):
-                if any(coverage[layer] == 1 for layer in range(max(0, start), min(LAYERS, end))):
-                    victim_idx, victim_unique = i, True
-                    break
+            span = help_range(h)
+            if span and any(coverage[layer] == 1 for layer in range(span[0], span[1])):
+                victim_idx, victim_unique = i, True
+                break
         victim = donors[victim_idx]
         kill_at = time.monotonic()
         try:

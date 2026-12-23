@@ -42,9 +42,11 @@ line per check, writes `p6-report.json`, logs and state under `--work`, and
 exits non-zero if any check fails. Processes are stopped at the end; the work
 directory (including the slices) is kept for inspection.
 
-With `--gpu`, only the first donor uses Vulkan; the other two remain CPU. The
-script requires a Vulkan Skippy build and `nvidia-smi`, monitors GPU
-temperature, and stops the GPU donor if it reaches 80 °C.
+With `--gpu`, only the first donor uses Vulkan; the other two remain CPU, so
+pass both `--skippy` (CPU install) and `--skippy-gpu` (Vulkan install). The
+script requires `nvidia-smi`, monitors GPU temperature, and stops the GPU
+donor if it reaches 80 °C. CPU donors need the CPU bundle; a Vulkan bundle is
+rejected by Skippy's planner for `runtime-selection cpu`.
 
 ## What it does
 
