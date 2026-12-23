@@ -111,6 +111,30 @@ fn daemon_reachable(cfg: &DaemonConfig) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
+fn shared_inference_enabled() -> bool {
+    cfg!(debug_assertions) || option_env!("QUILTMESH_SHARED_INFERENCE") == Some("1")
+}
+
+fn shared_args(enabled: bool, skippy_dir: Option<&Path>) -> Vec<String> {
+    if !enabled {
+        return Vec::new();
+    }
+    let mut args = vec![
+        "-shared-inference".to_string(),
+        "-shared-relay".to_string(),
+        "https://relay1.quiltmesh.com".to_string(),
+    ];
+    if let Some(dir) = skippy_dir {
+        args.push("-skippy".to_string());
+        args.push(dir.join("skippy").to_string_lossy().into_owned());
+        args.push("-skippy-runtime".to_string());
+        args.push(dir.join("runtime").to_string_lossy().into_owned());
+        args.push("-chain-port-base".to_string());
+        args.push("7300".to_string());
+    }
+    args
+}
+
 fn daemon_args() -> Vec<String> {
     let mut args = vec![
         "-addr".to_string(),
@@ -123,6 +147,10 @@ fn daemon_args() -> Vec<String> {
         args.push("-allow-origin".to_string());
         args.push("http://127.0.0.1:1420".to_string());
     }
+    let skippy_dir = std::env::var_os("QUILTMESH_SKIPPY_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    args.extend(shared_args(shared_inference_enabled(), skippy_dir.as_deref()));
     args
 }
 
@@ -174,6 +202,22 @@ fn use_bundled_llama_server(app: &tauri::App) {
     });
     if exe.is_file() {
         std::env::set_var("QUILTMESH_LLAMA_SERVER", exe);
+    }
+}
+
+/// Linux release bundles ship the pinned Skippy install (binary and runtime)
+/// under `<resources>/skippy/`. Point the daemon at it unless the user chose
+/// one through QUILTMESH_SKIPPY_DIR.
+fn use_bundled_skippy(app: &tauri::App) {
+    if std::env::var_os("QUILTMESH_SKIPPY_DIR").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let Ok(dir) = app.path().resource_dir() else {
+        return;
+    };
+    let skippy = dir.join("skippy");
+    if skippy.join("skippy").is_file() && skippy.join("runtime").is_dir() {
+        std::env::set_var("QUILTMESH_SKIPPY_DIR", skippy);
     }
 }
 
@@ -839,6 +883,7 @@ pub fn run() {
         ])
         .setup(|app| {
             use_bundled_llama_server(app);
+            use_bundled_skippy(app);
             let governor = spawn_governor_if_needed();
             let spawned_governor = governor.is_some();
             if let Some(child) = governor {
@@ -1041,6 +1086,46 @@ mod tests {
         assert!(has_pair("-addr", "127.0.0.1:0"));
         assert!(has_pair("-tracker", "https://tracker.quiltmesh.com"));
         assert!(args.iter().any(|arg| arg == "-watch-stdin"));
+    }
+
+    #[test]
+    fn shared_args_are_empty_when_disabled() {
+        assert!(shared_args(false, None).is_empty());
+        assert!(shared_args(false, Some(Path::new("/opt/quiltmesh/skippy"))).is_empty());
+    }
+
+    #[test]
+    fn shared_args_add_relay_without_skippy() {
+        let args = shared_args(true, None);
+        let has_pair = |flag: &str, value: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        assert!(args.iter().any(|arg| arg == "-shared-inference"));
+        assert!(has_pair("-shared-relay", "https://relay1.quiltmesh.com"));
+        assert!(!args.iter().any(|arg| arg == "-skippy"));
+        assert!(!args.iter().any(|arg| arg == "-skippy-runtime"));
+    }
+
+    #[test]
+    fn shared_args_add_bundled_skippy_paths() {
+        let dir = Path::new("/opt/quiltmesh/skippy");
+        let args = shared_args(true, Some(dir));
+        let has_pair = |flag: &str, value: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        assert!(args.iter().any(|arg| arg == "-shared-inference"));
+        assert!(has_pair("-shared-relay", "https://relay1.quiltmesh.com"));
+        assert!(has_pair(
+            "-skippy",
+            &dir.join("skippy").to_string_lossy()
+        ));
+        assert!(has_pair(
+            "-skippy-runtime",
+            &dir.join("runtime").to_string_lossy()
+        ));
+        assert!(has_pair("-chain-port-base", "7300"));
     }
 
     #[test]

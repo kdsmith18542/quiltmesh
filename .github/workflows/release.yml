@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# Development/preview builds can set this repository variable to 1 to include
+# the Vulkan Skippy runtime and enable Shared inference. Public builds leave it
+# unset (06 #10).
+env:
+  QUILTMESH_SHARED_INFERENCE: ${{ vars.QUILTMESH_SHARED_INFERENCE }}
+
 jobs:
   bundle:
     strategy:
@@ -59,6 +65,21 @@ jobs:
           ls -la app/src-tauri/binaries
       - name: Fetch pinned llama-server
         run: infra/release/fetch-llama.sh ${{ matrix.label }}
+      - name: Prepare Skippy resource directories
+        run: |
+          mkdir -p app/src-tauri/skippy app/src-tauri/skippy-vulkan
+          if [ "${{ matrix.label }}" != "linux" ]; then
+            touch app/src-tauri/skippy/.keep app/src-tauri/skippy-vulkan/.keep
+          fi
+      - name: Fetch pinned Skippy runtime
+        if: matrix.label == 'linux'
+        run: |
+          infra/release/fetch-skippy.sh cpu app/src-tauri/skippy
+          if [ "${QUILTMESH_SHARED_INFERENCE:-}" = "1" ]; then
+            infra/release/fetch-skippy.sh vulkan app/src-tauri/skippy-vulkan
+          else
+            touch app/src-tauri/skippy-vulkan/.keep
+          fi
       - name: Install frontend deps
         working-directory: app
         run: npm ci

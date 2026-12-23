@@ -1,6 +1,10 @@
 {
   "bundle": {
     "externalBin": ["binaries/qm-daemon", "binaries/qm-governor", "binaries/qm-transfer"],
-    "resources": { "llama/": "llama/" }
+    "resources": {
+      "llama/": "llama/",
+      "skippy/": "skippy/",
+      "skippy-vulkan/": "skippy-vulkan/"
+    }
   }
 }
