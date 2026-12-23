@@ -658,3 +658,27 @@ func TestExportHostileSet(t *testing.T) {
 	}
 	t.Logf("wrote %d hostile files to %s", len(hostileCases()), dir)
 }
+
+func TestParseKeepsTheBlockCountsOfTheArchitecture(t *testing.T) {
+	str := func(b []byte, s string) []byte {
+		return append(binary.LittleEndian.AppendUint64(b, uint64(len(s))), s...)
+	}
+	num := func(b []byte, key string, typ, v uint32) []byte {
+		b = binary.LittleEndian.AppendUint32(str(b, key), typ)
+		return binary.LittleEndian.AppendUint32(b, v)
+	}
+	b := binary.LittleEndian.AppendUint32([]byte("GGUF"), 3)
+	b = binary.LittleEndian.AppendUint64(b, 0) // tensors
+	b = binary.LittleEndian.AppendUint64(b, 4) // keys
+	b = num(b, "glm.nextn_predict_layers", tInt32, 1)
+	b = num(b, "other.block_count", tUint32, 99)
+	b = num(b, "glm.block_count", tUint32, 7)
+	b = str(binary.LittleEndian.AppendUint32(str(b, keyArchitecture), tString), "glm")
+	f, err := Parse(bytes.NewReader(b), uint64(len(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.BlockCount != 7 || f.NextNPredictLayers != 1 {
+		t.Fatalf("block count %d, next-token layers %d", f.BlockCount, f.NextNPredictLayers)
+	}
+}

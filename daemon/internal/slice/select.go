@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
@@ -119,19 +117,12 @@ func lookup(f *gguf.File, names []string) ([]gguf.Tensor, error) {
 	return out, nil
 }
 
-// Layers returns the number of blocks the header's tensors name, as blk.N.*,
-// or 0 if none do.
+// Layers returns the number of layers a chain splits, as Skippy counts them:
+// the header's block_count without its next-token prediction blocks. It is 0
+// if the header does not say.
 func Layers(f *gguf.File) uint64 {
-	var layers uint64
-	for _, t := range f.Tensors {
-		rest, ok := strings.CutPrefix(t.Name, "blk.")
-		if !ok {
-			continue
-		}
-		index, _, _ := strings.Cut(rest, ".")
-		if n, err := strconv.ParseUint(index, 10, 32); err == nil {
-			layers = max(layers, n+1)
-		}
+	if f.NextNPredictLayers >= f.BlockCount {
+		return 0
 	}
-	return layers
+	return f.BlockCount - f.NextNPredictLayers
 }

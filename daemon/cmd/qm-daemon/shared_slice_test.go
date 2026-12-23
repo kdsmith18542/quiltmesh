@@ -77,10 +77,17 @@ type sliceFixture struct {
 
 func newSliceFixture(t *testing.T) *sliceFixture {
 	t.Helper()
+	return newNextNSliceFixture(t, 0)
+}
+
+// newNextNSliceFixture is newSliceFixture for a model that also has next-token
+// prediction blocks.
+func newNextNSliceFixture(t *testing.T, nextn int) *sliceFixture {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("slices are written on Linux only")
 	}
-	data, m := slicetest.Model(4)
+	data, m := slicetest.ModelNextN(4, nextn)
 	f := &sliceFixture{data: data, hashed: map[uint64]int{}}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rng := r.Header.Get("Range"); rng != "" {
@@ -341,6 +348,14 @@ func TestPrepareSliceRefusesAWrongLayerCount(t *testing.T) {
 	}
 	if calls := f.calls(); len(calls) != 1 {
 		t.Fatalf("fetches = %v", calls)
+	}
+}
+
+// Next-token prediction blocks are not layers of the chain.
+func TestPrepareSliceAllowsNextTokenBlocks(t *testing.T) {
+	f := newNextNSliceFixture(t, 1)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
 	}
 }
 

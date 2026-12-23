@@ -160,16 +160,48 @@ func TestWeightsSumsTensorSizes(t *testing.T) {
 	}
 }
 
-func TestLayersCountsTheBlocksOfTheHeader(t *testing.T) {
-	data, _ := slicetest.Model(3)
+func TestLayersCountsTheExecutableBlocks(t *testing.T) {
+	for _, nextn := range []int{0, 2} {
+		data, _ := slicetest.ModelNextN(3, nextn)
+		f, err := gguf.Parse(bytes.NewReader(data), uint64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := Layers(f); n != 3 {
+			t.Fatalf("Layers = %d with %d next-token blocks, want 3", n, nextn)
+		}
+	}
+	for name, f := range map[string]*gguf.File{
+		"no block count":       {Tensors: []gguf.Tensor{{Name: "blk.0.a"}}},
+		"only next-token ones": {BlockCount: 1, NextNPredictLayers: 1},
+		"more than all":        {BlockCount: 1, NextNPredictLayers: 2},
+	} {
+		if n := Layers(f); n != 0 {
+			t.Fatalf("%s: Layers = %d, want 0", name, n)
+		}
+	}
+}
+
+// The next-token blocks lie between the layers and the head, and are fetched
+// only if named.
+func TestSelectSkipsNextTokenBlocksUnlessNamed(t *testing.T) {
+	data, m := slicetest.ModelNextN(3, 1)
 	f, err := gguf.Parse(bytes.NewReader(data), uint64(len(data)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := Layers(f); n != 3 {
-		t.Fatalf("Layers = %d, want 3", n)
-	}
-	if n := Layers(&gguf.File{Tensors: []gguf.Tensor{{Name: "token_embd.weight"}, {Name: "enc.blk.4.a"}}}); n != 0 {
-		t.Fatalf("Layers = %d for a model with no blk tensors", n)
+	for _, c := range []struct {
+		tensors, want []string
+	}{
+		{[]string{"blk.2.a", "output_norm.weight"}, []string{"header", "layer/2", "head"}},
+		{[]string{"blk.2.a", "blk.3.nextn.a"}, []string{"header", "layer/2", "layer/3"}},
+	} {
+		got, err := Select(f, m.Tiles, c.tensors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(roles(got), c.want) {
+			t.Fatalf("roles = %v, want %v", roles(got), c.want)
+		}
 	}
 }

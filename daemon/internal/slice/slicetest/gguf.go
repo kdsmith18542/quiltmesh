@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	typeString = 8 // GGUF metadata value type
+	typeUint32 = 4 // GGUF metadata value types
+	typeString = 8
 	typeF32    = 0 // ggml tensor type
 )
 
@@ -21,7 +22,13 @@ const (
 // cut and hashed tiles. The bytes are the same on every call. It panics if the
 // fixture does not pass the GGUF and manifest validators.
 func Model(layers int) (data []byte, m manifest.Manifest) {
-	data = build(layers)
+	return ModelNextN(layers, 0)
+}
+
+// ModelNextN is Model with extra next-token prediction blocks after the
+// layers, counted in block_count and named blk.N.nextn.a, as MTP models have.
+func ModelNextN(layers, nextn int) (data []byte, m manifest.Manifest) {
+	data = build(layers, nextn)
 	f, err := gguf.Parse(bytes.NewReader(data), uint64(len(data)))
 	if err != nil {
 		panic(err)
@@ -45,7 +52,7 @@ func Model(layers int) (data []byte, m manifest.Manifest) {
 	return data, *built
 }
 
-func build(layers int) []byte {
+func build(layers, nextn int) []byte {
 	type tensor struct {
 		name  string
 		elems uint64
@@ -56,6 +63,9 @@ func build(layers int) []byte {
 		tensors = append(tensors,
 			tensor{fmt.Sprintf("blk.%d.a", i), 12},
 			tensor{fmt.Sprintf("blk.%d.b", i), 24})
+	}
+	for i := layers; i < layers+nextn; i++ {
+		tensors = append(tensors, tensor{fmt.Sprintf("blk.%d.nextn.a", i), 12})
 	}
 	tensors = append(tensors, tensor{"output_norm.weight", 16})
 
@@ -74,7 +84,20 @@ func build(layers int) []byte {
 	b.WriteString("GGUF")
 	put(uint32(3))
 	put(uint64(len(tensors)))
-	put(uint64(1))
+	keys := uint64(2)
+	if nextn > 0 {
+		keys++
+	}
+	put(keys)
+	// The counts come before the architecture: key order is free.
+	str("llama.block_count")
+	put(uint32(typeUint32))
+	put(uint32(layers + nextn))
+	if nextn > 0 {
+		str("llama.nextn_predict_layers")
+		put(uint32(typeUint32))
+		put(uint32(nextn))
+	}
 	str("general.architecture")
 	put(uint32(typeString))
 	str("llama")

@@ -213,7 +213,10 @@ func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error
 	if err != nil {
 		return err
 	}
-	if n := slice.Layers(model); n > 0 && n != p.KV.Layers {
+	switch n := slice.Layers(model); {
+	case n == 0:
+		return errors.New("the model header does not say how many layers it has")
+	case n != p.KV.Layers:
 		return fmt.Errorf("the model has %d layers, the donor configuration says %d", n, p.KV.Layers)
 	}
 	names, err := deps.tensors(ctx, c.options, p.KV.Layers, c.HeldStart, c.HeldEnd)

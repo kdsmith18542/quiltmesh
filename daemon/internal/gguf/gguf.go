@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -28,6 +29,9 @@ const (
 	ggufMagic       = 0x46554747 // "GGUF" little-endian
 	keyAlignment    = "general.alignment"
 	keyArchitecture = "general.architecture"
+	// Keys under the architecture's own prefix that File keeps.
+	keyBlockCount = ".block_count"
+	keyNextN      = ".nextn_predict_layers"
 )
 
 // GGUF metadata value types (gguf-py GGUFValueType).
@@ -122,10 +126,14 @@ type File struct {
 	Alignment    uint64
 	Architecture string
 	KeyCount     int
-	Tensors      []Tensor
-	DataStart    uint64 // absolute offset of the tensor-data section
-	DataEnd      uint64 // absolute end of the last tensor (unpadded)
-	Size         uint64 // file size
+	// BlockCount and NextNPredictLayers are the architecture's block_count and
+	// nextn_predict_layers, 0 if absent.
+	BlockCount         uint64
+	NextNPredictLayers uint64
+	Tensors            []Tensor
+	DataStart          uint64 // absolute offset of the tensor-data section
+	DataEnd            uint64 // absolute end of the last tensor (unpadded)
+	Size               uint64 // file size
 }
 
 // ErrInvalid wraps every rejection so callers can tell "bad file" from I/O errors.
@@ -267,6 +275,27 @@ func (r *reader) skipValue(t uint32, key string, inArray bool) error {
 	}
 }
 
+// count is skipValue for a value that may be a count: it also returns a
+// non-negative integer's value.
+func (r *reader) count(t uint32, key string) (n uint64, ok bool, err error) {
+	switch t {
+	case tUint8, tInt8, tUint16, tInt16, tUint32, tInt32, tUint64, tInt64:
+	default:
+		return 0, false, r.skipValue(t, key, false)
+	}
+	b, err := r.bytes(fixedSize[t])
+	if err != nil {
+		return 0, false, err
+	}
+	var full [8]byte
+	copy(full[:], b)
+	signed := t == tInt8 || t == tInt16 || t == tInt32 || t == tInt64
+	if signed && b[len(b)-1]&0x80 != 0 {
+		return 0, false, nil
+	}
+	return binary.LittleEndian.Uint64(full[:]), true, nil
+}
+
 func padTo(x, align uint64) (uint64, bool) {
 	rem := x % align
 	if rem == 0 {
@@ -315,6 +344,8 @@ func Parse(ra io.ReaderAt, size uint64) (*File, error) {
 	}
 
 	seen := make(map[string]bool)
+	// The architecture may be declared after the keys under its prefix.
+	counts := make(map[string]uint64)
 	for i := uint64(0); i < nKV; i++ {
 		key, err := r.str(MaxKeyLen, "key")
 		if err != nil {
@@ -352,12 +383,22 @@ func Parse(ra io.ReaderAt, size uint64) (*File, error) {
 				return nil, err
 			}
 		default:
-			if err := r.skipValue(t, key, false); err != nil {
+			if strings.HasSuffix(key, keyBlockCount) || strings.HasSuffix(key, keyNextN) {
+				n, ok, err := r.count(t, key)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					counts[key] = n
+				}
+			} else if err := r.skipValue(t, key, false); err != nil {
 				return nil, err
 			}
 		}
 	}
 	f.KeyCount = int(nKV)
+	f.BlockCount = counts[f.Architecture+keyBlockCount]
+	f.NextNPredictLayers = counts[f.Architecture+keyNextN]
 
 	names := make(map[string]bool)
 	for i := uint64(0); i < nTensors; i++ {
