@@ -352,6 +352,46 @@ func TestSetupRemovesTheSliceOfADownloadedModel(t *testing.T) {
 	}
 }
 
+// A slice of an earlier manifest would count against the disk limit for ever.
+func TestSetupRemovesTheSlicesOfOtherManifests(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	current := f.plan.Chain.Slice
+	slices := filepath.Dir(filepath.Dir(current))
+	state := filepath.Dir(slices)
+	old := filepath.Join(slices, "old-manifest", "old.gguf")
+	// Neither a file beside the directories nor anything outside is touched.
+	beside := filepath.Join(slices, "note")
+	outside := filepath.Join(state, "elsewhere", "keep")
+	linked := filepath.Join(slices, "link")
+	for _, path := range []string{old, beside, outside} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Dir(outside), linked); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setup(t, plan)
+	if _, err := os.Stat(filepath.Dir(old)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old slice remains: %v", err)
+	}
+	for _, path := range []string{current, beside, outside} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRangeChangeDropsTilesNoLongerNeeded(t *testing.T) {
 	f := newSliceFixture(t)
 	if err := f.prepare(); err != nil {

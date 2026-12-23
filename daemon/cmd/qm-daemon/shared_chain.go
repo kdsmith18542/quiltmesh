@@ -107,6 +107,7 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 			return err
 		}
 	}
+	pruneSlices(p.Chain.sliceDir)
 	o := skippy.Options{
 		Binary: binary, RuntimeDir: bundle, Selection: "cpu", Model: p.ModelPath, ModelID: p.ModelID,
 		WorkDir: filepath.Join(state, "chain"), PortBase: uint16(f.PortBase),

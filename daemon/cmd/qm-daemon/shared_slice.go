@@ -354,6 +354,28 @@ func (p *sharedDonorPlan) checkFreeSpace(deps sliceDeps, missing uint64) error {
 		(missing+mib-1)/mib, free/mib, pct, (floor+mib-1)/mib)
 }
 
+// pruneSlices removes the slice directories beside current, left by earlier
+// manifests or models: nothing else deletes them, and they count against the
+// disk limit. Only real directories inside the slices directory are removed.
+func pruneSlices(current string) {
+	root := filepath.Dir(current)
+	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
+		return
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		log.Printf("shared donor: old model slices not removed: %v", err)
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != filepath.Base(current) {
+			if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
+				log.Printf("shared donor: old model slice not removed: %v", err)
+			}
+		}
+	}
+}
+
 // parseSliceHeader reads the GGUF header the slice holds.
 func parseSliceHeader(path string) (*gguf.File, error) {
 	f, err := os.Open(path)
