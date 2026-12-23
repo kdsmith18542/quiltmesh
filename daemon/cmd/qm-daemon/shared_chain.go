@@ -45,9 +45,13 @@ type chainPlan struct {
 	// Slice is the partial model file for the held range, empty when the full
 	// model is served.
 	Slice string
+	// slicePath is where the slice goes whenever the full model is not usable,
+	// empty if the plan cannot be served from one.
+	slicePath string
 	// RangeWeights is the size of the held range's tensors, 0 if unknown.
 	RangeWeights uint64
-	// file is the model's signed file name and tiles its signed tiles.
+	// file is the model's signed file name and tiles its signed tiles, set for
+	// a ranged single-file GGUF model.
 	file  string
 	tiles []manifest.Tile
 	// sliceDir holds the slice and everything kept beside it.
@@ -95,11 +99,14 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 	tracker, _ := ctl.(processMeter)
 	// Without the full model, the range is served from a partial file.
 	p.Chain.sliceDir = filepath.Join(state, "slices", strings.TrimPrefix(p.Manifest, "man:"))
+	if p.Chain.file != "" && runtime.GOOS == "linux" {
+		p.Chain.slicePath = filepath.Join(p.Chain.sliceDir, p.Chain.file)
+	}
 	if p.ModelPath == "" {
 		if runtime.GOOS != "linux" {
 			return errors.New("chain mode: a slice of a model needs Linux")
 		}
-		p.Chain.Slice = filepath.Join(p.Chain.sliceDir, p.Chain.file)
+		p.Chain.Slice = p.Chain.slicePath
 		p.ModelPath = p.Chain.Slice
 	} else if p.Chain.HeldEnd > 0 {
 		// The full model serves the range, so an earlier slice only takes up disk.

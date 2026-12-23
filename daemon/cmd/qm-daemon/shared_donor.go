@@ -446,7 +446,8 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 		}
 		// Offers are admitted by their own range; this is the smallest one.
 		chain = &chainPlan{TotalWeights: weights, HeldStart: cfg.LayerStart, HeldEnd: cfg.LayerEnd}
-		if local.Path == "" {
+		// Kept with the full model too: it can be deleted at any time.
+		if ranged && len(entry.Manifest.Files) == 1 && entry.Manifest.Variant.Format == "gguf" {
 			chain.file, chain.tiles = entry.Manifest.Files[0].Path, entry.Manifest.Tiles
 		}
 		weights = max(1, weights/cfg.KVLayers)

@@ -330,6 +330,67 @@ func TestSliceIsRemovedOnceTheFullModelIsDownloaded(t *testing.T) {
 	}
 }
 
+// Deleting the model sends the donor back to a slice, whether it switched to
+// the full model while running or started with it.
+func TestDeletingTheModelGoesBackToASlice(t *testing.T) {
+	for _, startsWithModel := range []bool{false, true} {
+		name := "switched to the model"
+		if startsWithModel {
+			name = "started with the model"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newSliceFixture(t)
+			slicePath := f.plan.Chain.Slice
+			full := f.download(t)
+			mark := func() {
+				t.Helper()
+				if err := f.st.MarkDownloaded(store.LocalModel{ID: "slicetest", Path: full, Size: 10}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if startsWithModel {
+				mark()
+				plan, err := f.load(t)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.setup(t, plan)
+				f.plan = plan
+			} else {
+				if err := f.prepare(); err != nil {
+					t.Fatal(err)
+				}
+				mark()
+			}
+			if err := f.prepare(); err != nil {
+				t.Fatal(err)
+			}
+			if f.plan.ModelPath != full {
+				t.Fatalf("model %q", f.plan.ModelPath)
+			}
+			if err := f.st.RemoveLocal("slicetest"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(full); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.prepare(); err != nil {
+				t.Fatal(err)
+			}
+			c := f.plan.Chain
+			if c.Slice != slicePath || f.plan.ModelPath != slicePath || c.options.Model != slicePath {
+				t.Fatalf("slice %q, model %q, worker model %q, want %q", c.Slice, f.plan.ModelPath, c.options.Model, slicePath)
+			}
+			calls := f.calls()
+			for _, tile := range calls[len(calls)-1] {
+				if !f.holds(t, tile) {
+					t.Fatalf("tile %s is not in the slice", tile.ID)
+				}
+			}
+		})
+	}
+}
+
 func TestSetupRemovesTheSliceOfADownloadedModel(t *testing.T) {
 	f := newSliceFixture(t)
 	if err := f.prepare(); err != nil {

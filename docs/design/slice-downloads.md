@@ -108,7 +108,8 @@ pass.
 Slices live in their own directory in the daemon's state, apart from the model
 library. A user who already holds the full model for Local use serves their
 range from that file and downloads nothing; a slice left from before is
-deleted. When a chain donor is set up, slices of any other manifest are deleted
+deleted. If that model is later deleted, the donor goes back to a slice before
+its next session. When a chain donor is set up, slices of any other manifest are deleted
 too.
 
 A slice counts against the donor's disk limit at its real size on disk. A

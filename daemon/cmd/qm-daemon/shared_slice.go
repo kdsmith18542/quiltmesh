@@ -89,20 +89,27 @@ func usableLocalModel(st *store.Store, id string) (string, bool) {
 }
 
 // prepareSlice makes the slice hold the held range's tiles, verified, and sets
-// the range's weights. A plan without a slice is left alone. Once the full
-// model has been downloaded, the plan serves that and the slice is deleted.
-// Calls for one plan must not overlap.
+// the range's weights. A plan that cannot use a slice is left alone. While the
+// full model is usable the plan serves that and the slice is deleted; once it
+// is not, the plan goes back to the slice. Calls for one plan must not overlap.
 func (p *sharedDonorPlan) prepareSlice(ctx context.Context, deps sliceDeps) error {
-	if p.Chain == nil || p.Chain.Slice == "" {
+	if p.Chain == nil || p.Chain.Slice == "" && p.Chain.slicePath == "" {
 		return nil
 	}
-	if deps.localModel == nil || deps.fetch == nil || deps.verify == nil || deps.tensors == nil || deps.gov == nil || deps.guards == nil || deps.disk == nil {
+	if deps.localModel == nil {
 		return errors.New("slice preparation misconfigured")
 	}
 	if path, ok := deps.localModel(p.ModelID); ok {
 		p.ModelPath, p.Chain.options.Model, p.Chain.Slice = path, path, ""
 		p.Chain.selection, p.Chain.checked = nil, nil
 		return os.RemoveAll(p.Chain.sliceDir)
+	}
+	if p.Chain.Slice == "" {
+		p.Chain.Slice = p.Chain.slicePath
+		p.ModelPath, p.Chain.options.Model = p.Chain.Slice, p.Chain.Slice
+	}
+	if deps.fetch == nil || deps.verify == nil || deps.tensors == nil || deps.gov == nil || deps.guards == nil || deps.disk == nil {
+		return errors.New("slice preparation misconfigured")
 	}
 	if err := sliceAllowed(deps.gov, deps.guards); err != nil {
 		return err
