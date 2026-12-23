@@ -190,7 +190,7 @@ type sharedRouteAnnouncer struct {
 	// keepBusy leaves the tracker's busy record in place when a chain session
 	// ends normally while serving. The next session's announcement clears it,
 	// so a waiting requester never sees a transient no-route gap.
-	keepBusy atomic.Bool
+	keepBusy *atomic.Bool
 }
 
 // routeOutbox sends a donor's messages to its trackers, to each on its own, so
@@ -513,7 +513,7 @@ func (a *sharedRouteAnnouncer) run(ctx context.Context) {
 	// go on counting it as busy. A graceful session rotation keeps the busy
 	// record until the next announcement replaces it.
 	defer func() {
-		if a.keepBusy.Load() && known == phaseServing {
+		if a.keepBusy != nil && a.keepBusy.Load() && known == phaseServing {
 			return
 		}
 		withdraw(phaseWaiting)

@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
@@ -835,7 +836,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			routeAnnouncer := &sharedRouteAnnouncer{
 				plan: current, gov: gov, guards: guards, nodeKey: donorKey,
 				trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
-				operator: operatorTrust, outbox: outbox,
+				operator: operatorTrust, outbox: outbox, keepBusy: new(atomic.Bool),
 			}
 			go func() {
 				defer announcer.Done()

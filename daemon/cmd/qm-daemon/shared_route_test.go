@@ -570,6 +570,7 @@ func TestChainAnnouncerKeepsBusyAcrossSessionRotation(t *testing.T) {
 	waitTrackerRoutes(t, rt.cli, plan.Manifest, "", 1)
 	plan.Chain.state.set(phaseServing)
 	waitTrackerRoutes(t, rt.cli, plan.Manifest, "", 0)
+	a.keepBusy = new(atomic.Bool)
 	a.keepBusy.Store(true)
 	stop()
 	if got := rt.withdrawals(); !slices.Equal(got, []bool{true}) {
