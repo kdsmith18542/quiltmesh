@@ -21,9 +21,14 @@ ggml layer ranges instead (06 #50; [stage chains](#532-stage-chains-ggml-slices)
 Qwen3 0.6B, default 10% envelopes) are in
 [P3b](spikes/results/P3b.md)–[P3o](spikes/results/P3o.md) and summarised in
 [05 Phase 3](05-roadmap-kill-gates.md#phase-3--shared-mode-inference-v2).
-Not yet built or measured: chain requests from the app, measurements over the
-public relay, route and operator UI, GPU-provider execution at real model scale, long-context state
-beyond 512 slots, and DeepSeek-class MoE placement.
+Planned chain routing, automatic layer assignment, tracker capacity and
+waiting line, streaming Shared chat in the daemon and app, and the Linux
+development packaging are built and tested on one machine (CPU, Qwen3 8B,
+[P6](spikes/results/P6.md)); public builds keep Shared inference off until the
+06 #10 gate is met. Not yet built or measured: measurements over the public
+relay, route and operator UI, GPU-provider execution at real model scale,
+long-context state beyond 512 slots, cross-host and NAT chain runs, Windows or
+macOS donors, and DeepSeek-class MoE placement.
 
 ## 1. Scope and invariants
 
@@ -456,9 +461,18 @@ their own relay sessions, `i → i+1` and `last → 0`, end to end encrypted
 between neighbours.
 
 A donor with a layer range downloads only the tiles that range needs
-([slice downloads](docs/design/slice-downloads.md), 06 #45, #46). Layer
-assignment, donor selection and the waiting line are in the
-[assignment design](docs/design/shared-mode-assignment.md).
+([slice downloads](docs/design/slice-downloads.md), 06 #45, #46). In Linux
+development builds it asks the tracker for an assignment with its signed
+memory/share and runtime (`POST /v0/assign`), verifies the offered run
+against its own signed catalogue, share and disk limits, fetches and verifies
+the slice, then announces the signed range (`layer_start`, `layer_end`).
+Requesters ask the tracker for a planned route (`GET /v0/chain`), verify every
+signed announcement, range, full coverage, distinct donors and single relay,
+and run the chain over the relay. Capacity and the waiting line are in the
+[assignment design](docs/design/shared-mode-assignment.md); tracker API
+messages are in [SPEC](SPEC.md) §6. The one-machine CPU lab measured a
+three-donor Qwen3 8B chain matching the full model on greedy replies
+([P6](spikes/results/P6.md)).
 
 - `stage_offer`: stage `chain`, plus `chain`, `stage_index`, `stage_count`,
   `layer_start`, `layer_end`, `splits` (the first layer of every stage after
@@ -487,6 +501,19 @@ assignment, donor selection and the waiting line are in the
 - `queue_pos` (donor→requester): `req`, `position` (advisory), `eta_ms`
   (advisory), `expires_ms`; no chat content.
 - `queue_leave`: `req`.
+
+**Tracker chain line (implemented in `qm-tracker`):** requesters use
+`GET /v0/chain?man=&ticket=&exclude=` separately from the donor queue
+messages. The tracker returns a route of signed announcements with stage
+ranges (chosen donors held for 30 s), a place in line (`ticket`, `position`,
+`retry_seconds`; renewed every 5 s, dropped after 15 s, at most 20 places per
+model and 2 per address), or `reason: "full" | "no_route"` (with `needed` for
+`no_route`). A requester waits at most 5 minutes; `DELETE /v0/chain` leaves
+and releases its place. `GET /v0/capacity` reports aggregate per-model layer
+coverage, whether a route is free, waiting count and needed donors, plus donor
+state totals, with no donor identities. Priority tokens do not move a place
+in this tracker line yet; line priority comes later ([assignment
+design](docs/design/shared-mode-assignment.md), [12](12-identity-reciprocity-credits.md) §4.2).
 
 **Runtime handling (implemented in `sharednode`/`qm-daemon`):** donors with
 queue mode enabled validate the manifest/stage-bound `queue_join`, reply

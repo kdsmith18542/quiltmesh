@@ -123,9 +123,24 @@ chains (06 #50, [design](docs/design/skippy-chain.md)); a three-donor run on
 one machine matched unsplit output
 ([T1-S2](spikes/results/T1-S2-chain.md)). A donor with a layer range
 downloads only its [slice](docs/design/slice-downloads.md). The tracker
-assigns layers, proposes donors and keeps a waiting line, and daemon donors
-follow it ([design](docs/design/shared-mode-assignment.md), off by default).
-The daemon and app cannot yet request a chain. Earlier lab results: real
+assigns layers, proposes donors, keeps a waiting line and reports capacity
+([design](docs/design/shared-mode-assignment.md)); daemon donors follow it
+automatically, and the daemon and app request and stream planned chains.
+Public builds keep Shared inference off unless development settings are used
+(06 #10).
+
+**P6 lab (23 Dec 2026, CPU, one Linux machine):
+[P6](spikes/results/P6.md).** Three donors with no configuration files
+(10/15/20% shares; sparse slices 1,522 / 2,490 / 3,606 MiB against a
+4,794 MiB full file) covered all 36 layers of Qwen3 8B. A requester with no
+model file matched the full model on 3/3 greedy replies, waiting
+18.7–20.6 s for first text at about 3.9–4.0 tokens/s. A simultaneous chat
+waited in line at position 1, then answered. Killing a donor with unique
+layers was reflected in capacity in 45 s. Not covered: cross-host networks
+and NAT, the public relay, GPU chains, Windows/macOS donors, maintainer
+labels, long context, MoE models or the speed targets.
+
+Earlier lab results: real
 Qwen3 0.6B in 9 ONNX stages
 matching the reference across relay donors up to a 512-slot cache
 ([P3b](spikes/results/P3b.md)–[P3k](spikes/results/P3k.md)), sandboxed

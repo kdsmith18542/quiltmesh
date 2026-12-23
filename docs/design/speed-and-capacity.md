@@ -1,7 +1,8 @@
 # Shared mode speed and capacity review
 
-Status: review and plan, 21 Dec 2026. Covers the pipeline (3b) path in
-[09](../../09-shared-inference-routing.md), the relay transport, the donor
+Status: review and plan, 21 Dec 2026; assignment and capacity status updated
+23 Dec 2026 ([P6](../../spikes/results/P6.md)). Covers the pipeline (3b) path
+in [09](../../09-shared-inference-routing.md), the relay transport, the donor
 executor and discovery. MoE specifics are in [moe-pipeline](moe-pipeline.md);
 longer-running research is in [rnd-tracks](rnd-tracks.md); open
 decisions are in [design-gaps](design-gaps.md).
@@ -22,7 +23,7 @@ the changes listed here, chains stand as follows:
 | S4 | Not built as a single stream; links keep several frames in flight over HTTP/2 |
 | S7 | Not built |
 | S11 | Each donor keeps its layers' KV for one reply |
-| C1, C2 | Not built |
+| C1, C2 | First form built: tracker capacity (coverage, free route, waiting, needed; no tokens/s estimate) and automatic layer assignment; P6 lab ran three automatic donors to completion (CPU, one machine) |
 
 ## Where an ONNX pipeline hop's time goes
 
@@ -188,26 +189,53 @@ Today:
   route hints.
 - Inference donors announce **route hints** per model and stage: coarse
   capability class, memory allowance, context and batch limits, optional
-  RTT, bandwidth and queue position, and an expiry. Requesters fetch them
-  per stage when they make a request.
-- Nothing adds these up. There is no per-model view of which stages are
-  covered, by how many donors, or what speed a route could reach. A
-  requester finds out a stage is missing only when its request fails.
-- **Donors do not get slices automatically.** An inference donor needs a
-  hand-written `-shared-donor-config` naming its model and stage. The app
-  cannot donate inference: in Shared mode it seeds the models the user
-  downloaded ("Shared mode on · sharing N"), which is not what Shared mode
-  is for (06 #46).
+  RTT, bandwidth and queue position, and an expiry. For stage `chain`, signed
+  announcements also carry the layer range the donor holds. Requesters fetch
+  them per stage when they make a request.
+- **Capacity first form (built 23 Dec 2026).** `GET /v0/capacity` counts live
+  signed announcements per model: layers covered, whether a route is free
+  now, people waiting and an estimated number of donors still needed, plus
+  totals of helping, busy, fetching and waiting donor PCs. It identifies no
+  donor. Daemons cache it for 15 s at `/api/shared/capacity`; the app shows
+  "Ready in Shared mode · may be slow", "Needs N more donors" or
+  "Shared mode is full right now, try again soon". There is still no
+  tokens/s estimate or per-stage memory/RTT/backup view, and no "tell me
+  when ready" option.
+- **Automatic layer assignment (built 23 Dec 2026).** On Linux, a Shared
+  mode donor with a share above 0 asks `POST /v0/assign` for a run that fits
+  its memory, CPU or GPU choice and runtime, verifies the answer against its
+  own signed catalogue and limits, downloads only that
+  [slice](slice-downloads.md), announces it and renews every 15 s. A
+  hand-written `-shared-donor-config` remains for tests and maintainer
+  nodes. The app shows what this PC is helping with in `/api/status.help`.
+- **Planned routes and waiting line (built 23 Dec 2026).** Requesters call
+  `GET /v0/chain`; the tracker returns a route of signed announcements, a
+  place in line (at most 20 per model, 2 per address, 5-minute wait), or
+  `full` / `no_route` with the estimated donors needed. The daemon verifies
+  and streams replies, and the app shows waiting, connecting, partial replies
+  and project-server labels. Line priority with priority tokens comes later
+  ([12](../../12-identity-reciprocity-credits.md)).
+- The tracker still has no speed estimate, so 06 #59 now shows
+  "Ready · may be slow" until one exists.
+
+**P6 lab (23 Dec 2026):** three automatic donors on one Linux CPU machine
+covered all 36 layers of Qwen3 8B with sparse slices (1,522 / 2,490 / 3,606
+MiB against 4,794 MiB full) and matched the full model on 3/3 greedy replies.
+Times were 18.7–20.6 s to first text and 3.9–4.0 tokens/s; a second chat
+waited in line and then answered, and a killed donor left capacity in 45 s
+([P6](../../spikes/results/P6.md)). Cross-host, public-relay, GPU, long
+context and MoE measurements remain open.
 
 Live tracker on 21 Dec 2026: 10 models seeded by one node (the project
-seeder), no inference route hints.
+seeder), no inference route hints. The assignment-enabled tracker rollout is
+still to come.
 
 ## Capacity: changes
 
 | # | Change | Effect |
 |---|---|---|
-| C1 | **Capacity map** on the tracker: per model and stage, donors covering it, backups, memory, median RTT; whether a full route exists; an estimated tokens/s. Public in aggregate only | Requesters and the app see whether a model is usable in Shared mode before asking |
-| C2 | **Automatic slice assignment (first).** A donor reports its coarse class and share; the tracker suggests the least-covered stage that fits ("rarest stage first", like rarest-first tiles); the donor fetches that slice from the mirror or peers, verifies it, serves it and seeds it to other donors. The donor's governor still decides admission. Shared mode stops seeding the user's whole models, and the app shows "donating" only while a slice is hosted (06 #46) | Shared mode in the app donates compute, as intended |
+| C1 | **Capacity map** on the tracker: per model and stage, donors covering it, backups, memory, median RTT; whether a full route exists; an estimated tokens/s. Public in aggregate only. **Built first form:** layer coverage, free route, waiting and needed with aggregate donor states; speed/memory/RTT estimates still open | Requesters and the app see whether a model is usable in Shared mode before asking |
+| C2 | **Automatic slice assignment (first).** A donor reports its coarse class and share; the tracker suggests the least-covered stage that fits ("rarest stage first", like rarest-first tiles); the donor fetches that slice from the mirror or peers, verifies it, serves it and seeds it to other donors. The donor's governor still decides admission. Shared mode stops seeding the user's whole models, and the app shows "donating" only while a slice is hosted (06 #46). **Built:** layer-run assignment from memory/share with sparse slices and no donor configuration file; mirror/peer seeding of slices is not built | Shared mode in the app donates compute, as intended |
 | C3 | **CPU donors first for MoE.** A default 2 GiB RAM share holds 2–5 GLM layers; most PCs can give it. GPUs add speed, not reach | Capacity without GPU owners |
 | C4 | **Maintainer nodes fill gaps.** Capped CPU maintainer nodes (06 #45) host stages the swarm leaves uncovered, labelled as project servers | A route exists from day one |
 | C5 | **Smaller slices.** 4-bit weights, lower GPU runtime overhead ([moe-pipeline](moe-pipeline.md) W2, W6) | More layers per donor, fewer hops |
@@ -232,8 +260,10 @@ seeder), no inference route hints.
 1. S0 timing, then S1, S11 and S5 (re-run P3n to measure),
    then S7 with prompt-lookup drafts, since it multiplies every later gain.
 2. Local mode L1–L3.
-3. C2 automatic slice assignment with the app's Shared mode switch
-   (06 #46), then the C1 capacity map.
+3. ~~C2 automatic slice assignment with the app's Shared mode switch
+   (06 #46), then the C1 capacity map.~~ Done in first form (23 Dec 2026,
+   [P6](../../spikes/results/P6.md)); next is a speed estimate, then
+   maintainer nodes and slice seeding.
 4. S4 and S2, then S3 with the B5 ring loop (relay and protocol changes;
    09 and 08 updates); decide B6.
 5. B1 tree verification and B4 overlapping passes, with the B3 drafter

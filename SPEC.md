@@ -294,9 +294,34 @@ rejects:
   possession proof binding the manifest, ticket and certificate digests;
   trackers configured with pinned operator roots verify the certificate,
   revocations and possession and reject invalid credentials while plain
-  ordinary-donor announces remain accepted. Privacy note: a tracker sees
+  ordinary-donor announces remain accepted. For stage `chain` route hints,
+  signed announcements also carry `layer_start` and `layer_end` (a proper
+  sub-range of the model; absent when empty, so older signatures stay
+  valid). Privacy note: a tracker sees
   which models an address shares — same as any download site; sharing is
   opt-in and happens only in Shared mode (03).
+- **Automatic layer assignments (06 #46, #50):** `POST /v0/assign
+  { donor_id, memory_bytes, resource, runtime, held?, ts, sig }` is a
+  node-key-signed donor request (`memory_bytes` in 256 MiB steps; `resource`
+  `cpu` or `gpu`; `runtime` empty when the PC cannot run a stage; `held` is
+  the current `{ manifest, layer_start, layer_end }`). The tracker answers
+  `{ run: { manifest, layer_start, layer_end }, reason, retry_seconds }` with
+  either a proper layer range or a reason (`too_small`, `no_need`,
+  `unsupported`). A donor that asks is counted as waiting even with no run;
+  promised runs count as coverage for one hour until announced, and helpers
+  renew their signed announcement every 15 s (45 s expiry).
+- **Planned chain routes and waiting line:** `GET /v0/chain?man=&ticket=&exclude=`
+  returns `{ stages: [{ announce, layer_start, layer_end }], ticket,
+  position, retry_seconds, reason?, needed? }`: a route of signed donor
+  announcements with the layer range each runs (chosen donors held 30 s), a
+  place in line (`ticket`, `position`, `retry_seconds`; at most 20 per
+  model, 2 per address, a ticket not renewed for 15 s is dropped, requester
+  waits at most 5 minutes), or `full` / `no_route` (with `needed`).
+  `DELETE /v0/chain?man=&ticket=` leaves the line or releases a held route.
+  `GET /v0/capacity` returns `{ models: [{ manifest, layers, covered, free,
+  waiting, needed }], donors: { helping, busy, fetching, waiting } }`
+  computed from live signed announcements; it identifies no donor. A chain
+  route may include at most 8 stages and all donors must use one relay.
 - **LAN:** local network discovery on the home network (iroh's local
   discovery or mDNS), so a second machine in the house fetches from
   the first.

@@ -1,7 +1,8 @@
 # Slice downloads for chain donors
 
-Status: built, not yet tested with real donors. Implements the "slices only" rule of
-[06 #45](../../06-decisions.md) for the donor chain in
+Status: built and tested with real donors on one Linux CPU machine
+([P6](../../spikes/results/P6.md), 23 Dec 2026). Implements the "slices only"
+rule of [06 #45](../../06-decisions.md) for the donor chain in
 [skippy-chain](skippy-chain.md).
 
 ## Intent
@@ -11,16 +12,16 @@ layer range needs, so that a small share of an ordinary PC is useful.
 
 **Goals**
 
-- A donor with a layer range never needs the whole model file.
+- A donor with a layer range never downloads, stores or loads the whole model
+  file.
 - Every byte a donor loads is checked against the signed manifest.
 - No change to the manifest, the tiles, the mirror or the Skippy fork.
 
 **Not covered**
 
-- Choosing which donor holds which layers: see
+- Choosing which donor holds which layers automatically: see
   [shared-mode-assignment](shared-mode-assignment.md). A donor configuration
-  file can still name the range.
-- Requesting a chain from the daemon or the app.
+  file can still name the range for tests and maintainer nodes.
 - Models split across several GGUF files, MoE expert groups and Windows or
   macOS donors (the chain worker is Linux only).
 
@@ -40,8 +41,21 @@ layer range needs, so that a small share of an ordinary PC is useful.
 
 ## What was verified
 
-Qwen3 0.6B Q8_0, three stages (layers 0–8, 8–20, 20–28), the fork's Vulkan
-release bundle running Skippy directly, on the CPU and on one GPU:
+**P6 lab with real donors (23 Dec 2026, CPU, one Linux machine,
+[P6](../../spikes/results/P6.md)):** three daemon donors with no
+configuration files, automatic tracker assignments and the real planner and
+sandboxed worker downloaded and served Qwen3 8B Q4_K_M slices. Their layer
+ranges were 5–19, 18–36 and 0–30 at shares of 10/15/20%. Sparse slices
+allocated **1,522 / 2,490 / 3,606 MiB** against a **4,794 MiB** full model
+file, and the requester held no model file. Three greedy replies through the
+chain matched the full model, taking 18.7–20.6 s to first text and about
+3.9–4.0 tokens/s. A simultaneous chat waited in line and then answered; a
+killed donor with unique layers left capacity in 45 s. Slices came from an
+HTTPS range mirror with tile verification.
+
+Earlier spike: Qwen3 0.6B Q8_0, three stages (layers 0–8, 8–20, 20–28), the
+fork's Vulkan release bundle running Skippy directly, on the CPU and on one
+GPU:
 
 - Replies from sparse files were identical to replies from full files on three
   prompts.
@@ -62,18 +76,17 @@ release bundle running Skippy directly, on the CPU and on one GPU:
 The first and last stages both hold the token embedding, which is large in
 this model.
 
-Not verified:
+Still not verified:
 
-- The daemon path with the real planner and worker: the tests use a small
-  generated model and a stand-in for the planner. The planner has not run on a
-  slice under the daemon's sandbox.
-- A chain through three daemons, each with only its slice, against full-file
-  donors.
 - Other architectures and larger models, including ones with next-token
   prediction blocks: whether the worker reads tensors of those blocks that the
   planner does not name.
-- Downloads from the mirror and the model sources over a real connection,
-  including how long re-verification takes on a large slice.
+- Models split across several GGUF files, MoE expert groups, and cross-host
+  or NAT chains.
+- GPU/Vulkan chains, Windows or macOS donors, and long contexts or speed
+  targets.
+- Failure paths over real connections (retries, source changes and
+  re-verification after a damaged or changing slice).
 
 ## Design
 
@@ -160,14 +173,17 @@ stand-in for the planner.
 - The disk limit and the free-space floor, the guards, a change of range, and
   switching between the slice and a downloaded full model.
 
-Not covered by tests:
+Not covered by unit tests:
 
 - That a slice is left out of seeding. It has no local-model record, and no
   test asserts it on the seeding side.
-- A chain through three daemons, each with only its slice, returning the same
-  tokens as full-file donors.
+- The P6 lab covers the end-to-end three-donor sliced chain and greedy match
+  with the full model; unit tests still use a small generated model and a
+  stand-in for the planner.
 
-## Left to the builder
+## Still open
 
-Record format, directory names, retry counts, and whether tiles no longer
-needed are zeroed in place or the file is rebuilt.
+- Other architectures and multi-file models.
+- Real cross-host download, retry and re-verification timing on large slices.
+- Windows and macOS chain donors.
+- Keeping slices loaded between replies.

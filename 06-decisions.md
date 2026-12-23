@@ -669,6 +669,12 @@ only behind passed gates.
     when the capacity map (C1) estimates a full route meeting them;
     other models show how many more donors they need and a "tell me when
     ready" option. Targets are revised with lab and field evidence.
+    - 23 Dec 2026: no speed estimate exists yet. The first version offers a
+      model when its layers are fully covered and a route is free, labelled
+      "Ready in Shared mode · may be slow". A fully covered but busy model
+      gives a place in the waiting line; a model without full coverage shows
+      how many more donors it still needs. The "tell me when ready" option is
+      still to come. Revisit this once a speed estimate exists.
 60. **Donation is a slider from 0 to 100%** (22 Dec 2026). The on/off
     donation toggle becomes a slider that starts at 0 (nothing donated)
     and goes up to 100% of the machine. This replaces the fixed 10% share
@@ -690,8 +696,9 @@ only behind passed gates.
       envelopes ignore it. Bandwidth (at most 10%) and the monthly data
       cap keep their own limits.
     - Still to decide: whether the idle boost stays as "give more while
-      idle" above the chosen share. The "share too small" message is not
-      built yet.
+      idle" above the chosen share. Built 23 Dec 2026: the "share too small"
+      message ("At this level your PC can't hold a model piece yet") is shown
+      from the donor's `too_small` help status.
 
 ## Still open
 

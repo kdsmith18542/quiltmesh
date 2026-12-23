@@ -234,7 +234,7 @@ Rewards, each gated as listed:
 | Reward | How it is paid | Gate |
 |---|---|---|
 | Download priority from peers | local pairwise ledger (§3.3) | shipped primitive |
-| Shared mode queue priority | blind priority tokens (§4.2) | Phase 3 privacy tests |
+| Shared mode queue priority | blind priority tokens (§4.2) | donor queue verified; tracker line priority comes later |
 | Contributor lane on premium servers | blind priority tokens of a premium-lane denomination, issued to the highest tiers; the lane is a capped share of premium capacity, so paying users keep their service | premium servers live and the Phase 4 farming gate |
 
 Spending a token reveals only its tier and epoch, so a premium server
@@ -356,6 +356,9 @@ Priority tokens MUST satisfy:
 - **No access gating:** free Shared mode inference works without tokens; no
   tokens = default fair queue; tokens only improve position within published
   fair-use bounds. Operators/donors MUST NOT require tokens for basic access.
+  Queue priority from tokens applies to donor `queue_join` only for now. The
+  tracker's waiting line for planned chains is fair with per-address limits
+  and gives no paid priority; line priority comes later (23 Dec 2026).
 - **No transferability/cash:** tokens have no monetary value, cannot be
   redeemed for cash/premium directly, are non-transferable by policy/terms
   and expire; no secondary market/sale support. Copying/sharing tokens is

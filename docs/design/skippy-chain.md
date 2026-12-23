@@ -1,7 +1,9 @@
 # Skippy donor chain
 
-Status: approved. Implements [06 #50](../../06-decisions.md) with the fork
-of Skippy evaluated in [t1-skippy-evaluation](t1-skippy-evaluation.md).
+Status: built for Linux development builds and lab-tested on one CPU machine
+([P6](../../spikes/results/P6.md), 23 Dec 2026). Implements
+[06 #50](../../06-decisions.md) with the fork of Skippy evaluated in
+[t1-skippy-evaluation](t1-skippy-evaluation.md).
 
 ## Intent
 
@@ -57,7 +59,8 @@ requester ──control── donor 0 ──link──▶ donor 1 ──link─�
   The offer carries every split point and the chain ID, so all donors plan the
   same split, and a donor refuses a plan that differs from its offer.
 - **Model files.** A donor loads only its layers. With a layer range it
-  downloads only what they need, as a [sparse file](slice-downloads.md).
+  downloads only what they need, as a [sparse file](slice-downloads.md);
+  it never downloads or stores the whole model file.
 
 ## Link setup and authentication
 
@@ -81,9 +84,11 @@ worker still runs only the signed slice within the governor's caps.
 - Every stage is admitted and metered by the governor as ONNX stages are.
   Revoking a lease, turning Shared mode off or a failed link stops the
   worker and closes all its links.
-- Any stage failure ends the chain. The requester builds a new one and sends
-  the conversation again from the start; the new donors recompute it. This
-  replaces the per-stage rebuild of 06 #51 for chains.
+- Any stage failure ends the chain. Before any text arrives the requester
+  retries once, excluding the failed donors; the new donors recompute the
+  reply from the start. After text has arrived the partial reply stays and the
+  app offers "Try again". This replaces the per-stage rebuild of 06 #51 for
+  chains.
 - A link session lasts an hour; a longer conversation starts a new chain.
 - A chain lease covers one reply, ten minutes at most. Opening the links and
   loading the layers has three minutes.
@@ -104,18 +109,18 @@ honestly: the requester can ask a donor for one sampled step's activations
 and replay that stage on another donor. Outputs can differ at near-ties
 across hardware, so a mismatch is judged with a tolerance.
 
-## Changes needed
+## Built changes
 
 | Area | Change |
 |---|---|
 | `sharedproto` | chain fields on stage offer and accept; link assignment and ready messages; digests in stage receipts |
-| `sharedrequester` | build a chain, verify donor keys, hand out links |
-| `qm-daemon` donor | bridge worker ports to links; worker lifecycle |
+| `sharedrequester` | plan and verify a chain, verify donor keys and ranges, hand out links, wait in line, retry once before text |
+| `qm-daemon` donor | bridge worker ports to links; worker lifecycle; automatic tracker-assigned slices |
 | `governor/supervisor` | more than one bind port (the first stage serves an API and receives the return) |
-| Skippy fork | requester-chosen ranges in the planner (`--split-at`, `--run-id`); release builds for Linux (CUDA, Vulkan, CPU), pinned by hash and mirrored |
-| Docs | amend 06 #51; SPEC §10 and 09 for the new messages |
+| Skippy fork | requester-chosen ranges in the planner (`--split-at`, `--run-id`); release builds for Linux (CUDA, Vulkan, CPU), pinned by hash |
+| Docs | amend 06 #51; SPEC §6 and §10, 09 and the assignment design for the new messages |
 
-## Confirmed with the fork
+## Confirmed in the lab
 
 [T1-S2](../../spikes/results/T1-S2-chain.md):
 
@@ -125,16 +130,32 @@ across hardware, so a mismatch is judged with a tolerance.
 - The return link opens a connection per request, so a link carries
   successive connections.
 
-Still to confirm: whether a stage can report activation digests; if not, the
-daemon computes them from the bytes it forwards.
+[P6](../../spikes/results/P6.md) (23 Dec 2026, CPU, one Linux machine):
 
-## Left to the builder
+- Three automatic donors with no configuration files covered all 36 layers of
+  Qwen3 8B with shares of 10/15/20% and ranges 5–19, 18–36 and 0–30.
+- Donor sparse slices allocated 1,522 / 2,490 / 3,606 MiB against a 4,794 MiB
+  full file; the requester held no model file.
+- Three greedy replies matched the full model, taking 18.7–20.6 s to first
+  text and about 3.9–4.0 tokens/s. A second simultaneous chat waited in line
+  at position 1 and then answered correctly.
+- Killing a donor with unique layers removed its coverage from capacity in
+  45 s.
+- Not measured: GPU/Vulkan chains, cross-host or NAT runs, the public relay,
+  Windows/macOS donors, maintainer labels, long context, MoE models or the
+  speed targets.
 
-Message field names, port allocation, the timeout for chain setup and how
-many failed chains to retry.
+## Decided during building
+
+Message fields are in [SPEC](../../SPEC.md) §6 and §10 and
+[09](../../09-shared-inference-routing.md) §5.3.2; stage loopback ports are a
+base plus three; chain setup is bounded at three minutes; one failed chain is
+retried before text arrives, while a failure after text keeps the partial
+reply.
 
 ## Later
 
 - The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
   first and last stages to work on hidden states instead of tokens.
 - Speculative decoding (06 #53) and hedging (06 #55).
+- Keeping stages loaded between replies and cross-host/GPU chain measurements.
