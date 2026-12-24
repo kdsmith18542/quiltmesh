@@ -61,8 +61,9 @@ visible). Governor is a separate process above the daemon/executors
    measured RTT/bandwidth, same-region preference, persistent pre-warmed
    connections (warm routes), activation compression, microbatching and
    filling pipeline bubbles with queued requests. Expert tiles prefetched
-   per session, never per token over WAN. Speculation is lossless and
-   load-bearing for Shared mode speed (06 #53).
+   per session, never per token over WAN. Speculation is
+   load-bearing for Shared mode speed and accepts only tokens the model
+   picks itself (06 #53).
 3. **Transfer engine.** Own tile protocol over iroh QUIC (SPEC §7–8):
    LAN peers first, direct internet peers second, HTTPS range requests
    to the upstream host or project mirror always running alongside as

@@ -117,8 +117,12 @@ worker still runs only the signed slice within the governor's caps.
   conversation (prompt lookup). It uses no second model, and no other donor
   sees more text.
 - The last stage samples its own token at every position and a guess is kept
-  only where the two are equal, so a reply is the same as without guessing
-  (06 #53).
+  only where the two are equal, so no guess is accepted that the model did
+  not pick itself (06 #53). A reply can still differ from one without
+  guessing: several tokens in one pass round differently, which can tip a
+  near tie. With up to two guesses per pass, 53 of 200 Qwen3 8B replies
+  changed at temperature 0 in a one-GPU test
+  ([results](../../spikes/results/P7-chain-guessing.md#replies-that-guessing-changes)).
 - A pass checks at most three tokens, and fewer when three would need more
   than twice the padding bucket of one token. Every pass uses the larger
   bucket, so message sizes do not show guessing (06 #54). For Qwen3 8B the

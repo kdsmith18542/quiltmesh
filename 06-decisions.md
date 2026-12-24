@@ -640,8 +640,11 @@ only behind passed gates.
     they plan from hints. Amends "no central scheduler" in 01 and 09 §3.
 53. **Speculation is load-bearing, lossless only** (22 Dec 2026; A4).
     Multi-token passes are the main Shared mode speed lever. Acceptance
-    is standard speculative sampling, so answers match plain decoding;
-    relaxed acceptance is rejected. Amends 01's "never load-bearing".
+    is standard speculative sampling; relaxed acceptance is rejected.
+    Amends 01's "never load-bearing". Measured 24 Dec 2026: checking
+    several tokens in one pass rounds differently, so answers do not always
+    match plain decoding
+    ([P7](spikes/results/P7-chain-guessing.md#replies-that-guessing-changes)).
 54. **Padding with multi-token passes** (22 Dec 2026; A5). Draft tree
     sizes are padded to fixed buckets and the cadence of 08 §5 / SPEC
     §10.2 applies per pass, not per token; the latency cost is measured

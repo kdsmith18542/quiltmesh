@@ -18,6 +18,9 @@ the raw ones, without the daemon's encryption and padding or a relay.
 - No stage message after the first stage carried a readable token ID. Guesses
   were masked. Before the change every message carried them.
 
+- Later runs with more prompts did find changed replies; see
+  [below](#replies-that-guessing-changes).
+
 ## Activation formats
 
 Qwen3 8B, 30 ms on each link, 24 tokens at temperature 0, one run each. Each
@@ -69,3 +72,27 @@ temperature 0. The first run of each setup warms the GPUs up and is left out.
   measured.
 
 The bench is `infra/p7/chain_speed.py`.
+
+## Replies that guessing changes
+
+24 Dec 2026. The whole model on one consumer GPU (CUDA) in a llama.cpp test
+program, without stages, links or activation rounding. 200 prompts, 64-token
+replies, each compared with plain decoding of the same prompt and seed.
+Guesses come from the conversation's own text. A guess is kept only when it
+equals the token the model picks there.
+
+| How guesses are checked | 0.6B, temperature 0 | 0.6B, temperature 0.7 | 8B, temperature 0 |
+|---|---|---|---|
+| Plain decoding, run again | 0 of 200 | 0 of 200 | 0 of 200 |
+| One token per pass, wrong guesses undone | 0 of 200 | 0 of 200 | 0 of 200 |
+| Up to 2 guesses in one pass, as chains do | 104 of 200 | 154 of 200 | 53 of 200 |
+| Up to 4 guesses in one pass | 104 of 200 | 154 of 200 | 55 of 200 |
+| Up to 6 guesses in one pass | 108 of 200 | 154 of 200 | 64 of 200 |
+
+- Computing several tokens in one pass rounds differently from computing them
+  one at a time. That changes most scores slightly, and the reply changes
+  where two tokens were almost tied.
+- One token per pass gave the same scores to the last bit.
+- Whether the changed replies are worse was not measured.
+- The earlier runs above saw no change, but covered few replies. A chain of
+  real stages has not been measured on this many prompts.

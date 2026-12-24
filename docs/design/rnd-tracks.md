@@ -23,9 +23,10 @@ Starting targets for Shared mode, estimates to calibrate in T10:
 
 These come from the product, not from a particular implementation:
 
-- Output is lossless: speculation uses standard acceptance, so answers
-  match plain decoding. Relaxed acceptance of "low-impact" tokens is not
-  used.
+- Speculation uses standard acceptance: only tokens the model picks itself
+  are kept. Relaxed acceptance of "low-impact" tokens is not used. Answers can
+  still differ from plain decoding through rounding
+  ([P7](../../spikes/results/P7-chain-guessing.md#replies-that-guessing-changes)).
 - Donors stay within their share (06 #4, #49) and step aside on user
   activity.
 - Donors see hidden states; nothing claims otherwise until T8 proves it.

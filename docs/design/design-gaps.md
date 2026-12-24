@@ -65,7 +65,8 @@ governor), not decentralization.
 01 says "Speculation optional, never load-bearing"; the speed plan makes
 multi-token passes the main multiplier. Recommendation: allow it, with
 **lossless acceptance only** (standard speculative sampling; output
-distribution identical to plain decoding). Relaxed acceptance of
+distribution identical to plain decoding, apart from rounding when several
+tokens share a pass). Relaxed acceptance of
 "low-impact" tokens, as some decentralized systems use, is rejected.
 
 ### A5 Padding and cadence with multi-token passes
