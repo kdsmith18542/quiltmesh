@@ -5,11 +5,13 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,12 +44,25 @@ type chainTest struct {
 	client *http.Client
 	donors []*chainTestDonor
 	req    ChainRequest
+	// silent is a relay session whose requests are never answered.
+	silent atomic.Value
+	hung   atomic.Int64
 }
 
 func newChainTest(t *testing.T, count int) *chainTest {
 	t.Helper()
+	c := &chainTest{t: t}
 	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: time.Second})
-	ts := httptest.NewTLSServer(relay.Handler())
+	handler := relay.Handler()
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s, _ := c.silent.Load().(string); s != "" && r.Header.Get(sharednet.HeaderSession) == s {
+			io.Copy(io.Discard, r.Body)
+			c.hung.Add(1)
+			<-r.Context().Done()
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(func() { relay.Close(); ts.Close() })
 	svc := testService(t)
 	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "chain-ledger.json"), testNodeID(testKey(1)), reciprocity.Config{
@@ -59,11 +74,11 @@ func newChainTest(t *testing.T, count int) *chainTest {
 		t.Fatal(err)
 	}
 	svc.Ledger, svc.HTTP = ledger, ts.Client()
-	c := &chainTest{t: t, svc: svc, url: ts.URL, client: ts.Client(), req: ChainRequest{
+	c.svc, c.url, c.client, c.req = svc, ts.URL, ts.Client(), ChainRequest{
 		Manifest: "man:" + strings.Repeat("a", 64), TemplateHash: "sha256:" + strings.Repeat("b", 64),
 		PromptTokens: []uint64{11, 22, 33}, LayerCount: uint64(4 * count), MaxContext: 64, MaxTokens: 16,
 		DeadlineMs: 30000,
-	}}
+	}
 	for i := range count {
 		_, key, err := ed25519.GenerateKey(nil)
 		if err != nil {
@@ -221,6 +236,58 @@ func TestRequestChainTimesOutAStalledReply(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	c.stopped()
+}
+
+// silencer stops the relay answering on one link once the prompt arrives.
+type silencer struct {
+	sharednode.Link
+	c       *chainTest
+	link    string
+	session *string
+}
+
+func (s silencer) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
+	msg, err := s.Link.RecvMessage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	switch msg.Type {
+	case sharedproto.TypeChainLink:
+		for _, e := range msg.Links {
+			if e.Link == s.link {
+				*s.session = e.Session
+			}
+		}
+	case sharedproto.TypeStageInput:
+		s.c.silent.Store(*s.session)
+	}
+	return msg, nil
+}
+
+// A return link on which the relay goes silent reports no error, so the
+// reply stalls; every donor must still stop.
+func TestRequestChainTimesOutASilentReturnLink(t *testing.T) {
+	c := newChainTest(t, 3)
+	c.req.StallTimeoutMs = 300
+	c.donors[0].link = func(l sharednode.Link) sharednode.Link {
+		return silencer{Link: l, c: c, link: "2-0", session: new(string)}
+	}
+	start := time.Now()
+	if resp, err := c.run(); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("resp = %+v, err = %v", resp, err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if c.hung.Load() == 0 {
+		t.Error("the relay answered every request")
+	}
+	c.stopped()
+	for i, d := range c.donors {
+		if !d.worker.Closed() {
+			t.Errorf("donor %d worker left running", i)
+		}
+	}
 }
 
 type wrongDigest struct{ sharednode.Link }
