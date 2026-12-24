@@ -104,6 +104,25 @@ type PipelineResponse struct {
 	DecodeSteps int                   `json:"decodeSteps,omitempty"`
 	StepOutputs [][]uint64            `json:"stepOutputs,omitempty"`
 	Stages      []PipelineStageResult `json:"stages"`
+	// Timing is set for a completed chain.
+	Timing *ChainTiming `json:"timing,omitempty"`
+}
+
+// ChainTiming says where a chain reply's time went, as the requester saw it.
+// It holds durations only and stays on the requester's PC.
+type ChainTiming struct {
+	// OfferMs covers opening every donor's session and its answer to the offer.
+	OfferMs int64 `json:"offerMs"`
+	// SetupMs covers linking the donors and loading their layers.
+	SetupMs int64 `json:"setupMs"`
+	// FirstTokenMs runs from sending the prompt to the first tokens.
+	FirstTokenMs int64 `json:"firstTokenMs"`
+	// DecodeMs runs from the first tokens to the last.
+	DecodeMs int64 `json:"decodeMs"`
+	// CloseMs covers closing the stages and exchanging receipts.
+	CloseMs int64 `json:"closeMs"`
+	// StageSetupMs is each stage's own part of SetupMs, in chain order.
+	StageSetupMs []int64 `json:"stageSetupMs"`
 }
 
 // RequestPipelineShared executes a signed-manifest pipeline sequentially over

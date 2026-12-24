@@ -225,6 +225,13 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 		splits = append(splits, r[0])
 	}
 	digest := sharedproto.HashBytes([]byte("chain tokens i64"))
+	timing := &ChainTiming{StageSetupMs: make([]int64, len(donors))}
+	mark := time.Now()
+	lap := func() int64 {
+		took := time.Since(mark)
+		mark = mark.Add(took)
+		return took.Milliseconds()
+	}
 	err = each(ctx, donors, func(ctx context.Context, i int, d *chainDonorState) error {
 		donorErr := func(err error) error { return &DonorError{DonorID: d.route.DonorID, Err: err} }
 		peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
@@ -274,6 +281,8 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 		return nil, err
 	}
 
+	timing.OfferMs = lap()
+
 	// Give each donor its two links, each with a fresh session and ticket.
 	type meeting struct{ session, ticket string }
 	meetings := map[string]meeting{}
@@ -310,16 +319,32 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 		if err != nil {
 			return &DonorError{DonorID: d.route.DonorID, Err: err}
 		}
+		timing.StageSetupMs[i] = time.Since(mark).Milliseconds()
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
+	timing.SetupMs = lap()
+
 	start := now()
+	onTokens, first, last := req.OnTokens, time.Time{}, time.Time{}
+	req.OnTokens = func(tokens []uint64) {
+		if last = time.Now(); first.IsZero() {
+			first = last
+		}
+		if onTokens != nil {
+			onTokens(tokens)
+		}
+	}
 	out, err := s.runChain(ctx, req, chainID, maxTokens, donors)
 	if err != nil {
 		return nil, err
+	}
+	if !first.IsZero() {
+		timing.FirstTokenMs, timing.DecodeMs = first.Sub(mark).Milliseconds(), last.Sub(first).Milliseconds()
+		mark = last
 	}
 	for i, d := range donors {
 		if next := donors[(i+1)%len(donors)]; d.closed.OutputDigest != next.closed.InputDigest {
@@ -348,6 +373,8 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			DonorID: d.route.DonorID, ReceiptID: applied.ReceiptID, Attempts: 1, Receipt: &applied,
 		})
 	}
+	timing.CloseMs = lap()
+	resp.Timing = timing
 	return resp, nil
 }
 

@@ -287,7 +287,11 @@ func (s *Server) streamPlannedChainChat(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
-	send(map[string]any{"done": true, "projectServers": resp.MaintainerUsed()})
+	done := map[string]any{"done": true, "projectServers": resp.MaintainerUsed()}
+	if resp.Timing != nil {
+		done["timing"] = resp.Timing
+	}
+	send(done)
 }
 
 func writePlannedStreamError(send func(any) bool, err error) {

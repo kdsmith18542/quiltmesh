@@ -134,6 +134,9 @@ func TestRequestChainReturnsTokens(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%d donors: %v", count, err)
 		}
+		if tm := resp.Timing; tm == nil || len(tm.StageSetupMs) != count || tm.FirstTokenMs < 0 || tm.DecodeMs < 0 {
+			t.Errorf("%d donors: timing = %+v", count, tm)
+		}
 		if !slices.Equal(resp.OutputTokens, c.req.PromptTokens) || !slices.Equal(streamed, c.req.PromptTokens) {
 			t.Errorf("%d donors: tokens = %v, streamed %v", count, resp.OutputTokens, streamed)
 		}
