@@ -5,13 +5,13 @@
 # SKIPPY_BASE_URL names another copy of the releases; the hash still applies.
 # Usage: fetch-skippy.sh cpu|vulkan|cuda OUT
 set -euo pipefail
-TAG=qm-v0.80.18-4
+TAG=qm-v0.80.18-7
 VARIANT=${1:?variant}
 OUT=${2:?output folder}
 case "$VARIANT" in
-  cpu)    SHA=6cb477e400f45528497f09a0a1eb78fa812fff9e05b00989f0216b8790d2b62d ;;
-  vulkan) SHA=1ae170f11be1b8078b4c150774056cea3214af9154cb0eebe498003f5d06f950 ;;
-  cuda)   SHA=9d011e82195a2f5868607f0f04531124b81cd9091cc2ba8810001f8cb05aa6a5 ;;
+  cpu)    SHA=1e3915974bb763f57a2ba04b6f204d8045da88016d0ccd166b8622952596bb50 ;;
+  vulkan) SHA=84b68d65651534ea8893a1dfb0b405c6b76e54150a5719f08f732fd02b1a9581 ;;
+  cuda)   SHA=17185869b5452ff64a05d46693857bfa83f4d091823b782e3a5352e1fe9f2620 ;;
   *) echo "unknown variant $VARIANT" >&2; exit 2 ;;
 esac
 [ -n "$SHA" ] || { echo "no pinned hash for $VARIANT yet" >&2; exit 1; }
@@ -22,7 +22,7 @@ fi
 NAME=skippy-$TAG-linux-x86_64-$VARIANT
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-BASE=${SKIPPY_BASE_URL:-https://github.com/kdsmith18542/skippy/releases/download}
+BASE=${SKIPPY_BASE_URL:-https://github.com/kdsmith18542/Skippy-QM/releases/download}
 curl -fsSL --retry 3 -o "$WORK/$NAME.tar.gz" "$BASE/$TAG/$NAME.tar.gz"
 echo "$SHA  $WORK/$NAME.tar.gz" | sha256sum -c -
 tar xzf "$WORK/$NAME.tar.gz" -C "$WORK"
