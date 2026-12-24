@@ -29,7 +29,7 @@ donation, seeding and peer traffic.
 | **Daemon** (`daemon/cmd/qm-daemon`) | Go service behind the app: catalogue, verified downloads, local `llama-server` supervision, Shared mode requester and donor, loopback API. |
 | **Governor** (`daemon/cmd/qm-governor`) | Separate watchdog that owns the donation caps. It leases work to the daemon, meters CPU/GPU duty and memory, and kills donor work that exceeds a cap. The app can only lower caps; raising them needs a native OS approval. |
 | **Transfer sidecar** (`sidecar/`) | iroh-based peer transfer: verified pieces, seeding, LAN and tracker discovery. |
-| **Stage runtime** | Pinned [Skippy fork](https://github.com/kdsmith18542/skippy) for Linux donor stage chains (CPU, Vulkan and CUDA). |
+| **Stage runtime** | Pinned [Skippy fork](https://github.com/kdsmith18542/Skippy-QM) for Linux donor stage chains (CPU, Vulkan and CUDA). |
 | **Network services** | Tracker, relays, mirror, catalogue, update and model-request services (`daemon/cmd/qm-*`, `infra/`). |
 
 Donation is enforced by the operating system as well as by the governor:
