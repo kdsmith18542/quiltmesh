@@ -44,4 +44,28 @@ temperature 0:
 - With either format, replies with and without guessing were the same.
 - Whether the changed replies are worse was not measured.
 
+## Three GPUs through the relay
+
+24 Dec 2026 (UTC). Qwen3 8B split at layers 12 and 24 over three consumer RTX
+30-series GPUs (Vulkan), two in Europe and one in the eastern US, joined by
+encrypted, padded links through the public relay. Round trips to the relay
+were about 110, 90 to 170 and 10 to 20 ms. Prose prompt, 32 tokens,
+temperature 0. The first run of each setup warms the GPUs up and is left out.
+
+| Setup | Upload per donor | Runs | Tokens/s | First token, s |
+|---|---|---|---|---|
+| 32-bit, 64 KiB, no guessing | 10 Mbit/s | 2 | 1.22, 1.32 | 8.5, 5.3 |
+| bf16, 32 KiB, guessing | 10 Mbit/s | 2 | 1.85, 1.90 | 3.5, 3.3 |
+| 32-bit, 64 KiB, no guessing | not limited | 1 | 2.05 | 3.7 |
+| bf16, 32 KiB, guessing | not limited | 3 | 2.09, 2.11, 2.18 | 3.4, 3.3, 3.4 |
+| the same, with a request on each link every 100 ms | not limited | 3 | 2.12, 2.13, 2.17 | 2.6, 2.4, 2.6 |
+
+- All replies were the same.
+- bf16 in 32 KiB messages is about 1.5 times as fast on a 10 Mbit/s upload and
+  about the same when the upload is not limited.
+- Keeping the links busy brings the first token about 0.8 s sooner and leaves
+  the speed after it unchanged.
+- The GPUs drop to idle clocks between tokens. What that costs was not
+  measured.
+
 The bench is `infra/p7/chain_speed.py`.
