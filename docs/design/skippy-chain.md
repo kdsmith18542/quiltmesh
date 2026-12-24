@@ -109,7 +109,10 @@ worker still runs only the signed slice within the governor's caps.
   between tokens, 60 s before the first.
 - Every message a stage sends to the next one is padded to one size: the
   bucket that holds a pass of up to three tokens. The size follows from the
-  model's width, which each donor reads from its own model header. Prompt
+  model's width, times its parallel residual streams if it has them
+  (`hyper_connection.count`), which each donor reads from its own model
+  header. A model that would need more than twice the size of one token's
+  message for this guesses less or not at all. Prompt
   messages are larger and fall into larger buckets. Tokens go to the
   requester as each pass finishes, in one message per pass, all of one size,
   but without the cadence of 08 §5 ([chain-pass-spacing](chain-pass-spacing.md)).

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/slice/slicetest"
 )
@@ -92,7 +93,7 @@ func TestPassShapeKeepsEveryPassInOneBucket(t *testing.T) {
 	for _, c := range []struct {
 		width, bucket uint64
 		window        int
-	}{{1024, 4096, 1}, {1536, 16384, 3}, {2560, 32768, 3}, {4096, 32768, 3}, {5120, 32768, 3}, {8192, 65536, 3}, {0, 0, 1}, {1 << 40, 0, 1}} {
+	}{{1024, 4096, 1}, {1536, 16384, 3}, {2560, 32768, 3}, {4096, 32768, 3}, {5120, 32768, 3}, {8192, 65536, 3}, {16384, 65536, 1}, {0, 0, 1}, {1 << 40, 0, 1}} {
 		window, floor := passShape(c.width)
 		if window != c.window {
 			t.Errorf("width %d checks %d tokens a pass, want %d", c.width, window, c.window)
@@ -123,6 +124,25 @@ func TestModelWidthComesFromTheEmbedding(t *testing.T) {
 	}
 	if _, err := modelWidth(filepath.Join(t.TempDir(), "none")); err == nil {
 		t.Fatal("a missing model has a width")
+	}
+}
+
+// A model with parallel residual streams passes all of them on, so messages
+// sized for one would tell the relay which passes hold guesses.
+func TestHeaderWidthCountsEveryResidualStream(t *testing.T) {
+	embd := func(width uint64) []gguf.Tensor {
+		return []gguf.Tensor{{Name: "token_embd.weight", Dims: []uint64{width, 10}}}
+	}
+	for _, c := range []struct{ width, streams, want uint64 }{{2048, 0, 2048}, {2048, 1, 2048}, {2048, 4, 8192}} {
+		got, err := headerWidth(&gguf.File{Tensors: embd(c.width), ResidualStreams: c.streams})
+		if err != nil || got != c.want {
+			t.Errorf("width %d with %d streams is %d, %v; want %d", c.width, c.streams, got, err, c.want)
+		}
+	}
+	for _, f := range []*gguf.File{{Tensors: embd(2048), ResidualStreams: 1 << 60}, {Tensors: embd(1 << 60), ResidualStreams: 4}, {}} {
+		if got, err := headerWidth(f); err == nil {
+			t.Errorf("accepted width %d", got)
+		}
 	}
 }
 

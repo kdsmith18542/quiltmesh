@@ -69,6 +69,8 @@ const (
 	// maxWindow is the most tokens one pass checks: the current one and what
 	// stage 0 guessed after it from text already in the conversation.
 	maxWindow = 3
+	// maxWidth is the most values a token's hidden state may have for guessing.
+	maxWidth = 1 << 16
 	// passGather is how long stage 0 collects tokens before sending them on.
 	// Skippy streams a pass's tokens one by one within a millisecond or so,
 	// and the relay could count separate messages. The time is the same
@@ -83,13 +85,13 @@ const (
 	activationBytes = 2
 )
 
-// passShape returns how many tokens a pass may check on a model whose hidden
-// state has width values, and the size every message between stages is padded
+// passShape returns how many tokens a pass may check on a model whose stages
+// pass on width values a token, and the size every message between stages is padded
 // as, whether or not it holds guesses, so the relay sees one size (06 #54).
 // The window is the largest that at most doubles what one token is padded to.
 // A window of 1 means no guessing.
 func passShape(width uint64) (window, floor int) {
-	if width == 0 || width > 1<<16 {
+	if width == 0 || width > maxWidth {
 		return 1, 0
 	}
 	frame := func(tokens int) int { return tokens*int(width)*activationBytes + frameOverhead }
@@ -105,7 +107,8 @@ func passShape(width uint64) (window, floor int) {
 	return window, frame(window)
 }
 
-// modelWidth reads the hidden state's width from the model's header.
+// modelWidth reads how many values a stage passes on for each token from the
+// model's header.
 func modelWidth(path string) (uint64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -120,10 +123,19 @@ func modelWidth(path string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	return headerWidth(header)
+}
+
+func headerWidth(header *gguf.File) (uint64, error) {
+	streams := max(1, header.ResidualStreams)
 	for _, t := range header.Tensors {
-		if t.Name == "token_embd.weight" && len(t.Dims) > 0 {
-			return t.Dims[0], nil
+		if t.Name != "token_embd.weight" || len(t.Dims) == 0 {
+			continue
 		}
+		if t.Dims[0] > maxWidth || streams > maxWidth {
+			return 0, errors.New("skippy: the model's width is out of range")
+		}
+		return t.Dims[0] * streams, nil
 	}
 	return 0, errors.New("skippy: the model names no embedding")
 }

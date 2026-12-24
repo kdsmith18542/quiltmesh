@@ -32,6 +32,7 @@ const (
 	// Keys under the architecture's own prefix that File keeps.
 	keyBlockCount = ".block_count"
 	keyNextN      = ".nextn_predict_layers"
+	keyStreams    = ".hyper_connection.count"
 )
 
 // GGUF metadata value types (gguf-py GGUFValueType).
@@ -130,10 +131,13 @@ type File struct {
 	// nextn_predict_layers, 0 if absent.
 	BlockCount         uint64
 	NextNPredictLayers uint64
-	Tensors            []Tensor
-	DataStart          uint64 // absolute offset of the tensor-data section
-	DataEnd            uint64 // absolute end of the last tensor (unpadded)
-	Size               uint64 // file size
+	// ResidualStreams is the architecture's hyper_connection.count: how many
+	// parallel hidden states its layers pass on for each token, 0 if absent.
+	ResidualStreams uint64
+	Tensors         []Tensor
+	DataStart       uint64 // absolute offset of the tensor-data section
+	DataEnd         uint64 // absolute end of the last tensor (unpadded)
+	Size            uint64 // file size
 }
 
 // ErrInvalid wraps every rejection so callers can tell "bad file" from I/O errors.
@@ -383,7 +387,7 @@ func Parse(ra io.ReaderAt, size uint64) (*File, error) {
 				return nil, err
 			}
 		default:
-			if strings.HasSuffix(key, keyBlockCount) || strings.HasSuffix(key, keyNextN) {
+			if strings.HasSuffix(key, keyBlockCount) || strings.HasSuffix(key, keyNextN) || strings.HasSuffix(key, keyStreams) {
 				n, ok, err := r.count(t, key)
 				if err != nil {
 					return nil, err
@@ -399,6 +403,7 @@ func Parse(ra io.ReaderAt, size uint64) (*File, error) {
 	f.KeyCount = int(nKV)
 	f.BlockCount = counts[f.Architecture+keyBlockCount]
 	f.NextNPredictLayers = counts[f.Architecture+keyNextN]
+	f.ResidualStreams = counts[f.Architecture+keyStreams]
 
 	names := make(map[string]bool)
 	for i := uint64(0); i < nTensors; i++ {
