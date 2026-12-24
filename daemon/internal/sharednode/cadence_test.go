@@ -258,6 +258,60 @@ func TestDonorCancelTellsRequester(t *testing.T) {
 	}
 }
 
+// inputCancelLink cancels the request once its input has reached the relay
+// but before the upload reports success.
+type inputCancelLink struct {
+	Link
+	cancel context.CancelFunc
+}
+
+func (l *inputCancelLink) SendMessage(ctx context.Context, msg *sharedproto.Message) error {
+	err := l.Link.SendMessage(ctx, msg)
+	if err == nil && msg.Type == sharedproto.TypeGenInput {
+		l.cancel()
+		return ctx.Err()
+	}
+	return err
+}
+
+func TestCancelDuringInputUploadStopsDonor(t *testing.T) {
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	ts := httptest.NewTLSServer(relay.Handler())
+	defer ts.Close()
+	defer relay.Close()
+	reqPeer, donorPeer := openNetPeers(t, ts.URL, ts.Client(), sharedflow.ModeWhole, "session-node-cad10", nodeTicket)
+	defer reqPeer.Close()
+	defer donorPeer.Close()
+	donorDone := make(chan error, 1)
+	go func() {
+		_, err := ServeWholeDonor(context.Background(), donorPeer, WholeDonor{
+			Manifest: nodeManifest,
+			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
+				return seqTokens(48), nil
+			}),
+			Cadence: 200 * time.Millisecond,
+		})
+		donorDone <- err
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := RequestWhole(ctx, &inputCancelLink{Link: reqPeer, cancel: cancel}, WholeRequest{
+		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-cad10", RelayTicket: nodeTicket,
+		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
+	})
+	if err == nil {
+		t.Fatal("cancelled requester returned output")
+	}
+	select {
+	case derr := <-donorDone:
+		if derr == nil || !strings.Contains(derr.Error(), "requester cancelled") {
+			t.Fatalf("donor error = %v, want requester cancelled", derr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("donor kept going after the requester cancelled")
+	}
+}
+
 func TestRequesterCancelStopsPacedDonor(t *testing.T) {
 	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
 	ts := httptest.NewTLSServer(relay.Handler())
@@ -269,11 +323,11 @@ func TestRequesterCancelStopsPacedDonor(t *testing.T) {
 	link := &timedLink{Link: donorPeer}
 	donorDone := make(chan error, 1)
 	go func() {
-		// 48 tokens pad to 64: 64 frames of 1 at 200 ms is about 12.6 s.
+		// 512 tokens in frames of 8 are 64 frames: at 200 ms, about 12.6 s.
 		_, err := ServeWholeDonor(context.Background(), link, WholeDonor{
 			Manifest: nodeManifest,
 			Execute: TokenExecutorFunc(func(context.Context, string, []uint64, uint64) ([]uint64, error) {
-				return seqTokens(48), nil
+				return seqTokens(512), nil
 			}),
 			MaxBatchTokens: 1, Cadence: 200 * time.Millisecond,
 		})
@@ -294,7 +348,7 @@ func TestRequesterCancelStopsPacedDonor(t *testing.T) {
 	}()
 	_, err := RequestWhole(reqCtx, reqPeer, WholeRequest{
 		Manifest: nodeManifest, TemplateHash: nodeHash, SessionID: "session-node-cad9", RelayTicket: nodeTicket,
-		PromptTokens: []uint64{1}, MaxTokens: 64, MaxContext: 1024,
+		PromptTokens: []uint64{1}, MaxTokens: 512, MaxContext: 1024,
 	})
 	if err == nil {
 		t.Fatal("cancelled requester returned output")

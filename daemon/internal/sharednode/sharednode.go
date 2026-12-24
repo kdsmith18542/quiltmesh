@@ -237,6 +237,10 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 		Sampling: sharedproto.Sampling{Seed: req.Sampling.Seed},
 	}
 	if err := link.SendMessage(inCtx, input); err != nil {
+		if inCtx.Err() != nil {
+			// The input may have arrived before the upload was cut off.
+			cancelOutput(inCtx, link, got.Lease)
+		}
 		return nil, fmt.Errorf("%w: send gen_input: %v", ErrProtocol, err)
 	}
 	cadence := req.Cadence
