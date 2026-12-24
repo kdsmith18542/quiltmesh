@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -151,6 +152,9 @@ func TestRequestChainReturnsTokens(t *testing.T) {
 		}
 		if tm := resp.Timing; tm == nil || len(tm.StageSetupMs) != count || tm.FirstTokenMs < 0 || tm.DecodeMs < 0 {
 			t.Errorf("%d donors: timing = %+v", count, tm)
+		} else if p := tm.Pass; p == nil || p.Count != len(c.req.PromptTokens)-1 || p.MaxMs < p.P50Ms ||
+			len(p.ByTokens) != 1 || p.ByTokens[0].Tokens != 1 || p.ByTokens[0].Count != p.Count {
+			t.Errorf("%d donors: passes = %+v", count, p)
 		}
 		if !slices.Equal(resp.OutputTokens, c.req.PromptTokens) || !slices.Equal(streamed, c.req.PromptTokens) {
 			t.Errorf("%d donors: tokens = %v, streamed %v", count, resp.OutputTokens, streamed)
@@ -168,6 +172,21 @@ func TestRequestChainReturnsTokens(t *testing.T) {
 				t.Errorf("donor %d: %v", i, err)
 			}
 		}
+	}
+}
+
+func TestSummarizePasses(t *testing.T) {
+	if got := summarizePasses(nil); got != nil {
+		t.Errorf("no passes: %+v", got)
+	}
+	var samples []passSample
+	for i := 20; i >= 1; i-- { // 1 to 20 ms; the even ones made three tokens
+		samples = append(samples, passSample{tokens: 3 - 2*(i%2), took: time.Duration(i) * time.Millisecond})
+	}
+	want := &PassTiming{Count: 20, P50Ms: 10, P90Ms: 18, P95Ms: 19, MaxMs: 20,
+		ByTokens: []PassTokens{{Tokens: 1, Count: 10, P50Ms: 9}, {Tokens: 3, Count: 10, P50Ms: 10}}}
+	if got := summarizePasses(samples); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
 

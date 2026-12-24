@@ -1,8 +1,8 @@
 # Even pass spacing on donor chains
 
-Status: proposed, 24 Dec 2026. Nothing here is built. Covers the timing gap
-listed in [skippy-chain](skippy-chain.md) and required by
-[06 #54](../../06-decisions.md).
+Status: proposed, 24 Dec 2026. Only the recording of pass times is built.
+Covers the timing gap listed in [skippy-chain](skippy-chain.md) and required
+by [06 #54](../../06-decisions.md).
 
 ## Intent
 
@@ -20,7 +20,8 @@ relay one coarse number per reply: a length bucket.
 | Size of a message to the requester | 282 bytes for one, two or three tokens | Yes |
 | When each pass starts | As soon as the previous one returns | No |
 | When tokens reach the requester | As soon as a pass finishes; no cadence | No |
-| How long a pass takes | Slightly longer for three tokens | No |
+| Tokens per pass, by counting messages | One message per pass: donor 0 gathers a pass's tokens for a fixed 10 ms | Yes |
+| How long a pass takes | Longer for three tokens; about 85 ms against 55 ms in a CPU test on one machine | No |
 | Number of passes | One message per pass on every link | No |
 | Prompt length | Bucketed message sizes, and the time to the first token | Partly |
 
@@ -98,8 +99,9 @@ a whole extra beat. Too long, and every pass waits.
 ## Order of work
 
 1. Record how pass times vary on a real chain: median, 90th and 95th
-   percentile, and one token against three. This sets the beats and the true
-   cost. If the 95th percentile is far above the median, A costs more than it
+   percentile, and one token against three. The requester now keeps these for
+   each reply, on its own PC; runs across real donors are still needed. This
+   sets the beats and the true cost. If the 95th percentile is far above the median, A costs more than it
    appears to here and B should be compared again.
 2. Make every pass the same width.
 3. Send the requester one message per slot, with a field for how many tokens

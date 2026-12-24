@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -119,10 +121,61 @@ type ChainTiming struct {
 	FirstTokenMs int64 `json:"firstTokenMs"`
 	// DecodeMs runs from the first tokens to the last.
 	DecodeMs int64 `json:"decodeMs"`
+	// Pass describes the gaps between the messages of the reply. Each holds
+	// what one pass over the chain produced. Absent for a one-message reply.
+	Pass *PassTiming `json:"pass,omitempty"`
 	// CloseMs covers closing the stages and exchanging receipts.
 	CloseMs int64 `json:"closeMs"`
 	// StageSetupMs is each stage's own part of SetupMs, in chain order.
 	StageSetupMs []int64 `json:"stageSetupMs"`
+}
+
+// PassTiming says how long a reply's passes took and how much that varied.
+type PassTiming struct {
+	Count int     `json:"count"`
+	P50Ms float64 `json:"p50Ms"`
+	P90Ms float64 `json:"p90Ms"`
+	P95Ms float64 `json:"p95Ms"`
+	MaxMs float64 `json:"maxMs"`
+	// ByTokens splits the passes by how many tokens they produced.
+	ByTokens []PassTokens `json:"byTokens"`
+}
+
+// PassTokens is the passes that produced Tokens tokens.
+type PassTokens struct {
+	Tokens int     `json:"tokens"`
+	Count  int     `json:"count"`
+	P50Ms  float64 `json:"p50Ms"`
+}
+
+// passSample is one pass: its tokens, and the time since the one before.
+type passSample struct {
+	tokens int
+	took   time.Duration
+}
+
+func summarizePasses(samples []passSample) *PassTiming {
+	if len(samples) == 0 {
+		return nil
+	}
+	all := make([]time.Duration, 0, len(samples))
+	byTokens := map[int][]time.Duration{}
+	for _, s := range samples {
+		all = append(all, s.took)
+		byTokens[s.tokens] = append(byTokens[s.tokens], s.took)
+	}
+	// Nearest rank: the smallest value with at least pct% at or below it.
+	at := func(sorted []time.Duration, pct int) float64 {
+		return float64(sorted[(len(sorted)*pct+99)/100-1].Microseconds()) / 1000
+	}
+	slices.Sort(all)
+	out := &PassTiming{Count: len(all), P50Ms: at(all, 50), P90Ms: at(all, 90), P95Ms: at(all, 95), MaxMs: at(all, 100)}
+	for _, n := range slices.Sorted(maps.Keys(byTokens)) {
+		took := byTokens[n]
+		slices.Sort(took)
+		out.ByTokens = append(out.ByTokens, PassTokens{Tokens: n, Count: len(took), P50Ms: at(took, 50)})
+	}
+	return out
 }
 
 // RequestPipelineShared executes a signed-manifest pipeline sequentially over

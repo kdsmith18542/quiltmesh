@@ -331,10 +331,15 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 
 	start := now()
 	onTokens, first, last := req.OnTokens, time.Time{}, time.Time{}
+	var passes []passSample
 	req.OnTokens = func(tokens []uint64) {
-		if last = time.Now(); first.IsZero() {
-			first = last
+		now := time.Now()
+		if first.IsZero() {
+			first = now
+		} else {
+			passes = append(passes, passSample{tokens: len(tokens), took: now.Sub(last)})
 		}
+		last = now
 		if onTokens != nil {
 			onTokens(tokens)
 		}
@@ -345,6 +350,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 	}
 	if !first.IsZero() {
 		timing.FirstTokenMs, timing.DecodeMs = first.Sub(mark).Milliseconds(), last.Sub(first).Milliseconds()
+		timing.Pass = summarizePasses(passes)
 		mark = last
 	}
 	for i, d := range donors {
