@@ -37,11 +37,14 @@ type Options struct {
 	Selection  string // runtime selection, such as "vulkan" or "cpu"
 	Model      string // the GGUF file
 	ModelID    string // the same on every donor, or their plans differ
-	GPULayers  int
-	GPU        bool
-	Threads    int
-	WorkDir    string // holds a private directory for each chain
-	PortBase   uint16
+	// ModelSHA256 is the signed digest of the whole model file. With it the
+	// planner does not read the file through. Empty if unknown.
+	ModelSHA256 string
+	GPULayers   int
+	GPU         bool
+	Threads     int
+	WorkDir     string // holds a private directory for each chain
+	PortBase    uint16
 
 	// confine replaces supervisor.ConfinedCommand in tests.
 	confine func(supervisor.Config) ([]string, error)
@@ -139,6 +142,9 @@ func planArgs(o Options, j Job, out string) []string {
 		"plan-split", "--model-path", o.Model, "--model-id", o.ModelID, "--run-id", j.Chain,
 		"--ctx-size", strconv.FormatUint(j.Context, 10), "--n-gpu-layers", strconv.Itoa(o.GPULayers),
 		"--output-dir", out}
+	if o.ModelSHA256 != "" {
+		args = append(args, "--source-sha256", o.ModelSHA256)
+	}
 	for i := range j.Count {
 		args = append(args, "--worker", loopback(9700, i))
 	}

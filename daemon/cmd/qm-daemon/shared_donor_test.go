@@ -425,6 +425,9 @@ func TestChainDonorWithARangeLoadsWithoutTheModel(t *testing.T) {
 		t.Fatalf("slice %q, model %q, worker model %q, want %q",
 			plan.Chain.Slice, plan.ModelPath, plan.Chain.options.Model, want)
 	}
+	if got := plan.Chain.options.ModelSHA256; got == "" || got != f.entry.Manifest.Files[0].SHA256 {
+		t.Fatalf("a slice is planned under digest %q, not the whole model's", got)
+	}
 }
 
 func TestChainDonorWithTheModelAndARangeServesTheFullFile(t *testing.T) {
@@ -439,6 +442,9 @@ func TestChainDonorWithTheModelAndARangeServesTheFullFile(t *testing.T) {
 	if plan.Chain.Slice != "" || plan.ModelPath != path || plan.Chain.options.Model != path ||
 		plan.Chain.HeldStart != 4 || plan.Chain.HeldEnd != 12 {
 		t.Fatalf("plan = %+v chain = %+v", plan, plan.Chain)
+	}
+	if got := plan.Chain.options.ModelSHA256; got == "" || got != f.entry.Manifest.Files[0].SHA256 {
+		t.Fatalf("planned under digest %q, not the signed one", got)
 	}
 	offer := &sharedproto.Message{LayerStart: 0, LayerEnd: 4, ContextLen: 512, MaxSteps: 16}
 	if _, code := plan.chainRequest("lease-1", offer); code != sharedproto.ErrCodeUnsupportedOp {

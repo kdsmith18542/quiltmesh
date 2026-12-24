@@ -456,9 +456,12 @@ func buildSharedDonorPlan(cfg sharedDonorFile, entries []catalog.Entry, st *stor
 		}
 		// Offers are admitted by their own range; this is the smallest one.
 		chain = &chainPlan{TotalWeights: weights, HeldStart: cfg.LayerStart, HeldEnd: cfg.LayerEnd}
-		// Kept with the full model too: it can be deleted at any time.
-		if ranged && len(entry.Manifest.Files) == 1 && entry.Manifest.Variant.Format == "gguf" {
-			chain.file, chain.tiles = entry.Manifest.Files[0].Path, entry.Manifest.Tiles
+		if len(entry.Manifest.Files) == 1 && entry.Manifest.Variant.Format == "gguf" {
+			chain.sha256 = entry.Manifest.Files[0].SHA256
+			// Kept with the full model too: it can be deleted at any time.
+			if ranged {
+				chain.file, chain.tiles = entry.Manifest.Files[0].Path, entry.Manifest.Tiles
+			}
 		}
 		weights = max(1, weights/cfg.KVLayers)
 		kv.Layers = cfg.KVLayers

@@ -53,6 +53,8 @@ type chainPlan struct {
 	slicePath string
 	// RangeWeights is the size of the held range's tensors, 0 if unknown.
 	RangeWeights uint64
+	// sha256 is the signed digest of a single-file GGUF model, else empty.
+	sha256 string
 	// file is the model's signed file name and tiles its signed tiles, set for
 	// a ranged single-file GGUF model.
 	file  string
@@ -143,7 +145,8 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 	p.Chain.stamps.path = filepath.Join(state, routeStampFile)
 	o := skippy.Options{
 		Binary: binary, RuntimeDir: bundle, Selection: "cpu", Model: p.ModelPath, ModelID: p.ModelID,
-		WorkDir: filepath.Join(state, "chain"), PortBase: uint16(f.PortBase),
+		ModelSHA256: p.Chain.sha256,
+		WorkDir:     filepath.Join(state, "chain"), PortBase: uint16(f.PortBase),
 	}
 	if p.Resource == governor.ResourceGPU {
 		if tracker == nil {

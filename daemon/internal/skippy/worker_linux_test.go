@@ -430,6 +430,17 @@ func TestWorkerPlansServesAndGenerates(t *testing.T) {
 	}
 }
 
+func TestPlannerGetsTheSignedDigestWhenKnown(t *testing.T) {
+	digest := strings.Repeat("5a", 32)
+	args := planArgs(Options{ModelSHA256: digest}, testJob(0), "out")
+	if got := flagValue(args, "--source-sha256"); got != digest {
+		t.Errorf("planner got digest %q: %v", got, args)
+	}
+	if args := planArgs(Options{}, testJob(0), "out"); slices.Contains(args, "--source-sha256") {
+		t.Errorf("planner got an empty digest: %v", args)
+	}
+}
+
 func TestWorkerRefusesABusyPort(t *testing.T) {
 	var seen []supervisor.Config
 	opts := testOptions(t, &seen)

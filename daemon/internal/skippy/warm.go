@@ -34,7 +34,7 @@ func NewWarmPool(idle time.Duration) *WarmPool {
 
 func sameStageShape(a, b Options, x, y Job) bool {
 	return a.Binary == b.Binary && a.RuntimeDir == b.RuntimeDir && a.Selection == b.Selection &&
-		a.Model == b.Model && a.ModelID == b.ModelID && a.GPULayers == b.GPULayers &&
+		a.Model == b.Model && a.ModelID == b.ModelID && a.ModelSHA256 == b.ModelSHA256 && a.GPULayers == b.GPULayers &&
 		a.GPU == b.GPU && a.Threads == b.Threads && a.WorkDir == b.WorkDir &&
 		a.PortBase == b.PortBase && x.Chain == y.Chain && x.Stage == y.Stage &&
 		x.Count == y.Count && x.LayerStart == y.LayerStart && x.LayerEnd == y.LayerEnd &&

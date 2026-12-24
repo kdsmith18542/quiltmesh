@@ -5,13 +5,13 @@
 # SKIPPY_BASE_URL names another copy of the releases; the hash still applies.
 # Usage: fetch-skippy.sh cpu|vulkan|cuda OUT
 set -euo pipefail
-TAG=qm-v0.80.18-7
+TAG=qm-v0.80.18-8
 VARIANT=${1:?variant}
 OUT=${2:?output folder}
 case "$VARIANT" in
-  cpu)    SHA=1e3915974bb763f57a2ba04b6f204d8045da88016d0ccd166b8622952596bb50 ;;
-  vulkan) SHA=84b68d65651534ea8893a1dfb0b405c6b76e54150a5719f08f732fd02b1a9581 ;;
-  cuda)   SHA=17185869b5452ff64a05d46693857bfa83f4d091823b782e3a5352e1fe9f2620 ;;
+  cpu)    SHA=e93e25d6af376c6cc757689b2a407a90f9fbe3065d49b8d2b1f96397eb05ebdf ;;
+  vulkan) SHA=7adb8e4b0c253d714529b0ecc047617f11be5d735d25a4b16e59db1aab4b99b8 ;;
+  cuda)   SHA= ;;
   *) echo "unknown variant $VARIANT" >&2; exit 2 ;;
 esac
 [ -n "$SHA" ] || { echo "no pinned hash for $VARIANT yet" >&2; exit 1; }

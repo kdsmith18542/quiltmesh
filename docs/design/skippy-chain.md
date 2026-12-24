@@ -64,7 +64,9 @@ requester ──control── donor 0 ──link──▶ donor 1 ──link─�
   conversation data on disk or between replies.
 - **Planning.** Stage configs come from Skippy's planner, run on each donor.
   The offer carries every split point and the chain ID, so all donors plan the
-  same split, and a donor refuses a plan that differs from its offer.
+  same split, and a donor refuses a plan that differs from its offer. The
+  planner gets the file's signed SHA-256 (`--source-sha256`), so it does not
+  read the whole model for each plan.
 - **Model files.** A donor loads only its layers. With a layer range it
   downloads only what they need, as a [sparse file](slice-downloads.md);
   it never downloads or stores the whole model file.
@@ -173,7 +175,7 @@ across hardware, so a mismatch is judged with a tolerance.
 | `sharedrequester` | plan and verify a chain, verify donor keys and ranges, hand out links, wait in line, retry once before text |
 | `qm-daemon` donor | bridge worker ports to links; worker lifecycle; automatic tracker-assigned slices; a per-donor warm stage pool reuses a loaded Skippy worker across replies for the same stage geometry (5 min idle) and keeps the worker's own listener ports allowed for its readiness probe |
 | `governor/supervisor` | more than one bind port (the first stage serves an API and receives the return) |
-| Skippy fork | requester-chosen ranges in the planner (`--split-at`, `--run-id`); release builds for Linux (CUDA, Vulkan, CPU), pinned by hash |
+| Skippy fork | requester-chosen ranges in the planner (`--split-at`, `--run-id`) and a known file digest (`--source-sha256`); release builds for Linux (CUDA, Vulkan, CPU), pinned by hash |
 | Docs | amend 06 #51; SPEC §6 and §10, 09 and the assignment design for the new messages |
 
 ## Confirmed in the lab
