@@ -29,6 +29,7 @@ donation, seeding and peer traffic.
 | **Daemon** (`daemon/cmd/qm-daemon`) | Go service behind the app: catalogue, verified downloads, local `llama-server` supervision, Shared mode requester and donor, loopback API. |
 | **Governor** (`daemon/cmd/qm-governor`) | Separate watchdog that owns the donation caps. It leases work to the daemon, meters CPU/GPU duty and memory, and kills donor work that exceeds a cap. The app can only lower caps; raising them needs a native OS approval. |
 | **Transfer sidecar** (`sidecar/`) | iroh-based peer transfer: verified pieces, seeding, LAN and tracker discovery. |
+| **Stage runtime** | Pinned [Skippy fork](https://github.com/kdsmith18542/skippy) for Linux donor stage chains (CPU, Vulkan and CUDA). |
 | **Network services** | Tracker, relays, mirror, catalogue, update and model-request services (`daemon/cmd/qm-*`, `infra/`). |
 
 Donation is enforced by the operating system as well as by the governor:
@@ -52,17 +53,25 @@ Pre-release. Working today:
 - Shared mode chat and embeddings over relays, with signed receipts,
   spot checks and denylist (the blind-token priority issuer is built but
   not yet deployed).
+- Shared mode donor stage chains on Linux with automatic slice assignment,
+  a waiting line, warm stage workers and a live development rollout
+  ([P6](spikes/results/P6.md),
+  [design](docs/design/shared-mode-assignment.md)); public builds keep
+  Shared inference off unless development settings are used.
+- Every completed Shared mode answer has an abuse report control backed by
+  the private maintainer queue.
 - Cross-host relay privacy tests P4 and P5 pass
   ([spikes/results/P4.md](spikes/results/P4.md),
   [spikes/results/P5.md](spikes/results/P5.md)).
 
 Still open:
 
-- Model slicing for production models (pipeline stages exist; real-model
-  slice validation and MoE scale are pending).
+- Cross-host GPU chains, long-context and MoE scale measurements, and wider
+  real-home donor/network tests.
+- Windows and macOS donor stage chains.
 - Signed installers and production signing-key custody.
 - Public transparency log deployment.
-- A second independent iroh relay, and real-GPU donor measurements.
+- A second independent iroh relay.
 - Cross-OS and IPv6 privacy capture tests.
 
 The roadmap and its pass/fail gates are in
