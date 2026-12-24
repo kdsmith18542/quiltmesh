@@ -279,7 +279,8 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
 `not_shared`, `unsupported_model`, `unsupported_op`, `privacy_mismatch`,
 `memory_exceeded`, `context_exceeded`, `rate_limited`, `lease_expired`,
 `timeout`, `cancelled`, `bad_tensor`, `bad_proof`, `relay_required`,
-`link_lost` (a chain donor's link to a neighbour did not open or broke).
+`link_lost` (a chain donor's link to a neighbour did not open or broke),
+`stage_failed` (a chain donor's stage did not start, load or finish).
 `detail_meta` MUST NOT contain prompt/answer content or tensor values.
 
 ### 5.2 Whole-model generation (3a)

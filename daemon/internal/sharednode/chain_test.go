@@ -443,3 +443,56 @@ func TestChainDonorReportsALostLink(t *testing.T) {
 		}
 	}
 }
+
+type failingWorker struct {
+	ChainWorker
+	ready, run error
+}
+
+func (w failingWorker) Ready(ctx context.Context) error {
+	if w.ready != nil {
+		return w.ready
+	}
+	return w.ChainWorker.Ready(ctx)
+}
+
+func (w failingWorker) Run(context.Context, []uint64, func([]uint64) error) error { return w.run }
+
+func TestChainDonorReportsAFailedStage(t *testing.T) {
+	failed := errors.New("failed to create context")
+	for name, start := range map[string]func(ChainWorker) (ChainWorker, error){
+		"start": func(ChainWorker) (ChainWorker, error) { return nil, failed },
+		"load":  func(w ChainWorker) (ChainWorker, error) { return failingWorker{ChainWorker: w, ready: failed}, nil },
+		"run":   func(w ChainWorker) (ChainWorker, error) { return failingWorker{ChainWorker: w, run: failed}, nil },
+	} {
+		r := newChainRig(t)
+		first := r.node(0, 2, func(cfg *ChainDonor) {
+			inner := cfg.Start
+			cfg.Start = func(ctx context.Context, offer *sharedproto.Message) (ChainWorker, error) {
+				w, err := inner(ctx, offer)
+				if err != nil {
+					return nil, err
+				}
+				return start(w)
+			}
+		})
+		nodes := []*chainNode{first, r.node(1, 2, nil)}
+		if name == "run" {
+			r.build(nodes)
+			r.prompt(first, []uint64{11})
+		} else {
+			links := r.accept(nodes)
+			for i, n := range nodes {
+				r.send(n, links[i])
+			}
+		}
+		if msg := r.recv(first, sharedproto.TypeStageError); msg.Code != sharedproto.ErrCodeStageFailed {
+			t.Errorf("%s: code %s", name, msg.Code)
+		}
+		if err := r.wait(first); !errors.Is(err, failed) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		nodes[1].stop()
+		r.wait(nodes[1])
+	}
+}

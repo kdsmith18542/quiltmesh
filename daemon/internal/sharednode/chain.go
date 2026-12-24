@@ -109,6 +109,9 @@ var errChainCancelled = fmt.Errorf("%w: chain cancelled by requester", ErrProtoc
 // errChainLink marks a link to a neighbour that did not open or that broke.
 var errChainLink = fmt.Errorf("%w: link", ErrProtocol)
 
+// errChainWorker marks a stage that did not start, load or finish its reply.
+var errChainWorker = fmt.Errorf("%w: worker", ErrProtocol)
+
 type chainRecv struct {
 	msg *sharedproto.Message
 	err error
@@ -310,8 +313,11 @@ func ServeChainDonor(ctx context.Context, control Link, cfg ChainDonor) error {
 			code = sharedproto.ErrCodeCancelled
 		case errors.Is(err, chain.ErrLinkKey):
 			code = sharedproto.ErrCodeBadProof
-		case errors.Is(err, errChainLink) && !errors.Is(err, context.DeadlineExceeded):
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		case errors.Is(err, errChainLink):
 			code = sharedproto.ErrCodeLinkLost
+		case errors.Is(err, errChainWorker):
+			code = sharedproto.ErrCodeStageFailed
 		}
 		sendBestEffort(ctx, control, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
 	}
@@ -353,14 +359,17 @@ func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error
 		return err
 	}
 	if s.worker, err = s.cfg.Start(lctx, s.offer); err != nil {
-		return fmt.Errorf("%w: start worker: %v", ErrProtocol, err)
+		return fmt.Errorf("%w: start: %w", errChainWorker, err)
 	}
 	err = s.control.during(setup, s.broken, func(wctx context.Context) error {
 		if err := s.open(wctx); err != nil {
 			return err
 		}
 		s.bridge(lctx)
-		return s.worker.Ready(wctx)
+		if err := s.worker.Ready(wctx); err != nil {
+			return fmt.Errorf("%w: load: %w", errChainWorker, err)
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -505,7 +514,7 @@ func (s *chainSession) generate(ctx context.Context) error {
 	}
 	return s.control.during(ctx, s.broken, func(wctx context.Context) error {
 		step, total := uint64(0), uint64(0)
-		return s.worker.Run(wctx, tokens, func(out []uint64) error {
+		err := s.worker.Run(wctx, tokens, func(out []uint64) error {
 			if total += uint64(len(out)); len(out) == 0 || total > s.offer.MaxSteps {
 				return fmt.Errorf("%w: worker exceeded the offered tokens", ErrProtocol)
 			}
@@ -517,6 +526,10 @@ func (s *chainSession) generate(ctx context.Context) error {
 			step++
 			return err
 		})
+		if err != nil {
+			return fmt.Errorf("%w: run: %w", errChainWorker, err)
+		}
+		return nil
 	})
 }
 
