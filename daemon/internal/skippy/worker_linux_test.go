@@ -192,6 +192,27 @@ func TestStagesKeepNoPromptBetweenReplies(t *testing.T) {
 	}
 }
 
+// Only the first stage guesses, and only when the window allows it.
+func TestFirstStageGuessesWithinTheWindow(t *testing.T) {
+	for _, c := range []struct {
+		stage, window int
+		want          string
+	}{{0, 3, "3"}, {0, 1, ""}, {1, 3, ""}} {
+		var seen []supervisor.Config
+		w := &worker{opts: testOptions(t, &seen), job: testJob(c.stage), dir: t.TempDir(), window: c.window}
+		if _, err := w.prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		serve, got := seen[len(seen)-1].Command, ""
+		if i := slices.Index(serve, "--verify-max-tokens"); i >= 0 {
+			got = serve[i+1]
+		}
+		if got != c.want || slices.Contains(serve, "ngram") != (c.want != "") {
+			t.Errorf("stage %d, window %d: %v", c.stage, c.window, serve)
+		}
+	}
+}
+
 func TestWarmPoolReusesLoadedWorker(t *testing.T) {
 	var seen []supervisor.Config
 	opts := testOptions(t, &seen)

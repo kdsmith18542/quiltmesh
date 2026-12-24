@@ -2,7 +2,12 @@ package skippy
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/slice/slicetest"
 )
 
 // planned is what the planner writes: one config for every stage.
@@ -74,5 +79,43 @@ func TestLocalizeRefusesADifferentPlan(t *testing.T) {
 		if _, _, err := localize(planned(), j, 7000); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// Every pass, guessed or not, must reach the relay as one size, and guessing
+// must not need a bigger one than a single token does.
+func TestPassShapeKeepsEveryPassInOneBucket(t *testing.T) {
+	for _, c := range []struct {
+		width  uint64
+		window int
+	}{{1024, 3}, {1536, 2}, {2560, 1}, {4096, 3}, {5120, 3}, {0, 1}, {1 << 40, 1}} {
+		window, floor := passShape(c.width)
+		if window != c.window {
+			t.Errorf("width %d checks %d tokens a pass, want %d", c.width, window, c.window)
+		}
+		if c.width == 0 || c.width > 1<<16 {
+			continue
+		}
+		one, err := sharedflow.PadWireBytes(4*c.width + frameOverhead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := sharedflow.PadWireBytes(uint64(floor)); err != nil || got != one {
+			t.Errorf("width %d: messages are padded to %d bytes, one token needs %d (%v)", c.width, got, one, err)
+		}
+	}
+}
+
+func TestModelWidthComesFromTheEmbedding(t *testing.T) {
+	data, _ := slicetest.Model(4)
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if width, err := modelWidth(path); err != nil || width == 0 {
+		t.Fatalf("width %d, %v", width, err)
+	}
+	if _, err := modelWidth(filepath.Join(t.TempDir(), "none")); err == nil {
+		t.Fatal("a missing model has a width")
 	}
 }

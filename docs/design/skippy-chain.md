@@ -23,7 +23,7 @@ relay. Speed is the reason for this shape.
 
 ## Non-goals (first version)
 
-- Speculative decoding, hedging and backup donors (06 #53, #55).
+- Hedging and backup donors (06 #55).
 - Expert-group (MoE) splits, or platforms other than Linux.
 - Keeping the donor from reading the text. The first and last stages handle
   tokens, so the Shared mode warning is unchanged.
@@ -98,8 +98,42 @@ worker still runs only the signed slice within the governor's caps.
 - All donors in a chain use one relay.
 - A donor that dies without reporting is found by the reply stalling: 10 s
   between tokens, 60 s before the first.
-- Links carry padded frames. Response cadence toward the requester follows
-  08 §5 as today.
+- Every message a stage sends to the next one is padded to one size: the
+  bucket that holds a pass of up to three tokens. The size follows from the
+  model's width, which each donor reads from its own model header. Prompt
+  messages are larger and fall into larger buckets. Response cadence toward
+  the requester follows 08 §5.
+
+## Several tokens per pass
+
+- The first stage guesses up to two tokens from text already in the
+  conversation (prompt lookup). It uses no second model, and no other donor
+  sees more text.
+- The last stage samples its own token at every position and a guess is kept
+  only where the two are equal, so a reply is the same as without guessing
+  (06 #53).
+- A pass checks as many tokens as fit the padding bucket that one token
+  needs, at most three. Guessing therefore adds no traffic, and message sizes
+  do not show it (06 #54). Models whose width leaves no room, such as 2,560,
+  run without guesses.
+- Passes are not spaced evenly. The relay sees when each one happens and how
+  many there are, and a pass over three tokens takes slightly longer.
+- An accepted guess is confirmed by a field in the next message rather than by
+  a message of its own.
+
+## Token IDs between stages
+
+Stages after the first compute from activations. The first stage sends zeros
+in place of token IDs, unless sampling depends on earlier tokens (repetition
+penalties, a grammar or a reasoning budget), which chain requests do not set.
+
+The last stage has to compare guesses with its own choices. The first stage
+sends it a random key for the reply over the return link, which no other donor
+carries, and masks the guesses with a pad made from that key and the pass
+number. Donors in between forward them unread.
+
+The first and last stages still handle text, and a donor who holds the whole
+model can partly invert activations.
 
 ## Checking results
 
@@ -177,6 +211,8 @@ reply.
 
 - The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
   first and last stages to work on hidden states instead of tokens.
-- Speculative decoding (06 #53) and hedging (06 #55).
+- Hedging (06 #55), and longer or model-made guesses (06 #53).
+- Smaller activations. 8-bit rows cut link traffic about four times and
+  need a check of reply quality first.
 - Keeping a chain's links, leases and KV state warm between replies beyond
   the loaded stage workers, and cross-host GPU chain measurements.

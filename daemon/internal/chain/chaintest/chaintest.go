@@ -87,8 +87,11 @@ func (w *Worker) forward() (net.Conn, error) {
 }
 
 func (w *Worker) SendListener(string) net.Listener { return w.send }
-func (w *Worker) ReceiveAddr(string) string        { return w.recv.Addr().String() }
-func (w *Worker) Ready(context.Context) error      { return nil }
+
+// SendFloor asks for no padding.
+func (w *Worker) SendFloor() int              { return 0 }
+func (w *Worker) ReceiveAddr(string) string   { return w.recv.Addr().String() }
+func (w *Worker) Ready(context.Context) error { return nil }
 
 // Run echoes the prompt around the chain, one token at a time.
 func (w *Worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {

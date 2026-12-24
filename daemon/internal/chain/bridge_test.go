@@ -60,7 +60,7 @@ func startBridge(t *testing.T, session, target string, ready time.Duration) *bri
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	br := &bridge{addr: ln.Addr().String(), sendErr: make(chan error, 1), rcvErr: make(chan error, 1), cancel: cancel}
-	go func() { br.sendErr <- ServeSend(ctx, ln, a.ep, a.sess, &br.sent) }()
+	go func() { br.sendErr <- ServeSend(ctx, ln, a.ep, a.sess, &br.sent, 0) }()
 	go func() { br.rcvErr <- ServeReceive(ctx, target, ready, b.ep, b.sess, &br.received) }()
 	return br
 }
@@ -194,7 +194,7 @@ func TestBridgeRefusesNonLoopbackAddresses(t *testing.T) {
 		t.Errorf("receive: %v", err)
 	}
 	ln := listen(t, "0.0.0.0:0")
-	if err := ServeSend(ctx, ln, nil, nil, &Digest{}); !errors.Is(err, ErrNotLoopback) {
+	if err := ServeSend(ctx, ln, nil, nil, &Digest{}, 0); !errors.Is(err, ErrNotLoopback) {
 		t.Errorf("send: %v", err)
 	}
 }

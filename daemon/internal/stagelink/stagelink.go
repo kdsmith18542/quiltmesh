@@ -53,6 +53,9 @@ type Options struct {
 	SendDepth, RecvDepth int
 	// MaxFrame caps the payload of one frame.
 	MaxFrame int
+	// MinFrame is the least payload a frame is padded as, so that messages
+	// of different sizes below it look the same to the relay.
+	MinFrame int
 	// Stats, when set, receives traffic counts.
 	Stats *Stats
 }
@@ -173,7 +176,7 @@ func send(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Sess
 				} else {
 					sentEOF = true // an empty data frame signals close
 				}
-				frame, err := sess.Seal(relaywire.FrameData, payload)
+				frame, err := sess.SealPadded(relaywire.FrameData, payload, o.MinFrame)
 				cond.Broadcast()
 				mu.Unlock()
 				if err != nil {

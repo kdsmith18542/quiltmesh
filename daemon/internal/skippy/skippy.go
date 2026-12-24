@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 )
 
 // Ports is how many loopback ports a stage uses, counted up from PortBase:
@@ -55,6 +58,59 @@ type Job struct {
 	// Started is told the serving process's ID so it can be metered; the
 	// returned function is called once the process has gone.
 	Started func(pid int) (func(), error)
+}
+
+const (
+	// maxWindow is the most tokens one pass checks: the current one and what
+	// stage 0 guessed after it from text already in the conversation.
+	maxWindow = 3
+	// frameOverhead is more than a stage message holds besides activations.
+	frameOverhead = 2048
+)
+
+// passShape returns how many tokens a pass may check on a model whose hidden
+// state has width values, and the size every message between stages is padded
+// as. The window is the largest that needs no bigger padding bucket than one
+// token does, so guessing costs no traffic and the relay sees one size (06
+// #54). A window of 1 means no guessing.
+func passShape(width uint64) (window, floor int) {
+	frame := func(tokens int) int { return tokens*int(width)*4 + frameOverhead }
+	if width == 0 || width > 1<<16 {
+		return 1, 0
+	}
+	one, err := sharedflow.PadWireBytes(uint64(frame(1)))
+	if err != nil {
+		return 1, 0
+	}
+	for window = maxWindow; window > 1; window-- {
+		if size, err := sharedflow.PadWireBytes(uint64(frame(window))); err == nil && size == one {
+			break
+		}
+	}
+	return window, frame(window)
+}
+
+// modelWidth reads the hidden state's width from the model's header.
+func modelWidth(path string) (uint64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	header, err := gguf.Parse(f, uint64(st.Size()))
+	if err != nil {
+		return 0, err
+	}
+	for _, t := range header.Tensors {
+		if t.Name == "token_embd.weight" && len(t.Dims) > 0 {
+			return t.Dims[0], nil
+		}
+	}
+	return 0, errors.New("skippy: the model names no embedding")
 }
 
 var errPlan = errors.New("skippy: the plan does not match the offered stage")

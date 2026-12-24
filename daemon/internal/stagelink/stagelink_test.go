@@ -193,6 +193,36 @@ func TestPumpCarriesBothDirectionsAndClose(t *testing.T) {
 	}
 }
 
+// The relay must see one size whatever a message below the floor holds.
+func TestPumpPadsSmallMessagesToOneSize(t *testing.T) {
+	a, b := sessions(t)
+	var mu sync.Mutex
+	var sizes []int
+	ab := &pipe{ch: make(chan []byte, 64), mangle: func(f []byte) []byte {
+		mu.Lock()
+		defer mu.Unlock()
+		sizes = append(sizes, len(f))
+		return f
+	}}
+	ba := &pipe{ch: make(chan []byte, 64)}
+	left := start(t, end{out: ab, in: ba}, a, Options{MinFrame: 40 << 10})
+	right := start(t, end{out: ba, in: ab}, b, Options{})
+	for _, n := range []int{80, 17 << 10, 40 << 10} {
+		msg := bytes.Repeat([]byte{7}, n)
+		go left.app.Write(msg)
+		got := make([]byte, n)
+		_ = right.app.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.ReadFull(right.app, got); err != nil || !bytes.Equal(got, msg) {
+			t.Fatalf("%d bytes did not arrive: %v", n, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sizes) != 3 || sizes[0] != sizes[1] || sizes[1] != sizes[2] {
+		t.Fatalf("frames of %v bytes", sizes)
+	}
+}
+
 func TestPumpRejectsTamperedFrame(t *testing.T) {
 	as, bs := sessions(t)
 	ab := &pipe{ch: make(chan []byte, 16), mangle: func(f []byte) []byte { f[len(f)-1] ^= 1; return f }}

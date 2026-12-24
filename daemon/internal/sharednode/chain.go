@@ -70,6 +70,9 @@ func TokensFromChain(spec sharedproto.TensorSpec, data []byte) ([]uint64, error)
 type ChainWorker interface {
 	// SendListener is where the worker connects to send on link.
 	SendListener(link string) net.Listener
+	// SendFloor is the least size to pad what the worker sends as, so that
+	// the relay cannot tell how many tokens a message covers.
+	SendFloor() int
 	// ReceiveAddr is where the worker listens for what arrives on link.
 	ReceiveAddr(link string) string
 	// Ready returns once the stage has loaded.
@@ -474,7 +477,7 @@ func (s *chainSession) bridge(ctx context.Context) {
 	s.bridges.Add(2)
 	go func() {
 		defer s.bridges.Done()
-		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest))
+		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest, s.worker.SendFloor()))
 	}()
 	go func() {
 		defer s.bridges.Done()

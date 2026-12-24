@@ -66,12 +66,13 @@ func (d *Digest) Sum() (string, uint64) {
 
 // ServeSend accepts the local worker's connections on ln and carries each over
 // the link, until ctx ends or the link breaks. It closes ln, and returns nil
-// when the peer closed the link.
-func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest) error {
+// when the peer closed the link. Every frame it sends is padded as at least
+// minFrame bytes.
+func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest, minFrame int) error {
 	if !loopback(ln.Addr().String()) {
 		return ErrNotLoopback
 	}
-	m := startMux(ctx, c, s)
+	m := startMux(ctx, c, s, minFrame)
 	defer m.stop()
 	defer context.AfterFunc(m.ctx, func() { ln.Close() })()
 	go func() {
@@ -100,7 +101,7 @@ func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stage
 	if !loopback(addr) {
 		return ErrNotLoopback
 	}
-	m := startMux(ctx, c, s)
+	m := startMux(ctx, c, s, 0)
 	defer m.stop()
 	return m.result(ctx, m.demux(func(kind byte, id uint32, data []byte) error {
 		if kind != recordOpen {
@@ -163,12 +164,12 @@ type mux struct {
 	closed bool
 }
 
-func startMux(ctx context.Context, c stagelink.Courier, s *relaywire.Session) *mux {
+func startMux(ctx context.Context, c stagelink.Courier, s *relaywire.Session, minFrame int) *mux {
 	m := &mux{pumped: make(chan error, 1), conns: map[uint32]*muxConn{}}
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	app, link := net.Pipe()
 	m.app = app
-	go func() { m.pumped <- stagelink.Pump(m.ctx, link, c, s, stagelink.Options{}) }()
+	go func() { m.pumped <- stagelink.Pump(m.ctx, link, c, s, stagelink.Options{MinFrame: minFrame}) }()
 	context.AfterFunc(m.ctx, func() { app.Close() })
 	return m
 }

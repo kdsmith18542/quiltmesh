@@ -33,6 +33,8 @@ const (
 )
 
 type worker struct {
+	window int // tokens one pass may check
+	floor  int // least size of a message to the next stage
 	opts   Options
 	job    Job
 	dir    string
@@ -218,8 +220,15 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 		bridge.Close()
 		return nil, err
 	}
+	window, floor := 1, 0
+	if width, err := modelWidth(o.Model); err == nil {
+		window, floor = passShape(width)
+	}
+	if j.Stage == j.Count-1 {
+		floor = 0 // it sends tokens, not activations
+	}
 	run, cancel := context.WithCancel(ctx)
-	w := &worker{opts: o, job: j, dir: dir, bridge: bridge, cancel: cancel,
+	w := &worker{opts: o, job: j, dir: dir, window: window, floor: floor, bridge: bridge, cancel: cancel,
 		api:    &http.Client{Transport: &http.Transport{Proxy: nil}},
 		loaded: make(chan struct{}), exited: make(chan struct{}), done: make(chan struct{})}
 	go w.acceptBridge()
@@ -393,6 +402,13 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 	bind := []uint16{w.opts.PortBase + stagePort}
 	if w.job.Stage == 0 {
 		args = append(args, "--bind-addr", loopback(w.opts.PortBase, apiPort), "--model-id", w.opts.ModelID)
+		if w.window > 1 {
+			// Guesses come from the conversation itself, and one is kept only
+			// where the model picks the same token.
+			n := strconv.Itoa(w.window)
+			args = append(args, "--speculative-strategy", "ngram", "--ngram-kind", "suffix",
+				"--ngram-min", "3", "--ngram-max", "32", "--ngram-max-tokens", n, "--verify-max-tokens", n)
+		}
 		bind = append(bind, w.opts.PortBase+apiPort)
 	} else {
 		args = append(args, "--worker-only")
@@ -432,6 +448,9 @@ func (w *worker) listening(ctx context.Context) error {
 }
 
 func (w *worker) SendListener(string) net.Listener { return w.attachBridge() }
+
+// SendFloor is the size every message to the next stage is padded as.
+func (w *worker) SendFloor() int { return w.floor }
 
 func (w *worker) ReceiveAddr(string) string { return loopback(w.opts.PortBase, stagePort) }
 
