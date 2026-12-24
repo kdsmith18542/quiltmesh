@@ -11,7 +11,7 @@ OUT=${2:?output folder}
 case "$VARIANT" in
   cpu)    SHA=e93e25d6af376c6cc757689b2a407a90f9fbe3065d49b8d2b1f96397eb05ebdf ;;
   vulkan) SHA=7adb8e4b0c253d714529b0ecc047617f11be5d735d25a4b16e59db1aab4b99b8 ;;
-  cuda)   SHA= ;;
+  cuda)   SHA=f12ffdddc76d67b470c9a6834e674588a5437a8d0e1fce427397165ba3e8d2b0 ;;
   *) echo "unknown variant $VARIANT" >&2; exit 2 ;;
 esac
 [ -n "$SHA" ] || { echo "no pinned hash for $VARIANT yet" >&2; exit 1; }
