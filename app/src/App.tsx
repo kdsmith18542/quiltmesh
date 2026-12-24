@@ -747,6 +747,7 @@ export default function App() {
               if (featuredModel) retryMessage(featuredModel.id, assistantId);
             }}
             onUseLocal={useLocalModel}
+            onOpenShare={() => setView({ name: 'share' })}
             onStop={() => {
               if (featuredModel) stopStreaming(featuredModel.id);
             }}

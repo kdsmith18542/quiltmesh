@@ -1199,6 +1199,7 @@ describe('Quiltmesh app with daemon API', () => {
     });
     stream.pushEvent({ waiting: { position: 4 } });
     expect(await screen.findByText("Busy, you're number 4 in line")).toBeTruthy();
+    expect(screen.getByText(/Retrying automatically while you wait/)).toBeTruthy();
 
     stream.pushEvent({ connecting: true });
     expect(await screen.findByText('Connecting to donors…')).toBeTruthy();
@@ -1236,6 +1237,32 @@ describe('Quiltmesh app with daemon API', () => {
     stream.close();
     expect(await screen.findByText('Shared mode is full right now, try again soon')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Use Qwen3 8B in Local mode/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Open Share & donate/ })).toBeTruthy();
+  });
+
+  it('offers Share & donate when Shared mode needs more donors', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    const stream = controlledSseResponse();
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-8b-q4km/shared-chat')) return stream.response;
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
+    fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    stream.pushEvent({ error: 'Needs 4 more donors', code: 'no_route', needed: 4 });
+    stream.close();
+    expect(await screen.findByText('Needs 4 more donors')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Open Share & donate/ }));
+    expect(await screen.findByRole('heading', { name: 'Local by default. Shared only if you choose.' })).toBeTruthy();
   });
 
   it('keeps a partial Shared mode reply and retries it', async () => {

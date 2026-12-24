@@ -159,11 +159,14 @@ settings.
 
 - If a model has full coverage but no free route, the tracker gives the
   requester a place in a waiting line: a random ticket, a position and when
-  to ask again. The app shows "Busy, you're number 4 in line" and asks every
-  5 seconds; a ticket not renewed for 15 seconds is dropped.
+  to ask again. The app shows "Busy, you're number 4 in line", explains that
+  it retries automatically while the requester waits, and asks every 5
+  seconds; a ticket not renewed for 15 seconds is dropped.
 - The line holds at most 20 per model and a requester waits at most 5
   minutes. Beyond either, the app shows "Shared mode is full right now, try
-  again soon" and offers a model that fits this PC for Local mode.
+  again soon", offers a model that fits this PC for Local mode and an
+  "Open Share & donate" action; a missing-route error likewise shows the
+  donors needed and the same action.
 - One address holds at most 2 places and 2 held routes; someone waiting
   behind the same address keeps their place meanwhile. Addresses are kept in
   memory only while a ticket is live. Rate limits use a keyed digest of the

@@ -20,6 +20,7 @@ interface ChatViewProps {
   onSend: (text: string) => void;
   onRetry?: (assistantId: string) => void;
   onUseLocal?: (modelId: string) => void;
+  onOpenShare?: () => void;
   onStop: () => void;
   onClear: () => void;
   onOpenModel: (modelId: string) => void;
@@ -65,7 +66,7 @@ const suggestions = [
   'Help me plan a simple weeknight dinner',
 ];
 
-export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, localFallback = null, streaming, onSend, onRetry, onUseLocal, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
+export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, localFallback = null, streaming, onSend, onRetry, onUseLocal, onOpenShare, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -262,9 +263,14 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                 <div className={`message-bubble${message.streaming ? ' is-streaming' : ''}`}>
                   {message.role === 'assistant' && message.streaming && sharedMode && (
                     <span className="shared-chat-status" role="status">
-                      {typeof message.waitingPosition === 'number' && message.waitingPosition > 0
-                        ? describeWaiting(message.waitingPosition)
-                        : 'Connecting to donors…'}
+                      {typeof message.waitingPosition === 'number' && message.waitingPosition > 0 ? (
+                        <>
+                          <span>{describeWaiting(message.waitingPosition)}</span>
+                          <span className="shared-chat-wait-note"> · Retrying automatically while you wait.</span>
+                        </>
+                      ) : (
+                        'Connecting to donors…'
+                      )}
                     </span>
                   )}
                   <p>{message.content}</p>
@@ -274,15 +280,26 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                   {message.role === 'assistant' && message.error && (
                     <div className="shared-chat-error" role="alert">
                       <span>{message.error}</span>
-                      {message.errorCode === 'full' && localFallback && onUseLocal && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => onUseLocal(localFallback.id)}
-                        >
-                          Use {localFallback.name} in Local mode
-                        </button>
-                      )}
+                      <div className="shared-chat-error-actions">
+                        {message.errorCode === 'full' && localFallback && onUseLocal && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => onUseLocal(localFallback.id)}
+                          >
+                            Use {localFallback.name} in Local mode
+                          </button>
+                        )}
+                        {(message.errorCode === 'full' || message.errorCode === 'no_route') && onOpenShare && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={onOpenShare}
+                          >
+                            Open Share &amp; donate
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                   {message.role === 'assistant' && !message.streaming && message.retryable && onRetry && (

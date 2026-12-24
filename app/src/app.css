@@ -1629,6 +1629,17 @@ h3 {
   font-size: 12px;
 }
 
+.shared-chat-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.shared-chat-wait-note {
+  color: var(--muted);
+}
+
 .shared-retry-btn {
   margin-top: 8px;
 }
