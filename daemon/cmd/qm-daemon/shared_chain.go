@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -73,6 +76,20 @@ type chainPlan struct {
 	offerWait time.Duration
 	// startFailed, if set, is called when a stage does not start.
 	startFailed func()
+	// warm keeps a loaded Skippy stage alive between chain replies.
+	warm *skippy.WarmPool
+}
+
+// stageRunID names the Skippy stage config independently of a single chain
+// request, so stages that stay loaded across replies keep matching topology
+// IDs. Every stage of one chain computes the same ID from the split geometry.
+func stageRunID(offer *sharedproto.Message) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "qm-stage-v1\x00%s\x00%d\x00%d\x00", offer.Man, offer.StageCount, offer.ContextLen)
+	for _, s := range offer.ChainSplits {
+		fmt.Fprintf(h, "%d,", s)
+	}
+	return "qm-" + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // processMeter is the governor's metering of donor processes.
@@ -135,6 +152,7 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 		o.Selection, o.GPU, o.GPULayers = "vulkan", true, -1
 	}
 	p.Chain.options, p.Chain.tracker = o, tracker
+	p.Chain.warm = skippy.NewWarmPool(5 * time.Minute)
 	return nil
 }
 
@@ -259,6 +277,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 
 	lease := &chainLease{gov: gov, cancel: cancelSession, guards: guards}
 	defer lease.release()
+	started := false
 	err = sharednode.ServeChainDonor(sessionCtx, peer, sharednode.ChainDonor{
 		Manifest: plan.Manifest, LayerCount: plan.KV.Layers, DonorKey: donorKey,
 		RelayURL: plan.RelayURL, HTTP: httpClient, OfferWait: plan.Chain.offerWait,
@@ -294,8 +313,8 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 		Start: func(runCtx context.Context, offer *sharedproto.Message) (sharednode.ChainWorker, error) {
 			o := plan.Chain.options
 			o.Threads = gov.Envelope().CPUWorkerThreads(hardware.EffectiveCPUs())
-			worker, err := skippy.Start(runCtx, o, skippy.Job{
-				Chain: offer.Chain, Stage: int(offer.StageIndex), Count: int(offer.StageCount),
+			job := skippy.Job{
+				Chain: stageRunID(offer), Stage: int(offer.StageIndex), Count: int(offer.StageCount),
 				Splits: offer.ChainSplits, LayerStart: offer.LayerStart, LayerEnd: offer.LayerEnd,
 				Context: offer.ContextLen, MaxTokens: offer.MaxSteps,
 				TemperatureMilli: offer.Sampling.TemperatureMilli, TopPMilli: offer.Sampling.TopPMilli,
@@ -311,13 +330,32 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 					}
 					return func() { lease.setPID(0); meter.UntrackProcess(pid) }, nil
 				},
-			})
+			}
+			resume := func(pid int) error {
+				lease.setPID(pid)
+				if meter := plan.Chain.tracker; meter != nil {
+					if err := meter.TrackProcess(lease.id, pid); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			var (
+				worker sharednode.ChainWorker
+				err    error
+			)
+			if plan.Chain.warm != nil {
+				worker, err = plan.Chain.warm.Acquire(o, job, resume)
+			} else {
+				worker, err = skippy.Start(runCtx, o, job)
+			}
 			if err != nil {
 				if plan.Chain.startFailed != nil && runCtx.Err() == nil {
 					plan.Chain.startFailed()
 				}
 				return nil, err
 			}
+			started = true
 			return worker, nil
 		},
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
@@ -327,6 +365,9 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			portable.Add(sr)
 		},
 	})
+	if started && err != nil && !errors.Is(err, sharednode.ErrNoOffer) && plan.Chain.warm != nil {
+		plan.Chain.warm.Discard()
+	}
 	if errors.Is(err, sharednode.ErrNoOffer) {
 		// The requester left: the session is used up, though nothing failed.
 		return errSharedDonorIdleSession

@@ -18,7 +18,7 @@ the changes listed here, chains stand as follows:
 |---|---|
 | S0 | Not built |
 | S1, S5 | One session, lease and receipt per donor per reply |
-| S2 | Not built: a chain lasts one reply |
+| S2 | Partial: a donor keeps its Skippy stage worker loaded between replies; links, leases and KV state are still per reply |
 | S3, B5 | Activations pass donor to donor through the relay and the last donor returns to the first |
 | S4 | Not built as a single stream; links keep several frames in flight over HTTP/2 |
 | S7 | Not built |
@@ -113,8 +113,9 @@ regional relays, drafters near routes and gap-filling CPU slices (C4).
 - **Drafter where it fits.** A small drafter (a few hundred MB) runs on the
   requester's PC only when the PC can run it; otherwise on the first donor
   or a project server near the route. Drafts are verified as trees (B1).
-- **Warm follow-ups.** The route and its KV state stay warm between
-  messages (S2), so a follow-up skips setup and prompt reprocessing.
+- **Warm follow-ups.** Donor stage workers stay loaded between messages
+  (partial S2), so a follow-up skips model loading; keeping the route's
+  links and KV state warm is still open.
 - **Opt-in extras.** Prefill while typing (B9); an instant draft reply from
   a small network model, with easy questions answered there and hard ones
   sent to the large model.

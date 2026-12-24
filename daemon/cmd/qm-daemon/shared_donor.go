@@ -753,6 +753,11 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 	}
 	go func() {
 		defer close(done)
+		defer func() {
+			if plan.Chain != nil && plan.Chain.warm != nil {
+				plan.Chain.warm.Close()
+			}
+		}()
 		trackerEnabled := false
 		for _, raw := range trackerURLs {
 			if strings.TrimSpace(raw) != "" {

@@ -96,6 +96,32 @@ func (g *staleGovernor) RenewLease(string, time.Time) (governor.Lease, error) {
 func (g *staleGovernor) RevokeLease(string) {}
 
 // The watchdog refuses to renew a lease once the guard reports go stale.
+func TestStageRunIDIsStableAcrossChainIDsAndStages(t *testing.T) {
+	base := &sharedproto.Message{
+		Man:   "man:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Chain: "chain-1", StageIndex: 0, StageCount: 2, ChainSplits: []uint64{18},
+		LayerStart: 0, LayerEnd: 18, ContextLen: 4096,
+	}
+	otherChain := *base
+	otherChain.Chain, otherChain.StageIndex, otherChain.LayerStart, otherChain.LayerEnd =
+		"chain-2", 1, 18, 36
+	otherContext := *base
+	otherContext.ContextLen = 2048
+	otherSplit := *base
+	otherSplit.ChainSplits = []uint64{12, 24}
+	otherSplit.StageCount = 3
+
+	if stageRunID(base) != stageRunID(&otherChain) {
+		t.Fatalf("run ID changed with chain/stage: %s vs %s", stageRunID(base), stageRunID(&otherChain))
+	}
+	if stageRunID(base) == stageRunID(&otherContext) {
+		t.Fatal("run ID ignored the context length")
+	}
+	if stageRunID(base) == stageRunID(&otherSplit) {
+		t.Fatal("run ID ignored the layer splits")
+	}
+}
+
 func TestChainLeaseReportsGuardsBeforeRenewing(t *testing.T) {
 	gov := &staleGovernor{}
 	lease := &chainLease{gov: gov, cancel: func() {}, guards: func() governor.GuardState { return governor.GuardState{} }}

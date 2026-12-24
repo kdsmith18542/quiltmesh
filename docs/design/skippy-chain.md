@@ -115,7 +115,7 @@ across hardware, so a mismatch is judged with a tolerance.
 |---|---|
 | `sharedproto` | chain fields on stage offer and accept; link assignment and ready messages; digests in stage receipts |
 | `sharedrequester` | plan and verify a chain, verify donor keys and ranges, hand out links, wait in line, retry once before text |
-| `qm-daemon` donor | bridge worker ports to links; worker lifecycle; automatic tracker-assigned slices |
+| `qm-daemon` donor | bridge worker ports to links; worker lifecycle; automatic tracker-assigned slices; a per-donor warm stage pool reuses a loaded Skippy worker across replies for the same stage geometry (5 min idle) and keeps the worker's own listener ports allowed for its readiness probe |
 | `governor/supervisor` | more than one bind port (the first stage serves an API and receives the return) |
 | Skippy fork | requester-chosen ranges in the planner (`--split-at`, `--run-id`); release builds for Linux (CUDA, Vulkan, CPU), pinned by hash |
 | Docs | amend 06 #51; SPEC §6 and §10, 09 and the assignment design for the new messages |
@@ -150,6 +150,15 @@ with one Vulkan donor (RTX 3090, layers 5–19) and two CPU donors (layers
 18–36 and 0–30): 3/3 greedy matches, waiting line, capacity expiry in 45.1 s
 and GPU maximum 35.0 °C.
 
+Warm-stage follow-up (23 Dec 2026): keeping the Skippy stage workers loaded
+across replies passed the same P6 checks on a remote CPU-only Linux host
+limited to one CPU core: 3/3 greedy matches, waiting line with both
+simultaneous replies correct, and donor-loss capacity; time to first text
+dropped from about 38 s on the first reply to about 11 s on warm replies.
+The run caught a sandbox bug: Skippy's startup readiness probe connects to
+its own listener port, so the worker sandbox must allow that port alongside
+the bridge port.
+
 Live development rollout (23 Dec 2026): a requester on a separate network
 received a greedy Qwen3 8B reply through the public relay from two ordinary
 volunteer stages (ordinary-donor labels, `projectServers` false), and
@@ -168,4 +177,5 @@ reply.
 - The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
   first and last stages to work on hidden states instead of tokens.
 - Speculative decoding (06 #53) and hedging (06 #55).
-- Keeping stages loaded between replies and cross-host GPU chain measurements.
+- Keeping a chain's links, leases and KV state warm between replies beyond
+  the loaded stage workers, and cross-host GPU chain measurements.

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,7 +39,16 @@ type worker struct {
 	bridge net.Listener
 	api    *http.Client
 
+	// The bridge listener stays open for the life of the worker; each chain
+	// gets a sink that ServeSend accepts from. Connections that arrive between
+	// chains wait in bridgePending for the next sink.
+	bridgeMu      sync.Mutex
+	bridgeSink    *bridgeSink
+	bridgePending []net.Conn
+	bridgeClosed  bool
+
 	cancel context.CancelFunc
+	pid    atomic.Int64
 	// loaded is closed once the stage is listening or has failed to; err and
 	// exited are set before that.
 	loaded chan struct{}
@@ -48,9 +58,137 @@ type worker struct {
 	once   sync.Once
 }
 
+type bridgeSink struct {
+	w        *worker
+	ch       chan net.Conn
+	done     chan struct{}
+	addr     net.Addr
+	once     sync.Once
+	doneOnce sync.Once
+}
+
+func (s *bridgeSink) Accept() (net.Conn, error) {
+	select {
+	case c := <-s.ch:
+		return c, nil
+	case <-s.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (s *bridgeSink) Close() error {
+	s.once.Do(func() {
+		s.w.bridgeMu.Lock()
+		s.w.closeBridgeSinkLocked(s)
+		s.w.bridgeMu.Unlock()
+	})
+	return nil
+}
+
+func (s *bridgeSink) Addr() net.Addr { return s.addr }
+
+// closeBridgeSinkLocked closes one sink; w.bridgeMu must be held.
+func (w *worker) closeBridgeSinkLocked(s *bridgeSink) {
+	if w.bridgeSink == s {
+		w.bridgeSink = nil
+	}
+	s.doneOnce.Do(func() { close(s.done) })
+	for {
+		select {
+		case c := <-s.ch:
+			c.Close()
+		default:
+			return
+		}
+	}
+}
+
+func (w *worker) acceptBridge() {
+	for {
+		conn, err := w.bridge.Accept()
+		if err != nil {
+			w.bridgeMu.Lock()
+			w.bridgeClosed = true
+			if s := w.bridgeSink; s != nil {
+				w.closeBridgeSinkLocked(s)
+			}
+			for _, c := range w.bridgePending {
+				c.Close()
+			}
+			w.bridgePending = nil
+			w.bridgeMu.Unlock()
+			return
+		}
+		w.bridgeMu.Lock()
+		if s := w.bridgeSink; s != nil {
+			select {
+			case <-s.done:
+				conn.Close()
+			default:
+				select {
+				case s.ch <- conn:
+				default:
+					conn.Close()
+				}
+			}
+		} else if !w.bridgeClosed && len(w.bridgePending) < 8 {
+			w.bridgePending = append(w.bridgePending, conn)
+		} else {
+			conn.Close()
+		}
+		w.bridgeMu.Unlock()
+	}
+}
+
+// attachBridge returns a fresh listener view for one chain. A previous view,
+// if any, is closed; connections already accepted from the bridge listener are
+// handed to the new view.
+func (w *worker) attachBridge() *bridgeSink {
+	w.bridgeMu.Lock()
+	if old := w.bridgeSink; old != nil {
+		w.closeBridgeSinkLocked(old)
+	}
+	s := &bridgeSink{w: w, ch: make(chan net.Conn, 8), done: make(chan struct{}), addr: w.bridge.Addr()}
+	if !w.bridgeClosed {
+		w.bridgeSink = s
+	} else {
+		s.doneOnce.Do(func() { close(s.done) })
+	}
+	pending := w.bridgePending
+	w.bridgePending = nil
+	w.bridgeMu.Unlock()
+	for _, c := range pending {
+		w.deliverBridge(s, c)
+	}
+	return s
+}
+
+func (w *worker) deliverBridge(s *bridgeSink, c net.Conn) {
+	w.bridgeMu.Lock()
+	defer w.bridgeMu.Unlock()
+	if w.bridgeSink != s {
+		c.Close()
+		return
+	}
+	select {
+	case <-s.done:
+		c.Close()
+	default:
+		select {
+		case s.ch <- c:
+		default:
+			c.Close()
+		}
+	}
+}
+
 // Start plans and launches one stage. It returns at once: Ready waits for the
 // stage to load.
 func Start(ctx context.Context, o Options, j Job) (sharednode.ChainWorker, error) {
+	return newWorker(ctx, o, j)
+}
+
+func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 	if o.Binary == "" || o.RuntimeDir == "" || o.Model == "" || o.ModelID == "" || o.WorkDir == "" ||
 		o.PortBase == 0 || int(o.PortBase)+Ports > 1<<16 ||
 		j.Count < 2 || j.Stage < 0 || j.Stage >= j.Count || len(j.Splits) != j.Count-1 {
@@ -84,6 +222,7 @@ func Start(ctx context.Context, o Options, j Job) (sharednode.ChainWorker, error
 	w := &worker{opts: o, job: j, dir: dir, bridge: bridge, cancel: cancel,
 		api:    &http.Client{Transport: &http.Transport{Proxy: nil}},
 		loaded: make(chan struct{}), exited: make(chan struct{}), done: make(chan struct{})}
+	go w.acceptBridge()
 	go w.launch(run)
 	return w, nil
 }
@@ -142,10 +281,13 @@ func (w *worker) launch(ctx context.Context) {
 		cmd.Stdout, cmd.Stderr = stderr, stderr
 		err = cmd.Start()
 	}
-	if err == nil && w.job.Started != nil {
-		if release, err = w.job.Started(cmd.Process.Pid); err != nil {
-			w.cancel()
-			cmd.Wait()
+	if err == nil {
+		w.pid.Store(int64(cmd.Process.Pid))
+		if w.job.Started != nil {
+			if release, err = w.job.Started(cmd.Process.Pid); err != nil {
+				w.cancel()
+				cmd.Wait()
+			}
 		}
 	}
 	if err != nil {
@@ -251,7 +393,11 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 	} else {
 		args = append(args, "--worker-only")
 	}
-	return w.command(ctx, args, bind, []uint16{w.opts.PortBase + bridgePort})
+	// Skippy probes its own readiness listener over loopback; the sandbox
+	// allows outbound TCP only to listed ports, so include the bind ports
+	// alongside the daemon bridge.
+	connect := append(append([]uint16(nil), bind...), w.opts.PortBase+bridgePort)
+	return w.command(ctx, args, bind, connect)
 }
 
 // listening waits until the stage accepts on its ports.
@@ -281,7 +427,7 @@ func (w *worker) listening(ctx context.Context) error {
 	return nil
 }
 
-func (w *worker) SendListener(string) net.Listener { return w.bridge }
+func (w *worker) SendListener(string) net.Listener { return w.attachBridge() }
 
 func (w *worker) ReceiveAddr(string) string { return loopback(w.opts.PortBase, stagePort) }
 
@@ -294,18 +440,33 @@ func (w *worker) Ready(ctx context.Context) error {
 	}
 }
 
+func (w *worker) alive() bool {
+	select {
+	case <-w.exited:
+		return false
+	default:
+		return true
+	}
+}
+
+func (w *worker) pidValue() int { return int(w.pid.Load()) }
+
 func (w *worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {
-	if w.job.Stage != 0 {
+	return w.run(ctx, w.job, tokens, emit)
+}
+
+func (w *worker) run(ctx context.Context, job Job, tokens []uint64, emit func([]uint64) error) error {
+	if job.Stage != 0 {
 		return errors.New("skippy: only stage 0 generates")
 	}
-	req := map[string]any{"model": w.opts.ModelID, "prompt": tokens, "max_tokens": w.job.MaxTokens,
-		"temperature": float64(w.job.TemperatureMilli) / 1000, "seed": w.job.Seed,
+	req := map[string]any{"model": w.opts.ModelID, "prompt": tokens, "max_tokens": job.MaxTokens,
+		"temperature": float64(job.TemperatureMilli) / 1000, "seed": job.Seed,
 		"stream": true, "return_token_ids": true}
-	if w.job.TopPMilli > 0 {
-		req["top_p"] = float64(w.job.TopPMilli) / 1000
+	if job.TopPMilli > 0 {
+		req["top_p"] = float64(job.TopPMilli) / 1000
 	}
-	if w.job.TopK > 0 {
-		req["top_k"] = w.job.TopK
+	if job.TopK > 0 {
+		req["top_k"] = job.TopK
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -365,6 +526,16 @@ func (w *worker) Close() {
 		w.cancel()
 		<-w.done
 		w.bridge.Close()
+		w.bridgeMu.Lock()
+		w.bridgeClosed = true
+		if s := w.bridgeSink; s != nil {
+			w.closeBridgeSinkLocked(s)
+		}
+		for _, c := range w.bridgePending {
+			c.Close()
+		}
+		w.bridgePending = nil
+		w.bridgeMu.Unlock()
 		os.RemoveAll(w.dir)
 	})
 }

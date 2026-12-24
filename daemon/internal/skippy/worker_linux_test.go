@@ -150,6 +150,170 @@ func testOptions(t *testing.T, seen *[]supervisor.Config) Options {
 	}
 }
 
+func TestPrepareAllowsSkippyReadinessProbePorts(t *testing.T) {
+	for _, stage := range []int{0, 1} {
+		var seen []supervisor.Config
+		opts := testOptions(t, &seen)
+		w := &worker{opts: opts, job: testJob(stage), dir: t.TempDir()}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if _, err := w.prepare(ctx); err != nil {
+			cancel()
+			t.Fatalf("stage %d: %v", stage, err)
+		}
+		cancel()
+		if len(seen) != 2 || len(seen[0].ConnectPorts) != 0 {
+			t.Fatalf("stage %d: confined commands = %+v", stage, seen)
+		}
+		serve := seen[1]
+		want := []uint16{opts.PortBase + stagePort, opts.PortBase + bridgePort}
+		if stage == 0 {
+			want = append(want, opts.PortBase+apiPort)
+		}
+		for _, p := range want {
+			if !slices.Contains(serve.ConnectPorts, p) {
+				t.Errorf("stage %d: connect ports %v miss port %d", stage, serve.ConnectPorts, p)
+			}
+		}
+	}
+}
+
+func TestWarmPoolReusesLoadedWorker(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	pool := NewWarmPool(0)
+	defer pool.Close()
+	job := Job{Chain: "run-1", Stage: 0, Count: 2, Splits: []uint64{4}, LayerEnd: 4, Context: 512, MaxTokens: 16}
+	started := 0
+	job.Started = func(int) (func(), error) { started++; return func() {}, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var resumed []int
+	resume := func(pid int) error { resumed = append(resumed, pid); return nil }
+	h1, err := pool.Acquire(opts, job, resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h1.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := h1.SendListener("0-1").Addr().String(); got != fmt.Sprintf("127.0.0.1:%d", opts.PortBase+1) {
+		t.Fatalf("send listener %s", got)
+	}
+	if err := h1.Run(ctx, []uint64{5, 6}, func([]uint64) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || started != 1 {
+		t.Fatalf("commands=%d started=%d", len(seen), started)
+	}
+	h1.Close()
+
+	// A connection accepted while no chain is active waits for the next chain.
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", opts.PortBase+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	h2, err := pool.Acquire(opts, job, resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ln := h2.SendListener("0-1")
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, _ := ln.Accept()
+		accepted <- c
+	}()
+	select {
+	case c := <-accepted:
+		if c == nil {
+			t.Fatal("bridge listener closed instead of handing over the pending connection")
+		}
+		c.Close()
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending bridge connection was not delivered")
+	}
+	var out []uint64
+	if err := h2.Run(ctx, []uint64{7, 8}, func(ids []uint64) error { out = append(out, ids...); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(out, []uint64{7, 8}) {
+		t.Fatalf("tokens %v", out)
+	}
+	h2.Close()
+
+	if len(seen) != 2 || started != 1 {
+		t.Fatalf("warm reuse reloaded: commands=%d started=%d", len(seen), started)
+	}
+	if len(resumed) != 2 || resumed[0] <= 0 || resumed[0] != resumed[1] {
+		t.Fatalf("resumed pids %v", resumed)
+	}
+
+	// A changed stage geometry reloads the worker.
+	other := job
+	other.Context = 1024
+	h3, err := pool.Acquire(opts, other, resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h3.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h3.Close()
+	if len(seen) != 4 || started != 2 {
+		t.Fatalf("changed stage did not reload: commands=%d started=%d", len(seen), started)
+	}
+	pool.Close()
+	if left, _ := os.ReadDir(opts.WorkDir); len(left) != 0 {
+		t.Fatalf("work files left behind: %v", left)
+	}
+}
+
+func TestWarmPoolDiscardsIdleWorker(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	pool := NewWarmPool(40 * time.Millisecond)
+	defer pool.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	job := Job{Chain: "run-1", Stage: 0, Count: 2, Splits: []uint64{4}, LayerEnd: 4, Context: 512, MaxTokens: 16}
+	h, err := pool.Acquire(opts, job, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		left, _ := os.ReadDir(opts.WorkDir)
+		if len(left) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle worker not discarded: %v", left)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	h2, err := pool.Acquire(opts, job, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h2.Close()
+	if len(seen) != 4 {
+		t.Fatalf("expected a fresh worker after idle discard, commands=%d", len(seen))
+	}
+}
+
 func TestWorkerPlansServesAndGenerates(t *testing.T) {
 	var seen []supervisor.Config
 	opts := testOptions(t, &seen)

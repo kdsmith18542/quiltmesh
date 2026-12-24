@@ -188,4 +188,3 @@ Not covered by unit tests:
   downloads (the live development rollout downloaded and verified slices on
   remote donors).
 - Windows and macOS chain donors.
-- Keeping slices loaded between replies.

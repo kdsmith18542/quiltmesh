@@ -32,7 +32,9 @@ downloaded and chats with it.
 
 - Donating from Windows or macOS: the chain worker is Linux only. Asking
   works on every platform.
-- Keeping stages loaded between replies. Each reply loads its layers again.
+- Keeping a chain's links, leases or conversation state warm across replies.
+  Each reply still opens fresh links and a lease, though the donor's stage
+  workers stay loaded between replies.
 - Donor-to-donor slice downloads; slices come from the mirror and the
   manifest's sources.
 - Other catalog chat models, which first need signed tokenizer data.
@@ -315,15 +317,19 @@ covered cross-host/public-relay asking through ordinary volunteer and
 maintainer stages with ordinary-donor labels and `projectServers` false on the
 volunteer route. A GPU follow-up on one Linux host with one Vulkan donor and
 two CPU donors passed the same P6 checks (3/3 greedy matches, waiting line,
-capacity expiry in 45.1 s, GPU maximum 35 °C). Not measured: cross-host GPU
-chains, Windows/macOS donors, long context, MoE models or the speed targets.
+capacity expiry in 45.1 s, GPU maximum 35 °C). A warm-stage follow-up kept
+the Skippy stage workers loaded between replies and passed the same checks
+with 3/3 greedy matches, a waiting line, and both simultaneous replies
+correct; time to first text dropped from about 38 s to about 11 s after the
+first reply. Not measured: cross-host GPU chains, Windows/macOS donors, long
+context, MoE models or the speed targets.
 
 Each step is usable in tests without the next.
 
 ## Next projects
 
-Windows donors; keeping stages loaded between replies; tokenizer data for the
-other catalog models; a measured speed estimate.
+Windows donors; keeping chain links, leases and KV state warm across replies;
+tokenizer data for the other catalog models; a measured speed estimate.
 
 ## Left to the builder
 
