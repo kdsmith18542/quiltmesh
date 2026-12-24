@@ -10,11 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -285,10 +287,11 @@ func (w *worker) launch(ctx context.Context) {
 			release()
 		}
 	}()
-	stderr := &tail{max: maxErrorOutput}
+	stderr, crash := &tail{max: maxErrorOutput}, &crashLine{}
 	cmd, err := w.prepare(ctx)
 	if err == nil {
-		cmd.Stdout, cmd.Stderr = stderr, stderr
+		both := io.MultiWriter(stderr, crash)
+		cmd.Stdout, cmd.Stderr = both, both
 		err = cmd.Start()
 	}
 	if err == nil {
@@ -321,6 +324,9 @@ func (w *worker) launch(ctx context.Context) {
 	cmd.Wait()
 	close(w.exited)
 	<-w.loaded
+	if w.err == nil && ctx.Err() == nil {
+		log.Printf("skippy: stage %d stopped after loading: %v %s", w.job.Stage, cmd.ProcessState, crash)
+	}
 }
 
 // plan runs the planner for the job and returns each stage's config.
@@ -604,4 +610,41 @@ func (t *tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return strings.TrimSpace(string(t.buf))
+}
+
+// crashRE matches the line in which Skippy or llama.cpp says where it failed.
+// It holds source text and no value, so nothing of a conversation.
+var crashRE = regexp.MustCompile(`GGML_ASSERT\([^\n]*\) failed|panicked at [\w./-]+:\d+:\d+`)
+
+// crashLine keeps the first match of crashRE in what is written to it. The
+// other output of a stage that served somebody's reply is not for a log.
+type crashLine struct {
+	mu    sync.Mutex
+	line  []byte
+	found string
+}
+
+func (c *crashLine) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, b := range p {
+		if c.found != "" {
+			break
+		}
+		if b != '\n' {
+			if len(c.line) < maxErrorOutput {
+				c.line = append(c.line, b)
+			}
+			continue
+		}
+		c.found = string(crashRE.Find(c.line))
+		c.line = c.line[:0]
+	}
+	return len(p), nil
+}
+
+func (c *crashLine) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.found
 }

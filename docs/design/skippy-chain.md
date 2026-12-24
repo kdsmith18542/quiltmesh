@@ -105,6 +105,9 @@ worker still runs only the signed slice within the governor's caps.
 - A donor does not learn that a neighbour stopped from the link alone; the
   requester cancels the chain.
 - All donors in a chain use one relay.
+- When a stage crashes after loading, the donor logs its exit status and the
+  failed check or panic location. The rest of what it printed is left out,
+  because it could hold part of a conversation.
 - A donor that dies without reporting is found by the reply stalling: 10 s
   between tokens, 60 s before the first.
 - Every message a stage sends to the next one is padded to one size: the

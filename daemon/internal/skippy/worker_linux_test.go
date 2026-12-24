@@ -3,10 +3,12 @@
 package skippy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -103,6 +105,12 @@ func fakeSkippy(args []string) int {
 		if json.Unmarshal(body, &req) != nil || !req.Stream || !req.IDs || req.MaxTokens != 16 {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
+		}
+		if slices.Contains(req.Prompt, 14) {
+			fmt.Fprintln(os.Stderr, "prompt: my secret")
+			fmt.Fprintln(os.Stderr, "/src/llama-graph.cpp:42: GGML_ASSERT(buffer) failed")
+			fmt.Fprint(os.Stderr, strings.Repeat("frame\n", maxErrorOutput))
+			os.Exit(3)
 		}
 		// Echo the prompt back, one token per event.
 		for _, id := range req.Prompt {
@@ -427,6 +435,42 @@ func TestWorkerPlansServesAndGenerates(t *testing.T) {
 	}
 	if seen[0].BindPort != 0 || len(seen[0].ConnectPorts) != 0 {
 		t.Errorf("the planner got ports: %+v", seen[0])
+	}
+}
+
+// The donor's log says where a stage crashed and nothing else it printed.
+func TestCrashAfterLoadingIsLoggedWithoutTheRestOfTheOutput(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	run := func(prompt uint64) {
+		var seen []supervisor.Config
+		w, err := Start(ctx, testOptions(t, &seen), Job{Chain: "chain-1", Stage: 0, Count: 2, Splits: []uint64{4}, LayerEnd: 4, Context: 512, MaxTokens: 16})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Ready(ctx); err != nil {
+			t.Fatal(err)
+		}
+		err = w.Run(ctx, []uint64{prompt}, func([]uint64) error { return nil })
+		if prompt == 14 {
+			if err == nil {
+				t.Error("a crash passed as a reply")
+			}
+			<-w.(*worker).done
+		}
+		w.Close() // waits for the process
+	}
+	run(5)
+	if logged.Len() != 0 {
+		t.Errorf("closing a stage was logged as a crash: %s", &logged)
+	}
+	run(14)
+	if got := logged.String(); !strings.Contains(got, "stage 0 stopped after loading: exit status 3 GGML_ASSERT(buffer) failed") ||
+		strings.Contains(got, "secret") || strings.Contains(got, "frame") {
+		t.Errorf("logged %q", got)
 	}
 }
 
