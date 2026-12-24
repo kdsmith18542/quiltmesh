@@ -111,9 +111,7 @@ worker still runs only the signed slice within the governor's caps.
   bucket that holds a pass of up to three tokens. The size follows from the
   model's width, times its parallel residual streams if it has them
   (`hyper_connection.count`), which each donor reads from its own model
-  header. A model that would need more than twice the size of one token's
-  message for this guesses less or not at all. Prompt
-  messages are larger and fall into larger buckets. Tokens go to the
+  header. Prompt messages are larger and fall into larger buckets. Tokens go to the
   requester as each pass finishes, in one message per pass, all of one size,
   but without the cadence of 08 §5 ([chain-pass-spacing](chain-pass-spacing.md)).
 
@@ -129,6 +127,9 @@ worker still runs only the signed slice within the governor's caps.
   near tie. With up to two guesses per pass, 53 of 200 Qwen3 8B replies
   changed at temperature 0 in a one-GPU test
   ([results](../../spikes/results/P7-chain-guessing.md#replies-that-guessing-changes)).
+- A model's own next-token blocks, which Qwen4 has, are switched off. The
+  first stage does not use their guesses, and running them took about 60 ms a
+  pass on Qwen4 without guessing.
 - A pass checks at most three tokens, and fewer when three would need more
   than twice the padding bucket of one token. Every pass uses the larger
   bucket, so message sizes do not show guessing (06 #54). For Qwen3 8B the

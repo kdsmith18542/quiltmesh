@@ -20,7 +20,7 @@ func planned() [][]byte {
 	return [][]byte{
 		[]byte(`{"topology_id":"c","model_id":"m","stage_id":"stage-0","stage_index":0,"layer_start":0,"layer_end":4,
 "load_mode":"runtime-slice","bind_addr":"127.0.0.1:9700","upstream":null,"downstream":{"stage_index":1,"endpoint":"127.0.0.1:9701"}}`),
-		[]byte(`{"topology_id":"c","model_id":"m","stage_id":"stage-1","stage_index":1,"layer_start":4,"layer_end":12,
+		[]byte(`{"topology_id":"c","model_id":"m","stage_id":"stage-1","stage_index":1,"layer_start":4,"layer_end":12,"native_mtp_enabled":true,
 "load_mode":"runtime-slice","source_model_bytes":1783017344,"bind_addr":"127.0.0.1:9701",
 "upstream":{"stage_index":0,"endpoint":"127.0.0.1:9700"},"downstream":{"stage_index":2,"endpoint":"127.0.0.1:9702"}}`),
 		[]byte(`{"topology_id":"c","model_id":"m","stage_id":"stage-2","stage_index":2,"layer_start":12,"layer_end":16,
@@ -41,6 +41,7 @@ func TestLocalizePointsNeighboursAtTheBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	var c struct {
+		NextToken  *bool  `json:"native_mtp_enabled"`
 		Bind       string `json:"bind_addr"`
 		Bytes      json.Number
 		Upstream   struct{ Endpoint string }
@@ -60,6 +61,9 @@ func TestLocalizePointsNeighboursAtTheBridge(t *testing.T) {
 	}
 	if err := json.Unmarshal(top, &tp); err != nil {
 		t.Fatal(err)
+	}
+	if c.NextToken == nil || *c.NextToken {
+		t.Fatal("the model's own next-token blocks are on")
 	}
 	if c.Bind != "127.0.0.1:7000" || c.Upstream.Endpoint != "127.0.0.1:7001" || c.Downstream.Endpoint != "127.0.0.1:7001" {
 		t.Fatalf("stage endpoints: %+v", c)

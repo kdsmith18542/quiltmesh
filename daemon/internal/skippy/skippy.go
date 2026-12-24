@@ -249,6 +249,9 @@ func localize(configs [][]byte, j Job, base uint16) ([]byte, []byte, error) {
 		return nil, nil, errPlan
 	}
 	own["bind_addr"] = loopback(base, stagePort)
+	// The first stage guesses from the conversation only. A model's own
+	// next-token blocks would run after every pass and their guesses be dropped.
+	own["native_mtp_enabled"] = false
 	for _, side := range []string{"upstream", "downstream"} {
 		if peer, ok := own[side].(map[string]any); ok {
 			peer["endpoint"] = loopback(base, bridgePort)
