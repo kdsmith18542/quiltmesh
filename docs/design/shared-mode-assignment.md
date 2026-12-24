@@ -108,6 +108,9 @@ Shared mode. It keeps live state in memory only; entries expire.
   read. A table that Skippy reads from disk row by row (Qwen4's
   `per_layer_token_embd`) counts toward the disk space, not the memory, of
   the run holding the layer that uses it.
+  The memory for a run is its tensors, the KV cache for 4,096 tokens and
+  512 MiB of working space. A model can declare more; Qwen4 needs 256 MiB
+  extra.
 - **Smallest run:** the layer count divided by 8, rounded up (5 of Qwen3
   8B's 36), because a chain has at most 8 stages. A donor that cannot hold
   that gets `too_small`. Runs start on multiples of that size where the donor's

@@ -226,13 +226,37 @@ func TestFromEntryRefusesAShapeTheTilesContradict(t *testing.T) {
 
 // The disk costs match the tensors Skippy's planner lists for each stage of the
 // model. The table's tiles also hold 2.3 MiB of the last stage's tensors.
+// qwen4Shape is what Qwen4-35B-A3B needs once it is enabled.
+var qwen4Shape = Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
+	Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}, ExtraMemory: 256 * mib}
+
+// The peaks were measured on CPU stages with a context of 4096, the last two
+// with a prompt of 3900 tokens and the others with up to 1500.
+func TestQwen4CostLeavesRoomAboveMeasuredMemory(t *testing.T) {
+	e, ok := catalog.Get("qwen4-35b-a3b-q4km")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, qwen4Shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		start, end int
+		peak       uint64 // MiB
+	}{{0, 13, 7167}, {13, 27, 7208}, {27, 40, 8246}, {13, 19, 3423}, {19, 40, 12310}} {
+		if got := m.RunCost(c.start, c.end) / mib; got < c.peak+200 {
+			t.Errorf("layers %d-%d: %d MiB planned, %d used", c.start, c.end, got, c.peak)
+		}
+	}
+}
+
 func TestQwen4CostsWhatItsStagesStore(t *testing.T) {
 	e, ok := catalog.Get("qwen4-35b-a3b-q4km")
 	if !ok {
 		t.Fatal("not in the catalog")
 	}
-	m, err := FromEntry(e, Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
-		Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}})
+	m, err := FromEntry(e, qwen4Shape)
 	if err != nil {
 		t.Fatal(err)
 	}

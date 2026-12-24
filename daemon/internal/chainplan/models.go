@@ -35,6 +35,8 @@ type Model struct {
 	// Table is the model's table that is read from disk, nil if it has none.
 	Table      *Table
 	TableBytes uint64
+	// ExtraMemory is what a stage of this model needs beyond OverheadBytes.
+	ExtraMemory uint64
 }
 
 // Table names a tensor Skippy reads row by row from disk instead of loading.
@@ -52,6 +54,9 @@ type Shape struct {
 	NextToken int
 	// Table is where the other/ tiles belong, nil if they hold no table.
 	Table *Table
+	// ExtraMemory is what a stage needs beyond OverheadBytes, for models whose
+	// working buffers do not fit in it.
+	ExtraMemory uint64
 }
 
 // tiedHead reports whether the head reuses the embedding. The head role always
@@ -104,7 +109,8 @@ func FromEntry(e catalog.Entry, shape Shape) (Model, error) {
 	if err != nil {
 		return Model{}, fmt.Errorf("chainplan: %s: %w", e.ID, err)
 	}
-	m := Model{ID: e.ID, Manifest: digest, KVHeads: shape.KVHeads, KVHeadDim: shape.KVHeadDim}
+	m := Model{ID: e.ID, Manifest: digest, KVHeads: shape.KVHeads, KVHeadDim: shape.KVHeadDim,
+		ExtraMemory: shape.ExtraMemory}
 	layers := map[int]uint64{}
 	var other uint64
 	for _, t := range e.Manifest.Tiles {
@@ -190,11 +196,11 @@ func (m Model) runMemory(start, end int) uint64 {
 }
 
 // RunCost is the memory a donor of layers [start, end) needs: the tensors it loads, the
-// run's KV cache for ContextTokens positions and OverheadBytes.
+// run's KV cache for ContextTokens positions, OverheadBytes and ExtraMemory.
 func (m Model) RunCost(start, end int) uint64 {
 	// Keys and values, 2 bytes each.
 	kvLayer := 2 * m.KVHeads * m.KVHeadDim * 2 * ContextTokens
-	return m.runMemory(start, end) + uint64(end-start)*kvLayer + OverheadBytes
+	return m.runMemory(start, end) + uint64(end-start)*kvLayer + OverheadBytes + m.ExtraMemory
 }
 
 // MinRun is the shortest run that lets MaxStages donors cover the model.
