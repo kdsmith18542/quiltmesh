@@ -101,7 +101,11 @@ Shared mode. It keeps live state in memory only; entries expire.
   layer, because each extra copy lets a model answer more people at once.
 - **Choice of run:** the longest run that fits the donor's memory, never the
   whole model, placed where the least-covered layers are. The first and last
-  runs are costed with the embedding and output head they also load.
+  runs are costed with the embedding and output head they also load, and the
+  last with the model's next-token prediction blocks and the embedding they
+  read. A table that Skippy reads from disk row by row (Qwen4's
+  `per_layer_token_embd`) counts toward the disk space, not the memory, of
+  the run holding the layer that uses it.
 - **Smallest run:** the layer count divided by 8, rounded up (5 of Qwen3
   8B's 36), because a chain has at most 8 stages. A donor that cannot hold
   that gets `too_small`. Runs start on multiples of that size where the donor's

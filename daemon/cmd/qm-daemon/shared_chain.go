@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
@@ -51,8 +52,11 @@ type chainPlan struct {
 	// slicePath is where the slice goes whenever the full model is not usable,
 	// empty if the plan cannot be served from one.
 	slicePath string
-	// RangeWeights is the size of the held range's tensors, 0 if unknown.
+	// RangeWeights is the size of the held range's tensors that are loaded, 0
+	// if unknown.
 	RangeWeights uint64
+	// table is the tensor read from disk instead of loaded, empty if none.
+	table string
 	// sha256 is the signed digest of a single-file GGUF model, else empty.
 	sha256 string
 	// file is the model's signed file name and tiles its signed tiles, set for
@@ -157,6 +161,16 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 	p.Chain.options, p.Chain.tracker = o, tracker
 	p.Chain.warm = skippy.NewWarmPool(5 * time.Minute)
 	return nil
+}
+
+// setTable leaves m's table, if it has one, out of the memory offers are
+// admitted for.
+func (c *chainPlan) setTable(m chainplan.Model) {
+	if m.Table == nil {
+		return
+	}
+	c.table = m.Table.Tensor
+	c.TotalWeights -= min(c.TotalWeights, m.TableBytes)
 }
 
 // chainRequest is the admission request for the layers offer names.

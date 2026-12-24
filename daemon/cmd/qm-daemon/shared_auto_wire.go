@@ -92,6 +92,7 @@ func newAutoDonor(auto autoFlags, chain chainFlags, w autoWiring) (*autoDonor, e
 		if err := plan.setupChain(chain, w.stateDir, w.gov); err != nil {
 			return nil, err
 		}
+		plan.Chain.setTable(m)
 		plan.Chain.deps = sliceDeps{
 			fetch:      w.dl.FetchSliceTiles,
 			tensors:    skippy.ResidentTensors,

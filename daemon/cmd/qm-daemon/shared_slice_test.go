@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
@@ -202,6 +203,28 @@ func TestPrepareSliceFetchesHeaderThenItsTiles(t *testing.T) {
 	// Two layers, each a 48 byte and a 96 byte tensor.
 	if f.plan.Chain.RangeWeights != 2*(48+96) {
 		t.Fatalf("range weights %d", f.plan.Chain.RangeWeights)
+	}
+}
+
+// A table read from disk is fetched with the slice but is not memory.
+func TestPrepareSliceLeavesTheTableOutOfTheMemory(t *testing.T) {
+	plain := newSliceFixture(t)
+	if err := plain.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	f := newSliceFixture(t)
+	f.plan.Chain.setTable(chainplan.Model{Table: &chainplan.Table{Tensor: "blk.1.b", Layer: 1}, TableBytes: 96})
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.plan.Chain.RangeWeights, uint64(2*48+96); got != want {
+		t.Errorf("range weights %d, want %d", got, want)
+	}
+	if got, want := f.plan.Chain.TotalWeights, plain.plan.Chain.TotalWeights-96; got != want {
+		t.Errorf("total weights %d, want %d", got, want)
+	}
+	if got, want := f.calls()[1], plain.calls()[1]; len(got) != len(want) {
+		t.Errorf("fetched %d tiles, want %d", len(got), len(want))
 	}
 }
 

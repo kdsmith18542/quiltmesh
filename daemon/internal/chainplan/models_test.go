@@ -1,6 +1,8 @@
 package chainplan
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
@@ -99,7 +101,7 @@ func TestFromEntrySumsTileRoles(t *testing.T) {
 		"layer/0/0", "experts/0/0", "layer/0/1/p0", // 8, 16, 32
 		"layer/1", "experts/1/r0", "experts/1/r1/p0", // 64, 128, 256
 		"head", "other/0", "other/1/p0", // 512, 1024, 2048
-	), 8, 128)
+	), Shape{KVHeads: 8, KVHeadDim: 128})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +122,7 @@ func TestFromEntryRefusesMissingLayers(t *testing.T) {
 		"bad index":    {"embed", "layer/x"},
 		"negative":     {"embed", "layer/-1"},
 	} {
-		if _, err := FromEntry(entry(roles...), 8, 128); err == nil {
+		if _, err := FromEntry(entry(roles...), Shape{KVHeads: 8, KVHeadDim: 128}); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -132,7 +134,7 @@ func TestTiedHeadFromTheCatalog(t *testing.T) {
 	if !ok {
 		t.Fatal("not in the catalog")
 	}
-	m, err := FromEntry(e, 8, 128)
+	m, err := FromEntry(e, Shape{KVHeads: 8, KVHeadDim: 128})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,11 +158,97 @@ func TestFromEntryRefusesLargeOtherTiles(t *testing.T) {
 	e := entry("embed", "layer/0", "other/0", "other/1/p0")
 	e.Manifest.Tiles[2].Length = 32 << 20
 	e.Manifest.Tiles[3].Length = 32 << 20
-	if _, err := FromEntry(e, 8, 128); err != nil {
+	if _, err := FromEntry(e, Shape{KVHeads: 8, KVHeadDim: 128}); err != nil {
 		t.Fatalf("64 MiB of other tiles: %v", err)
 	}
 	e.Manifest.Tiles[3].Length++
-	if _, err := FromEntry(e, 8, 128); err == nil {
+	if _, err := FromEntry(e, Shape{KVHeads: 8, KVHeadDim: 128}); err == nil {
 		t.Fatal("accepted more than 64 MiB of other tiles")
+	}
+}
+
+// Sizes as in Qwen4-35B-A3B: 40 layers, a next-token block after them and a
+// table larger than half the layers that layer 1 reads.
+func tableEntry() (catalog.Entry, Shape) {
+	e := entry("header", "embed", "head", "other/0/p0", "other/0/p1")
+	for i, n := range []uint64{11 * mib, 273 * mib, 398 * mib, 7000 * mib, 6430 * mib} {
+		e.Manifest.Tiles[i].Length = n
+	}
+	for i := range 41 {
+		e.Manifest.Tiles = append(e.Manifest.Tiles, manifest.Tile{Role: fmt.Sprintf("layer/%d", i), Length: 495 * mib})
+	}
+	return e, Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1, Table: &Table{Tensor: "table", Layer: 1}}
+}
+
+func TestTableAndNextTokenBlocksAreCostedWhereTheyAreStored(t *testing.T) {
+	e, shape := tableEntry()
+	m, err := FromEntry(e, shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Layers != 40 || len(m.LayerBytes) != 40 {
+		t.Fatalf("%d layers", m.Layers)
+	}
+	const table = 13430
+	for _, c := range []struct{ start, end, loaded, disk int }{
+		{0, 13, 273 + 13*495, 273 + 13*495 + table},
+		{0, 1, 273 + 495, 273 + 495}, // the table's layer is in the next run
+		{1, 14, 13 * 495, 13*495 + table},
+		{13, 27, 14 * 495, 14 * 495},
+		{27, 40, 14*495 + 398 + 273, 14*495 + 398 + 273},
+		{0, 40, 41*495 + 398 + 273, 41*495 + 398 + 273 + table},
+	} {
+		if got := m.RunDisk(c.start, c.end); got != uint64(c.disk)*mib {
+			t.Errorf("RunDisk(%d,%d) = %d MiB, want %d", c.start, c.end, got/mib, c.disk)
+		}
+		kv := uint64(c.end-c.start) * 8 * mib
+		if got := m.RunCost(c.start, c.end) - kv - OverheadBytes; got != uint64(c.loaded)*mib {
+			t.Errorf("RunCost(%d,%d) loads %d MiB, want %d", c.start, c.end, got/mib, c.loaded)
+		}
+	}
+}
+
+func TestFromEntryRefusesAShapeTheTilesContradict(t *testing.T) {
+	for name, change := range map[string]func(*catalog.Entry, *Shape){
+		"no table declared":     func(_ *catalog.Entry, s *Shape) { s.Table = nil },
+		"no table tiles":        func(e *catalog.Entry, _ *Shape) { e.Manifest.Tiles = slices.Delete(e.Manifest.Tiles, 3, 5) },
+		"table past the layers": func(_ *catalog.Entry, s *Shape) { s.Table = &Table{Layer: 40} },
+		"only next-token":       func(_ *catalog.Entry, s *Shape) { s.NextToken = 41 },
+		"negative next-token":   func(_ *catalog.Entry, s *Shape) { s.NextToken = -1 },
+	} {
+		e, shape := tableEntry()
+		change(&e, &shape)
+		if _, err := FromEntry(e, shape); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The disk costs match the tensors Skippy's planner lists for each stage of the
+// model. The table's tiles also hold 2.3 MiB of the last stage's tensors.
+func TestQwen4CostsWhatItsStagesStore(t *testing.T) {
+	e, ok := catalog.Get("qwen4-35b-a3b-q4km")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
+		Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Layers != 40 {
+		t.Fatalf("%d layers", m.Layers)
+	}
+	for _, c := range []struct {
+		start, end int
+		want       uint64
+	}{{0, 13, 21148027136}, {13, 27, 7103638016}, {27, 40, 8101584896}} {
+		got := m.RunDisk(c.start, c.end)
+		if max(got, c.want)-min(got, c.want) > 3*mib {
+			t.Errorf("RunDisk(%d,%d) = %d, want about %d", c.start, c.end, got, c.want)
+		}
+	}
+	if got := m.RunCost(0, 13); got >= m.TableBytes {
+		t.Errorf("the first run needs %d bytes of memory, table included", got)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -232,7 +233,7 @@ func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error
 	if err != nil {
 		return err
 	}
-	weights, err := slice.Weights(model, names)
+	weights, err := slice.Weights(model, slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == c.table }))
 	if err != nil {
 		return err
 	}

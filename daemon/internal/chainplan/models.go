@@ -29,6 +29,29 @@ type Model struct {
 	LayerBytes            []uint64
 	EmbedBytes, HeadBytes uint64 // HeadBytes is the head role's tiles, output norm included
 	KVHeads, KVHeadDim    uint64 // f16
+	// NextTokenBytes is the size of the model's next-token prediction blocks,
+	// which are not among Layers. The last run stores them.
+	NextTokenBytes uint64
+	// Table is the model's table that is read from disk, nil if it has none.
+	Table      *Table
+	TableBytes uint64
+}
+
+// Table names a tensor Skippy reads row by row from disk instead of loading.
+// The run holding Layer stores it.
+type Table struct {
+	Tensor string
+	Layer  int
+}
+
+// Shape is what costing needs beyond a model's tiles.
+type Shape struct {
+	KVHeads, KVHeadDim uint64
+	// NextToken is how many of the model's last blocks only predict further
+	// tokens.
+	NextToken int
+	// Table is where the other/ tiles belong, nil if they hold no table.
+	Table *Table
 }
 
 // tiedHead reports whether the head reuses the embedding. The head role always
@@ -42,10 +65,10 @@ const maxOtherBytes = 64 << 20
 
 // enabled lists the shared models in fill order.
 var enabled = []struct {
-	id                 string
-	kvHeads, kvHeadDim uint64
+	id    string
+	shape Shape
 }{
-	{"qwen3-8b-q4km", 8, 128},
+	{"qwen3-8b-q4km", Shape{KVHeads: 8, KVHeadDim: 128}},
 }
 
 // Models returns the enabled models in fill order.
@@ -59,7 +82,7 @@ func Models() ([]Model, error) {
 		if !ok {
 			return nil, fmt.Errorf("chainplan: %s is not in the catalog", s.id)
 		}
-		m, err := FromEntry(e, s.kvHeads, s.kvHeadDim)
+		m, err := FromEntry(e, s.shape)
 		if err != nil {
 			return nil, err
 		}
@@ -73,14 +96,15 @@ func Models() ([]Model, error) {
 // layer.
 var roleRE = regexp.MustCompile(`^(?:layer/(\d+)(?:/\d+)?|experts/(\d+)(?:/r?\d+)?|(embed)(?:/\d+)?|(head)(?:/\d+)?)(?:/p\d+)?$`)
 
-// FromEntry sums a catalog entry's tiles by role. Header and other/ tiles are
-// not counted; a model with more than maxOtherBytes under other/ is refused.
-func FromEntry(e catalog.Entry, kvHeads, kvHeadDim uint64) (Model, error) {
+// FromEntry sums a catalog entry's tiles by role. The header is not counted,
+// nor are other/ tiles unless shape says they are a table; a model with more
+// than maxOtherBytes of them is then refused.
+func FromEntry(e catalog.Entry, shape Shape) (Model, error) {
 	digest, err := manifest.Digest(&e.Manifest)
 	if err != nil {
 		return Model{}, fmt.Errorf("chainplan: %s: %w", e.ID, err)
 	}
-	m := Model{ID: e.ID, Manifest: digest, KVHeads: kvHeads, KVHeadDim: kvHeadDim}
+	m := Model{ID: e.ID, Manifest: digest, KVHeads: shape.KVHeads, KVHeadDim: shape.KVHeadDim}
 	layers := map[int]uint64{}
 	var other uint64
 	for _, t := range e.Manifest.Tiles {
@@ -107,48 +131,70 @@ func FromEntry(e catalog.Entry, kvHeads, kvHeadDim uint64) (Model, error) {
 			layers[n] += t.Length
 		}
 	}
-	if other > maxOtherBytes {
+	if shape.Table != nil {
+		if other == 0 {
+			return Model{}, fmt.Errorf("chainplan: %s: no tiles for its table", e.ID)
+		}
+		m.Table, m.TableBytes = shape.Table, other
+	} else if other > maxOtherBytes {
 		return Model{}, fmt.Errorf("chainplan: %s: %d bytes under other/ are not costed", e.ID, other)
 	}
-	if len(layers) == 0 || m.EmbedBytes == 0 {
+	if shape.NextToken < 0 || len(layers) <= shape.NextToken || m.EmbedBytes == 0 {
 		return Model{}, fmt.Errorf("chainplan: %s: no layer or embedding tiles", e.ID)
 	}
-	m.Layers = len(layers)
-	m.LayerBytes = make([]uint64, m.Layers)
-	for i := range m.LayerBytes {
+	m.Layers = len(layers) - shape.NextToken
+	for i := range len(layers) {
 		n, ok := layers[i]
-		if !ok {
+		switch {
+		case !ok:
 			return Model{}, fmt.Errorf("chainplan: %s: layer %d has no tiles", e.ID, i)
+		case i < m.Layers:
+			m.LayerBytes = append(m.LayerBytes, n)
+		default:
+			m.NextTokenBytes += n
 		}
-		m.LayerBytes[i] = n
+	}
+	if t := m.Table; t != nil && (t.Layer < 0 || t.Layer >= m.Layers) {
+		return Model{}, fmt.Errorf("chainplan: %s: its table belongs to layer %d of %d", e.ID, t.Layer, m.Layers)
 	}
 	return m, nil
 }
 
 // RunDisk is the tensor bytes a donor of layers [start, end) stores: the
-// layers, the embedding for the first run and the head for the last. A last run
-// with a tied head stores the embedding too, once in all. It needs 0 <= start <= end <= Layers.
+// layers, the embedding for the first run, the head and next-token blocks for
+// the last, and the table for the run holding its layer. A last run with a tied
+// head or next-token blocks stores the embedding too, once in all. It needs
+// 0 <= start <= end <= Layers.
 func (m Model) RunDisk(start, end int) uint64 {
+	n := m.runMemory(start, end)
+	if m.Table != nil && start <= m.Table.Layer && m.Table.Layer < end {
+		n += m.TableBytes
+	}
+	return n
+}
+
+// runMemory is the part of RunDisk that is loaded: all but the table.
+func (m Model) runMemory(start, end int) uint64 {
 	var n uint64
 	for _, b := range m.LayerBytes[start:end] {
 		n += b
 	}
 	first, last := start == 0, end == m.Layers
-	if first || (last && m.tiedHead()) {
+	if first || (last && (m.tiedHead() || m.NextTokenBytes > 0)) {
 		n += m.EmbedBytes
 	}
 	if last {
-		n += m.HeadBytes
+		n += m.HeadBytes + m.NextTokenBytes
 	}
 	return n
 }
 
-// RunCost is the memory a donor of layers [start, end) needs: its tensors, the
+// RunCost is the memory a donor of layers [start, end) needs: the tensors it loads, the
 // run's KV cache for ContextTokens positions and OverheadBytes.
 func (m Model) RunCost(start, end int) uint64 {
 	// Keys and values, 2 bytes each.
 	kvLayer := 2 * m.KVHeads * m.KVHeadDim * 2 * ContextTokens
-	return m.RunDisk(start, end) + uint64(end-start)*kvLayer + OverheadBytes
+	return m.runMemory(start, end) + uint64(end-start)*kvLayer + OverheadBytes
 }
 
 // MinRun is the shortest run that lets MaxStages donors cover the model.
