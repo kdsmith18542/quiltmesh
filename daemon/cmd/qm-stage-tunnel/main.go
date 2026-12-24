@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
@@ -56,6 +57,8 @@ func main() {
 	fs.IntVar(&linkOptions.MaxFrame, "max-frame", chunk, "largest payload per frame in bytes (lower it to test split messages)")
 	fs.IntVar(&linkOptions.SendDepth, "send-depth", stagelink.DefaultDepth, "frames posted to the relay at once")
 	fs.IntVar(&linkOptions.RecvDepth, "recv-depth", stagelink.DefaultDepth, "long-poll receives kept open at once")
+	fs.IntVar(&linkOptions.MinFrame, "min-frame", 0, "pad every frame as at least this many bytes")
+	uploadMbps := fs.Float64("upload-mbps", 0, "limit what is sent to the relay to this many Mbit/s; 0 is unlimited")
 	relayClock := fs.Bool("relay-clock", false, "take the handshake time from the relay's Date header instead of the local clock")
 	fs.DurationVar(&linkOptions.Coalesce, "coalesce", stagelink.DefaultCoalesce, "keep reading this long after the first bytes before sending a frame; 0 sends each read")
 	_ = fs.Parse(os.Args[2:])
@@ -71,7 +74,7 @@ func main() {
 	if *relayURL == "" || *ticket == "" || *prefix == "" || *local == "" {
 		log.Fatal("-relay, -ticket, -session-prefix and -local are required")
 	}
-	client, err := httpClient(*caFile)
+	client, err := httpClient(*caFile, *uploadMbps)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -93,7 +96,7 @@ func main() {
 	log.Fatal(err)
 }
 
-func httpClient(caFile string) (*http.Client, error) {
+func httpClient(caFile string, uploadMbps float64) (*http.Client, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile)
@@ -107,7 +110,44 @@ func httpClient(caFile string) (*http.Client, error) {
 		cfg.RootCAs = pool
 	}
 	tr := &http.Transport{TLSClientConfig: cfg, MaxIdleConnsPerHost: 16, ForceAttemptHTTP2: true}
+	if uploadMbps > 0 {
+		up := &uplink{rate: uploadMbps * 1e6 / 8}
+		var d net.Dialer
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &limitedConn{Conn: c, up: up}, nil
+		}
+	}
 	return &http.Client{Timeout: 15 * time.Second, Transport: tr}, nil
+}
+
+// uplink is one upload limit shared by every connection.
+type uplink struct {
+	mu   sync.Mutex
+	rate float64 // bytes a second
+	free time.Time
+}
+
+// limitedConn sends as if through the uplink: a write leaves once everything
+// before it, and itself, would have been uploaded.
+type limitedConn struct {
+	net.Conn
+	up *uplink
+}
+
+func (c *limitedConn) Write(p []byte) (int, error) {
+	c.up.mu.Lock()
+	if now := time.Now(); c.up.free.Before(now) {
+		c.up.free = now
+	}
+	c.up.free = c.up.free.Add(time.Duration(float64(len(p)) / c.up.rate * float64(time.Second)))
+	due := c.up.free
+	c.up.mu.Unlock()
+	time.Sleep(time.Until(due))
+	return c.Conn.Write(p)
 }
 
 type tunnel struct {
