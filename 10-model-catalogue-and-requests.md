@@ -204,8 +204,7 @@ Maintainer review (`under_review`):
    choose variants to publish (small-fit first, larger as capacity allows;
    DeepSeek distills/small MoE before full 671B).
 4. **Safety/content:** content labels (default `general`), age/abuse risk,
-   malicious/tampered files, hostile GGUF parser tests in sandbox; legal
-   review gate before Shared mode generation (06 #10).
+   malicious/tampered files, hostile GGUF parser tests in sandbox.
 5. **Decision:** `accepted` (create signed manifest, mirror files, publish
    signed catalogue/tiler list + transparency log, link request), `declined`
    with reason, `duplicate`, `blocked`, or `open` for more info. Maintainer
@@ -253,8 +252,6 @@ without review if unsafe/illegal/spam or outside scope.
   tradeoff SPEC §4.2).
 - Maintainers keep a public moderation log (request decisions, tombstones,
   operator identity as key/fingerprint not personal data) under 06 #16.
-- Legal review before Phase 3 opens Shared mode inference (06 #10); this spec
-  does not replace legal advice.
 
 ## 9. Local-only personal model import (future, separate)
 
@@ -299,8 +296,8 @@ Rollout:
 2. **Phase 1:** static app link / hosted metadata request-vote page (no
    weight upload), maintainer review console, status/list/vote APIs.
 3. **Phase 3:** accepted requests feed signed catalogue/mirror/tiling/Shared
-   mode; third-party index support after project catalogue works; legal review
-   and abuse/takedown runbook before opening Shared mode inference.
+   mode; third-party index support after project catalogue works;
+   abuse/takedown runbook before opening Shared mode inference.
 
 ## 11. Implementation status (18 Dec 2026)
 

@@ -445,7 +445,7 @@ Priority tokens MUST satisfy:
   binding options per OS, per-day caps/decay half-life/denominations,
   distinct-requester heuristics, manual audit thresholds.
 - Portable receipt redemption/stop-loss policy and premium conversion terms
-  (gated by Phase 4 farming test/legal review; reward pool budget).
+  (gated by Phase 4 farming test; reward pool budget).
 - Local pairwise ledger implementation and whether v1 exposes a visible
   reciprocity meter (metadata only) to users; seed/cache vs inference work
   weights and rare-tile weights to calibrate in Phase 2/3 tests.

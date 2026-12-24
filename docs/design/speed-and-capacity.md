@@ -234,7 +234,7 @@ measurements remain open.
 Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has active ordinary
 and maintainer chain route hints and reported full coverage with a free
 route. The assignment-enabled rollout is live for development builds; public
-builds keep Shared inference off (06 #10).
+builds keep Shared inference off.
 
 ## Capacity: changes
 

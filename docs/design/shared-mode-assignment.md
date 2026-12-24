@@ -8,9 +8,9 @@ separate network. Implements [06 #46](../../06-decisions.md) (assigned
 slices), #52 (the tracker plans) and #59 (availability) for the donor chain
 in [skippy-chain](skippy-chain.md) and the downloads in
 [slice-downloads](slice-downloads.md). Covers C1 and C2 of
-[speed-and-capacity](speed-and-capacity.md). Public builds keep Shared
-inference off until the 06 #10 gate is met; Linux packaging and the app
-screens are built for development builds.
+[speed-and-capacity](speed-and-capacity.md). Linux packaging and the app
+screens are built for development builds; public builds keep Shared inference
+off.
 
 ## Intent
 
@@ -251,12 +251,9 @@ GPU cannot be used.
 
 ## Constraints
 
-- **Release gate.** 06 #10 requires a legal review, an 18+ confirmation to
-  donate and an abuse report button on Shared mode answers before Shared mode
-  inference opens. The app's abuse report control and the private maintainer
-  answer-report queue are built for development builds; legal review and the
-  18+ donor confirmation remain open, and public builds keep Shared inference
-  switched off until the full gate is met.
+- **Abuse reporting.** Every Shared mode answer carries an abuse report
+  control backed by the private maintainer answer-report queue. Public builds
+  keep Shared inference switched off.
 - **Speed.** 06 #59 offers a model only when it is estimated to meet its
   speed targets. No estimate exists yet. Loading layers for each reply took
   18.7–20.6 s to first text and 3.9–4.0 tokens/s in the one-machine CPU lab
@@ -293,9 +290,9 @@ GPU cannot be used.
 
 Steps 1–4 are built and passed the P6 lab; step 5's Linux development
 packaging is built and its maintainer and volunteer stages served live
-development chats through the public relay. Public enablement remains gated
-(06 #10). The daemon side stays off unless `-shared-inference` and
-`-shared-relay` are given; development app builds pass them automatically.
+development chats through the public relay. The daemon side stays off unless
+`-shared-inference` and `-shared-relay` are given; development app builds
+pass them automatically.
 
 1. Tracker: assignment, chain planning and the capacity list. Built and live.
 2. Daemon donor: automatic assignment, session rotation and status. Built
@@ -305,9 +302,9 @@ development chats through the public relay. Public enablement remains gated
 4. App: donor status, model availability and Shared mode chat. Built for
    development builds.
 5. Maintainer nodes and Linux installers. Packaging built for development
-   builds (public builds keep Shared inference off); maintainer fallback and
+   builds; public builds keep Shared inference off. Maintainer fallback and
    ordinary volunteer chain donors served live development chats and a
-   cross-network requester. The public gate remains.
+   cross-network requester.
 
 Lab result (P6, 23 Dec 2026): three automatic donors with shares of 10/15/20%
 covered all 36 Qwen3 8B layers, each holding a sparse slice (1,522 / 2,490 /

@@ -24,8 +24,8 @@ Qwen3 0.6B, default 10% envelopes) are in
 Planned chain routing, automatic layer assignment, tracker capacity and
 waiting line, streaming Shared chat in the daemon and app, and the Linux
 development packaging are built and tested on one machine (CPU, Qwen3 8B,
-[P6](spikes/results/P6.md)); public builds keep Shared inference off until the
-06 #10 gate is met. Not yet built or measured: measurements over the public
+[P6](spikes/results/P6.md)); public builds keep Shared inference off. Not yet
+built or measured: measurements over the public
 relay, route and operator UI, GPU-provider execution at real model scale,
 long-context state beyond 512 slots, cross-host and NAT chain runs, Windows or
 macOS donors, and DeepSeek-class MoE placement.

@@ -130,11 +130,10 @@ only behind passed gates.
 10. **Content policy:** v1 has no donor-served generation (seeding
     only), so liability is that of a downloader/seeder of permissively
     licensed models: only manifests with `redistribute: true`, honour
-    tombstones. Before Phase 3 opens Shared mode inference: legal
-    review, donors serve only `general`-labelled models by default,
-    abuse report button on every Shared mode answer, 18+ to donate.
-    Shared mode serves only the curated signed catalogue; arbitrary
-    user uploads are rejected (06 #35).
+    tombstones. Shared mode donors serve only `general`-labelled models
+    by default, every Shared mode answer has an abuse report button, and
+    donation is 18+. Shared mode serves only the curated signed
+    catalogue; arbitrary user uploads are rejected (06 #35).
 11. **Telemetry:** opt-in, aggregate, published schema, never prompts
     or model names tied to a user. Ask once, in plain words, at first
     run. Gate metrics (retention, fetch times) come from opt-in users
@@ -725,7 +724,7 @@ list keeps the open decisions and work.
 - **Donation policy:** whether donors get per-model allowlists for
   Phase 3 inference donation (06 #29).
 - **Operations:** hosted bootstrap index publishing, production key
-  custody and transparency-log deployment; legal review before Phase 3.
+  custody and transparency-log deployment.
 - **Design gap follow-ups** ([design-gaps](docs/design/design-gaps.md)
   B3–B7): long context, mixed backends in one route, model update
   rollover, donor-to-donor slice seeding and a mirror egress budget, and

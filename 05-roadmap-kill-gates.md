@@ -93,9 +93,8 @@ with a share ratio and contribution tiers in the app (06 #47, #48).
 ## Phase 3 — Shared mode inference (v2)
 
 Protocol: [09](09-shared-inference-routing.md); relays:
-[13](13-relay-operator-runbook.md). Legal review first (06 #10). Shared
-mode donors can read what they compute; private network mode runs only
-on attested confidential hardware.
+[13](13-relay-operator-runbook.md). Shared mode donors can read what they
+compute; private network mode runs only on attested confidential hardware.
 
 ### 3a — Maintainer fallback and small-model slices
 
@@ -126,8 +125,7 @@ downloads only its [slice](docs/design/slice-downloads.md). The tracker
 assigns layers, proposes donors, keeps a waiting line and reports capacity
 ([design](docs/design/shared-mode-assignment.md)); daemon donors follow it
 automatically, and the daemon and app request and stream planned chains.
-Public builds keep Shared inference off unless development settings are used
-(06 #10).
+Public builds keep Shared inference off unless development settings are used.
 
 **P6 lab (23 Dec 2026, CPU, one Linux machine):
 [P6](spikes/results/P6.md).** Three donors with no configuration files
