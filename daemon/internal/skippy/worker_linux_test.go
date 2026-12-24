@@ -189,6 +189,10 @@ func TestStagesKeepNoPromptBetweenReplies(t *testing.T) {
 		if i < 0 || i+1 >= len(serve) || serve[i+1] != "off" {
 			t.Errorf("stage %d keeps a prompt cache: %v", stage, serve)
 		}
+		i = slices.Index(serve, "--kv-cache-disk")
+		if i < 0 || i+1 >= len(serve) || serve[i+1] != "off" {
+			t.Errorf("stage %d may keep a prompt cache on disk: %v", stage, serve)
+		}
 		i = slices.Index(serve, "--activation-codec")
 		if i < 0 || i+1 >= len(serve) || serve[i+1] != activationCodec {
 			t.Errorf("stage %d sends activations in another format: %v", stage, serve)
