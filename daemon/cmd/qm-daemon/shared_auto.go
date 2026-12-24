@@ -173,6 +173,15 @@ func (a *autoDonor) step(ctx context.Context) {
 	a.publish(now, a.answer, a.problem)
 }
 
+// askedDisk is the free disk space to tell the tracker, rounded down. It is 0,
+// which leaves it out, while no run the donor could get needs more.
+func askedDisk(models []chainplan.Model, mem, free uint64) uint64 {
+	if free >= chainplan.DiskNeeded(models, mem) {
+		return 0
+	}
+	return max(1, free/tracker.AssignDiskStep) * tracker.AssignDiskStep
+}
+
 func (a *autoDonor) ask(ctx context.Context, now time.Time, mem, allowance uint64, resource governor.ResourceKind) {
 	a.askedMem, a.askedRes, a.askAt = mem, resource, now.Add(autoAskEvery)
 	if mem == 0 && a.runtime != "" {
@@ -184,6 +193,7 @@ func (a *autoDonor) ask(ctx context.Context, now time.Time, mem, allowance uint6
 	if resource == governor.ResourceGPU {
 		req.Resource = "gpu"
 	}
+	req.DiskBytes = askedDisk(a.models, mem, min(a.diskFree(), a.gov.Envelope().Resources.Disk.MaxBytes))
 	if r := a.running; r != nil {
 		held := r.run
 		req.Held = &held
@@ -208,6 +218,8 @@ func (a *autoDonor) ask(ctx context.Context, now time.Time, mem, allowance uint6
 		case "unsupported":
 			a.stop()
 			a.answer = "unsupported"
+		case chainplan.NoDisk:
+			a.answer = "no_disk"
 		default:
 			a.answer = "waiting"
 		}

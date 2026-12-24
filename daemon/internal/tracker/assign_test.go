@@ -264,6 +264,31 @@ func TestChainHintNeedsAValidRun(t *testing.T) {
 	c.list(testKey(t), 0, 35)
 }
 
+// Requests from donors that do not send their disk space stay valid.
+func TestAssignTakesTheDiskIntoAccountWhenSent(t *testing.T) {
+	c := newChainTest(t)
+	m := testChainModel()
+	m.Table, m.TableBytes = &chainplan.Table{Layer: 1}, 20<<30
+	c.tr.SetChainModels([]chainplan.Model{m})
+	if raw, err := assignSigningBytes(testAssignRequest()); err != nil || strings.Contains(string(raw), "disk") {
+		t.Fatalf("signed %s, %v", raw, err)
+	}
+	req := testAssignRequest()
+	req.DiskBytes = 10 * AssignDiskStep
+	for range 3 {
+		if got := c.assign(testKey(t), req); got.Run == nil || got.Run.LayerStart < 2 {
+			t.Fatalf("with 10 GiB of disk: %+v", got.Run)
+		}
+	}
+	// The gap that leaves goes to a donor that is not short of disk.
+	if got := c.assign(testKey(t), testAssignRequest()); got.Run == nil || got.Run.LayerStart != 0 {
+		t.Fatalf("without a disk size: %+v", got.Run)
+	}
+	forged := signAssignUnchecked(t, req, testKey(t), c.now)
+	forged.DiskBytes += AssignDiskStep
+	c.wantStatus("/v0/assign", forged, http.StatusBadRequest)
+}
+
 func TestAssignRefusesBadSignatureAndOddMemory(t *testing.T) {
 	c := newChainTest(t)
 	key := testKey(t)
@@ -276,6 +301,8 @@ func TestAssignRefusesBadSignatureAndOddMemory(t *testing.T) {
 		"odd memory":           func(r *AssignRequest) { r.MemoryBytes++ },
 		"no memory":            func(r *AssignRequest) { r.MemoryBytes = 0 },
 		"too much memory":      func(r *AssignRequest) { r.MemoryBytes = maxAssignMemory + assignMemoryStep },
+		"odd disk":             func(r *AssignRequest) { r.DiskBytes = AssignDiskStep + 1 },
+		"too much disk":        func(r *AssignRequest) { r.DiskBytes = maxAssignDisk + AssignDiskStep },
 		"unknown resource":     func(r *AssignRequest) { r.Resource = "tpu" },
 		"long runtime":         func(r *AssignRequest) { r.Runtime = strings.Repeat("a", 65) },
 		"runtime characters":   func(r *AssignRequest) { r.Runtime = "v1\n" },

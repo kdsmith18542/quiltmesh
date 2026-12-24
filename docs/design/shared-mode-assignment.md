@@ -70,9 +70,11 @@ requester ══6 chain through the relay══ donor 0 ▶ donor 1 ▶ … ▶ 
 1. When Shared mode is on and the share is above 0, the daemon asks each
    configured tracker in turn for an assignment. The request is signed by
    the node key and carries only: memory it can give (rounded down to
-   256 MiB), CPU or GPU, runtime version, and the run it already holds.
+   256 MiB), CPU or GPU, runtime version, and the run it already holds. A
+   donor without the disk space for every run it could get also sends what it
+   can give, rounded down to 1 GiB; others leave it out.
 2. The tracker answers with a manifest digest and a layer range, or with a
-   reason for none: `too_small`, `no_need` or `unsupported`.
+   reason for none: `too_small`, `no_disk`, `no_need` or `unsupported`.
 3. The daemon checks the answer against its **own** signed catalog: the
    manifest is known and allowed for Shared mode, the range is valid and not
    the whole model, and its memory and disk need fit the donor's limits. A
@@ -210,8 +212,8 @@ The Shared mode warning already says donors can read prompts.
 | `DELETE /v0/chain?man=&ticket=` | Gives up a place in line or a held route |
 | `GET /v0/capacity` | Per model: layers covered, whether a route is free now, people waiting, donors still needed; totals of donor PCs by state |
 
-Both new announcement fields are left out when empty, so signatures from
-existing donors stay valid. The tracker rejects unknown fields, so it is
+Both new announcement fields and the disk space are left out when empty, so
+signatures from existing donors stay valid. The tracker rejects unknown fields, so it is
 updated before any donor. Rate limits follow the existing announce limits, and
 `/v0/chain` is limited per address to stop one client holding every donor.
 

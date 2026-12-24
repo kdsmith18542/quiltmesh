@@ -34,19 +34,25 @@ const (
 	maxAssignBytes       = 4 << 10
 	assignMemoryStep     = 256 << 20
 	maxAssignMemory      = 1 << 40
+	// AssignDiskStep is what AssignRequest.DiskBytes is a multiple of.
+	AssignDiskStep = 1 << 30
+	maxAssignDisk  = 1 << 50
 )
 
 var assignRuntimeRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 
 // AssignRequest is a donor's signed request for layers to hold.
 type AssignRequest struct {
-	DonorID     string     `json:"donor_id"`
-	MemoryBytes uint64     `json:"memory_bytes"` // multiple of 256 MiB
-	Resource    string     `json:"resource"`     // "cpu" or "gpu"
-	Runtime     string     `json:"runtime"`      // "" when this PC cannot run a stage
-	Held        *AssignRun `json:"held,omitempty"`
-	TS          int64      `json:"ts"`
-	Sig         string     `json:"sig"`
+	DonorID     string `json:"donor_id"`
+	MemoryBytes uint64 `json:"memory_bytes"` // multiple of 256 MiB
+	// DiskBytes is the disk space the donor can give, a multiple of
+	// AssignDiskStep. It is set only when a run could need more than that.
+	DiskBytes uint64     `json:"disk_bytes,omitempty"`
+	Resource  string     `json:"resource"` // "cpu" or "gpu"
+	Runtime   string     `json:"runtime"`  // "" when this PC cannot run a stage
+	Held      *AssignRun `json:"held,omitempty"`
+	TS        int64      `json:"ts"`
+	Sig       string     `json:"sig"`
 }
 
 // AssignRun is the layers [LayerStart, LayerEnd) of a model.
@@ -67,6 +73,7 @@ type AssignResponse struct {
 type assignPayload struct {
 	DonorID     string     `json:"donor_id"`
 	MemoryBytes uint64     `json:"memory_bytes"`
+	DiskBytes   uint64     `json:"disk_bytes,omitempty"`
 	Resource    string     `json:"resource"`
 	Runtime     string     `json:"runtime"`
 	Held        *AssignRun `json:"held,omitempty"`
@@ -75,7 +82,7 @@ type assignPayload struct {
 
 func assignSigningBytes(req AssignRequest) ([]byte, error) {
 	return manifest.CanonicalJSON(assignPayload{
-		DonorID: req.DonorID, MemoryBytes: req.MemoryBytes, Resource: req.Resource,
+		DonorID: req.DonorID, MemoryBytes: req.MemoryBytes, DiskBytes: req.DiskBytes, Resource: req.Resource,
 		Runtime: req.Runtime, Held: req.Held, TS: req.TS,
 	})
 }
@@ -90,6 +97,9 @@ func validateAssign(req AssignRequest) error {
 	if req.MemoryBytes%assignMemoryStep != 0 || req.MemoryBytes > maxAssignMemory ||
 		req.MemoryBytes == 0 && req.Runtime != "" {
 		return errors.New("invalid assign memory")
+	}
+	if req.DiskBytes%AssignDiskStep != 0 || req.DiskBytes > maxAssignDisk {
+		return errors.New("invalid assign disk")
 	}
 	if h := req.Held; h != nil && (!routeManRE.MatchString(h.Manifest) || h.LayerStart >= h.LayerEnd) {
 		return errors.New("invalid assign held run")
@@ -491,7 +501,7 @@ func (t *Tracker) assign(req AssignRequest, from clientAddr, models []chainplan.
 	if held == nil {
 		held = own
 	}
-	run, reason := chainplan.Assign(models, covered, req.MemoryBytes, held)
+	run, reason := chainplan.Assign(models, covered, chainplan.Room{Memory: req.MemoryBytes, Disk: req.DiskBytes}, held)
 	t.promise(rec, req.DonorID, run, reason, now)
 	if reason != "" {
 		resp.Reason = string(reason)

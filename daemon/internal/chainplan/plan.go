@@ -23,7 +23,9 @@ type Reason string
 
 const (
 	TooSmall Reason = "too_small"
-	NoNeed   Reason = "no_need"
+	// NoDisk means the donor's memory holds a run but its disk does not.
+	NoDisk Reason = "no_disk"
+	NoNeed Reason = "no_need"
 	// Unsupported is set by the tracker; Assign never returns it.
 	Unsupported Reason = "unsupported"
 )
@@ -52,10 +54,32 @@ func depths(m Model, covered []Coverage, volunteersOnly bool) []int {
 	return d
 }
 
-// candidates are the runs a donor with this memory may be given: from each
+// Room is what a donor has for a run.
+type Room struct {
+	Memory uint64
+	Disk   uint64 // 0 if the donor did not say it is short of any
+}
+
+func (r Room) fits(m Model, start, end int) bool {
+	return m.RunCost(start, end) <= r.Memory && (r.Disk == 0 || m.RunDisk(start, end) <= r.Disk)
+}
+
+// DiskNeeded is the most disk that a run given to a donor with this much
+// memory could take.
+func DiskNeeded(models []Model, memory uint64) uint64 {
+	var most uint64
+	for _, m := range models {
+		for _, r := range m.candidates(Room{Memory: memory}) {
+			most = max(most, m.RunDisk(r.Start, r.End))
+		}
+	}
+	return most
+}
+
+// candidates are the runs a donor with this room may be given: from each
 // multiple of MinRun the longest affordable run, and the longest affordable
 // run ending at the last layer. None is the whole model.
-func (m Model) candidates(memory uint64) []Run {
+func (m Model) candidates(room Room) []Run {
 	var out []Run
 	step := m.MinRun()
 	if step < 1 {
@@ -63,14 +87,14 @@ func (m Model) candidates(memory uint64) []Run {
 	}
 	for start := 0; start+step <= m.Layers; start += step {
 		for end := m.Layers; end >= start+step; end-- {
-			if end-start < m.Layers && m.RunCost(start, end) <= memory {
+			if end-start < m.Layers && room.fits(m, start, end) {
 				out = append(out, Run{m.Manifest, start, end})
 				break
 			}
 		}
 	}
 	for start := 1; start+step <= m.Layers; start++ {
-		if m.RunCost(start, m.Layers) <= memory {
+		if room.fits(m, start, m.Layers) {
 			out = append(out, Run{m.Manifest, start, m.Layers})
 			break
 		}
@@ -107,12 +131,15 @@ func compareDepths(a, b []int) int {
 }
 
 // pick is the run for a donor holding nothing.
-func pick(models []Model, covered []Coverage, memory uint64) (Run, Reason) {
+func pick(models []Model, covered []Coverage, room Room) (Run, Reason) {
 	var extra Run
 	reason := TooSmall
 	for _, m := range models {
-		runs := m.candidates(memory)
+		runs := m.candidates(room)
 		if len(runs) == 0 {
+			if reason == TooSmall && len(m.candidates(Room{Memory: room.Memory})) > 0 {
+				reason = NoDisk
+			}
 			continue
 		}
 		reason = NoNeed
@@ -130,14 +157,15 @@ func pick(models []Model, covered []Coverage, memory uint64) (Run, Reason) {
 	return Run{}, reason
 }
 
-// Assign picks the run a donor with this much memory should hold, or says why
+// Assign picks the run a donor with this much room should hold, or says why
 // there is none. models are in fill order. covered never includes the asking
 // donor's own run, and held is the run it has now, or nil.
 //
-// A held run that still fits is given up only when its layers can spare the
+// A held run is on the donor's disk already, so only memory limits it. One that
+// still fits is given up only when its layers can spare the
 // donor and the new run holds a layer nobody has.
-func Assign(models []Model, covered []Coverage, memory uint64, held *Run) (Run, Reason) {
-	run, reason := pick(models, covered, memory)
+func Assign(models []Model, covered []Coverage, room Room, held *Run) (Run, Reason) {
+	run, reason := pick(models, covered, room)
 	if held == nil {
 		return run, reason
 	}
@@ -148,7 +176,7 @@ func Assign(models []Model, covered []Coverage, memory uint64, held *Run) (Run, 
 		return run, reason
 	}
 	m, n := models[i], held.End-held.Start
-	if n < m.MinRun() || n >= m.Layers || m.RunCost(held.Start, held.End) > memory {
+	if n < m.MinRun() || n >= m.Layers || m.RunCost(held.Start, held.End) > room.Memory {
 		return run, reason
 	}
 	if slices.Min(depths(m, covered, true)[held.Start:held.End]) >= wantedVolunteers && reason == "" {
@@ -166,7 +194,7 @@ func Assign(models []Model, covered []Coverage, memory uint64, held *Run) (Run, 
 // cannot reach an unheld layer, it counts runs of MinRun layers.
 func Needed(m Model, covered []Coverage) int {
 	depth := depths(m, covered, false)
-	affordable := m.candidates(typicalMemory)
+	affordable := m.candidates(Room{Memory: typicalMemory})
 	var smallest []Run
 	for start, step := 0, m.MinRun(); start < m.Layers; start += step {
 		s := min(start, m.Layers-step)

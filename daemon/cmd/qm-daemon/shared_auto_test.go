@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -258,5 +259,35 @@ func TestConfigFileWins(t *testing.T) {
 	on := autoFlags{Enabled: true}
 	if !on.wanted("") || on.wanted("donor.json") || (autoFlags{}).wanted("") {
 		t.Fatal("the donor config file must win over assignment")
+	}
+}
+
+func TestAutoDonorSendsItsDiskSpaceOnlyWhenShort(t *testing.T) {
+	big := autoModel
+	big.LayerBytes = slices.Repeat([]uint64{autoGiB}, 8)
+	f := newAutoFixture(t)
+	f.a.models, f.mem = []chainplan.Model{big}, big.RunCost(0, 4)+autoMemoryStep
+	f.answer(tracker.AssignResponse{Reason: "no_disk"})
+	need := chainplan.DiskNeeded(f.a.models, f.mem/autoMemoryStep*autoMemoryStep)
+	if need < 4*autoGiB {
+		t.Fatalf("the fixture needs only %d bytes", need)
+	}
+	for _, c := range []struct{ free, limit, want uint64 }{
+		{need, 1 << 40, 0},
+		{math.MaxUint64, 1 << 40, 0},
+		{3*autoGiB + 5, 1 << 40, 3 * autoGiB},
+		{math.MaxUint64, 2 * autoGiB, 2 * autoGiB}, // the person's own limit
+		{5, 1 << 40, autoGiB},
+	} {
+		f.a.diskFree = func() uint64 { return c.free }
+		f.gov.env.Resources.Disk.MaxBytes = c.limit
+		f.a.askAt = time.Time{}
+		f.step()
+		if got := f.last().DiskBytes; got != c.want {
+			t.Errorf("%d free, limit %d: sent %d, want %d", c.free, c.limit, got, c.want)
+		}
+	}
+	if got := f.a.Status().State; got != "no_disk" {
+		t.Errorf("state %q", got)
 	}
 }

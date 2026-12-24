@@ -53,18 +53,18 @@ func wantReason(t *testing.T, got Run, reason, want Reason) {
 
 func TestAssignFillsTheGapFirst(t *testing.T) {
 	m := equal36("a")
-	got, reason := Assign([]Model{m}, []Coverage{vol(0, 18), vol(0, 18)}, m.RunCost(18, 36), nil)
+	got, reason := Assign([]Model{m}, []Coverage{vol(0, 18), vol(0, 18)}, Room{Memory: m.RunCost(18, 36)}, nil)
 	wantRun(t, got, reason, Run{"a", 18, 36})
 }
 
 func TestAssignNeverGivesTheWholeModel(t *testing.T) {
-	got, reason := Assign([]Model{equal36("a")}, nil, everything, nil)
+	got, reason := Assign([]Model{equal36("a")}, nil, Room{Memory: everything}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 35})
 }
 
 func TestAssignTooSmall(t *testing.T) {
 	m := equal36("a")
-	got, reason := Assign([]Model{m}, nil, m.RunCost(5, 10)-1, nil)
+	got, reason := Assign([]Model{m}, nil, Room{Memory: m.RunCost(5, 10) - 1}, nil)
 	wantReason(t, got, reason, TooSmall)
 }
 
@@ -74,21 +74,21 @@ func TestAssignTakesTheFirstAffordableModel(t *testing.T) {
 		big.LayerBytes[i] *= 10
 	}
 	small := equal36("a")
-	got, reason := Assign([]Model{big, small}, nil, small.RunCost(0, 5), nil)
+	got, reason := Assign([]Model{big, small}, nil, Room{Memory: small.RunCost(0, 5)}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
 
 	// Extra copies of the affordable model come after every first pass.
-	got, reason = Assign([]Model{big, small}, deep("a", 2), small.RunCost(0, 5), nil)
+	got, reason = Assign([]Model{big, small}, deep("a", 2), Room{Memory: small.RunCost(0, 5)}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
-	got, reason = Assign([]Model{big, small}, deep("a", 64), small.RunCost(0, 5), nil)
+	got, reason = Assign([]Model{big, small}, deep("a", 64), Room{Memory: small.RunCost(0, 5)}, nil)
 	wantReason(t, got, reason, NoNeed)
 }
 
 func TestAssignFillsEveryModelTwoDeepBeforeExtraCopies(t *testing.T) {
 	a, b := equal36("a"), equal36("b")
-	got, reason := Assign([]Model{a, b}, deep("a", 2), a.RunCost(0, 5), nil)
+	got, reason := Assign([]Model{a, b}, deep("a", 2), Room{Memory: a.RunCost(0, 5)}, nil)
 	wantRun(t, got, reason, Run{"b", 0, 5})
-	got, reason = Assign([]Model{a, b}, append(deep("a", 2), deep("b", 2)...), a.RunCost(0, 5), nil)
+	got, reason = Assign([]Model{a, b}, append(deep("a", 2), deep("b", 2)...), Room{Memory: a.RunCost(0, 5)}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
 }
 
@@ -96,7 +96,7 @@ func TestAssignKeepsTheHeldRun(t *testing.T) {
 	m := equal36("a")
 	held := Run{"a", 3, 11}
 	for _, covered := range [][]Coverage{nil, {vol(0, 36), vol(0, 36)}} {
-		got, reason := Assign([]Model{m}, covered, m.RunCost(3, 11), &held)
+		got, reason := Assign([]Model{m}, covered, Room{Memory: m.RunCost(3, 11)}, &held)
 		wantRun(t, got, reason, held)
 	}
 }
@@ -109,7 +109,7 @@ func TestAssignIgnoresAnInvalidHeldRun(t *testing.T) {
 		{"gone", 0, 10}, {"a", -1, 10}, {"a", 30, 37}, {"a", 10, 10},
 		{"a", 10, 5}, {"a", 0, 4}, {"a", 0, 36}, {"a", 0, 30},
 	} {
-		got, reason := Assign([]Model{m}, covered, m.RunCost(0, 10), &held)
+		got, reason := Assign([]Model{m}, covered, Room{Memory: m.RunCost(0, 10)}, &held)
 		wantReason(t, got, reason, NoNeed)
 	}
 }
@@ -118,13 +118,13 @@ func TestAssignMovesOnlyWhenOthersHaveNone(t *testing.T) {
 	m := equal36("a")
 	held := Run{"a", 0, 10}
 	covered := []Coverage{vol(0, 20), vol(0, 20), vol(25, 36), vol(25, 36)}
-	got, reason := Assign([]Model{m}, covered, m.RunCost(0, 10), &held)
+	got, reason := Assign([]Model{m}, covered, Room{Memory: m.RunCost(0, 10)}, &held)
 	if reason != "" || got.Start > 20 || got.End < 25 {
 		t.Fatalf("got %+v %q, want a run over 20-25", got, reason)
 	}
 	// Layer 9 has one other volunteer.
 	covered = []Coverage{vol(0, 20), vol(0, 9), vol(10, 20), vol(25, 36), vol(25, 36)}
-	got, reason = Assign([]Model{m}, covered, m.RunCost(0, 10), &held)
+	got, reason = Assign([]Model{m}, covered, Room{Memory: m.RunCost(0, 10)}, &held)
 	wantRun(t, got, reason, held)
 }
 
@@ -132,32 +132,32 @@ func TestAssignStaysWhileEveryLayerHasSomeone(t *testing.T) {
 	m := equal36("a")
 	held := Run{"a", 0, 10}
 	covered := []Coverage{vol(0, 20), vol(0, 20), vol(20, 36)}
-	got, reason := Assign([]Model{m}, covered, m.RunCost(0, 10), &held)
+	got, reason := Assign([]Model{m}, covered, Room{Memory: m.RunCost(0, 10)}, &held)
 	wantRun(t, got, reason, held)
 }
 
 func TestAssignIgnoresMaintainersForDepth(t *testing.T) {
 	m := equal36("a")
 	covered := []Coverage{maint(0, 36), maint(0, 36)}
-	got, reason := Assign([]Model{m}, covered, m.RunCost(0, 5), nil)
+	got, reason := Assign([]Model{m}, covered, Room{Memory: m.RunCost(0, 5)}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
 }
 
 func TestAssignIgnoresInvalidCoverage(t *testing.T) {
 	m := equal36("a")
 	covered := []Coverage{vol(-5, 36), vol(0, 99), vol(20, 10)}
-	got, reason := Assign([]Model{m}, covered, m.RunCost(0, 5), nil)
+	got, reason := Assign([]Model{m}, covered, Room{Memory: m.RunCost(0, 5)}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
 }
 
 func TestAssignNoNeed(t *testing.T) {
-	got, reason := Assign([]Model{equal36("a")}, deep("a", 64), everything, nil)
+	got, reason := Assign([]Model{equal36("a")}, deep("a", 64), Room{Memory: everything}, nil)
 	wantReason(t, got, reason, NoNeed)
 }
 
 func TestAssignAddsCopiesPastTwo(t *testing.T) {
 	for _, n := range []int{2, 63} {
-		got, reason := Assign([]Model{equal36("a")}, deep("a", n), everything, nil)
+		got, reason := Assign([]Model{equal36("a")}, deep("a", n), Room{Memory: everything}, nil)
 		wantRun(t, got, reason, Run{"a", 0, 35})
 	}
 }
@@ -167,7 +167,7 @@ func TestAssignKeepsTheHeldRunWhenMovingFillsNothing(t *testing.T) {
 	m := equal36("a")
 	m.HeadBytes = 5000 * mib
 	held := Run{"a", 3, 13}
-	got, reason := Assign([]Model{m}, []Coverage{vol(0, 35), vol(0, 35)}, m.RunCost(0, 10), &held)
+	got, reason := Assign([]Model{m}, []Coverage{vol(0, 35), vol(0, 35)}, Room{Memory: m.RunCost(0, 10)}, &held)
 	wantRun(t, got, reason, held)
 }
 
@@ -176,19 +176,19 @@ func TestAssignMovesBetweenModels(t *testing.T) {
 	held := Run{"a", 0, 10}
 	memory := a.RunCost(0, 10)
 
-	got, reason := Assign([]Model{a, b}, deep("a", 2), memory, &held)
+	got, reason := Assign([]Model{a, b}, deep("a", 2), Room{Memory: memory}, &held)
 	wantRun(t, got, reason, Run{"b", 0, 10})
 
 	// The replacement would be a second copy in the first model.
 	covered := []Coverage{vol(0, 20), vol(0, 20), vol(20, 36)}
-	got, reason = Assign([]Model{a, b}, covered, memory, &held)
+	got, reason = Assign([]Model{a, b}, covered, Room{Memory: memory}, &held)
 	wantRun(t, got, reason, held)
 
 	// The empty model is out of reach.
 	for i := range b.LayerBytes {
 		b.LayerBytes[i] *= 100
 	}
-	got, reason = Assign([]Model{a, b}, deep("a", 2), memory, &held)
+	got, reason = Assign([]Model{a, b}, deep("a", 2), Room{Memory: memory}, &held)
 	wantRun(t, got, reason, held)
 }
 
@@ -207,11 +207,11 @@ func TestAssignSpreadsIdenticalDonors(t *testing.T) {
 	m := models[0]
 	const donors = 20
 	for _, memory := range []uint64{5 << 28, 3 << 29} {
-		runs := m.candidates(memory)
+		runs := m.candidates(Room{Memory: memory})
 		in := depths(m, coverageOf(runs), true)
 		var covered []Coverage
 		for range donors {
-			run, reason := Assign(models, covered, memory, nil)
+			run, reason := Assign(models, covered, Room{Memory: memory}, nil)
 			if reason != "" {
 				t.Fatal(reason)
 			}
@@ -294,7 +294,7 @@ func TestShortRunsJoinWithinEightStages(t *testing.T) {
 	var covered []Coverage
 	var donors []Donor
 	for i := range 2 * MaxStages {
-		run, reason := Assign([]Model{m}, covered, memory, nil)
+		run, reason := Assign([]Model{m}, covered, Room{Memory: memory}, nil)
 		if reason != "" || run.End-run.Start != m.MinRun() {
 			t.Fatalf("donor %d: %+v %q", i, run, reason)
 		}
@@ -554,4 +554,30 @@ func TestNeededTerminates(t *testing.T) {
 	if got := Needed(Model{}, nil); got != 0 {
 		t.Errorf("no layers: %d", got)
 	}
+}
+
+// A table makes one run need far more disk than the others.
+func TestAssignLeavesOutRunsTheDiskCannotHold(t *testing.T) {
+	m := equal36("a")
+	m.Table, m.TableBytes = &Table{Layer: 1}, 10000*mib
+	memory := m.RunCost(0, 5)
+	if got, want := DiskNeeded([]Model{m}, memory), m.RunDisk(0, 5); got != want {
+		t.Fatalf("disk needed %d, want %d", got, want)
+	}
+	got, reason := Assign([]Model{m}, nil, Room{Memory: memory}, nil)
+	wantRun(t, got, reason, Run{"a", 0, 5})
+	got, reason = Assign([]Model{m}, nil, Room{memory, m.RunDisk(0, 5)}, nil)
+	wantRun(t, got, reason, Run{"a", 0, 5})
+	got, reason = Assign([]Model{m}, nil, Room{memory, m.RunDisk(0, 5) - 1}, nil)
+	wantRun(t, got, reason, Run{"a", 5, 10})
+
+	got, reason = Assign([]Model{m}, nil, Room{memory, mib}, nil)
+	wantReason(t, got, reason, NoDisk)
+	got, reason = Assign([]Model{m}, nil, Room{mib, mib}, nil)
+	wantReason(t, got, reason, TooSmall)
+
+	// The run it holds is on the disk already.
+	held := Run{"a", 0, 5}
+	got, reason = Assign([]Model{m}, nil, Room{memory, mib}, &held)
+	wantRun(t, got, reason, held)
 }
