@@ -128,3 +128,21 @@ step 5.
   passes stays visible.
 - **Prompt processing.** Prompt length still shows in the first messages and
   in the time to the first token. It needs its own change.
+
+## Later: two relays per route
+
+Spacing limits what timing says. It does not change who sees it: every link of
+a chain uses one relay, which sees the requester's address and the whole
+chain's traffic. A route could use two relays:
+
+- the first carries only the requester's session with donor 0;
+- the second carries the links between donors.
+
+The first then sees the requester's address but not the links between donors,
+and the second the reverse. The first still sees when tokens reach the
+requester, so this adds to spacing and does not replace it.
+
+It helps only if different people run the two relays, and neither runs a donor
+in the route. A role certificate proves a relay is a listed one; it does not
+limit what that relay sees. It also needs a rule for choosing the pair, and
+labels that say who runs each.
