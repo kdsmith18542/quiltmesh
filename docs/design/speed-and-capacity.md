@@ -218,6 +218,11 @@ Today:
   ([12](../../12-identity-reciprocity-credits.md)).
 - The tracker still has no speed estimate, so 06 #59 now shows
   "Ready · may be slow" until one exists.
+- The full interactive capacity view stays in the app. A small read-only
+  public status page is planned for later, after public builds expose Shared
+  mode and a speed estimate exists
+  ([plan](network-status-page.md)). A headless CLI for local and operator
+  workflows is planned in [headless-cli](headless-cli.md).
 
 **P6 lab (23 Dec 2026):** three automatic donors on one Linux CPU machine
 covered all 36 layers of Qwen3 8B with sparse slices (1,522 / 2,490 / 3,606

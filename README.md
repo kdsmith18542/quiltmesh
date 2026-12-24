@@ -115,7 +115,7 @@ preview models.
 - [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md): identity, receipts, reciprocity credits
 - [13-relay-operator-runbook.md](13-relay-operator-runbook.md): running an iroh relay
 - [SPEC.md](SPEC.md): protocol specification (draft)
-- [docs/design/](docs/design/): feature designs (embeddings, Shared output cadence and streaming)
+- [docs/design/](docs/design/): feature designs (Shared mode chains, embeddings, output streaming, headless CLI and network status)
 - [spikes/results/](spikes/results/): measurement and test reports
 
 ## Background research
