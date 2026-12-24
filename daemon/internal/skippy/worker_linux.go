@@ -257,7 +257,11 @@ func (w *worker) command(ctx context.Context, args []string, bind, connect []uin
 			// whatever the runtime. That loads every Vulkan driver, stalls a
 			// GPU that also draws the desktop, and a failure refuses the
 			// Vulkan runtime.
-			"SKIPPY_VULKAN_AVAILABLE=1"},
+			"SKIPPY_VULKAN_AVAILABLE=1",
+			// Skippy's first stage waits 30 s for each reply from the others,
+			// less than a long prompt can take. The requester watches for a
+			// reply that stops, so allow as long as a lease lasts.
+			"SKIPPY_STAGE_REPLY_TIMEOUT_SECS=600"},
 	}
 	if len(bind) > 0 {
 		cfg.BindPort, cfg.ExtraBindPorts = bind[0], bind[1:]

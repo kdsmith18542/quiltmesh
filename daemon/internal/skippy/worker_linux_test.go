@@ -601,6 +601,19 @@ func TestResidentTensorsRefusesAPlanItCannotUse(t *testing.T) {
 	}
 }
 
+// Skippy's default is shorter than a long prompt can take.
+func TestStageReplyTimeoutLastsAsLongAsALease(t *testing.T) {
+	var seen []supervisor.Config
+	w := &worker{opts: testOptions(t, &seen), dir: t.TempDir()}
+	cmd, err := w.command(t.Context(), []string{"serve"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cmd.Env, "SKIPPY_STAGE_REPLY_TIMEOUT_SECS=600") {
+		t.Errorf("environment: %q", cmd.Env)
+	}
+}
+
 // Unless Vulkan is declared, Skippy runs vulkaninfo, whatever the runtime.
 func TestVulkanIsDeclaredToSkippy(t *testing.T) {
 	for _, selection := range []string{"vulkan", "cuda", "cpu"} {

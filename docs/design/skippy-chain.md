@@ -109,7 +109,10 @@ worker still runs only the signed slice within the governor's caps.
   failed check or panic location. The rest of what it printed is left out,
   because it could hold part of a conversation.
 - A donor that dies without reporting is found by the reply stalling: 10 s
-  between tokens, 60 s before the first.
+  between tokens; before the first, 60 s plus about 0.15 s for each prompt
+  token, within the lease. Skippy's own limits on a quiet neighbour are raised
+  to ten minutes, because a slow donor can compute a long prompt for longer
+  than their 30 s.
 - Every message a stage sends to the next one is padded to one size: the
   bucket that holds a pass of up to three tokens. The size follows from the
   model's width, times its parallel residual streams if it has them

@@ -33,8 +33,10 @@ var (
 
 const (
 	defaultChainStall = 10 * time.Second
-	// The first token also waits for the whole prompt to be evaluated.
+	// The first token also waits for the whole prompt to be evaluated: six
+	// stalls, and one more for every chainPromptStall prompt tokens.
 	chainFirstTokenStalls = 6
+	chainPromptStall      = 66
 	// chainStepGrace lets the other donors finish a setup step after one
 	// fails: only a donor that has answered can be told to stop. It is also
 	// how long a later donor has to own up to a failure the first one reports.
@@ -434,7 +436,7 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 		stall = defaultChainStall
 	}
 	var out []uint64
-	for wait := chainFirstTokenStalls * stall; ; wait = stall {
+	for wait := firstTokenWait(stall, len(req.PromptTokens)); ; wait = stall {
 		rctx, cancel := context.WithTimeout(ctx, wait)
 		msg, err := first.peer.RecvMessage(rctx)
 		stalled := rctx.Err() == context.DeadlineExceeded
@@ -515,4 +517,10 @@ func cancelChain(ctx context.Context, donors []*chainDonorState) {
 		}()
 	}
 	wg.Wait()
+}
+
+// firstTokenWait is how long a chain may take over a prompt before the
+// requester gives up on it. The request's deadline still applies.
+func firstTokenWait(stall time.Duration, prompt int) time.Duration {
+	return chainFirstTokenStalls*stall + time.Duration(prompt)*stall/chainPromptStall
 }

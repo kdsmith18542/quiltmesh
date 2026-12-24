@@ -45,7 +45,10 @@ func TestLocalizePointsNeighboursAtTheBridge(t *testing.T) {
 		Bind       string `json:"bind_addr"`
 		Bytes      json.Number
 		Upstream   struct{ Endpoint string }
-		Downstream struct{ Endpoint string }
+		Downstream struct {
+			Endpoint string
+			Patient  bool `json:"persistent_lane_marker"`
+		}
 	}
 	var tp struct {
 		ID     string `json:"topology_id"`
@@ -64,6 +67,9 @@ func TestLocalizePointsNeighboursAtTheBridge(t *testing.T) {
 	}
 	if c.NextToken == nil || *c.NextToken {
 		t.Fatal("the model's own next-token blocks are on")
+	}
+	if !c.Downstream.Patient {
+		t.Fatal("the next stage hangs up while this one computes a long prompt")
 	}
 	if c.Bind != "127.0.0.1:7000" || c.Upstream.Endpoint != "127.0.0.1:7001" || c.Downstream.Endpoint != "127.0.0.1:7001" {
 		t.Fatalf("stage endpoints: %+v", c)

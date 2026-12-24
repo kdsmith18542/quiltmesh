@@ -264,6 +264,22 @@ func TestRequestChainBlamesTheDonorThatCrashed(t *testing.T) {
 	}
 }
 
+func TestFirstTokenWaitGrowsWithThePrompt(t *testing.T) {
+	for _, c := range []struct {
+		prompt   int
+		min, max time.Duration
+	}{
+		{0, time.Minute, time.Minute},
+		{22, time.Minute, 64 * time.Second},
+		{1500, 280 * time.Second, 290 * time.Second},
+		{4096, 10 * time.Minute, 12 * time.Minute},
+	} {
+		if got := firstTokenWait(defaultChainStall, c.prompt); got < c.min || got > c.max {
+			t.Errorf("%d prompt tokens: %v", c.prompt, got)
+		}
+	}
+}
+
 // A donor that dies without a word is found by the reply stalling.
 func TestRequestChainTimesOutAStalledReply(t *testing.T) {
 	c := newChainTest(t, 2)

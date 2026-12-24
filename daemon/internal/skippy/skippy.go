@@ -257,6 +257,11 @@ func localize(configs [][]byte, j Job, base uint16) ([]byte, []byte, error) {
 			peer["endpoint"] = loopback(base, bridgePort)
 		}
 	}
+	// A stage connects to the next one before it computes the prompt. Without the
+	// marker the next one hangs up after 30 s, less than a long prompt can take.
+	if peer, ok := own["downstream"].(map[string]any); ok {
+		peer["persistent_lane_marker"] = true
+	}
 	outCfg, err := json.Marshal(own)
 	if err != nil {
 		return nil, nil, err
