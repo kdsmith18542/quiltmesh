@@ -24,8 +24,8 @@ import (
 const ChainStage = "chain"
 
 const (
-	// chainSetupTimeout covers opening the links and loading the layers.
-	chainSetupTimeout = 3 * time.Minute
+	// ChainSetupTimeout covers opening the links and loading the layers.
+	ChainSetupTimeout = 3 * time.Minute
 	// chainWorkerReady bounds each link's wait for the worker to listen.
 	chainWorkerReady = 2 * time.Minute
 	// chainOfferWait bounds the wait for the offer of a requester that joined.
@@ -351,7 +351,7 @@ func (s *chainSession) close(stopLinks context.CancelFunc) {
 }
 
 func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error {
-	setup, cancelSetup := context.WithTimeout(ctx, chainSetupTimeout)
+	setup, cancelSetup := context.WithTimeout(ctx, ChainSetupTimeout)
 	defer cancelSetup()
 	msg, err := s.control.next(setup, nil, sharedproto.TypeChainLink)
 	if err != nil {

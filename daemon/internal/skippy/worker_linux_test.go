@@ -200,6 +200,22 @@ func TestStagesKeepNoPromptBetweenReplies(t *testing.T) {
 	}
 }
 
+func TestStagesWaitForASlowDonorToLoad(t *testing.T) {
+	for stage := range 2 {
+		var seen []supervisor.Config
+		w := &worker{opts: testOptions(t, &seen), job: testJob(stage), dir: t.TempDir()}
+		if _, err := w.prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		serve := seen[len(seen)-1].Command
+		for _, flag := range []string{"--downstream-connect-timeout-secs", "--startup-timeout-secs"} {
+			if i := slices.Index(serve, flag); i < 0 || i+1 >= len(serve) || serve[i+1] != "180" {
+				t.Errorf("stage %d: %s is not the donor's setup limit: %v", stage, flag, serve)
+			}
+		}
+	}
+}
+
 // Only the first stage guesses, and only when the window allows it.
 func TestFirstStageGuessesWithinTheWindow(t *testing.T) {
 	for _, c := range []struct {

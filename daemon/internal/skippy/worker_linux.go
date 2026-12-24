@@ -392,6 +392,7 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 		return nil, err
 	}
 	threads := strconv.Itoa(max(1, w.opts.Threads))
+	setup := strconv.Itoa(int(sharednode.ChainSetupTimeout / time.Second))
 	args := []string{"--runtime-bundle", w.opts.RuntimeDir, "--runtime-selection", w.opts.Selection,
 		"serve", "--config", configPath, "--topology", topologyPath, "--stage-transport", "binary",
 		"--threads", threads, "--threads-batch", threads,
@@ -400,7 +401,10 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 		// reuse shows by its speed that somebody sent the same text.
 		// Nor on disk, where Skippy's own default is off.
 		"--prefix-cache", "off", "--kv-cache-disk", "off",
-		"--activation-codec", activationCodec}
+		"--activation-codec", activationCodec,
+		// The next donor may load its layers for longer than Skippy's defaults
+		// allow, and the first stage's start includes that wait.
+		"--downstream-connect-timeout-secs", setup, "--startup-timeout-secs", setup}
 	bind := []uint16{w.opts.PortBase + stagePort}
 	if w.job.Stage == 0 {
 		args = append(args, "--bind-addr", loopback(w.opts.PortBase, apiPort), "--model-id", w.opts.ModelID)
