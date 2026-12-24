@@ -191,7 +191,9 @@ class Chain:
             cmd += ["--bind-addr", f"127.0.0.1:{self.api}", "--model-id", "bench"] if i == 0 else ["--worker-only"]
             cmd += extra.get("all", []) + (extra.get("first", []) if i == 0 else [])
             self.log = work / "stage.log"
-            env = {"HOME": str(work), "TMPDIR": str(work), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "DO_NOT_TRACK": "1"}
+            env = {"HOME": str(work), "TMPDIR": str(work), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "DO_NOT_TRACK": "1",
+                   # Otherwise every stage start runs vulkaninfo on the host.
+                   "SKIPPY_VULKAN_AVAILABLE": "1"}
             self.procs.append(subprocess.Popen(cmd, env=env, stdout=open(work / f"log{i}", "w"),
                                                stderr=subprocess.STDOUT, start_new_session=True))
         end = time.time() + 180
