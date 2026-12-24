@@ -385,7 +385,11 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 	threads := strconv.Itoa(max(1, w.opts.Threads))
 	args := []string{"--runtime-bundle", w.opts.RuntimeDir, "--runtime-selection", w.opts.Selection,
 		"serve", "--config", configPath, "--topology", topologyPath, "--stage-transport", "binary",
-		"--threads", threads, "--threads-batch", threads}
+		"--threads", threads, "--threads-batch", threads,
+		// A stage outlives a reply and the next one may be someone else's.
+		// Skippy would keep each prompt's state and reply by default, and
+		// reuse shows by its speed that somebody sent the same text.
+		"--prefix-cache", "off"}
 	bind := []uint16{w.opts.PortBase + stagePort}
 	if w.job.Stage == 0 {
 		args = append(args, "--bind-addr", loopback(w.opts.PortBase, apiPort), "--model-id", w.opts.ModelID)

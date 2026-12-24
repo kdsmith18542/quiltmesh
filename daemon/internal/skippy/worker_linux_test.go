@@ -177,6 +177,21 @@ func TestPrepareAllowsSkippyReadinessProbePorts(t *testing.T) {
 	}
 }
 
+func TestStagesKeepNoPromptBetweenReplies(t *testing.T) {
+	for stage := range 2 {
+		var seen []supervisor.Config
+		w := &worker{opts: testOptions(t, &seen), job: testJob(stage), dir: t.TempDir()}
+		if _, err := w.prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		serve := seen[len(seen)-1].Command
+		i := slices.Index(serve, "--prefix-cache")
+		if i < 0 || i+1 >= len(serve) || serve[i+1] != "off" {
+			t.Errorf("stage %d keeps a prompt cache: %v", stage, serve)
+		}
+	}
+}
+
 func TestWarmPoolReusesLoadedWorker(t *testing.T) {
 	var seen []supervisor.Config
 	opts := testOptions(t, &seen)
