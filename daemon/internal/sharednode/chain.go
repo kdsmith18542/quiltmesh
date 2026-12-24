@@ -106,6 +106,9 @@ type ChainDonor struct {
 
 var errChainCancelled = fmt.Errorf("%w: chain cancelled by requester", ErrProtocol)
 
+// errChainLink marks a link to a neighbour that did not open or that broke.
+var errChainLink = fmt.Errorf("%w: link", ErrProtocol)
+
 type chainRecv struct {
 	msg *sharedproto.Message
 	err error
@@ -156,7 +159,7 @@ func (c *chainControl) next(ctx context.Context, broken <-chan error, want share
 		}
 		return r.msg, nil
 	case err := <-broken:
-		return nil, fmt.Errorf("%w: link: %v", ErrProtocol, err)
+		return nil, fmt.Errorf("%w: %w", errChainLink, err)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -183,7 +186,7 @@ func (c *chainControl) during(ctx context.Context, broken <-chan error, work fun
 			stop = fmt.Errorf("%w: unexpected %s", ErrProtocol, r.msg.Type)
 		}
 	case err := <-broken:
-		stop = fmt.Errorf("%w: link: %v", ErrProtocol, err)
+		stop = fmt.Errorf("%w: %w", errChainLink, err)
 	case <-ctx.Done():
 		stop = ctx.Err()
 	}
@@ -307,6 +310,8 @@ func ServeChainDonor(ctx context.Context, control Link, cfg ChainDonor) error {
 			code = sharedproto.ErrCodeCancelled
 		case errors.Is(err, chain.ErrLinkKey):
 			code = sharedproto.ErrCodeBadProof
+		case errors.Is(err, errChainLink) && !errors.Is(err, context.DeadlineExceeded):
+			code = sharedproto.ErrCodeLinkLost
 		}
 		sendBestEffort(ctx, control, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
 	}
@@ -457,7 +462,7 @@ func (s *chainSession) open(ctx context.Context) error {
 	var first error
 	for range s.links {
 		if err := <-errs; err != nil && first == nil {
-			first = fmt.Errorf("%w: open link: %v", ErrProtocol, err)
+			first = fmt.Errorf("%w: open: %w", errChainLink, err)
 			cancel()
 		}
 	}

@@ -94,6 +94,7 @@ const (
 	ErrCodeBadTensor        ErrorCode = "bad_tensor"
 	ErrCodeBadProof         ErrorCode = "bad_proof"
 	ErrCodeRelayRequired    ErrorCode = "relay_required"
+	ErrCodeLinkLost         ErrorCode = "link_lost"
 )
 
 var validErrorCodes = map[ErrorCode]bool{
@@ -103,6 +104,7 @@ var validErrorCodes = map[ErrorCode]bool{
 	ErrCodeContextExceeded: true, ErrCodeRateLimited: true,
 	ErrCodeLeaseExpired: true, ErrCodeTimeout: true, ErrCodeCancelled: true,
 	ErrCodeBadTensor: true, ErrCodeBadProof: true, ErrCodeRelayRequired: true,
+	ErrCodeLinkLost: true,
 }
 
 var validCancelReasons = map[string]bool{

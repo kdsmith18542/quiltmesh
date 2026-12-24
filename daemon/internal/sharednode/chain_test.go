@@ -404,3 +404,42 @@ func TestChainDonorStoppedBeforeAnOffer(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A link that the relay refuses, at setup or later, is reported as link_lost.
+func TestChainDonorReportsALostLink(t *testing.T) {
+	for _, afterReady := range []bool{false, true} {
+		var broken atomic.Bool
+		relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+		handler := relay.Handler()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if broken.Load() && req.Header.Get(sharednet.HeaderSession) == "chain-link-session-1-0" {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+			handler.ServeHTTP(w, req)
+		}))
+		t.Cleanup(func() { relay.Close(); ts.Close() })
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		t.Cleanup(cancel)
+		r := &chainRig{t: t, ctx: ctx, url: ts.URL, client: ts.Client()}
+		nodes := []*chainNode{r.node(0, 2, nil), r.node(1, 2, nil)}
+		if afterReady {
+			r.build(nodes)
+			broken.Store(true)
+		} else {
+			broken.Store(true)
+			links := r.accept(nodes)
+			for i, n := range nodes {
+				r.send(n, links[i])
+			}
+		}
+		for _, n := range nodes {
+			if msg := r.recv(n, sharedproto.TypeStageError); msg.Code != sharedproto.ErrCodeLinkLost {
+				t.Fatalf("afterReady=%v stage %d: code %s", afterReady, n.stage, msg.Code)
+			}
+			if err := r.wait(n); err == nil {
+				t.Fatalf("afterReady=%v stage %d: no error", afterReady, n.stage)
+			}
+		}
+	}
+}
