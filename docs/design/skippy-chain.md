@@ -1,7 +1,8 @@
 # Skippy donor chain
 
-Status: built for Linux development builds and lab-tested on one CPU machine
-([P6](../../spikes/results/P6.md), 23 Dec 2026). Implements
+Status: built for Linux development builds, lab-tested on CPU, Vulkan GPU and
+warm-stage runs ([P6](../../spikes/results/P6.md), 23 Dec 2026), and exercised
+in the live development rollout. Implements
 [06 #50](../../06-decisions.md) with the fork of Skippy evaluated in
 [t1-skippy-evaluation](t1-skippy-evaluation.md).
 

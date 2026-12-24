@@ -1,8 +1,8 @@
-# Quiltmesh daemon (Phase 0 MVP)
+# Quiltmesh daemon
 
 Go daemon behind the Tauri UI.
 
-## What works in this MVP
+## What works
 
 - Loads real, validated built-in manifests from pinned Hugging Face URLs:
   the original preview models (Qwen3 0.6B Q8_0, Qwen3 8B Q4_K_M and
@@ -267,7 +267,7 @@ Go daemon behind the Tauri UI.
   UPnP/NAT-PMP/PCP port mappings while the test runs and release them
   when they stop.
 
-## Known MVP limits
+## Known limits
 
 - **Unsigned built-ins:** the built-in preview and starter manifests are
   not signed or transparency-logged yet and are labelled as such in the
@@ -286,22 +286,27 @@ Go daemon behind the Tauri UI.
   scope and never uses the helper. Degraded layers are reported in logs,
   `/v1/status`, `/api/status` and the app. Manual cross-OS checks of the
   native approval dialog are pending.
-- **Shared mode is loopback-tested:** warm-route selection, the requester
-  API, donor execution, receipts, the denylist, blind priority tokens and
-  portable receipt redemption are tested on loopback and in the lab, not
-  on separate home networks. Public issuer deployment, multi-instance
-  issuer state, separate-host packet captures, GPU ONNX pipelines at real
-  model scale, MoE expert routing and the private-network runtime do not
-  exist yet.
-- **Operations:** hosted index deployment, production key custody,
-  update installer keys and the request board's moderation policy are
-  pending.
+- **Shared mode is live in development:** warm-route selection, the
+  requester API, donor execution, receipts, the denylist, blind priority
+  tokens, portable receipt redemption, chain routing, warm stages and the
+  tracker waiting line are tested on loopback and in the lab and were
+  exercised in the live development rollout, including a requester on a
+  separate network and ordinary/maintainer chain stages. Public builds keep
+  Shared inference off. Public issuer deployment, multi-instance issuer
+  state, wider home-network packet captures, cross-host GPU chains, GPU
+  ONNX pipelines at real model scale, MoE expert routing and the
+  private-network runtime remain open.
+- **Operations:** hosted signed project-index deployment, production key
+  custody, update installer keys and the final request-board moderation
+  policy remain pending. The preview request board and admin console run
+  at `https://requests.quiltmesh.com`.
 - **One model at a time:** switching models restarts `llama-server`. For
   split models the first verified file is passed as the model path;
   split-shard discovery is not covered by an end-to-end test.
 - **Relays:** off unless set with `-relay-url` or `QUILTMESH_RELAYS`. The
   sidecar gets 10 s to find a direct path and refuses bulk transfer over
-  a relay. No public relay is deployed.
+  a relay. Public development relays are deployed; a relay on an independent
+  provider is still open.
 - **Sidecar restarts:** if the sidecar exits, the daemon clears stale
   seed handles and re-seeds opted-in models after a capped backoff
   (1 s doubling to 32 s); pending peer fetches fail over to HTTPS.
@@ -509,8 +514,8 @@ cookie identity or persistence in API and app tests; P10 covers API token/Host/
 Origin/preflight/no-store defenses, llama-server private-socket/per-session-key
 isolation, hybrid signature/trust-list tamper regression and strict Tauri CSP/
 no-remote-script checks. P2/P8/P10 are wired into the Daemon and App workflows
-alongside P3/P6/P7; relay/Shared inference transport P4/P5/P9 canaries remain
-pending with those features.
+alongside P3/P6/P7; P4/P5 cross-host checks passed in their spikes, their CI
+wiring and the P9 private-network canary remain pending.
 Tests cover envelope updates, duty bounds/refill/overshoot, admission math and
 caps, lease expiry, guard fail-closed behavior, queue/preemption decisions,
 transfer lease/preemption/mode-boundary integration, executor Shared
@@ -671,9 +676,9 @@ The app reaches the board through the local daemon's `/api/requests` proxy
 never forwards the daemon bearer token or exposes admin routes.
 
 `qm-requests` serves the metadata-only request/vote API and private report
-queue. It will run behind an HTTPS reverse proxy in deployment; the default listener is
-loopback. The optional admin token file must be mode 0600; without it the
-maintainer PATCH/reports routes return 404.
+queue. It runs behind an HTTPS reverse proxy in deployment; the default
+listener is loopback. The optional admin token file must be mode 0600;
+without it the maintainer PATCH/reports routes return 404.
 
 ```bash
 go build -p 8 -o qm-requests ./cmd/qm-requests

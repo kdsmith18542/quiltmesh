@@ -671,9 +671,10 @@ above (must not be claimed as shipped):
 - telemetry implementation (there is no telemetry in the MVP; the P7
   telemetry-absence source audit, fresh-install runtime test and app test are
   implemented and wired into CI);
-- Model requests hosted deployment and third-party index workflow (the
-  metadata-only request/vote backend, app page, `qm-requests /admin` embedded
-  maintainer console and P8 API/UI tests are implemented);
+- Model requests preview deployment is live at
+  `https://requests.quiltmesh.com`; third-party index workflow remains open
+  (the metadata-only request/vote backend, app page, `qm-requests /admin`
+  embedded maintainer console and P8 API/UI tests are implemented);
 - Public issuer deployment/multi-instance state and the remaining full I2–I7
   acceptance suite (local receipt collection API, over-wire signed receipt
   exchange in whole/stage sessions, inbound `ApplyAsRequester` credit,

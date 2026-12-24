@@ -1,8 +1,10 @@
 # T1 evaluation: Skippy as the slice runtime
 
 Status: desk review, 22 Dec 2026, from Skippy's public repository and
-documentation (release v0.80.18). Nothing has been run yet; the spike
-below does that. Context: [rnd-tracks](rnd-tracks.md) T1, 06 #50–#51.
+documentation (release v0.80.18); kept as the original evaluation. Skippy was
+adopted and built on 23 Dec 2026 ([skippy-chain](skippy-chain.md),
+[P6](../../spikes/results/P6.md)). Context: [rnd-tracks](rnd-tracks.md) T1,
+06 #50–#51.
 
 ## What Skippy is
 

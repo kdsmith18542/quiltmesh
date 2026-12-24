@@ -1,6 +1,6 @@
 # Slice downloads for chain donors
 
-Status: built and tested with real donors on one Linux CPU machine
+Status: built, tested in the P6 lab and live development rollout
 ([P6](../../spikes/results/P6.md), 23 Dec 2026). Implements the "slices only"
 rule of [06 #45](../../06-decisions.md) for the donor chain in
 [skippy-chain](skippy-chain.md).

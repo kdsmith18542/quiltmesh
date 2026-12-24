@@ -102,10 +102,15 @@ GPU test settings are in `../07-phase0-spikes.md`.
   for rate limiting (not persisted to `localStorage`/IndexedDB/cookies and not
   linked to device keys, chat or model usage). Maintainer review and signed
   catalogue publication remain separate, and voting never guarantees acceptance.
+- **Abuse reports:** completed Shared mode replies offer a Report abuse
+  control (reason plus optional note) backed by the daemon
+  `/api/shared/reports` proxy and the private maintainer report queue;
+  prompts, replies and tokens are never included.
 - Honest trust labels: built-in preview manifests are unsigned preview data;
   a daemon given `-signed-catalog` and `-trust-roots` verifies hybrid-signed
   manifests against a signed tiler list and labels them
-  `Signed manifest · <tiler>`. Transparency-log proofs are still pending S7.
+  `Signed manifest · <tiler>`. Production transparency-log proofs are still
+  pending deployment.
 - Share & Donate explains when opt-in seeding is temporarily held (on battery,
   unknown power source, or idle-only waiting for user inactivity), using the
   daemon's `idle` and `power` fields in `/api/status`.
@@ -122,7 +127,7 @@ GPU test settings are in `../07-phase0-spikes.md`.
 
 ## Still pending
 
-- Hosted relay deployment and cross-OS governor sandbox validation are
+- Cross-OS governor sandbox validation and manual native-dialog tests are
   pending: the Tauri shell spawns `qm-governor`, which supervises `qm-daemon`
   on Linux (cgroup v2 CPU/memory/tasks limits + Landlock + seccomp, live
   envelope-linked limits and a separate uncapped Local-inference executor
@@ -132,10 +137,10 @@ GPU test settings are in `../07-phase0-spikes.md`.
   for the webview and uses the pipe for native approval) and macOS (Seatbelt
   + QoS + watchdog with a watchdog-excluded local-executor helper over an
   inherited socketpair fd); Share & donate shows a warning whenever
-  `/api/status` reports a degraded or unavailable sandbox layer. Manual
-  cross-OS dialog validation, reporting idle/power via `PUT /api/idle`
-  / `PUT /api/power` from a sandboxed supervisor and packaged sidecar bundling
-  remain future work. The sidecar already accepts
+  `/api/status` reports a degraded or unavailable sandbox layer. Reporting
+  idle/power via `PUT /api/idle` / `PUT /api/power` from a sandboxed
+  supervisor and packaged sidecar bundling remain future work. The sidecar
+  already accepts
   `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching, never
   bulk; seeding uses `-p2p-port` with automatic UPnP/NAT-PMP/PCP router
   mapping, pauses on battery/idle-only/metered where detected, and stops at the

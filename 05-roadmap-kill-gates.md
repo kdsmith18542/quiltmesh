@@ -15,8 +15,8 @@ with the evidence. Detailed evidence lives in
   pipeline slices within their chosen share (06 #60), with capped CPU-only maintainer
   nodes as a fallback; DeepSeek-class MoE is the long-term target (06 #45).
 
-Released: [v0.1.0-alpha.1](https://github.com/kdsmith18542/quiltmesh/releases/tag/v0.1.0-alpha.1)
-(unsigned installers, Local inference).
+Released: [v0.1.0-alpha.4](https://github.com/kdsmith18542/quiltmesh/releases/tag/v0.1.0-alpha.4)
+(unsigned installers; public builds keep Shared inference off).
 
 ## Pre-Phase 0 — Stack spikes
 
@@ -77,7 +77,8 @@ mode switch ([11](11-resource-governor-design.md),
 [12](12-identity-reciprocity-credits.md)). Local inference never
 donates; Shared mode is an explicit opt-in with sliding-window caps.
 Shared mode donates assigned slices, not the user's model files (06 #46);
-the alpha still seeds downloaded models and serves no inference.
+public alpha builds seed downloaded models and keep Shared inference off;
+development builds can serve Shared chains.
 Seeding becomes a separate "Share my downloads" switch in both modes,
 with a share ratio and contribution tiers in the app (06 #47, #48).
 
@@ -139,9 +140,11 @@ rollout exercised the public relay and cross-network asking: ordinary
 volunteer stages and maintainer fallback stages served chats, with
 ordinary-donor labels on the volunteer route and project-server labels on the
 maintainer route. A GPU follow-up on one Linux host with one Vulkan donor and
-two CPU donors passed the same P6 checks, with GPU maximum 35 °C. Not covered:
-cross-host GPU chains, Windows/macOS donors, long context, MoE models or the
-speed targets.
+two CPU donors passed the same P6 checks, with GPU maximum 35 °C. A warm-stage
+follow-up on a remote CPU-only Linux host kept stage workers loaded between
+replies, passed the same checks, and reduced first-text time from about 38 s
+on the first reply to about 11 s on warm replies. Not covered: cross-host GPU
+chains, Windows/macOS donors, long context, MoE models or the speed targets.
 
 Earlier lab results: real
 Qwen3 0.6B in 9 ONNX stages

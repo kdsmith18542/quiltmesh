@@ -236,10 +236,12 @@ follow-up passed the same P6 checks on one Linux host with one Vulkan donor
 and two CPU donors (GPU maximum 35 °C); cross-host GPU, long-context and MoE
 measurements remain open.
 
-Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has active ordinary
-and maintainer chain route hints and reported full coverage with a free
-route. The assignment-enabled rollout is live for development builds; public
-builds keep Shared inference off.
+Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has ordinary and
+maintainer chain route hints, and the development rollout has shown full
+coverage with a free route while donors are connected. Capacity fluctuates
+with donor sessions; the app reads the live `/api/shared/capacity` view. The
+assignment-enabled rollout is live for development builds; public builds
+keep Shared inference off.
 
 ## Capacity: changes
 
