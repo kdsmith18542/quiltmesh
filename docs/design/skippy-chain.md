@@ -108,8 +108,8 @@ worker still runs only the signed slice within the governor's caps.
   bucket that holds a pass of up to three tokens. The size follows from the
   model's width, which each donor reads from its own model header. Prompt
   messages are larger and fall into larger buckets. Tokens go to the
-  requester as each pass finishes, in messages of one size but without the
-  cadence of 08 §5 ([chain-pass-spacing](chain-pass-spacing.md)).
+  requester as each pass finishes, in one message per pass, all of one size,
+  but without the cadence of 08 §5 ([chain-pass-spacing](chain-pass-spacing.md)).
 
 ## Several tokens per pass
 

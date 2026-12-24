@@ -513,7 +513,18 @@ func (w *worker) run(ctx context.Context, job Job, tokens []uint64, emit func([]
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("skippy: completion status %d", resp.StatusCode)
 	}
-	lines := bufio.NewScanner(resp.Body)
+	if w.window <= 1 {
+		return readCompletion(resp.Body, emit)
+	}
+	return gatherPasses(ctx, passGather, emit, func(send func([]uint64) error) error {
+		return readCompletion(resp.Body, send)
+	})
+}
+
+// readCompletion hands send the token IDs of each streamed event until the
+// reply is complete.
+func readCompletion(body io.Reader, send func([]uint64) error) error {
+	lines := bufio.NewScanner(body)
 	lines.Buffer(nil, 1<<20)
 	for lines.Scan() {
 		data, ok := strings.CutPrefix(lines.Text(), "data: ")
@@ -535,7 +546,7 @@ func (w *worker) run(ctx context.Context, job Job, tokens []uint64, emit func([]
 		}
 		for _, c := range event.Choices {
 			if len(c.TokenIDs) > 0 {
-				if err := emit(c.TokenIDs); err != nil {
+				if err := send(c.TokenIDs); err != nil {
 					return err
 				}
 			}

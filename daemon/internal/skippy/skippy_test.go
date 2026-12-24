@@ -1,10 +1,14 @@
 package skippy
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/slice/slicetest"
@@ -119,5 +123,61 @@ func TestModelWidthComesFromTheEmbedding(t *testing.T) {
 	}
 	if _, err := modelWidth(filepath.Join(t.TempDir(), "none")); err == nil {
 		t.Fatal("a missing model has a width")
+	}
+}
+
+// The relay must not be able to count the tokens of a pass, so they leave
+// together however many there are.
+func TestGatherPassesSendsOneBatchPerPass(t *testing.T) {
+	passes := [][]uint64{{1}, {2, 3, 4}, {5, 6}, {7}, {8, 9, 10}}
+	var got [][]uint64
+	err := gatherPasses(context.Background(), 30*time.Millisecond,
+		func(b []uint64) error { got = append(got, b); return nil },
+		func(send func([]uint64) error) error {
+			for i, pass := range passes {
+				if i > 0 {
+					time.Sleep(150 * time.Millisecond)
+				}
+				for _, tok := range pass {
+					if err := send([]uint64{tok}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+	if err != nil || !reflect.DeepEqual(got, passes) {
+		t.Errorf("got %v, err %v", got, err)
+	}
+}
+
+func TestGatherPassesStops(t *testing.T) {
+	failed := errors.New("failed")
+	one := func(send func([]uint64) error) error {
+		if err := send([]uint64{1}); err != nil {
+			return err
+		}
+		return failed
+	}
+	var got []uint64
+	keep := func(b []uint64) error { got = append(got, b...); return nil }
+	if err := gatherPasses(context.Background(), time.Millisecond, keep, one); !errors.Is(err, failed) || len(got) != 1 {
+		t.Errorf("read error: got %v, err %v", got, err)
+	}
+	refuse := func([]uint64) error { return failed }
+	forever := func(send func([]uint64) error) error {
+		for {
+			if err := send([]uint64{1}); err != nil {
+				return err
+			}
+		}
+	}
+	if err := gatherPasses(context.Background(), time.Millisecond, refuse, forever); !errors.Is(err, failed) {
+		t.Errorf("emit error: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := gatherPasses(ctx, time.Hour, keep, forever); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v", err)
 	}
 }

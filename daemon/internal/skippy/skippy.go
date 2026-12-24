@@ -5,12 +5,14 @@ package skippy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
@@ -64,6 +66,11 @@ const (
 	// maxWindow is the most tokens one pass checks: the current one and what
 	// stage 0 guessed after it from text already in the conversation.
 	maxWindow = 3
+	// passGather is how long stage 0 collects tokens before sending them on.
+	// Skippy streams a pass's tokens one by one within a millisecond or so,
+	// and the relay could count separate messages. The time is the same
+	// however many tokens there are, so it says nothing about them.
+	passGather = 10 * time.Millisecond
 	// frameOverhead is more than a stage message holds besides activations.
 	frameOverhead = 2048
 	// activationCodec is how stages send activations: 16-bit floats with
@@ -236,4 +243,51 @@ func localize(configs [][]byte, j Job, base uint16) ([]byte, []byte, error) {
 	topology, err := json.Marshal(map[string]any{
 		"topology_id": own["topology_id"], "model_id": own["model_id"], "stages": stages})
 	return outCfg, topology, err
+}
+
+// gatherPasses runs read and passes what it sends to emit in batches, each
+// holding everything sent within window of the batch's first tokens. Only the
+// calling goroutine uses emit.
+func gatherPasses(ctx context.Context, window time.Duration, emit func([]uint64) error,
+	read func(send func([]uint64) error) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tokens := make(chan []uint64)
+	done := make(chan error, 1)
+	go func() {
+		done <- read(func(t []uint64) error {
+			select {
+			case tokens <- t:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	for {
+		var batch []uint64
+		select {
+		case t := <-tokens:
+			batch = append(batch, t...)
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		timer := time.NewTimer(window)
+		for full := false; !full; {
+			select {
+			case t := <-tokens:
+				batch = append(batch, t...)
+			case <-timer.C:
+				full = true
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+		}
+		if err := emit(batch); err != nil {
+			return err
+		}
+	}
 }
