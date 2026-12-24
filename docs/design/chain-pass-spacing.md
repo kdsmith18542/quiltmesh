@@ -142,7 +142,14 @@ The first then sees the requester's address but not the links between donors,
 and the second the reverse. The first still sees when tokens reach the
 requester, so this adds to spacing and does not replace it.
 
-It helps only if different people run the two relays, and neither runs a donor
-in the route. A role certificate proves a relay is a listed one; it does not
-limit what that relay sees. It also needs a rule for choosing the pair, and
-labels that say who runs each.
+How much this helps depends on who runs the relays:
+
+- **One operator, separate hosts, keys and logins:** a break-in at one relay
+  exposes only its half. The operator, or anyone who can compel or impersonate
+  the operator, can still combine both.
+- **Two independent operators:** no single operator has both halves.
+
+In both cases neither operator should run a donor in the route. A role
+certificate proves a relay is a listed one; it does not limit what that relay
+sees. The route also needs a rule for choosing the pair, and labels that say
+who runs each.
