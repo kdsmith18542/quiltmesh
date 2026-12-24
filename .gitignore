@@ -17,6 +17,8 @@ __pycache__/
 /infra/server/*
 !/infra/server/index.html
 !/infra/server/privacy.html
+!/infra/server/favicon.svg
+!/infra/server/favicon.ico
 
 # Internal-only docs (monetization, working notes); never published.
 /internal/

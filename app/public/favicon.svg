@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Quiltmesh">
+  <rect x="11" y="11" width="106" height="106" rx="24" fill="#12241e"/>
+  <rect x="18" y="18" width="43" height="43" fill="#76c2a1"/>
+  <rect x="68" y="18" width="43" height="43" fill="#e4a15f"/>
+  <rect x="18" y="68" width="43" height="43" fill="#e9e2c8"/>
+  <rect x="68" y="68" width="43" height="43" fill="#4b987c"/>
+</svg>
