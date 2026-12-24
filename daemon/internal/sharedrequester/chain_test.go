@@ -275,6 +275,36 @@ func TestRequestChainTimesOutAStalledReply(t *testing.T) {
 	c.stopped()
 }
 
+// unready never says that its stage has loaded.
+type unready struct{ sharednode.Link }
+
+func (u unready) SendMessage(ctx context.Context, msg *sharedproto.Message) error {
+	if msg.Type == sharedproto.TypeChainReady {
+		return nil
+	}
+	return u.Link.SendMessage(ctx, msg)
+}
+
+// A donor that goes away while it loads its layers reports nothing.
+func TestRequestChainTimesOutADonorThatNeverLoads(t *testing.T) {
+	c := newChainTest(t, 3)
+	c.svc.chainSetup = 500 * time.Millisecond
+	c.donors[1].link = func(l sharednode.Link) sharednode.Link { return unready{l} }
+	start := time.Now()
+	_, err := c.run()
+	var failed *DonorError
+	if !errors.As(err, &failed) || !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+	if failed.DonorID != c.donors[1].route.DonorID {
+		t.Errorf("another donor was blamed: %v", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %v", d)
+	}
+	c.stopped()
+}
+
 // silencer stops the relay answering on one link once the prompt arrives.
 type silencer struct {
 	sharednode.Link

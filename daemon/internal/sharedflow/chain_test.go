@@ -109,3 +109,17 @@ func TestChainFlowLeaseCoversSetup(t *testing.T) {
 		t.Errorf("lease did not restart at ready: %v", err)
 	}
 }
+
+// A donor that used all its time to load still has to say that it failed.
+func TestChainFlowLeavesTimeToReportAFailedSetup(t *testing.T) {
+	now := time.Unix(1000, 0)
+	req, don := chainPair(t, &now)
+	apply(t, req, don, "offer", "accept", "link")
+	now = now.Add(ChainSetupTimeout + 20*time.Second)
+	failed := &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: chainMsgs()["link"].Lease, Code: sharedproto.ErrCodeStageFailed}
+	for _, m := range []*Machine{don, req} {
+		if err := m.Handle(failed); err != nil {
+			t.Errorf("%s refused the report: %v", m.State().Role, err)
+		}
+	}
+}

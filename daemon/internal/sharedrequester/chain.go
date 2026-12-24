@@ -316,8 +316,16 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 		if err := d.peer.SendMessage(ctx, msg); err != nil {
 			return &DonorError{DonorID: d.route.DonorID, Err: fmt.Errorf("%w: chain_link: %w", ErrChainFailed, err)}
 		}
-		_, err := d.recv(ctx, sharedproto.TypeChainReady)
-		if err != nil {
+		wait := s.chainSetup
+		if wait == 0 {
+			wait = sharedflow.ChainSetupTTL
+		}
+		rctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		if _, err := d.recv(rctx, sharedproto.TypeChainReady); err != nil {
+			if ctx.Err() == nil && rctx.Err() == context.DeadlineExceeded {
+				err = fmt.Errorf("%w: the stage did not load", ErrTimeout)
+			}
 			return &DonorError{DonorID: d.route.DonorID, Err: err}
 		}
 		timing.StageSetupMs[i] = time.Since(mark).Milliseconds()

@@ -105,6 +105,7 @@ type Service struct {
 	Denied        func(donorID string) bool
 	HTTP          *http.Client
 	Now           func() time.Time
+	chainSetup    time.Duration // replaces sharedflow.ChainSetupTTL in tests
 	TrackerURLs   []string
 	Activity      *activity.Log
 	OperatorTrust *rolecert.RouteVerifier

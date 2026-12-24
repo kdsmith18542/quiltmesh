@@ -100,7 +100,8 @@ worker still runs only the signed slice within the governor's caps.
   chains.
 - A link session lasts an hour; a longer conversation starts a new chain.
 - A chain lease covers one reply, ten minutes at most. Opening the links and
-  loading the layers has three minutes.
+  loading the layers has three minutes. A donor then has 30 seconds to report
+  that it failed, after which the requester gives up on it.
 - A donor does not learn that a neighbour stopped from the link alone; the
   requester cancels the chain.
 - All donors in a chain use one relay.

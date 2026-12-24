@@ -15,6 +15,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 )
@@ -24,8 +25,6 @@ import (
 const ChainStage = "chain"
 
 const (
-	// ChainSetupTimeout covers opening the links and loading the layers.
-	ChainSetupTimeout = 3 * time.Minute
 	// chainWorkerReady bounds each link's wait for the worker to listen.
 	chainWorkerReady = 2 * time.Minute
 	// chainOfferWait bounds the wait for the offer of a requester that joined.
@@ -351,7 +350,7 @@ func (s *chainSession) close(stopLinks context.CancelFunc) {
 }
 
 func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error {
-	setup, cancelSetup := context.WithTimeout(ctx, ChainSetupTimeout)
+	setup, cancelSetup := context.WithTimeout(ctx, sharedflow.ChainSetupTimeout)
 	defer cancelSetup()
 	msg, err := s.control.next(setup, nil, sharedproto.TypeChainLink)
 	if err != nil {

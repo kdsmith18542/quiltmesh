@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 )
 
@@ -392,7 +393,7 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 		return nil, err
 	}
 	threads := strconv.Itoa(max(1, w.opts.Threads))
-	setup := strconv.Itoa(int(sharednode.ChainSetupTimeout / time.Second))
+	setup := strconv.Itoa(int(sharedflow.ChainSetupTimeout / time.Second))
 	args := []string{"--runtime-bundle", w.opts.RuntimeDir, "--runtime-selection", w.opts.Selection,
 		"serve", "--config", configPath, "--topology", topologyPath, "--stage-transport", "binary",
 		"--threads", threads, "--threads-batch", threads,

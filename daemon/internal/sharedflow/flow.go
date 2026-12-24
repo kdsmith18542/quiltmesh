@@ -113,9 +113,14 @@ type Machine struct {
 	chainTTL uint64 // accepted expires_ms, restarted at chain_ready
 }
 
-// chainSetupTTL covers opening a chain's links and loading its model, which
-// outlasts an ordinary lease.
-const chainSetupTTL = 3 * time.Minute
+// ChainSetupTimeout is how long a donor has to open its links and load its
+// layers, which outlasts an ordinary lease.
+const ChainSetupTimeout = 3 * time.Minute
+
+// ChainSetupTTL is how long a session waits for chain_ready. It is longer than
+// the donor's own limit, so that a donor which used all of that can still stop
+// its worker and report the failure.
+const ChainSetupTTL = ChainSetupTimeout + 30*time.Second
 
 // New validates cfg and returns an idle session machine.
 func New(cfg Config) (*Machine, error) {
@@ -385,7 +390,7 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 		if m.phase != PhaseAccepted || m.chain == "" || m.linked {
 			return ErrInvalidState
 		}
-		m.phase, m.leaseExpires = PhaseLinking, m.now().Add(chainSetupTTL)
+		m.phase, m.leaseExpires = PhaseLinking, m.now().Add(ChainSetupTTL)
 		return nil
 	case sharedproto.TypeChainReady:
 		if m.phase != PhaseLinking {
