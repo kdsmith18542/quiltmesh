@@ -59,6 +59,7 @@ func main() {
 	fs.IntVar(&linkOptions.RecvDepth, "recv-depth", stagelink.DefaultDepth, "long-poll receives kept open at once")
 	fs.IntVar(&linkOptions.MinFrame, "min-frame", 0, "pad every frame as at least this many bytes")
 	uploadMbps := fs.Float64("upload-mbps", 0, "limit what is sent to the relay to this many Mbit/s; 0 is unlimited")
+	keepWarm := fs.Duration("keep-warm", 0, "send the relay a small request this often, so that TCP does not fall back to its initial window between messages; 0 is off")
 	relayClock := fs.Bool("relay-clock", false, "take the handshake time from the relay's Date header instead of the local clock")
 	fs.DurationVar(&linkOptions.Coalesce, "coalesce", stagelink.DefaultCoalesce, "keep reading this long after the first bytes before sending a frame; 0 sends each read")
 	_ = fs.Parse(os.Args[2:])
@@ -88,6 +89,9 @@ func main() {
 		log.Printf("relay clock: local clock is %s behind the relay", off)
 	}
 	go t.report()
+	if *keepWarm > 0 {
+		go t.warm(*keepWarm)
+	}
 	if mode == "listen" {
 		err = t.listen(*local)
 	} else {
@@ -175,6 +179,19 @@ func relayOffset(client *http.Client, relay string) (time.Duration, error) {
 	}
 	mid := start.Add(time.Since(start) / 2)
 	return at.Sub(mid).Round(time.Second), nil
+}
+
+// warm keeps the connection to the relay from going idle. TCP restarts from
+// ten packets after a pause of one retransmission timeout, and a larger
+// message then takes another round trip on each leg.
+func (t *tunnel) warm(every time.Duration) {
+	for range time.Tick(every) {
+		go func() {
+			if resp, err := t.http.Head(t.relay); err == nil {
+				resp.Body.Close()
+			}
+		}()
+	}
 }
 
 func (t *tunnel) report() {
