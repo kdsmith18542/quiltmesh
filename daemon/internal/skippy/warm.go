@@ -178,6 +178,8 @@ func (h *warmHandle) Ready(ctx context.Context) error {
 	return nil
 }
 
+func (h *warmHandle) Exited() <-chan struct{} { return h.w.Exited() }
+
 func (h *warmHandle) Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {
 	return h.w.run(ctx, h.job, tokens, emit)
 }

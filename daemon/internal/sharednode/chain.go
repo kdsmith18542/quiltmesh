@@ -79,6 +79,8 @@ type ChainWorker interface {
 	Ready(ctx context.Context) error
 	// Run generates a reply to tokens. Only stage 0 is asked to.
 	Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error
+	// Exited is closed once the worker has stopped, on its own or by Close.
+	Exited() <-chan struct{}
 	Close()
 }
 
@@ -162,7 +164,7 @@ func (c *chainControl) next(ctx context.Context, broken <-chan error, want share
 		}
 		return r.msg, nil
 	case err := <-broken:
-		return nil, fmt.Errorf("%w: %w", errChainLink, err)
+		return nil, err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -189,7 +191,7 @@ func (c *chainControl) during(ctx context.Context, broken <-chan error, work fun
 			stop = fmt.Errorf("%w: unexpected %s", ErrProtocol, r.msg.Type)
 		}
 	case err := <-broken:
-		stop = fmt.Errorf("%w: %w", errChainLink, err)
+		stop = err
 	case <-ctx.Done():
 		stop = ctx.Err()
 	}
@@ -301,7 +303,7 @@ func ServeChainDonor(ctx context.Context, control Link, cfg ChainDonor) error {
 	c := &chainControl{Link: control, in: make(chan chainRecv)}
 	go c.read(cctx)
 	s := &chainSession{cfg: cfg, offer: offer, lease: grant.LeaseID, control: c, links: links,
-		broken: make(chan error, len(links))}
+		broken: make(chan error, len(links)+1)}
 	lctx, stopLinks := context.WithCancel(ctx)
 	defer s.close(stopLinks)
 
@@ -330,7 +332,7 @@ type chainSession struct {
 	lease   string
 	control *chainControl
 	links   [2]*chainLinkEnd // send, receive
-	broken  chan error
+	broken  chan error       // a failed link or a stopped worker
 	worker  ChainWorker
 	bridges sync.WaitGroup
 }
@@ -374,6 +376,7 @@ func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error
 	if err != nil {
 		return err
 	}
+	s.watch(lctx)
 	if err := s.control.SendMessage(ctx, &sharedproto.Message{
 		Type: sharedproto.TypeChainReady, Lease: s.lease, Chain: s.offer.Chain,
 	}); err != nil {
@@ -484,7 +487,7 @@ func (s *chainSession) bridge(ctx context.Context) {
 		// A nil error is the neighbour closing the link; the control session
 		// says whether that was the end of the reply.
 		if err != nil && ctx.Err() == nil {
-			s.broken <- err
+			s.broken <- fmt.Errorf("%w: %w", errChainLink, err)
 		}
 	}
 	ln, addr := s.worker.SendListener(send.name), s.worker.ReceiveAddr(receive.name)
@@ -496,6 +499,23 @@ func (s *chainSession) bridge(ctx context.Context) {
 	go func() {
 		defer s.bridges.Done()
 		report(chain.ServeReceive(ctx, addr, chainWorkerReady, receive.endpoint, receive.session, &receive.digest))
+	}()
+}
+
+// watch reports a worker that stops while the chain is running. A later stage
+// has no other sign of it: its links just see a connection close.
+func (s *chainSession) watch(ctx context.Context) {
+	exited := s.worker.Exited()
+	s.bridges.Add(1)
+	go func() {
+		defer s.bridges.Done()
+		select {
+		case <-exited:
+			if ctx.Err() == nil {
+				s.broken <- fmt.Errorf("%w: stopped during the reply", errChainWorker)
+			}
+		case <-ctx.Done():
+		}
 	}()
 }
 

@@ -227,6 +227,24 @@ func TestRequestChainFailsFastWhenADonorStops(t *testing.T) {
 	}
 }
 
+// When a later stage's worker crashes the first donor's reply fails too, but
+// a retry must leave out the donor that crashed.
+func TestRequestChainBlamesTheDonorThatCrashed(t *testing.T) {
+	for _, crashed := range []int{1, 2} {
+		c := newChainTest(t, 3)
+		c.donors[crashed].worker.Crash = true
+		_, err := c.run()
+		var failed *DonorError
+		if !errors.As(err, &failed) || !errors.Is(err, ErrChainFailed) {
+			t.Fatalf("donor %d crashed: err = %v", crashed, err)
+		}
+		if failed.DonorID != c.donors[crashed].route.DonorID {
+			t.Errorf("donor %d crashed: another donor was blamed: %v", crashed, err)
+		}
+		c.stopped()
+	}
+}
+
 // A donor that dies without a word is found by the reply stalling.
 func TestRequestChainTimesOutAStalledReply(t *testing.T) {
 	c := newChainTest(t, 2)

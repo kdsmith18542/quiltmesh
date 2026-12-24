@@ -465,6 +465,8 @@ func (w *worker) Ready(ctx context.Context) error {
 	}
 }
 
+func (w *worker) Exited() <-chan struct{} { return w.exited }
+
 func (w *worker) alive() bool {
 	select {
 	case <-w.exited:

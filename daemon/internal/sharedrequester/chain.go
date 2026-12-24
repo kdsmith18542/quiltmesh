@@ -36,7 +36,8 @@ const (
 	// The first token also waits for the whole prompt to be evaluated.
 	chainFirstTokenStalls = 6
 	// chainStepGrace lets the other donors finish a setup step after one
-	// fails: only a donor that has answered can be told to stop.
+	// fails: only a donor that has answered can be told to stop. It is also
+	// how long a later donor has to own up to a failure the first one reports.
 	chainStepGrace = 2 * time.Second
 )
 
@@ -444,6 +445,16 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 			}
 			continue
 		case msg.Type == sharedproto.TypeStageError:
+			// The first stage also fails when a later one stops. If that is
+			// why, the later donor says so within moments, and it is the one
+			// a retry must leave out.
+			if msg.Code == sharedproto.ErrCodeStageFailed {
+				select {
+				case <-ctx.Done():
+					return nil, context.Cause(ctx)
+				case <-time.After(chainStepGrace):
+				}
+			}
 			return nil, firstErr(fmt.Errorf("%w: donor reported %s", ErrChainFailed, msg.Code))
 		default:
 			return nil, firstErr(fmt.Errorf("%w: unexpected %s", ErrChainFailed, msg.Type))

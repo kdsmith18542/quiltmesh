@@ -4,6 +4,7 @@ package chaintest
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -18,10 +19,14 @@ import (
 type Worker struct {
 	// Stall keeps stage 0 from finishing its reply.
 	Stall bool
+	// Crash stops the worker when the first record reaches it.
+	Crash bool
 
 	first      bool
 	send, recv net.Listener
 	back       chan []byte
+	exited     chan struct{}
+	exitOnce   sync.Once
 	closed     atomic.Bool
 	ran        atomic.Bool
 	conns      sync.Map
@@ -39,7 +44,7 @@ func New(t testing.TB, first bool) *Worker {
 		}
 		return ln
 	}
-	w := &Worker{first: first, send: listen(), recv: listen(), back: make(chan []byte, 16)}
+	w := &Worker{first: first, send: listen(), recv: listen(), back: make(chan []byte, 16), exited: make(chan struct{})}
 	go func() {
 		for {
 			conn, err := w.recv.Accept()
@@ -58,6 +63,10 @@ func (w *Worker) take(conn net.Conn) {
 	buf := make([]byte, 8)
 	for {
 		if _, err := io.ReadFull(conn, buf); err != nil {
+			return
+		}
+		if w.Crash {
+			w.exit()
 			return
 		}
 		if w.first {
@@ -93,13 +102,22 @@ func (w *Worker) SendFloor() int              { return 0 }
 func (w *Worker) ReceiveAddr(string) string   { return w.recv.Addr().String() }
 func (w *Worker) Ready(context.Context) error { return nil }
 
-// Run echoes the prompt around the chain, one token at a time.
+// Exited is closed once the worker has stopped.
+func (w *Worker) Exited() <-chan struct{} { return w.exited }
+
+// Run echoes the prompt around the chain, one token at a time. Like Skippy, it
+// fails when the next stage closes the connection.
 func (w *Worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {
 	w.ran.Store(true)
 	out, err := w.forward()
 	if err != nil {
 		return err
 	}
+	lost := make(chan error, 1)
+	go func() {
+		_, err := out.Read(make([]byte, 1))
+		lost <- err
+	}()
 	for _, tok := range tokens {
 		if _, err := out.Write(binary.LittleEndian.AppendUint64(nil, tok)); err != nil {
 			return err
@@ -109,6 +127,8 @@ func (w *Worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) e
 			if err := emit([]uint64{binary.LittleEndian.Uint64(back)}); err != nil {
 				return err
 			}
+		case err := <-lost:
+			return fmt.Errorf("the next stage closed: %w", err)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -122,6 +142,11 @@ func (w *Worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) e
 
 func (w *Worker) Close() {
 	w.closed.Store(true)
+	w.exit()
+}
+
+func (w *Worker) exit() {
+	w.exitOnce.Do(func() { close(w.exited) })
 	w.send.Close()
 	w.recv.Close()
 	w.conns.Range(func(k, _ any) bool { k.(net.Conn).Close(); return true })

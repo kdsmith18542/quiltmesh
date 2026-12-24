@@ -496,3 +496,34 @@ func TestChainDonorReportsAFailedStage(t *testing.T) {
 		r.wait(nodes[1])
 	}
 }
+
+// A later stage whose worker stops during the reply says so itself, instead
+// of leaving the first stage to report a failure that was not its own.
+func TestChainDonorReportsACrashedWorker(t *testing.T) {
+	r := newChainRig(t)
+	var worker *chaintest.Worker
+	nodes := []*chainNode{r.node(0, 2, nil), r.node(1, 2, func(cfg *ChainDonor) {
+		inner := cfg.Start
+		cfg.Start = func(ctx context.Context, offer *sharedproto.Message) (ChainWorker, error) {
+			w, err := inner(ctx, offer)
+			if err == nil {
+				worker = w.(*chaintest.Worker)
+				worker.Crash = true
+			}
+			return w, err
+		}
+	})}
+	r.build(nodes)
+	r.prompt(nodes[0], []uint64{11})
+	if msg := r.recv(nodes[1], sharedproto.TypeStageError); msg.Code != sharedproto.ErrCodeStageFailed {
+		t.Errorf("code %s", msg.Code)
+	}
+	if err := r.wait(nodes[1]); !errors.Is(err, errChainWorker) {
+		t.Errorf("err = %v", err)
+	}
+	if !worker.Closed() {
+		t.Error("worker left running")
+	}
+	nodes[0].stop()
+	r.wait(nodes[0])
+}
