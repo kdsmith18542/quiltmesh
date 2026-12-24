@@ -6,8 +6,10 @@ sandbox, and sends every link through a forwarder that delays it. Each arm adds
 its own arguments to stage 0. Prints JSON lines; never prints prompts or
 replies.
 """
-import argparse, asyncio, collections, json, os, pathlib, shutil, signal, socket, struct
+import argparse, asyncio, collections, itertools, json, os, pathlib, shutil, signal, socket, struct
 import subprocess, sys, tempfile, threading, time, urllib.request
+
+BUCKETS = [256, 1024, 4096, 16384, 32768, 65536, 262144, 1048576]
 
 PROMPTS = {
     "prose": "Explain in a few sentences why the sky looks blue during the day.",
@@ -23,8 +25,23 @@ PROMPTS = {
 }
 
 
+PROMPTS.update({f"q{i}": q for i, q in enumerate([
+    "Write a short story about a lighthouse keeper who finds a letter.",
+    "What are the main differences between a virus and a bacterium?",
+    "Give advice to someone who is nervous about a job interview.",
+    "Explain how a bicycle stays upright, for a curious ten-year-old.",
+    "Translate into French and explain one grammar point: 'If I had known, I would have come earlier.'",
+    "A train leaves at 14:35 and arrives at 17:10. How long is the trip, and what is its average speed over 310 km?",
+])})
+
+
 def chat(text):
     return f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+
+def padded(n, extra=()):
+    """The size a frame is sent as: the daemon's buckets plus any extra ones."""
+    return next((b for b in sorted([*BUCKETS, *extra]) if n <= b), n)
 
 
 class Forwarders:
@@ -32,6 +49,9 @@ class Forwarders:
 
     def __init__(self):
         self.delay = 0.0
+        self.rate = 0.0  # upload of each donor in bytes a second; 0 is unlimited
+        self.extra = []  # padding sizes to try besides the daemon's
+        self.pad = 0  # least size a write counts as when upload is limited
         self.chunks = 0
         self.bursts = {}  # (link, direction) -> writes at most 1 ms apart, joined
         self.loop = asyncio.new_event_loop()
@@ -55,15 +75,24 @@ class Forwarders:
 
     async def pipe(self, r, w, key):
         q = asyncio.Queue()
-        last = 0.0
+        last = free = 0.0
 
         async def read():
-            nonlocal last
+            nonlocal last, free
             while True:
                 try:
                     data = await r.read(1 << 20)
                 except OSError:
                     data = b""
+                # As the daemon does, one stage message becomes one frame.
+                while data and self.rate:
+                    try:
+                        more = await asyncio.wait_for(r.read(1 << 20), 0.001)
+                    except (asyncio.TimeoutError, OSError):
+                        break
+                    if not more:
+                        break
+                    data += more
                 now = self.loop.time()
                 if data:
                     sizes = self.bursts.setdefault(key, [])
@@ -72,7 +101,11 @@ class Forwarders:
                     else:
                         sizes.append(bytearray(data))
                     last = now
-                await q.put((now + self.delay, data))
+                sent = now
+                if data and self.rate:
+                    floor = self.pad if key[1] == "out" and not key[0].endswith("-0") else 0
+                    free = sent = max(now, free) + padded(max(len(data), floor), self.extra) / self.rate
+                await q.put((sent + self.delay, data))
                 if not data:
                     return
 
@@ -221,12 +254,13 @@ def main():
     p.add_argument("--threads", type=int, default=2)
     p.add_argument("--tokens", type=int, default=64)
     p.add_argument("--delay-ms", type=float, nargs="+", default=[0, 30], help="one-way delay of each link")
+    p.add_argument("--mbps", type=float, nargs="+", default=[0], help="upload limit of each donor; 0 is none")
     p.add_argument("--temperature", type=float, default=0.0)
     p.add_argument("--prompts", nargs="+", default=["prose", "edit", "list"], choices=list(PROMPTS))
     p.add_argument("--repeat", type=int, default=1, help="ask each prompt this often in a row")
     p.add_argument("--port-base", type=int, default=24000)
     p.add_argument("--arm", action="append", required=True,
-                   help='JSON: {"name": "...", "first": [stage-0 args], "all": [args for every stage]}')
+                   help='JSON: {"name": "...", "first": [stage-0 args], "all": [args for every stage], "pad": least bytes per message, "buckets": [more padding sizes]}')
     p.add_argument("--meta", action="store_true", help="print cached tokens and non-zero timing fields")
     p.add_argument("--sizes", action="store_true", help="print the commonest message sizes on each link")
     a = p.parse_args()
@@ -235,7 +269,8 @@ def main():
     try:
         configs = plan(a, work)
         for n, arm in enumerate(json.loads(x) for x in a.arm):
-            fw.delay = 0
+            fw.delay = fw.rate = 0
+            fw.pad, fw.extra = arm.get("pad", 0), arm.get("buckets", [])
             try:
                 chain = Chain(a, configs, a.port_base + 100 * n, fw, arm, work / f"arm{n}")
             except RuntimeError as err:
@@ -243,8 +278,8 @@ def main():
                 continue
             try:
                 chain.ask("Say hi.", 4)  # opens the links
-                for delay in a.delay_ms:
-                    fw.delay = delay / 1000
+                for delay, mbps in itertools.product(a.delay_ms, a.mbps):
+                    fw.delay, fw.rate = delay / 1000, mbps * 1e6 / 8
                     for name in a.prompts:
                         for rep in range(a.repeat):
                             before = fw.chunks
@@ -258,7 +293,7 @@ def main():
                             key = (name, a.temperature)
                             control.setdefault(key, ids)
                             same = next((i for i, (x, y) in enumerate(zip(ids, control[key])) if x != y), None)
-                            row = {"arm": arm["name"], "delay_ms": delay, "prompt": name, "rep": rep, "tokens": len(ids),
+                            row = {"arm": arm["name"], "delay_ms": delay, "mbps": mbps, "prompt": name, "rep": rep, "tokens": len(ids),
                                    "first_s": r["first_s"], "tok_s": r["tok_s"], "chunks": fw.chunks - before,
                                    "matches_first_arm": ids == control[key], "differs_at": same}
                             if a.meta:

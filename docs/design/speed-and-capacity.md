@@ -21,6 +21,7 @@ the changes listed here, chains stand as follows:
 | S2 | Partial: a donor keeps its Skippy stage worker loaded between replies; links, leases and KV state are still per reply |
 | S3, B5 | Activations pass donor to donor through the relay and the last donor returns to the first |
 | S4 | Not built as a single stream; links keep several frames in flight over HTTP/2 |
+| S6 | Built with bf16 rather than f16 ([results](../../spikes/results/P7-chain-guessing.md)) |
 | S7 | Built for prompt lookup, up to three tokens per pass ([results](../../spikes/results/P7-chain-guessing.md)); needs a Skippy release with masked guesses |
 | S11 | Each donor keeps its layers' KV for one reply |
 | C1, C2 | First form built: tracker capacity (coverage, free route, waiting, needed; no tokens/s estimate) and automatic layer assignment; P6 lab ran three automatic donors to completion (CPU, one machine) |

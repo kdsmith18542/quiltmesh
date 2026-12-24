@@ -291,7 +291,7 @@ func TestP5PaddingAndFixedCadenceBatches(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		n, want uint64
-	}{{1, 256}, {256, 256}, {257, 1024}, {1000, 1024}, {1048576, 1048576}} {
+	}{{1, 256}, {256, 256}, {257, 1024}, {1000, 1024}, {16385, 32768}, {32769, 65536}, {1048576, 1048576}} {
 		got, err := PadWireBytes(tc.n)
 		if err != nil || got != tc.want {
 			t.Fatalf("pad wire %d = %d err=%v want %d", tc.n, got, err, tc.want)

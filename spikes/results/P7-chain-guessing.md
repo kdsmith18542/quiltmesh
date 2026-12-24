@@ -18,4 +18,30 @@ the raw ones, without the daemon's encryption and padding or a relay.
 - No stage message after the first stage carried a readable token ID. Guesses
   were masked. Before the change every message carried them.
 
+## Activation formats
+
+Qwen3 8B, 30 ms on each link, 24 tokens at temperature 0, one run each. Each
+donor's upload is limited, and a message counts as its padded size. Tokens/s:
+
+| Format | Padded to | Guessing | Prose, 10 Mbit/s | Prose, 40 Mbit/s | Edit, 10 Mbit/s | Edit, 40 Mbit/s |
+|---|---|---|---|---|---|---|
+| 32-bit | 64 KiB | yes | 2.21 | 3.20 | 3.42 | 4.90 |
+| bf16 | 32 KiB | yes | 2.71 | 3.58 | 4.24 | 5.74 |
+| bf16 | 16 KiB | no | 2.75 | 3.28 | 2.79 | 3.28 |
+| 8-bit blocks (`fp8-e4m3-block32`) | 16 KiB | yes | 3.26 | 3.69 | 5.31 | 5.90 |
+
+Seven prompts with 24-token replies, against 32-bit activations at
+temperature 0:
+
+| Format | Replies unchanged |
+|---|---|
+| bf16 | 7 of 7 |
+| 8-bit blocks (`fp8-e4m3-block32`) | 4 of 7 |
+| 8-bit rows (`s8-row-f32`) | 2 of 7 |
+
+- At temperature 0.7 with 32 tokens, two of three bf16 replies differed from
+  the 32-bit ones, from tokens 15 and 26 on.
+- With either format, replies with and without guessing were the same.
+- Whether the changed replies are worse was not measured.
+
 The bench is `infra/p7/chain_speed.py`.

@@ -112,14 +112,23 @@ worker still runs only the signed slice within the governor's caps.
 - The last stage samples its own token at every position and a guess is kept
   only where the two are equal, so a reply is the same as without guessing
   (06 #53).
-- A pass checks as many tokens as fit the padding bucket that one token
-  needs, at most three. Guessing therefore adds no traffic, and message sizes
-  do not show it (06 #54). Models whose width leaves no room, such as 2,560,
-  run without guesses.
+- A pass checks at most three tokens, and fewer when three would need more
+  than twice the padding bucket of one token. Every pass uses the larger
+  bucket, so message sizes do not show guessing (06 #54). For Qwen3 8B the
+  bucket is 32 KiB.
 - Passes are not spaced evenly. The relay sees when each one happens and how
   many there are, and a pass over three tokens takes slightly longer.
 - An accepted guess is confirmed by a field in the next message rather than by
   a message of its own.
+
+## Activation format
+
+Stages send activations as bf16, two bytes a value instead of four. The
+rounding is small but not lossless: seven Qwen3 8B replies of 24 tokens at
+temperature 0 were the same as with 32-bit activations, and two of three
+at temperature 0.7 took another word after 15 or more. Skippy's 8-bit formats changed
+three and five of the same seven and are not used
+([results](../../spikes/results/P7-chain-guessing.md)).
 
 ## Token IDs between stages
 
@@ -212,7 +221,7 @@ reply.
 - The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
   first and last stages to work on hidden states instead of tokens.
 - Hedging (06 #55), and longer or model-made guesses (06 #53).
-- Smaller activations. 8-bit rows cut link traffic about four times and
-  need a check of reply quality first.
+- 8-bit activations. They would halve link traffic again and need an
+  evaluation of the replies they change.
 - Keeping a chain's links, leases and KV state warm between replies beyond
   the loaded stage workers, and cross-host GPU chain measurements.

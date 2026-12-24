@@ -83,25 +83,27 @@ func TestLocalizeRefusesADifferentPlan(t *testing.T) {
 }
 
 // Every pass, guessed or not, must reach the relay as one size, and guessing
-// must not need a bigger one than a single token does.
+// must not cost more than twice what a single token does.
 func TestPassShapeKeepsEveryPassInOneBucket(t *testing.T) {
 	for _, c := range []struct {
-		width  uint64
-		window int
-	}{{1024, 3}, {1536, 2}, {2560, 1}, {4096, 3}, {5120, 3}, {0, 1}, {1 << 40, 1}} {
+		width, bucket uint64
+		window        int
+	}{{1024, 4096, 1}, {1536, 16384, 3}, {2560, 32768, 3}, {4096, 32768, 3}, {5120, 32768, 3}, {8192, 65536, 3}, {0, 0, 1}, {1 << 40, 0, 1}} {
 		window, floor := passShape(c.width)
 		if window != c.window {
 			t.Errorf("width %d checks %d tokens a pass, want %d", c.width, window, c.window)
 		}
-		if c.width == 0 || c.width > 1<<16 {
+		if c.bucket == 0 {
+			if floor != 0 {
+				t.Errorf("width %d has floor %d", c.width, floor)
+			}
 			continue
 		}
-		one, err := sharedflow.PadWireBytes(4*c.width + frameOverhead)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, err := sharedflow.PadWireBytes(uint64(floor)); err != nil || got != one {
-			t.Errorf("width %d: messages are padded to %d bytes, one token needs %d (%v)", c.width, got, one, err)
+		for tokens := 1; tokens <= window; tokens++ {
+			size := max(floor, tokens*int(c.width)*activationBytes+frameOverhead)
+			if got, err := sharedflow.PadWireBytes(uint64(size)); err != nil || got != c.bucket {
+				t.Errorf("width %d: %d tokens are padded to %d bytes, want %d (%v)", c.width, tokens, got, c.bucket, err)
+			}
 		}
 	}
 }

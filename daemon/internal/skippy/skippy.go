@@ -66,24 +66,29 @@ const (
 	maxWindow = 3
 	// frameOverhead is more than a stage message holds besides activations.
 	frameOverhead = 2048
+	// activationCodec is how stages send activations: 16-bit floats with
+	// the exponent range of 32-bit ones, two bytes a value. The
+	// rounding is not lossless, but Skippy's 8-bit formats change more.
+	activationCodec = "bf16-rne-v1"
+	activationBytes = 2
 )
 
 // passShape returns how many tokens a pass may check on a model whose hidden
 // state has width values, and the size every message between stages is padded
-// as. The window is the largest that needs no bigger padding bucket than one
-// token does, so guessing costs no traffic and the relay sees one size (06
-// #54). A window of 1 means no guessing.
+// as, whether or not it holds guesses, so the relay sees one size (06 #54).
+// The window is the largest that at most doubles what one token is padded to.
+// A window of 1 means no guessing.
 func passShape(width uint64) (window, floor int) {
-	frame := func(tokens int) int { return tokens*int(width)*4 + frameOverhead }
 	if width == 0 || width > 1<<16 {
 		return 1, 0
 	}
+	frame := func(tokens int) int { return tokens*int(width)*activationBytes + frameOverhead }
 	one, err := sharedflow.PadWireBytes(uint64(frame(1)))
 	if err != nil {
 		return 1, 0
 	}
 	for window = maxWindow; window > 1; window-- {
-		if size, err := sharedflow.PadWireBytes(uint64(frame(window))); err == nil && size == one {
+		if size, err := sharedflow.PadWireBytes(uint64(frame(window))); err == nil && size <= 2*one {
 			break
 		}
 	}
