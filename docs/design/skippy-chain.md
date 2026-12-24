@@ -52,10 +52,16 @@ requester ──control── donor 0 ──link──▶ donor 1 ──link─�
 - **Data links.** Each link is its own relay session carried by
   `internal/stagelink`: `i → i+1`, and one from the last donor to donor 0
   for predicted tokens. N stages use N links.
+- **Return link only.** A last stage that cannot use its return link does not
+  send predicted tokens back through other stages, and the reply fails. With
+  two stages the stage before the last one is donor 0, which receives the
+  tokens anyway. The fork enforces this from release `qm-v0.80.18-7`.
 - **Workers.** Each daemon starts one Skippy stage as a child under a second,
   narrower sandbox: a clean environment, the stream-only socket filter, the
   model file and runtime read-only, and no access to the daemon's state. It
   uses three fixed loopback ports, where its own daemon bridges to the links.
+  Skippy's prefix cache and disk KV cache are off, so a stage keeps no
+  conversation data on disk or between replies.
 - **Planning.** Stage configs come from Skippy's planner, run on each donor.
   The offer carries every split point and the chain ID, so all donors plan the
   same split, and a donor refuses a plan that differs from its offer.
