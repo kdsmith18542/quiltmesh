@@ -432,6 +432,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/shared/chat", s.handleSharedChat)
 	mux.HandleFunc("POST /api/shared/embeddings", s.handleSharedEmbeddings)
 	mux.HandleFunc("GET /api/shared/capacity", s.handleSharedCapacity)
+	mux.HandleFunc("POST /api/shared/reports", s.handleSharedReport)
 	mux.HandleFunc("GET /api/denylist", s.handleDenylistList)
 	mux.HandleFunc("POST /api/denylist", s.handleDenylistAdd)
 	mux.HandleFunc("POST /api/denylist/bundle", s.handleDenylistAddBundle)
@@ -1809,6 +1810,17 @@ func (s *Server) handleRequestReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.proxyRequests(w, r, http.MethodPost, "/v0/requests/"+url.PathEscape(id)+"/report", nil)
+}
+
+// handleSharedReport forwards a metadata-only Shared mode answer abuse report
+// to the requests board. The board rejects prompt/reply fields and keeps
+// reports private to maintainers.
+func (s *Server) handleSharedReport(w http.ResponseWriter, r *http.Request) {
+	if !s.sharedInference {
+		writeError(w, http.StatusNotFound, "shared inference not enabled")
+		return
+	}
+	s.proxyRequests(w, r, http.MethodPost, "/v0/answers/report", nil)
 }
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {

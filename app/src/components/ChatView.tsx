@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ApiTrustLabels } from '../lib/daemon';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { daemonApi, type ApiTrustLabels } from '../lib/daemon';
 import { downloadChatExport } from '../lib/export';
 import { detectSensitiveContent, sensitiveCategoryLabel } from '../lib/sensitive';
 import { describeWaiting } from '../lib/sharedModels';
@@ -69,12 +69,24 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
   const [draft, setDraft] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [reportingId, setReportingId] = useState<string | null>(null);
+  const [reportReason, setReportReason] = useState('');
+  const [reportNote, setReportNote] = useState('');
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [reportSending, setReportSending] = useState(false);
+  const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const sensitive = useMemo(() => detectSensitiveContent(draft), [draft]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
   }, [messages]);
+
+  useEffect(() => {
+    setReportingId(null);
+    setReportError(null);
+    setReportSending(false);
+  }, [model?.id]);
 
   if (!model) {
     return (
@@ -118,6 +130,34 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
       window.setTimeout(() => setCopiedId((current) => (current === message.id ? null : current)), 1500);
     } catch {
       setCopiedId(null);
+    }
+  };
+
+  const openReportForm = (id: string) => {
+    setReportingId(id);
+    setReportReason('');
+    setReportNote('');
+    setReportError(null);
+  };
+
+  const submitReport = async (event: FormEvent, messageId: string) => {
+    event.preventDefault();
+    setReportError(null);
+    const reason = reportReason.trim();
+    if (!reason) {
+      setReportError('Choose a reason before sending the report.');
+      return;
+    }
+    if (!model) return;
+    setReportSending(true);
+    try {
+      await daemonApi.reportSharedAnswer(model.id, { reason, note: reportNote.trim() });
+      setReportingId(null);
+      setReportedIds((prev) => new Set(prev).add(messageId));
+    } catch (err) {
+      setReportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReportSending(false);
     }
   };
 
@@ -257,7 +297,68 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                   {message.role === 'assistant' && message.answeredByDraft && (
                     <span className="answered-by">Answered by {message.answeredByDraft} (smaller draft model)</span>
                   )}
-                  {message.role === 'assistant' && !message.streaming && message.content && (
+                  {message.role === 'assistant' && sharedMode && !message.streaming && message.content && (
+                    <div className="shared-report">
+                      {reportedIds.has(message.id) ? (
+                        <span className="shared-report-sent" role="status">Report sent to maintainers</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="shared-report-toggle"
+                          onClick={() => openReportForm(message.id)}
+                          aria-label={`Report this answer from ${model.name}`}
+                          aria-expanded={reportingId === message.id}
+                        >
+                          Report abuse
+                        </button>
+                      )}
+                      {reportingId === message.id && (
+                        <form className="shared-report-form" onSubmit={(event) => void submitReport(event, message.id)}>
+                          <label>
+                            <span>What is wrong with this answer?</span>
+                            <select
+                              value={reportReason}
+                              onChange={(event) => setReportReason(event.target.value)}
+                              aria-label={`Report reason for ${model.name}`}
+                              required
+                            >
+                              <option value="">Choose a reason</option>
+                              <option>Sexual content involving minors</option>
+                              <option>Illegal or dangerous content</option>
+                              <option>Harassment or hate</option>
+                              <option>Copyright or license concern</option>
+                              <option>Other</option>
+                            </select>
+                          </label>
+                          <label>
+                            <span>Optional note for maintainers (do not include the prompt, reply or personal data)</span>
+                            <textarea
+                              value={reportNote}
+                              onChange={(event) => setReportNote(event.target.value)}
+                              rows={2}
+                              maxLength={1000}
+                              aria-label={`Report note for ${model.name}`}
+                            />
+                          </label>
+                          {reportError && <p className="form-error" role="alert">{reportError}</p>}
+                          <div className="shared-report-actions">
+                            <button type="submit" className="btn btn-secondary btn-sm" disabled={reportSending}>
+                              {reportSending ? 'Sending…' : 'Send report'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => setReportingId(null)}
+                              disabled={reportSending}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  )}
+                  {message.role === 'assistant' && !message.streaming && message.content && reportingId !== message.id && (
                     <button
                       type="button"
                       className="copy-btn"

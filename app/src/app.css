@@ -1633,6 +1633,78 @@ h3 {
   margin-top: 8px;
 }
 
+.shared-report {
+  margin-top: 8px;
+}
+
+.shared-report-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 3px 4px;
+  border-radius: 5px;
+}
+
+.shared-report-toggle:hover {
+  color: var(--accent);
+  background: var(--surface-tint);
+}
+
+.shared-report-sent {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.shared-report-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.shared-report-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.shared-report-form select,
+.shared-report-form textarea {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.shared-report-form textarea {
+  resize: vertical;
+}
+
+.shared-report-form select:focus,
+.shared-report-form textarea:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.shared-report-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .notice-card {
   display: flex;
   gap: 13px;

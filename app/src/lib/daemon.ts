@@ -795,4 +795,10 @@ export const daemonApi = {
       body: JSON.stringify({ bucket: anonymousBucket(), ...report }),
     });
   },
+  reportSharedAnswer: async (modelId: string, report: { reason: string; note?: string }): Promise<void> => {
+    await apiFetch('/api/shared/reports', {
+      method: 'POST',
+      body: JSON.stringify({ bucket: anonymousBucket(), model: modelId, ...report }),
+    });
+  },
 };

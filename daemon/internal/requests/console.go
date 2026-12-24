@@ -197,7 +197,10 @@ const maintainerConsoleJS = `(function () {
     reports.forEach(function (report) {
       var item = el('article', undefined);
       item.className = 'item';
-      item.appendChild(el('h3', report.id + ' · request ' + report.requestId));
+      var heading = report.id + ' · ';
+      if (report.requestId) heading += 'request ' + report.requestId;
+      else heading += 'answer · ' + (report.model || 'unknown model');
+      item.appendChild(el('h3', heading));
       var meta = el('p', 'Reason: ' + report.reason + ' · ' + relativeTime(report.createdAt));
       meta.className = 'meta';
       item.appendChild(meta);
@@ -207,17 +210,19 @@ const maintainerConsoleJS = `(function () {
         item.appendChild(note);
       }
       if (report.contact) item.appendChild(el('p', 'Contact: ' + report.contact));
-      var row = el('div', undefined);
-      row.className = 'row';
-      var open = el('button', 'Open request review');
-      open.type = 'button';
-      open.addEventListener('click', function () {
-        document.getElementById('review-id').value = report.requestId;
-        selectedId = report.requestId;
-        setStatus('Selected request ' + report.requestId + '. Refresh requests and choose Review to edit it.', false);
-      });
-      row.appendChild(open);
-      item.appendChild(row);
+      if (report.requestId) {
+        var row = el('div', undefined);
+        row.className = 'row';
+        var open = el('button', 'Open request review');
+        open.type = 'button';
+        open.addEventListener('click', function () {
+          document.getElementById('review-id').value = report.requestId;
+          selectedId = report.requestId;
+          setStatus('Selected request ' + report.requestId + '. Refresh requests and choose Review to edit it.', false);
+        });
+        row.appendChild(open);
+        item.appendChild(row);
+      }
       reportsNode.appendChild(item);
     });
   }

@@ -74,6 +74,8 @@ type reportInput struct {
 	Contact string `json:"contact,omitempty"`
 }
 
+type answerReportInput = AnswerReportInput
+
 type errorResponse struct {
 	Error string `json:"error"`
 }
@@ -143,6 +145,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v0/requests/{id}", s.handleGet)
 	mux.HandleFunc("POST /v0/requests/{id}/vote", s.handleVote)
 	mux.HandleFunc("POST /v0/requests/{id}/report", s.handleReport)
+	mux.HandleFunc("POST /v0/answers/report", s.handleAnswerReport)
 	mux.HandleFunc("PATCH /v0/requests/{id}", s.handlePatch)
 	mux.HandleFunc("GET /v0/admin/reports", s.handleAdminReports)
 	mux.HandleFunc("POST /v0/admin/tombstone", s.handleAdminTombstone)
@@ -419,6 +422,56 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "request not found")
 			return
 		}
+		writeError(w, http.StatusInternalServerError, "could not save report")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAnswerReport(w http.ResponseWriter, r *http.Request) {
+	if !requireJSON(w, r) {
+		return
+	}
+	var in answerReportInput
+	if err := decodeJSONBody(w, r, s.maxBody, &in); err != nil {
+		if errors.Is(err, errTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	model := strings.TrimSpace(in.Model)
+	if model == "" || !modelIDRE.MatchString(model) {
+		writeError(w, http.StatusBadRequest, "model is required (max 100 characters)")
+		return
+	}
+	reason, err := cleanText(in.Reason, 200, false)
+	if err != nil || reason == "" {
+		writeError(w, http.StatusBadRequest, "reason is required (max 200 characters)")
+		return
+	}
+	note, err := cleanText(in.Note, 1000, true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "note exceeds 1000 characters")
+		return
+	}
+	contact, err := cleanText(in.Contact, 200, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "contact exceeds 200 characters")
+		return
+	}
+	key, err := s.limiter.keyFor(in.Bucket)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "missing or invalid anonymous bucket")
+		return
+	}
+	now := s.now().UTC()
+	if !s.limiter.allowReport(key, now) {
+		writeError(w, http.StatusTooManyRequests, "anonymous report rate limit exceeded")
+		return
+	}
+	if _, err := s.store.AddAnswerReport(model, reason, note, contact, now); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save report")
 		return
 	}

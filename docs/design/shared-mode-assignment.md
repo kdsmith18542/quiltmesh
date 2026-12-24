@@ -253,8 +253,10 @@ GPU cannot be used.
 
 - **Release gate.** 06 #10 requires a legal review, an 18+ confirmation to
   donate and an abuse report button on Shared mode answers before Shared mode
-  inference opens. Development builds can use all of this; public builds keep
-  it switched off until those are done.
+  inference opens. The app's abuse report control and the private maintainer
+  answer-report queue are built for development builds; legal review and the
+  18+ donor confirmation remain open, and public builds keep Shared inference
+  switched off until the full gate is met.
 - **Speed.** 06 #59 offers a model only when it is estimated to meet its
   speed targets. No estimate exists yet. Loading layers for each reply took
   18.7–20.6 s to first text and 3.9–4.0 tokens/s in the one-machine CPU lab

@@ -691,6 +691,77 @@ func TestStoreOpenErrors(t *testing.T) {
 	}
 }
 
+func TestAnswerReportPrivacyValidationAndAdminQueue(t *testing.T) {
+	env := newTestEnv(t, "admin-secret-token")
+	bucket := bucketFor(60)
+	const note = "QM-ANSWER-REPORT-NOTE-2b91"
+	rec := env.do("POST", "/v0/answers/report", map[string]string{
+		"bucket": bucket, "model": "qwen3-8b-q4km", "reason": "harmful content",
+		"note": note, "contact": "contact@example.invalid",
+	})
+	if rec.Code != http.StatusAccepted ||
+		strings.Contains(rec.Body.String(), note) || strings.Contains(rec.Body.String(), "contact@example.invalid") {
+		t.Fatalf("answer report = %d %s", rec.Code, rec.Body)
+	}
+	// Unknown prompt/reply fields are rejected, not stored or echoed.
+	for _, body := range []map[string]any{
+		{"bucket": bucketFor(61), "model": "qwen3-8b-q4km", "reason": "harmful", "prompt": "QM-PROMPT-CANARY"},
+		{"bucket": bucketFor(62), "model": "bad model!", "reason": "harmful"},
+		{"bucket": bucketFor(63), "model": "qwen3-8b-q4km", "reason": ""},
+	} {
+		rec := env.do("POST", "/v0/answers/report", body)
+		if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "QM-PROMPT-CANARY") {
+			t.Fatalf("bad answer report %+v = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if rec := env.do("POST", "/v0/answers/report", map[string]string{
+		"bucket": "not-a-bucket", "model": "qwen3-8b-q4km", "reason": "harmful",
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad bucket = %d %s", rec.Code, rec.Body)
+	}
+
+	// Admin queue exposes the answer metadata and optional note only with the token.
+	req := httptest.NewRequest("GET", "/v0/admin/reports", nil)
+	req.Header.Set("Authorization", "Bearer admin-secret-token")
+	w := httptest.NewRecorder()
+	env.h.ServeHTTP(w, req)
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(body, `"kind":"answer"`) ||
+		!strings.Contains(body, `"model":"qwen3-8b-q4km"`) ||
+		!strings.Contains(body, `"reason":"harmful content"`) || !strings.Contains(body, note) ||
+		!strings.Contains(body, "contact@example.invalid") {
+		t.Fatalf("admin answer reports = %d %s", w.Code, body)
+	}
+	// Persistence keeps the answer report and does not create a request record.
+	reloaded, err := Open(env.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := reloaded.Reports()
+	if len(reports) != 1 || reports[0].Kind != ReportKindAnswer || reports[0].RequestID != "" ||
+		reports[0].Model != "qwen3-8b-q4km" || reports[0].Note != note {
+		t.Fatalf("reloaded answer reports = %+v", reports)
+	}
+	if got := reloaded.List(); len(got) != 0 {
+		t.Fatalf("answer report created a request record: %+v", got)
+	}
+
+	limited := newTestEnv(t, "")
+	limited.srv.limiter.maxReports = 1
+	for i := 0; i < 2; i++ {
+		rec := limited.do("POST", "/v0/answers/report", map[string]string{
+			"bucket": bucketFor(64), "model": "qwen3-8b-q4km", "reason": "spam",
+		})
+		want := http.StatusAccepted
+		if i == 1 {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("answer report %d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestHealthStatsAndHeaders(t *testing.T) {
 	env := newTestEnv(t, "")
 	rec := env.do("GET", "/healthz", nil)

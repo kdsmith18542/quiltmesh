@@ -243,7 +243,10 @@ without review if unsafe/illegal/spam or outside scope.
 
 - Every Shared mode answer carries an abuse report control (06 #10); report
   metadata carries no prompt content by default; optional user-supplied note
-  is local/opted-in and handled under 08 retention.
+  is local/opted-in and handled under 08 retention. The app control sends the
+  model id, selected reason and optional note through the daemon's
+  `/api/shared/reports` proxy to `POST /v0/answers/report`; prompt and reply
+  fields are rejected, and reports stay in the private admin queue.
 - Model request page has report links; illegal content/CSAM/copyright
   complaints route to maintainer escalation, tombstone/delist and mirror
   removal; no claim of ability to erase copies already distributed (honest
@@ -326,6 +329,15 @@ Implemented in `daemon/internal/requests` (served by `daemon/cmd/qm-requests`):
   list filters/search/sort/cursor pagination, `GET /healthz` and `GET /v0/stats`.
   CLI is built and cross-built in the daemon CI workflow.
 
+- **Shared answer abuse reports (23 Dec 2026):** the app shows a Report abuse
+  control on every completed Shared mode answer with a reason selector and
+  optional note (never prompt or reply content). The daemon only exposes
+  `POST /api/shared/reports` when Shared inference is enabled and proxies it
+  to the requests board's `POST /v0/answers/report`; the board strictly
+  rejects unknown fields, rate-limits anonymous buckets, stores private
+  metadata-only answer reports (`kind`, model id, reason, optional
+  note/contact) and shows them in the admin reports queue. App, daemon proxy
+  and requests-board tests cover privacy, validation, gating and persistence.
 - **App Model requests page (UI portion of §4):** searchable/filterable/sortable
   status list with vote counts, advisory vote action, private report form,
   accepted signed-manifest digest display and a metadata-only request form with

@@ -17,6 +17,7 @@ import {
   type ApiSandboxReport,
 } from './lib/daemon';
 import { envelopeForSettings, requiresNativeApproval } from './lib/governor';
+import { anonymousBucket, resetAnonymousBucketForTest } from './lib/anonymous';
 
 const baseSettings: ApiDonationSettings = {
   sharedMode: false,
@@ -211,6 +212,7 @@ let tauriInvoke: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetAnonymousBucketForTest();
   resetDaemonConfigCache();
   settings = { ...baseSettings };
   envelope = defaultEnvelope();
@@ -1049,6 +1051,62 @@ describe('Quiltmesh app with daemon API', () => {
     expect(storageDump()).not.toContain('QM-');
     expect(storageDump()).not.toContain('alice@example.com');
     expect(storageDump()).not.toContain('bob@example.com');
+  });
+
+  it('lets the user report a Shared mode answer with metadata only', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[0].sharedReady = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let reportBody: Record<string, unknown> = {};
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/models/qwen3-0.6b-q8/shared-chat')) {
+        return jsonResponse({
+          reply: 'Unsafe answer',
+          manifest: `man:${'ab'.repeat(32)}`,
+          requestId: 'req-shared-1',
+          leaseId: 'lease-shared-1',
+          donorId: 'ed25519:donor',
+          receiptId: 'rcpt-shared-1',
+          receipt: null,
+          labels: {
+            operatorProvenance: 'ordinary-donor',
+            contentReadability: 'shared-donor-readable',
+            verification: { manifest: 'preview', operatorRole: false, spotCheck: 'none' },
+          },
+        });
+      }
+      if (url.endsWith('/api/shared/reports')) {
+        reportBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return jsonResponse({ ok: true }, 202);
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(await screen.findByRole('button', { name: /Open Shared chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: 'Email alice@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    await screen.findByText('Unsafe answer');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Report this answer from Qwen3 0.6B' }));
+    fireEvent.change(screen.getByLabelText('Report reason for Qwen3 0.6B'), { target: { value: 'Harassment or hate' } });
+    fireEvent.change(screen.getByLabelText('Report note for Qwen3 0.6B'), { target: { value: 'threatening reply' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    await waitFor(() => expect(reportBody.reason).toBe('Harassment or hate'));
+    expect(reportBody.note).toBe('threatening reply');
+    expect(reportBody.model).toBe('qwen3-0.6b-q8');
+    expect(reportBody.bucket).toBe(anonymousBucket());
+    const sent = JSON.stringify(reportBody);
+    expect(sent).not.toContain('alice@example.com');
+    expect(sent).not.toContain('Unsafe answer');
+    expect(await screen.findByText('Report sent to maintainers')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Report this answer/ })).toBeNull();
+    expect(storageDump()).not.toContain(anonymousBucket());
   });
 
   it('shows what this PC is helping with on Share & donate', async () => {

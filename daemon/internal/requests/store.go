@@ -234,7 +234,32 @@ func (s *Store) AddReport(reqID, reason, note, contact string, now time.Time) (R
 	}
 	rep := Report{
 		ID:        nextReportIDLocked(s.data.Reports, now),
+		Kind:      ReportKindRequest,
 		RequestID: reqID,
+		Reason:    reason,
+		Note:      note,
+		Contact:   contact,
+		CreatedAt: now,
+	}
+	s.data.Reports = append(s.data.Reports, rep)
+	if err := s.saveLocked(); err != nil {
+		s.data.Reports = s.data.Reports[:len(s.data.Reports)-1]
+		return Report{}, err
+	}
+	return rep, nil
+}
+
+// AddAnswerReport stores a private abuse report about a Shared mode answer.
+// Only metadata (model, reason, optional note/contact) is kept; prompts and
+// replies are never passed in or persisted.
+func (s *Store) AddAnswerReport(model, reason, note, contact string, now time.Time) (Report, error) {
+	now = now.UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rep := Report{
+		ID:        nextReportIDLocked(s.data.Reports, now),
+		Kind:      ReportKindAnswer,
+		Model:     model,
 		Reason:    reason,
 		Note:      note,
 		Contact:   contact,

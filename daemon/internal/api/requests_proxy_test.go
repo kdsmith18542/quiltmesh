@@ -52,6 +52,9 @@ func (p *proxyUpstream) handler() http.Handler {
 		case r.Method == http.MethodPost && strings.HasSuffix(path, "/vote"):
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"id":"req-2026-0001","votes":3}`))
+		case r.Method == http.MethodPost && path == "/v0/answers/report":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"ok":true}`))
 		case r.Method == http.MethodPost && strings.HasSuffix(path, "/report"):
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"ok":true}`))
@@ -125,6 +128,48 @@ func TestRequestsProxyForwardsMetadataOnlyAndNoLocalToken(t *testing.T) {
 	if calls[2].path != "/base/v0/requests/req-2026-0001" || calls[3].path != "/base/v0/requests/req-2026-0001/vote" ||
 		calls[4].path != "/base/v0/requests/req-2026-0001/report" {
 		t.Fatalf("route mapping = %+v", calls)
+	}
+}
+
+func TestSharedAnswerReportProxyAndGate(t *testing.T) {
+	up := &proxyUpstream{}
+	upSrv := httptest.NewServer(up.handler())
+	defer upSrv.Close()
+	env := setupWithRequests(t, upSrv.URL+"/base/")
+	h := env.srv.Handler()
+	body := `{"bucket":"anonymous-token","model":"qwen3-8b-q4km","reason":"harmful content","note":"private note"}`
+
+	// Public builds without Shared inference do not expose the report path.
+	if w := request(h, http.MethodPost, "/api/shared/reports", body); w.Code != http.StatusNotFound {
+		t.Fatalf("disabled shared report = %d %s", w.Code, w.Body)
+	}
+	if len(up.snapshot()) != 0 {
+		t.Fatalf("disabled report reached upstream: %+v", up.snapshot())
+	}
+	env.srv.sharedInference = true
+	w := request(h, http.MethodPost, "/api/shared/reports", body)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"ok":true`) {
+		t.Fatalf("shared answer report = %d %s", w.Code, w.Body)
+	}
+	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("response headers = %v", w.Header())
+	}
+	calls := up.snapshot()
+	if len(calls) != 1 || calls[0].method != http.MethodPost || calls[0].path != "/base/v0/answers/report" ||
+		calls[0].body != body || calls[0].ctype != "application/json" || calls[0].auth != "" {
+		t.Fatalf("shared answer report upstream = %+v", calls)
+	}
+	// Oversized bodies are rejected before reaching the board.
+	huge := `{"bucket":"b","model":"m","reason":"` + strings.Repeat("a", maxProxyRequestBody) + `"}`
+	if w := request(h, http.MethodPost, "/api/shared/reports", huge); w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized shared report = %d %s", w.Code, w.Body)
+	}
+	// No requests board configured is a clear 503 for a valid report.
+	noBoard := setup(t)
+	noBoard.srv.sharedInference = true
+	if w := request(noBoard.srv.Handler(), http.MethodPost, "/api/shared/reports", body); w.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(w.Body.String(), "not configured") {
+		t.Fatalf("unconfigured shared report = %d %s", w.Code, w.Body)
 	}
 }
 

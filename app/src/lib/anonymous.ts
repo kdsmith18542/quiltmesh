@@ -1,4 +1,4 @@
-// Anonymous per-session rate bucket for the public model request board.
+// Anonymous per-session rate bucket for public request and abuse reports.
 // Kept in memory only (not localStorage/IndexedDB/cookies) and never linked to
 // a device key, model usage or chat history. Reloading the app rotates it.
 let cachedBucket: string | null = null;

@@ -107,14 +107,33 @@ type AdminPatch struct {
 	Manifests   *[]ManifestRef `json:"manifests,omitempty"`
 }
 
+const (
+	ReportKindRequest = "request"
+	ReportKindAnswer  = "answer"
+)
+
 // Report is a private abuse/moderation report stored for maintainers only.
+// Request reports carry RequestID; Shared mode answer reports carry Model
+// instead and never prompt or reply content.
 type Report struct {
 	ID        string    `json:"id"`
-	RequestID string    `json:"requestId"`
+	Kind      string    `json:"kind,omitempty"`
+	RequestID string    `json:"requestId,omitempty"`
+	Model     string    `json:"model,omitempty"`
 	Reason    string    `json:"reason"`
 	Note      string    `json:"note,omitempty"`
 	Contact   string    `json:"contact,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// AnswerReportInput is the metadata-only POST /v0/answers/report body. The
+// optional note is user-supplied; prompt and reply content are not fields.
+type AnswerReportInput struct {
+	Bucket  string `json:"bucket"`
+	Model   string `json:"model"`
+	Reason  string `json:"reason"`
+	Note    string `json:"note,omitempty"`
+	Contact string `json:"contact,omitempty"`
 }
 
 var (
@@ -124,6 +143,7 @@ var (
 	repoSegRE  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	commitRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{3,127}$`)
 	manifestRE = regexp.MustCompile(`^man:[0-9a-f]{64}$`)
+	modelIDRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 )
 
 func cloneRequest(r Request) Request {
