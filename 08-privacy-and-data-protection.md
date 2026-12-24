@@ -149,7 +149,10 @@ path MUST satisfy all of the following:
   policy; no request payloads are cached beyond what forwarding needs.
 - **Metadata padding:** prompt and output sizes are padded to buckets and
   tokens/activations are sent in small batches on a fixed cadence as
-  specified in SPEC §10.2. Padding does not hide all timing/volume; the
+  specified in SPEC §10.2. The cadence covers whole-model replies; donor
+  chains pad sizes but do not space their messages evenly yet
+  ([chain-pass-spacing](docs/design/chain-pass-spacing.md)). Padding does
+  not hide all timing/volume; the
   residual metadata is documented in the privacy notes and usability copy.
 - **Unlinkable credits:** if credits affect priority, they are spent as
   blind tokens (Privacy Pass style) so spending reveals nothing about the

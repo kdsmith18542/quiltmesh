@@ -107,8 +107,9 @@ worker still runs only the signed slice within the governor's caps.
 - Every message a stage sends to the next one is padded to one size: the
   bucket that holds a pass of up to three tokens. The size follows from the
   model's width, which each donor reads from its own model header. Prompt
-  messages are larger and fall into larger buckets. Response cadence toward
-  the requester follows 08 §5.
+  messages are larger and fall into larger buckets. Tokens go to the
+  requester as each pass finishes, in messages of one size but without the
+  cadence of 08 §5 ([chain-pass-spacing](chain-pass-spacing.md)).
 
 ## Several tokens per pass
 
@@ -124,6 +125,7 @@ worker still runs only the signed slice within the governor's caps.
   bucket is 32 KiB.
 - Passes are not spaced evenly. The relay sees when each one happens and how
   many there are, and a pass over three tokens takes slightly longer.
+  [chain-pass-spacing](chain-pass-spacing.md) proposes a fix.
 - An accepted guess is confirmed by a field in the next message rather than by
   a message of its own.
 
