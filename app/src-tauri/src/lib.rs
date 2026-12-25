@@ -1265,7 +1265,14 @@ mod tests {
         fs::write(&path, json!({"url": url, "token": "t"}).to_string()).unwrap();
         assert!(daemon_running_or_remove_config(&path));
         assert!(path.exists());
+        let addr = listener.local_addr().unwrap();
         drop(listener);
+        // A process another test is starting holds a copy until it execs.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect(addr).is_ok() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(!daemon_running_or_remove_config(&path));
         assert!(!path.exists());
         assert!(!daemon_running_or_remove_config(&path));
