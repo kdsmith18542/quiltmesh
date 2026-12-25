@@ -35,8 +35,10 @@ problems. Expect rough edges.
 
 ## Limits of this alpha
 
-- Shared mode (running models together with other people) is still
-  experimental. It stays off unless you turn it on in Settings.
+- Running models together with other people is not available in this build.
+  The share slider has no effect yet.
+- Sharing your downloaded models waits until the PC has been idle for 5
+  minutes.
 - Graphics-card support is new: tested on an NVIDIA GTX 1080 on Linux;
   Windows, AMD, Intel and Mac graphics are untested so far. Reports welcome.
 - No automatic updates. Install the next version by hand.

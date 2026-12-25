@@ -9,7 +9,7 @@ capacity back. A machine starts in Local inference: nothing is shared
 or donated. Shared mode is a separate, explicit opt-in; within it each
 user chooses which resources to contribute (seeding, a bounded tile
 cache for others, CPU/GPU inference stages) within hard caps the user
-sets and can only lower (except an opt-in idle boost to 20%, 06 #49).
+sets: a 0–100% share slider, starting at 0 (06 #60).
 Models are stored locally only when the user
 chooses to download or run them, or explicitly opts in to cache/share
 them (06 #28, #33).

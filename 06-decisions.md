@@ -698,7 +698,14 @@ only behind passed gates.
       envelopes ignore it. Bandwidth (at most 10%) and the monthly data
       cap keep their own limits.
     - Still to decide: whether the idle boost stays as "give more while
-      idle" above the chosen share. Built 23 Dec 2026: the "share too small"
+      idle" above the chosen share. No idle boost is built.
+    - As built (25 Dec 2026): there is no separate rate for a PC in use. All
+      donated work, seeding included, waits until the PC has been idle for 5
+      minutes, and any keyboard or mouse input pauses it. The app has no
+      switch for this. Full-screen and game detection are not built. Public
+      builds keep Shared inference off, so the slider lends nothing in them;
+      only seeding downloads works.
+    - Built 23 Dec 2026: the "share too small"
       message ("At this level your PC can't hold a model piece yet") is shown
       from the donor's `too_small` help status.
 61. **Memory between chats** (24 Dec 2026). Local chats can use short facts
