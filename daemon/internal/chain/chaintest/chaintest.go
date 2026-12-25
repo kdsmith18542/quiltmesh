@@ -99,6 +99,7 @@ func (w *Worker) SendListener(string) net.Listener { return w.send }
 
 // SendFloor asks for no padding.
 func (w *Worker) SendFloor() int              { return 0 }
+func (w *Worker) SendWhole([]byte) bool       { return false }
 func (w *Worker) ReceiveAddr(string) string   { return w.recv.Addr().String() }
 func (w *Worker) Ready(context.Context) error { return nil }
 

@@ -72,6 +72,9 @@ type ChainWorker interface {
 	// SendFloor is the least size to pad what the worker sends as, so that
 	// the relay cannot tell how many tokens a message covers.
 	SendFloor() int
+	// SendWhole reports whether what the worker sent so far is certainly a
+	// complete message, so that it can leave without waiting for more.
+	SendWhole(sent []byte) bool
 	// ReceiveAddr is where the worker listens for what arrives on link.
 	ReceiveAddr(link string) string
 	// Ready returns once the stage has loaded.
@@ -493,7 +496,7 @@ func (s *chainSession) bridge(ctx context.Context) {
 	s.bridges.Add(2)
 	go func() {
 		defer s.bridges.Done()
-		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest, s.worker.SendFloor()))
+		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest, s.worker.SendFloor(), s.worker.SendWhole))
 	}()
 	go func() {
 		defer s.bridges.Done()

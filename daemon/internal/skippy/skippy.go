@@ -6,6 +6,7 @@ package skippy
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +270,52 @@ func localize(configs [][]byte, j Job, base uint16) ([]byte, []byte, error) {
 	topology, err := json.Marshal(map[string]any{
 		"topology_id": own["topology_id"], "model_id": own["model_id"], "stages": stages})
 	return outCfg, topology, err
+}
+
+// Skippy's stage protocol, as far as it takes to see where a message ends. All
+// numbers are little-endian; anything unknown counts as not complete.
+const (
+	stageVersion      = 19 // of the message layout
+	stageHeader       = 80 // up to the optional sampling settings
+	kindDecode        = 2
+	kindVerify        = 21
+	flagSampling      = 1 << 3
+	samplingBase      = 28 * 4 // the settings of fixed size
+	replyToken        = 2
+	replyTokens       = 3
+	replyFixed        = 5*4 + 34*8 // all but the tokens and a draft
+	maxReplyTokens    = 64
+	maxDecodeSideband = 1 << 16
+)
+
+// wholeDecode reports whether b holds a complete message for the next stage
+// about one generated token or a pass with guesses. The size of a prompt
+// message must not show in how it is split, so those are never recognised.
+func wholeDecode(b []byte) bool {
+	if len(b) < stageHeader {
+		return false
+	}
+	field := func(i int) uint64 { return uint64(binary.LittleEndian.Uint32(b[4*i:])) }
+	kind, tokens, positions, activation := field(0), field(3), field(4), field(15)
+	if kind != kindDecode && kind != kindVerify || field(5) != stageVersion ||
+		tokens > maxDecodeSideband || positions > maxDecodeSideband || activation == 0 {
+		return false
+	}
+	need := stageHeader + 4*(tokens+positions) + activation
+	if field(8)&flagSampling != 0 {
+		need += samplingBase
+	}
+	return uint64(len(b)) >= need
+}
+
+// wholeReply reports whether b holds a complete reply with generated tokens.
+func wholeReply(b []byte) bool {
+	if len(b) < replyFixed {
+		return false
+	}
+	kind, tokens := binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[8:])
+	return (kind == replyToken || kind == replyTokens) && tokens <= maxReplyTokens &&
+		len(b) >= replyFixed+4*int(tokens)
 }
 
 // gatherPasses runs read and passes what it sends to emit in batches, each

@@ -166,6 +166,8 @@ func (h *warmHandle) SendListener(string) net.Listener {
 
 func (h *warmHandle) SendFloor() int { return h.w.SendFloor() }
 
+func (h *warmHandle) SendWhole(sent []byte) bool { return h.w.SendWhole(sent) }
+
 func (h *warmHandle) ReceiveAddr(string) string { return h.w.ReceiveAddr("") }
 
 func (h *warmHandle) Ready(ctx context.Context) error {

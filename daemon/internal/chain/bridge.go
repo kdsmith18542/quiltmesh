@@ -34,6 +34,13 @@ const (
 const (
 	recordHeader = 9
 	recordMax    = 64 << 10
+
+	// quiet is how long a worker must pause before what it wrote counts as
+	// one message, when its end is not known otherwise.
+	quiet = time.Millisecond
+	// maxGather bounds how much is held for that, so that it and its record
+	// headers fit one frame.
+	maxGather = relaywire.MaxDataPayload - (relaywire.MaxDataPayload/recordMax+1)*recordHeader
 )
 
 // Digest is a running SHA-256 and byte count of what a link carried from the
@@ -67,8 +74,9 @@ func (d *Digest) Sum() (string, uint64) {
 // ServeSend accepts the local worker's connections on ln and carries each over
 // the link, until ctx ends or the link breaks. It closes ln, and returns nil
 // when the peer closed the link. Every frame it sends is padded as at least
-// minFrame bytes.
-func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest, minFrame int) error {
+// minFrame bytes. whole, which may be nil, reports whether what a worker wrote
+// so far is certainly a complete message.
+func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest, minFrame int, whole func([]byte) bool) error {
 	if !loopback(ln.Addr().String()) {
 		return ErrNotLoopback
 	}
@@ -86,7 +94,7 @@ func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *rel
 				conn.Close()
 				return
 			}
-			go m.copyOut(mc, d)
+			go m.copyOut(mc, d, whole)
 		}
 	}()
 	return m.result(ctx, m.demux(func(kind byte, id uint32, data []byte) error {
@@ -116,7 +124,7 @@ func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stage
 			conn.Close()
 			return errRecord
 		}
-		go m.copyOut(mc, nil)
+		go m.copyOut(mc, nil, nil)
 		return nil
 	}))
 }
@@ -169,7 +177,9 @@ func startMux(ctx context.Context, c stagelink.Courier, s *relaywire.Session, mi
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	app, link := net.Pipe()
 	m.app = app
-	go func() { m.pumped <- stagelink.Pump(m.ctx, link, c, s, stagelink.Options{MinFrame: minFrame}) }()
+	go func() {
+		m.pumped <- stagelink.Pump(m.ctx, link, c, s, stagelink.Options{MinFrame: minFrame, Coalesce: -1})
+	}()
 	context.AfterFunc(m.ctx, func() { app.Close() })
 	return m
 }
@@ -264,11 +274,14 @@ func (m *mux) add(id uint32, conn net.Conn) *muxConn {
 	return mc
 }
 
-// copyOut sends what the local worker writes until it closes.
-func (m *mux) copyOut(mc *muxConn, d *Digest) {
-	buf := make([]byte, recordMax)
+// copyOut sends what the local worker writes until it closes. Each message
+// leaves in one frame, so that the relay sees neither how it was written nor
+// how much of it there is: whole says that one is complete, and without that a
+// pause ends it.
+func (m *mux) copyOut(mc *muxConn, d *Digest, whole func([]byte) bool) {
+	buf := make([]byte, maxGather)
 	for {
-		n, err := mc.conn.Read(buf)
+		n, err := gather(mc.conn, buf, whole)
 		if n > 0 {
 			if d != nil {
 				d.add(buf[:n])
@@ -300,14 +313,38 @@ func (m *mux) finish(mc *muxConn, local bool) {
 	}
 }
 
+// gather reads into buf until it holds a message.
+func gather(conn net.Conn, buf []byte, whole func([]byte) bool) (int, error) {
+	n, err := conn.Read(buf)
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
+	for err == nil && n < len(buf) && (whole == nil || !whole(buf[:n])) {
+		_ = conn.SetReadDeadline(time.Now().Add(quiet))
+		var more int
+		more, err = conn.Read(buf[n:])
+		n += more
+		if ne := net.Error(nil); errors.As(err, &ne) && ne.Timeout() {
+			return n, nil
+		}
+	}
+	return n, err
+}
+
+// write sends data as records of at most recordMax bytes, all at once.
 func (m *mux) write(kind byte, id uint32, data []byte) error {
-	record := make([]byte, recordHeader+len(data))
-	record[0] = kind
-	binary.BigEndian.PutUint32(record[1:], id)
-	binary.BigEndian.PutUint32(record[5:], uint32(len(data)))
-	copy(record[recordHeader:], data)
+	records := make([]byte, 0, len(data)+(len(data)/recordMax+1)*recordHeader)
+	for {
+		part := data[:min(len(data), recordMax)]
+		data = data[len(part):]
+		records = append(records, kind)
+		records = binary.BigEndian.AppendUint32(records, id)
+		records = binary.BigEndian.AppendUint32(records, uint32(len(part)))
+		records = append(records, part...)
+		if len(data) == 0 {
+			break
+		}
+	}
 	m.wmu.Lock()
 	defer m.wmu.Unlock()
-	_, err := m.app.Write(record)
+	_, err := m.app.Write(records)
 	return err
 }

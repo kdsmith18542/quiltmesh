@@ -4,9 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/stagelink"
 )
 
 // worker stands for a stage's listener: it greets each connection, as Skippy
@@ -60,7 +66,7 @@ func startBridge(t *testing.T, session, target string, ready time.Duration) *bri
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	br := &bridge{addr: ln.Addr().String(), sendErr: make(chan error, 1), rcvErr: make(chan error, 1), cancel: cancel}
-	go func() { br.sendErr <- ServeSend(ctx, ln, a.ep, a.sess, &br.sent, 0) }()
+	go func() { br.sendErr <- ServeSend(ctx, ln, a.ep, a.sess, &br.sent, 0, nil) }()
 	go func() { br.rcvErr <- ServeReceive(ctx, target, ready, b.ep, b.sess, &br.received) }()
 	return br
 }
@@ -194,7 +200,78 @@ func TestBridgeRefusesNonLoopbackAddresses(t *testing.T) {
 		t.Errorf("receive: %v", err)
 	}
 	ln := listen(t, "0.0.0.0:0")
-	if err := ServeSend(ctx, ln, nil, nil, &Digest{}, 0); !errors.Is(err, ErrNotLoopback) {
+	if err := ServeSend(ctx, ln, nil, nil, &Digest{}, 0, nil); !errors.Is(err, ErrNotLoopback) {
 		t.Errorf("send: %v", err)
+	}
+}
+
+// counted counts the frames a link sends by size.
+type counted struct {
+	stagelink.Courier
+	mu    sync.Mutex
+	sizes map[int]int
+}
+
+func (c *counted) Send(ctx context.Context, frame []byte) error {
+	c.mu.Lock()
+	c.sizes[len(frame)]++
+	c.mu.Unlock()
+	return c.Courier.Send(ctx, frame)
+}
+
+// A message is one frame of one size however the worker writes it.
+func TestBridgeSendsEachMessageInOneFrame(t *testing.T) {
+	const size, rounds = 20 << 10, 5
+	whole := func(b []byte) bool { return len(b) >= size }
+	for name, whole := range map[string]func([]byte) bool{"known end": whole, "pause": nil} {
+		t.Run(name, func(t *testing.T) {
+			cfg := testRelay(t)
+			ak, bk := key(t), key(t)
+			a, b := openBoth(t, cfg, "frames-"+strings.ReplaceAll(name, " ", "-"), ak, bk, bk.PublicKey(), ak.PublicKey())
+			if a.err != nil || b.err != nil {
+				t.Fatalf("open: %v / %v", a.err, b.err)
+			}
+			far, ln := listen(t, "127.0.0.1:0"), listen(t, "127.0.0.1:0")
+			got := worker(t, far)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			link := &counted{Courier: a.ep, sizes: map[int]int{}}
+			go ServeSend(ctx, ln, link, a.sess, &Digest{}, 50<<10, whole)
+			go ServeReceive(ctx, far.Addr().String(), time.Second, b.ep, b.sess, &Digest{})
+			c := (&bridge{addr: ln.Addr().String()}).connect(t)
+			for i := range rounds {
+				// The first pieces are written one by one, as older Skippy does.
+				for range 10 * (i % 2) {
+					_, _ = c.Write(make([]byte, 4))
+				}
+				_, _ = c.Write(make([]byte, size-40*(i%2)))
+				time.Sleep(50 * time.Millisecond)
+			}
+			c.Close()
+			if n := len(next(t, got)); n != size*rounds {
+				t.Fatalf("%d bytes arrived", n)
+			}
+			link.mu.Lock()
+			defer link.mu.Unlock()
+			// The connection's opening and its end take a frame each.
+			if len(link.sizes) != 1 || slices.Collect(maps.Values(link.sizes))[0] != rounds+2 {
+				t.Fatalf("frames by size: %v", link.sizes)
+			}
+		})
+	}
+}
+
+func TestBridgeCarriesMessagesLargerThanAFrame(t *testing.T) {
+	far := listen(t, "127.0.0.1:0")
+	got := worker(t, far)
+	br := startBridge(t, "bridge-large-message", far.Addr().String(), time.Second)
+	c := br.connect(t)
+	want := strings.Repeat("0123456789abcdef", 3<<16) // 3 MiB
+	if _, err := io.WriteString(c, want); err != nil {
+		t.Fatal(err)
+	}
+	c.(*net.TCPConn).CloseWrite()
+	if next(t, got) != want {
+		t.Fatal("the message arrived changed")
 	}
 }

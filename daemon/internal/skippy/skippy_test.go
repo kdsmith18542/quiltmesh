@@ -2,6 +2,7 @@ package skippy
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -209,5 +210,58 @@ func TestGatherPassesStops(t *testing.T) {
 	cancel()
 	if err := gatherPasses(ctx, time.Hour, keep, forever); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v", err)
+	}
+}
+
+func TestWholeDecode(t *testing.T) {
+	// message builds one as Skippy writes it: header, sampling, tokens, activation.
+	message := func(kind, flags uint32, tokens, activation int) []byte {
+		b := make([]byte, stageHeader)
+		put := func(i int, v uint32) { binary.LittleEndian.PutUint32(b[4*i:], v) }
+		put(0, kind)
+		put(3, uint32(tokens))
+		put(5, stageVersion)
+		put(8, flags)
+		put(15, uint32(activation))
+		if flags&flagSampling != 0 {
+			b = append(b, make([]byte, samplingBase)...)
+		}
+		return append(b, make([]byte, 4*tokens+activation)...)
+	}
+	for _, m := range [][]byte{
+		message(kindDecode, 0, 0, 2048), message(kindDecode, flagSampling, 1, 16<<10), message(kindVerify, flagSampling, 0, 48<<10),
+	} {
+		if !wholeDecode(m) {
+			t.Errorf("a message of %d bytes is not recognised", len(m))
+		}
+		for _, n := range []int{0, 4, stageHeader - 1, stageHeader, len(m) / 2, len(m) - 1} {
+			if wholeDecode(m[:n]) {
+				t.Errorf("%d of %d bytes count as complete", n, len(m))
+			}
+		}
+	}
+	other := message(kindDecode, 0, 0, 2048)
+	binary.LittleEndian.PutUint32(other[20:], stageVersion+1)
+	for name, m := range map[string][]byte{"prompt": message(1, 0, 0, 2048), "stop": message(3, 0, 0, 0), "other version": other} {
+		if wholeDecode(m) {
+			t.Errorf("%s: recognised", name)
+		}
+	}
+}
+
+func TestWholeReply(t *testing.T) {
+	reply := func(kind uint32, tokens int) []byte {
+		b := make([]byte, replyFixed+4*tokens)
+		binary.LittleEndian.PutUint32(b, kind)
+		binary.LittleEndian.PutUint32(b[8:], uint32(tokens))
+		return b
+	}
+	for _, m := range [][]byte{reply(replyToken, 1), reply(replyTokens, 3)} {
+		if !wholeReply(m) || wholeReply(m[:len(m)-1]) || wholeReply(m[:12]) || wholeReply(nil) {
+			t.Errorf("reply of %d bytes", len(m))
+		}
+	}
+	if wholeReply(reply(1, 0)) || wholeReply(append(reply(20, 0), 1)) {
+		t.Error("another kind is recognised")
 	}
 }

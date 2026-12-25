@@ -469,6 +469,15 @@ func (w *worker) SendListener(string) net.Listener { return w.attachBridge() }
 // SendFloor is the size every message to the next stage is padded as.
 func (w *worker) SendFloor() int { return w.floor }
 
+// SendWhole recognises what each generated token takes: the last stage sends
+// replies, the others stage messages.
+func (w *worker) SendWhole(sent []byte) bool {
+	if w.job.Stage == w.job.Count-1 {
+		return wholeReply(sent)
+	}
+	return wholeDecode(sent)
+}
+
 func (w *worker) ReceiveAddr(string) string { return loopback(w.opts.PortBase, stagePort) }
 
 func (w *worker) Ready(ctx context.Context) error {
