@@ -82,6 +82,7 @@ func openPeerPair(t *testing.T, relayURL string, client *http.Client, mode share
 			p, err := OpenPeer(ctx, PeerConfig{
 				RelayURL: relayURL, RelayTicket: netTicket, SessionID: netSession,
 				Role: role, Mode: mode, HTTP: client, Wait: 50 * time.Millisecond,
+				IdentityKey: donorSide(role), PeerID: requesterSide(role),
 			})
 			ch <- result{peer: p, err: err}
 		}(role)

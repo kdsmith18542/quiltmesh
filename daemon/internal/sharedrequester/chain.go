@@ -240,6 +240,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 		peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 			RelayURL: d.route.RelayURL, RelayTicket: d.route.RelayTicket, SessionID: d.session,
 			Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: now,
+			PeerID: d.route.DonorID,
 		})
 		if err != nil {
 			return donorErr(fmt.Errorf("%w: %w", ErrChainFailed, err))

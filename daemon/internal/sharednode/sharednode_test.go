@@ -40,6 +40,7 @@ func openNetPeers(t *testing.T, relayURL string, client *http.Client, mode share
 			p, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 				RelayURL: relayURL, RelayTicket: ticket, SessionID: sessionID,
 				Role: role, Mode: mode, HTTP: client, Wait: 50 * time.Millisecond,
+				IdentityKey: donorSide(role), PeerID: requesterSide(role),
 			})
 			ch <- result{peer: p, err: err}
 		}(role)

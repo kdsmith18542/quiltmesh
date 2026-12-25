@@ -211,7 +211,7 @@ func (s *Service) ReplayStageSpot(ctx context.Context, replay audit.StageSpotRep
 	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 		RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: sessionID,
 		Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: nowFn,
-		RelayClock: s.Now == nil,
+		RelayClock: s.Now == nil, PeerID: route.DonorID,
 	})
 	if err != nil {
 		return audit.StageSpotObservation{}, err

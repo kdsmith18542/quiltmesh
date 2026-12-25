@@ -226,7 +226,8 @@ func TestRealModelQwen3StatefulDecodeAcrossRelay(t *testing.T) {
 				peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 					RelayURL: ds.route.RelayURL, RelayTicket: ds.route.RelayTicket, SessionID: ds.route.SessionID,
 					Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-					HTTP: relayClient, Wait: 50 * time.Millisecond,
+					IdentityKey: ds.key,
+					HTTP:        relayClient, Wait: 50 * time.Millisecond,
 				})
 				if err == nil {
 					_, err = sharednode.ServeStageDonor(ctx, peer, sharednode.StageDonor{

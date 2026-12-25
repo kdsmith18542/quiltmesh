@@ -50,6 +50,7 @@ func openPeersWithClocks(t *testing.T, lag time.Duration, relayClock bool, sessi
 			p, err := OpenPeer(ctx, PeerConfig{
 				RelayURL: ts.URL, RelayTicket: netTicket, SessionID: session,
 				Role: role, Mode: sharedflow.ModeWhole, HTTP: ts.Client(),
+				IdentityKey: donorSide(role), PeerID: requesterSide(role),
 				Wait: 50 * time.Millisecond, Now: now, RelayClock: relayClock,
 			})
 			if p != nil {

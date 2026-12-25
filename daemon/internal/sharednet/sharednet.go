@@ -14,7 +14,10 @@ package sharednet
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
@@ -448,9 +451,9 @@ type EndpointConfig struct {
 	Role        relaywire.Role
 	HTTP        *http.Client
 	Wait        time.Duration
-	// Exclusive claims this side of the session, so that a second client on it
-	// is refused instead of taking this one's frames.
-	Exclusive bool
+	// Claim takes this side of the session, so that a second client on it is
+	// refused instead of taking this one's frames. Empty claims nothing.
+	Claim string
 }
 
 // Endpoint is a relay-only HTTP(S) courier for one session/role. It implements
@@ -495,19 +498,29 @@ func NewEndpoint(cfg EndpointConfig) (*Endpoint, error) {
 	if wait > maxWait {
 		wait = maxWait
 	}
-	claim := ""
-	if cfg.Exclusive {
-		var b [16]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			return nil, fmt.Errorf("%w: claim", ErrInvalidConfig)
-		}
-		claim = hex.EncodeToString(b[:])
+	if cfg.Claim != "" && !safeTicket(cfg.Claim) {
+		return nil, ErrInvalidConfig
 	}
 	return &Endpoint{
-		claim:    claim,
+		claim:    cfg.Claim,
 		frameURL: base.String(), ticket: cfg.RelayTicket, sessionID: cfg.SessionID,
 		role: role, http: client, wait: wait,
 	}, nil
+}
+
+// NewClaim returns a random EndpointConfig.Claim.
+func NewClaim() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // never fails
+	return hex.EncodeToString(b[:])
+}
+
+// donorClaim is the same each time a donor opens a session, so that it can
+// reopen one after a restart.
+func donorClaim(key ed25519.PrivateKey, sessionID string) string {
+	mac := hmac.New(sha256.New, key.Seed())
+	mac.Write([]byte("quiltmesh-session-claim-v1\x00" + sessionID))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
 func (e *Endpoint) setHeaders(req *http.Request) {
@@ -646,8 +659,16 @@ type PeerConfig struct {
 	Now         func() time.Time
 	TTL         time.Duration
 	Wait        time.Duration
-	// Exclusive is EndpointConfig.Exclusive.
-	Exclusive bool
+	// Claim is EndpointConfig.Claim. When empty, OpenPeer makes one; a
+	// requester that may open the same session again passes its own.
+	Claim string
+	// PeerID is the node ID of the donor a requester means to reach. The
+	// handshake fails unless that donor signed it. A requester sets this or
+	// ExpectedPeerKey.
+	PeerID string
+	// IdentityKey is the node key a donor signs its side of the handshake
+	// with. A donor sets this or OwnKey.
+	IdentityKey ed25519.PrivateKey
 	// OwnKey optionally supplies the local X25519 conversation key pair.
 	// Attested private-network donors use the exact key bound into their
 	// vendor attestation report; nil creates a fresh ephemeral key.
@@ -690,9 +711,23 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 	if len(cfg.ExpectedPeerKey) != 0 && (len(cfg.ExpectedPeerKey) != 32 || isAllZero(cfg.ExpectedPeerKey)) {
 		return nil, ErrInvalidConfig
 	}
+	// Session IDs and tickets are public, so a requester must have a way to
+	// tell its donor from anyone else who answers.
+	switch {
+	case role == relaywire.RoleRequester && ((cfg.PeerID == "" && len(cfg.ExpectedPeerKey) == 0) || len(cfg.IdentityKey) != 0),
+		role == relaywire.RoleDonor && ((len(cfg.IdentityKey) == 0 && cfg.OwnKey == nil) || cfg.PeerID != ""),
+		len(cfg.IdentityKey) != 0 && len(cfg.IdentityKey) != ed25519.PrivateKeySize:
+		return nil, ErrInvalidConfig
+	}
+	claim := cfg.Claim
+	if claim == "" {
+		if claim = NewClaim(); len(cfg.IdentityKey) != 0 {
+			claim = donorClaim(cfg.IdentityKey, cfg.SessionID)
+		}
+	}
 	endpoint, err := NewEndpoint(EndpointConfig{
 		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID,
-		Role: role, HTTP: cfg.HTTP, Wait: cfg.Wait, Exclusive: cfg.Exclusive,
+		Role: role, HTTP: cfg.HTTP, Wait: cfg.Wait, Claim: claim,
 	})
 	if err != nil {
 		return nil, err
@@ -716,6 +751,11 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
+	if len(cfg.IdentityKey) != 0 {
+		if err := intro.Sign(cfg.IdentityKey); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+		}
+	}
 	rawIntro, err := relaywire.EncodeIntroduce(intro)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
@@ -736,6 +776,9 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 	}
 	if len(cfg.ExpectedPeerKey) > 0 && subtle.ConstantTimeCompare(peerIntro.PublicKey, cfg.ExpectedPeerKey) != 1 {
 		return nil, fmt.Errorf("%w: peer key mismatch", ErrPeerRejected)
+	}
+	if cfg.PeerID != "" && !peerIntro.SignedBy(cfg.PeerID) {
+		return nil, fmt.Errorf("%w: the chosen donor did not sign the handshake", ErrPeerRejected)
 	}
 	path := relaywire.Path{RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket}
 	transport, err := relaywire.Establish(relaywire.EstablishConfig{

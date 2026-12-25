@@ -139,7 +139,8 @@ path MUST satisfy all of the following:
   state; unlisted, expired, revoked or untrusted relay endpoints are excluded
   fail-closed before any session opens.
 - **Split trust:** relay operator and donor are separate parties; the relay
-  sees the requester's IP/timing/volume and encrypted bytes, not content;
+  sees the requester's IP/timing/volume and encrypted bytes, not content
+  (it cannot stand in for the donor, which signs its handshake key);
   the donor sees content, not the requester's IP. If they collude or are
   the same operator, unlinkability is not provided and the label/spec must
   say so.

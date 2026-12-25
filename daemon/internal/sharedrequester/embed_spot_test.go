@@ -30,6 +30,7 @@ func startEmbedDonor(t *testing.T, relayURL string, client *http.Client, session
 		peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 			RelayURL: relayURL, RelayTicket: ticket, SessionID: sessionID,
 			Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: client, Wait: 50 * time.Millisecond,
+			IdentityKey: donorKey,
 		})
 		if err != nil {
 			ch <- err

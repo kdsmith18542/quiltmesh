@@ -267,6 +267,7 @@ func TestQueueRelayPriorityRateAndLeave(t *testing.T) {
 				p, err := sharednet.OpenPeer(context.Background(), sharednet.PeerConfig{
 					RelayURL: ts.URL, RelayTicket: nodeTicket, SessionID: sessionID,
 					Role: role, Mode: mode, HTTP: ts.Client(), Wait: 50 * time.Millisecond,
+					IdentityKey: donorSide(role), PeerID: requesterSide(role),
 				})
 				ch <- res{role, p, err}
 			}(role)

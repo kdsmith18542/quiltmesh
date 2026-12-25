@@ -304,7 +304,7 @@ func (l *chainLoop) open(h tracker.RouteHint) *sharednet.Peer {
 	defer cancel()
 	peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 		RelayURL: h.RelayURL, RelayTicket: h.RelayTicket, SessionID: h.SessionID,
-		Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: l.relay.Client(),
+		Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: l.relay.Client(), PeerID: h.DonorID,
 	})
 	if err != nil {
 		l.t.Fatal(err)

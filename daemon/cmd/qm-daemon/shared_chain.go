@@ -286,6 +286,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	peer, err := openSharedDonorPeer(sessionCtx, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline, HTTP: httpClient,
+		IdentityKey: donorKey,
 	})
 	if err != nil {
 		return err

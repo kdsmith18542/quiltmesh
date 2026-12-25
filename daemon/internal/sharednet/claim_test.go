@@ -18,9 +18,13 @@ func TestRelaySessionClaim(t *testing.T) {
 	defer relay.Close()
 	open := func(role relaywire.Role, session string, exclusive bool) *Endpoint {
 		t.Helper()
+		claim := ""
+		if exclusive {
+			claim = NewClaim()
+		}
 		e, err := NewEndpoint(EndpointConfig{
 			RelayURL: ts.URL, RelayTicket: "relay-ticket-claim-0001", SessionID: session,
-			Role: role, HTTP: ts.Client(), Exclusive: exclusive,
+			Role: role, HTTP: ts.Client(), Claim: claim,
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -73,8 +73,9 @@ requester ──control── donor 0 ──link──▶ donor 1 ──link─�
 
 ## Link setup and authentication
 
-1. The requester sends `stage_offer` to each donor, naming the chain, the
-   stage index and the layer range.
+1. The requester connects to each donor and checks that the donor's node key
+   signed the handshake. It then sends `stage_offer`, naming the
+   chain, the stage index and the layer range.
 2. Each donor accepts with a fresh X25519 key per link, signed by its node
    key over the manifest, chain, stage index, link and direction.
 3. The requester sends each donor its links: session ID, relay ticket, the

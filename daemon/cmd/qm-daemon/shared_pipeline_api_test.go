@@ -333,7 +333,8 @@ func TestRealDaemonSharedPipelineTokenizerChatTemplatePath(t *testing.T) {
 			peer, err := sharednet.OpenPeer(donorCtx, sharednet.PeerConfig{
 				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-				HTTP: relaySrv.Client(), Wait: 50 * time.Millisecond,
+				IdentityKey: key,
+				HTTP:        relaySrv.Client(), Wait: 50 * time.Millisecond,
 			})
 			if err != nil {
 				donorErr <- err

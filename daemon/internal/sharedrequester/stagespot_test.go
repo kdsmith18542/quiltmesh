@@ -114,7 +114,8 @@ func TestRequestPipelineSharedStageHiddenSpotCheck(t *testing.T) {
 					peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 						RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 						Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-						HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+						IdentityKey: key,
+						HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 					})
 					if err != nil {
 						ch <- err

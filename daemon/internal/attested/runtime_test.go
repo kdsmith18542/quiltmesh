@@ -18,6 +18,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/attest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
@@ -559,6 +560,10 @@ func TestSharedNetExpectedPeerKeyPinning(t *testing.T) {
 	ts := httptest.NewTLSServer(relay.Handler())
 	defer ts.Close()
 	defer relay.Close()
+	donorKey, err := relaywire.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	wrongKey := make([]byte, 32)
 	if _, err := rand.Read(wrongKey); err != nil {
 		t.Fatal(err)
@@ -585,7 +590,7 @@ func TestSharedNetExpectedPeerKeyPinning(t *testing.T) {
 		p, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 			RelayURL: ts.URL, RelayTicket: ticket, SessionID: session,
 			Role: "donor", Mode: sharedflow.ModeWhole, HTTP: ts.Client(),
-			Wait: 30 * time.Millisecond,
+			Wait: 30 * time.Millisecond, OwnKey: donorKey,
 		})
 		donCh <- result{p, err}
 	}()

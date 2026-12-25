@@ -250,7 +250,7 @@ func (s *Service) requestEmbedSharedOpts(ctx context.Context, req EmbedRequest, 
 	peer, err := sharednet.OpenPeer(reqCtx, sharednet.PeerConfig{
 		RelayURL: chosen.RelayURL, RelayTicket: chosen.RelayTicket, SessionID: sessionID,
 		Role: relaywire.RoleRequester, Mode: sharedflow.ModeWhole,
-		HTTP: s.HTTP, Now: nowFn, RelayClock: s.Now == nil, Exclusive: true,
+		HTTP: s.HTTP, Now: nowFn, RelayClock: s.Now == nil, PeerID: chosen.DonorID,
 	})
 	if err != nil {
 		if reqCtx.Err() != nil {

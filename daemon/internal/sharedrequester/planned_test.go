@@ -109,6 +109,7 @@ func (h *plannedHarness) serve() {
 			peer, err := sharednet.OpenPeer(dctx, sharednet.PeerConfig{
 				RelayURL: h.relayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline, HTTP: h.client,
+				IdentityKey: h.keys[idx],
 			})
 			if err != nil {
 				done <- err

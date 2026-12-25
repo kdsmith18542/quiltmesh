@@ -50,6 +50,7 @@ func TestRequestEmbedSharedWaitsForABusyDonor(t *testing.T) {
 				peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 					RelayURL: ts.URL, RelayTicket: ticket, SessionID: session,
 					Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: ts.Client(), Wait: 50 * time.Millisecond,
+					IdentityKey: key,
 				})
 				if err != nil {
 					return

@@ -323,7 +323,8 @@ func TestRealDaemonBranchStageOnnxRuntime(t *testing.T) {
 			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-				HTTP: relaySrv.Client(), Wait: 50 * time.Millisecond,
+				IdentityKey: key,
+				HTTP:        relaySrv.Client(), Wait: 50 * time.Millisecond,
 			})
 			if err != nil {
 				doneCh <- donorDone{stage: route.Stage, err: err}

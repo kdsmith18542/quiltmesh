@@ -328,6 +328,7 @@ func TestRealDaemonSharedStageDonorOnnxRuntime(t *testing.T) {
 	peer, err := sharednet.OpenPeer(reqCtx, sharednet.PeerConfig{
 		RelayURL: hint.RelayURL, RelayTicket: hint.RelayTicket, SessionID: hint.SessionID,
 		Role: "requester", Mode: sharedflow.ModePipeline, HTTP: relaySrv.Client(), Wait: 50 * time.Millisecond,
+		PeerID: hint.DonorID,
 	})
 	if err != nil {
 		t.Fatalf("open requester peer: %v (output=%s)", err, output.String())

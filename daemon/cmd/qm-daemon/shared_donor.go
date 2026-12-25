@@ -572,6 +572,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 	peer, err := openSharedDonorPeer(ctx, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: httpClient,
+		IdentityKey: donorKey,
 	})
 	if err != nil {
 		return err
@@ -671,6 +672,7 @@ func runSharedEmbedDonorSession(ctx context.Context, plan *sharedDonorPlan, mana
 	peer, err := openSharedDonorPeer(ctx, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: httpClient,
+		IdentityKey: donorKey,
 	})
 	if err != nil {
 		return err

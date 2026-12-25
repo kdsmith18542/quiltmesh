@@ -221,7 +221,8 @@ func TestRequestPipelineSharedExecutesSequentialStagesOverTLSRelay(t *testing.T)
 			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+				IdentityKey: key,
+				HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 			})
 			if err != nil {
 				ch <- err
@@ -400,7 +401,8 @@ func TestRequestPipelineSharedBranchingMultiTensorDAGOverTLSRelay(t *testing.T) 
 			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+				IdentityKey: keys[id],
+				HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 			})
 			if err != nil {
 				ch <- donorRun{id: "error: " + err.Error()}
@@ -668,7 +670,8 @@ func TestRequestPipelineSharedMoEExpertSliceRouting(t *testing.T) {
 			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+				IdentityKey: keys[id],
+				HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 			})
 			if err != nil {
 				doneCh <- donorDone{id: id, err: err}
@@ -902,7 +905,8 @@ func TestRequestPipelineSharedRetriesFailedStageWithCheckpointRef(t *testing.T) 
 			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+				IdentityKey: key,
+				HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 			})
 			if err != nil {
 				ch <- err
@@ -1055,7 +1059,8 @@ func TestRequestPipelineSharedStageAttemptTimeoutRetriesStalledDonor(t *testing.
 			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+				IdentityKey: key,
+				HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 			})
 			if err != nil {
 				ch <- err
@@ -1197,7 +1202,8 @@ func TestRequestPipelineSharedExcludesFailedDonorFromLaterDecodeSteps(t *testing
 				peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 					RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 					Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-					HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+					IdentityKey: key,
+					HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 				})
 				if err != nil {
 					cancel()
@@ -1406,7 +1412,8 @@ func TestRequestPipelineSharedCarriesExplicitStateAcrossDecodeSteps(t *testing.T
 				peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 					RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 					Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-					HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+					IdentityKey: key,
+					HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 				})
 				if err != nil {
 					cancel()
@@ -1653,7 +1660,8 @@ func TestRequestPipelineSharedSamplesFloatLogits(t *testing.T) {
 		peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 			RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 			Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-			HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+			IdentityKey: donorKey,
+			HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 		})
 		if err != nil {
 			donorErr <- err
@@ -1782,7 +1790,8 @@ func TestRequestPipelineSharedResumesPartialStageOutputOnChunkFailure(t *testing
 			peer, err := sharednet.OpenPeer(ctx, sharednet.PeerConfig{
 				RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline,
-				HTTP: ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
+				IdentityKey: key,
+				HTTP:        ts.Client(), Wait: 50 * time.Millisecond, Now: clock,
 			})
 			if err != nil {
 				ch <- err

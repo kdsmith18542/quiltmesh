@@ -12,6 +12,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/cbor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 )
@@ -156,6 +158,10 @@ type Introduce struct {
 	PublicKey   []byte
 	Nonce       [32]byte
 	IssuedMs    uint64
+	// Signature is the sender's node key over everything above. Donors sign,
+	// so that nobody else on the path can answer in their place; requesters
+	// stay anonymous and do not.
+	Signature []byte
 }
 
 // Validate checks introduce bounds without echoing values.
@@ -169,7 +175,7 @@ func (i *Introduce) Validate() error {
 	if len(i.PublicKey) != 32 {
 		return ErrInvalidIntroduce
 	}
-	if allZero(i.Nonce[:]) || i.IssuedMs == 0 {
+	if allZero(i.Nonce[:]) || i.IssuedMs == 0 || (len(i.Signature) != 0 && len(i.Signature) != ed25519.SignatureSize) {
 		return ErrInvalidIntroduce
 	}
 	return nil
@@ -211,10 +217,14 @@ func EncodeIntroduce(in *Introduce) ([]byte, error) {
 	if err := in.Validate(); err != nil {
 		return nil, err
 	}
-	raw, err := cbor.Encode(map[string]any{
+	fields := map[string]any{
 		"v": uint64(in.Version), "session_id": in.SessionID, "relay_ticket": in.RelayTicket,
 		"public_key": in.PublicKey, "nonce": append([]byte(nil), in.Nonce[:]...), "issued_ms": in.IssuedMs,
-	})
+	}
+	if len(in.Signature) > 0 {
+		fields["signature"] = in.Signature
+	}
+	raw, err := cbor.Encode(fields)
 	if err != nil {
 		return nil, ErrInvalidIntroduce
 	}
@@ -234,6 +244,10 @@ func DecodeIntroduce(raw []byte) (*Introduce, error) {
 		return nil, ErrInvalidIntroduce
 	}
 	allowed := map[string]bool{"v": true, "session_id": true, "relay_ticket": true, "public_key": true, "nonce": true, "issued_ms": true}
+	sig, signed := m["signature"].([]byte)
+	if signed {
+		allowed["signature"] = true
+	}
 	if len(m) != len(allowed) {
 		return nil, ErrInvalidIntroduce
 	}
@@ -254,12 +268,47 @@ func DecodeIntroduce(raw []byte) (*Introduce, error) {
 	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || len(nonce) != 32 {
 		return nil, ErrInvalidIntroduce
 	}
-	in := &Introduce{Version: Version, SessionID: sid, RelayTicket: ticket, PublicKey: pub, IssuedMs: issued}
+	in := &Introduce{Version: Version, SessionID: sid, RelayTicket: ticket, PublicKey: pub, IssuedMs: issued, Signature: sig}
 	copy(in.Nonce[:], nonce)
-	if err := in.Validate(); err != nil {
-		return nil, err
+	if err := in.Validate(); err != nil || (signed && len(sig) == 0) {
+		return nil, ErrInvalidIntroduce
 	}
 	return in, nil
+}
+
+const introduceContext = "quiltmesh-donor-introduce-v1\x00"
+
+func (i *Introduce) signingBytes() ([]byte, error) {
+	if i == nil {
+		return nil, ErrInvalidIntroduce
+	}
+	unsigned := *i
+	unsigned.Signature = nil
+	raw, err := EncodeIntroduce(&unsigned)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(introduceContext), raw...), nil
+}
+
+// Sign signs the introduce with a donor's node key.
+func (i *Introduce) Sign(key ed25519.PrivateKey) error {
+	msg, err := i.signingBytes()
+	if err != nil || len(key) != ed25519.PrivateKeySize {
+		return ErrInvalidIntroduce
+	}
+	i.Signature = ed25519.Sign(key, msg)
+	return nil
+}
+
+// SignedBy reports whether the node named nodeID signed the introduce.
+func (i *Introduce) SignedBy(nodeID string) bool {
+	msg, err := i.signingBytes()
+	if err != nil || len(i.Signature) != ed25519.SignatureSize {
+		return false
+	}
+	pub, err := identity.ParseNodeID(nodeID)
+	return err == nil && ed25519.Verify(pub, msg, i.Signature)
 }
 
 // EstablishConfig binds both sides' introduce messages and a relay-only path.

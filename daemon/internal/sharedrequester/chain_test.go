@@ -29,9 +29,10 @@ import (
 )
 
 type chainTestDonor struct {
-	route  warmroute.RouteEntry
-	worker *chaintest.Worker
-	key    ed25519.PrivateKey
+	linkKey ed25519.PrivateKey // signs its link keys
+	route   warmroute.RouteEntry
+	worker  *chaintest.Worker
+	key     ed25519.PrivateKey
 	// link, if set, wraps the donor's end of the control session.
 	link func(sharednode.Link) sharednode.Link
 	stop context.CancelFunc
@@ -85,7 +86,7 @@ func newChainTest(t *testing.T, count int) *chainTest {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := &chainTestDonor{key: key, worker: chaintest.New(t, i == 0), done: make(chan error, 1),
+		d := &chainTestDonor{key: key, linkKey: key, worker: chaintest.New(t, i == 0), done: make(chan error, 1),
 			route: pipelineTestRoute(identity.NodeID(key.Public().(ed25519.PublicKey)), sharednode.ChainStage,
 				fmt.Sprintf("session-chain-%04d", i), ts.URL, time.Now().UTC())}
 		c.donors = append(c.donors, d)
@@ -107,6 +108,7 @@ func (c *chainTest) run() (*PipelineResponse, error) {
 			peer, err := sharednet.OpenPeer(dctx, sharednet.PeerConfig{
 				RelayURL: c.url, RelayTicket: d.route.RelayTicket, SessionID: d.route.SessionID,
 				Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline, HTTP: c.client,
+				IdentityKey: d.key,
 			})
 			if err != nil {
 				d.done <- err
@@ -118,7 +120,7 @@ func (c *chainTest) run() (*PipelineResponse, error) {
 				link = d.link(link)
 			}
 			d.done <- sharednode.ServeChainDonor(dctx, link, sharednode.ChainDonor{
-				Manifest: c.req.Manifest, LayerCount: c.req.LayerCount, DonorKey: d.key,
+				Manifest: c.req.Manifest, LayerCount: c.req.LayerCount, DonorKey: d.linkKey,
 				RelayURL: c.url, HTTP: c.client, LinkWait: 20 * time.Millisecond, ReceiptWait: time.Second,
 				Start: func(context.Context, *sharedproto.Message) (sharednode.ChainWorker, error) { return d.worker, nil },
 			})
@@ -217,10 +219,25 @@ func TestRequestChainRefusesBadPlans(t *testing.T) {
 func TestRequestChainRefusesASubstitutedKey(t *testing.T) {
 	c := newChainTest(t, 2)
 	_, other, _ := ed25519.GenerateKey(nil)
-	c.donors[1].key = other
+	c.donors[1].linkKey = other
 	if _, err := c.run(); !errors.Is(err, chain.ErrLinkKey) {
 		t.Fatalf("err = %v", err)
 	}
+	c.stopped()
+	if c.donors[0].worker.Ran() {
+		t.Error("the prompt was sent")
+	}
+}
+
+// Someone else answering in a donor's place gets no prompt either.
+func TestRequestChainRefusesAnImposter(t *testing.T) {
+	c := newChainTest(t, 2)
+	_, other, _ := ed25519.GenerateKey(nil)
+	c.donors[0].key = other
+	if _, err := c.run(); !errors.Is(err, sharednet.ErrPeerRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	c.donors[0].stop() // it is still waiting for an offer
 	c.stopped()
 	if c.donors[0].worker.Ran() {
 		t.Error("the prompt was sent")

@@ -956,6 +956,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 	// every retry and later decode step of this request, so a dead donor is
 	// not selected again while its tracker route is still cached.
 	failedDonors := map[string]bool{}
+	claim := sharednet.NewClaim() // retries and later decode steps may reopen a session
 	buildWarmPlan := func(at time.Time) ([]warmroute.RouteEntry, []warmroute.RouteEntry, error) {
 		routes := append([]warmroute.RouteEntry(nil), req.Routes...)
 		if len(routes) == 0 {
@@ -1166,6 +1167,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 				peer, err := sharednet.OpenPeer(attemptCtx, sharednet.PeerConfig{
 					RelayURL: route.RelayURL, RelayTicket: route.RelayTicket, SessionID: sessionID,
 					Role: relaywire.RoleRequester, Mode: sharedflow.ModePipeline, HTTP: s.HTTP, Now: nowFn,
+					PeerID: route.DonorID, Claim: claim,
 				})
 				if err != nil {
 					attemptExpired := attemptCtx.Err() == context.DeadlineExceeded
