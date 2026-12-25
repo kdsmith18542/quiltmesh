@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/clientaddr"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
@@ -435,7 +436,7 @@ func (t *Tracker) handleRouteAnnounce(w http.ResponseWriter, r *http.Request) {
 
 // storeAnnounce lists a verified announcement. sum is the digest of its signed
 // bytes for stage "chain".
-func (t *Tracker) storeAnnounce(req RouteAnnounceRequest, sum [sha256.Size]byte, maintainer bool, from clientAddr, now time.Time) (interval int, refused *refusal) {
+func (t *Tracker) storeAnnounce(req RouteAnnounceRequest, sum [sha256.Size]byte, maintainer bool, from clientaddr.Addr, now time.Time) (interval int, refused *refusal) {
 	h := req.Hint
 	chain := h.Stage == ChainStageID
 	t.mu.Lock()
@@ -548,7 +549,7 @@ func (t *Tracker) handleRouteWithdraw(w http.ResponseWriter, r *http.Request) {
 
 // storeWithdraw ends a listing after a verified withdrawal. sum is the digest
 // of its signed bytes for stage "chain".
-func (t *Tracker) storeWithdraw(req RouteWithdrawRequest, sum [sha256.Size]byte, from clientAddr, now time.Time) (withdrawn bool, refused *refusal) {
+func (t *Tracker) storeWithdraw(req RouteWithdrawRequest, sum [sha256.Size]byte, from clientaddr.Addr, now time.Time) (withdrawn bool, refused *refusal) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if req.Stage == ChainStageID {

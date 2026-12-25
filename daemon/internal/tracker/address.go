@@ -6,9 +6,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"net/http"
-	"net/netip"
-	"strings"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/clientaddr"
 )
 
 const (
@@ -20,47 +20,6 @@ const (
 	chainRequestBurst = 30
 	chainRequestRate  = 1.0 // per second; two waiting tickets use 0.4
 )
-
-// clientAddr is the address a request is counted for: an IPv4 address or an
-// IPv6 /64.
-type clientAddr struct {
-	key      string
-	loopback bool
-}
-
-// requestAddr is the connection's peer or, behind a trusted proxy, the address
-// that proxy added last to X-Forwarded-For.
-func requestAddr(r *http.Request, trustProxy bool) clientAddr {
-	if trustProxy {
-		if headers := r.Header.Values("X-Forwarded-For"); len(headers) > 0 {
-			last := headers[len(headers)-1]
-			last = last[strings.LastIndexByte(last, ',')+1:]
-			if a, ok := parseAddr(strings.TrimSpace(last)); ok {
-				return a
-			}
-		}
-	}
-	a, _ := parseAddr(r.RemoteAddr)
-	return a
-}
-
-// parseAddr reads an address with an optional port and zone.
-func parseAddr(s string) (clientAddr, bool) {
-	ip, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]"))
-	if err != nil {
-		ap, err := netip.ParseAddrPort(s)
-		if err != nil {
-			return clientAddr{}, false
-		}
-		ip = ap.Addr()
-	}
-	ip = ip.WithZone("").Unmap()
-	a := clientAddr{key: ip.String(), loopback: ip.IsLoopback()}
-	if ip.Is6() {
-		a.key = netip.PrefixFrom(ip, 64).Masked().Addr().String()
-	}
-	return a, true
-}
 
 // SetTrustProxy sets whether client addresses come from X-Forwarded-For. Only
 // a tracker reached through a proxy that sets the header may trust it.
@@ -76,8 +35,8 @@ func (t *Tracker) trustsProxy() bool {
 	return t.trustProxy
 }
 
-func (t *Tracker) clientAddr(r *http.Request) clientAddr {
-	return requestAddr(r, t.trustsProxy())
+func (t *Tracker) clientAddr(r *http.Request) clientaddr.Addr {
+	return clientaddr.FromRequest(r, t.trustsProxy())
 }
 
 // allowance limits how often each address may do something. It keeps no

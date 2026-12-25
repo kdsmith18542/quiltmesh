@@ -75,6 +75,12 @@ Recommended starting topology (06 #12: two relays, more regional later):
   connection rate, relayed bandwidth/throughput cap, idle timeout and max
   control message sizes as supported by the relay version. Reserve headroom
   for connection setup even when inference relay bandwidth is saturated.
+  `qm-relay` lets one client address (an IPv6 /64) open at most
+  `-max-sessions-per-address` sessions (default 64) holding 32 MiB. At a limit
+  it drops sessions left unused for 30 seconds first. Behind a proxy, run it
+  with `-trust-proxy` and have the proxy set `X-Forwarded-For`, or every client
+  counts as local and is not limited. It keeps addresses in memory only, as
+  digests under a random key, for as long as their sessions last.
 - **Cost:** track egress/ingress bytes and peak concurrency separately for
   connection setup vs Shared mode inference. Budget against fixed costs
   and boost/reserve rules; publish aggregate capacity/usage reports without

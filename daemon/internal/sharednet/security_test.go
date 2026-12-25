@@ -1,9 +1,11 @@
 package sharednet
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
@@ -87,5 +89,57 @@ func TestPeersMustProveOrCheckTheDonor(t *testing.T) {
 		if !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("%s: %v", role, err)
 		}
+	}
+}
+
+func TestRelayLimitsEachAddress(t *testing.T) {
+	now := time.Now()
+	relay := NewRelay(RelayConfig{Now: func() time.Time { return now }, TTL: time.Hour, MaxSessions: 5,
+		MaxAddressSessions: 3, MaxAddressBytes: 100, MaxBytes: 150, TrustProxy: true})
+	defer relay.Close()
+	post := func(addr, session string, size int) int {
+		r := httptest.NewRequest(http.MethodPost, RelayPath, bytes.NewReader(make([]byte, size)))
+		r.Header.Set("Content-Type", "application/octet-stream")
+		r.Header.Set("X-Forwarded-For", "203.0.113.99, "+addr) // only the last is the proxy's
+		r.Header.Set(HeaderTicket, netTicket)
+		r.Header.Set(HeaderSession, "session-"+session)
+		r.Header.Set(HeaderRole, "donor")
+		w := httptest.NewRecorder()
+		relay.Handler().ServeHTTP(w, r)
+		return w.Code
+	}
+	expect := func(what string, got, want int) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("%s: HTTP %d, want %d", what, got, want)
+		}
+	}
+	const full = http.StatusServiceUnavailable
+	for i := range 3 {
+		expect("within the limit", post("198.51.100.1", "greedy-"+strconv.Itoa(i), 10), http.StatusAccepted)
+	}
+	expect("a fourth session", post("198.51.100.1", "greedy-3", 10), full)
+	expect("an open session", post("198.51.100.1", "greedy-0", 10), http.StatusAccepted)
+	expect("too many bytes", post("198.51.100.1", "greedy-0", 70), http.StatusTooManyRequests)
+	expect("someone else", post("198.51.100.2", "other-0", 60), http.StatusAccepted)
+	expect("too many bytes in all", post("198.51.100.2", "other-0", 60), http.StatusTooManyRequests)
+	expect("IPv6", post("2001:db8::1", "six-0", 1), http.StatusAccepted)
+	expect("the relay is full", post("2001:db8::2", "six-1", 1), full)
+
+	// Sessions nobody has touched for a while make room; live ones do not.
+	now = now.Add(abandonedAfter / 2)
+	expect("a live session", post("198.51.100.1", "greedy-0", 1), http.StatusAccepted)
+	now = now.Add(abandonedAfter/2 + time.Second)
+	expect("in place of an abandoned one", post("198.51.100.1", "greedy-3", 1), http.StatusAccepted)
+	expect("in place of the other", post("198.51.100.1", "greedy-4", 1), http.StatusAccepted)
+	expect("only live ones left", post("198.51.100.1", "greedy-5", 1), full)
+	if got := relay.Sessions(); got != 5 {
+		t.Fatalf("%d sessions, want 5", got)
+	}
+
+	now = now.Add(2 * time.Hour)
+	expect("after expiry", post("198.51.100.3", "new-0", 7), http.StatusAccepted)
+	if relay.bytes != 7 || len(relay.usage) != 1 {
+		t.Fatalf("still counting %d bytes and %d addresses", relay.bytes, len(relay.usage))
 	}
 }

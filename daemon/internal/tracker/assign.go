@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/clientaddr"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 )
@@ -344,11 +345,11 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 // admitDonorLocked reports whether the donor has a record or may get one, and
 // says why not. A try to add one counts against the address, also when there is
 // no room, because looking for room is slow. Dead records are dropped then.
-func (t *Tracker) admitDonorLocked(id string, from clientAddr, maintainer bool, now time.Time) *refusal {
+func (t *Tracker) admitDonorLocked(id string, from clientaddr.Addr, maintainer bool, now time.Time) *refusal {
 	if t.donors[id] != nil {
 		return nil
 	}
-	if !from.loopback && !t.newDonors.allow(from.key, t.steadyLocked()) {
+	if !from.Loopback && !t.newDonors.allow(from.Key, t.steadyLocked()) {
 		return tooMany("60", "too many new donors from this address")
 	}
 	room := t.maxDonors
@@ -476,7 +477,7 @@ func (t *Tracker) handleAssign(w http.ResponseWriter, r *http.Request) {
 
 // assign answers a verified request. held is the run the donor says it has, or
 // nil.
-func (t *Tracker) assign(req AssignRequest, from clientAddr, models []chainplan.Model, held *chainplan.Run) (AssignResponse, *refusal) {
+func (t *Tracker) assign(req AssignRequest, from clientaddr.Addr, models []chainplan.Model, held *chainplan.Run) (AssignResponse, *refusal) {
 	// One assignment at a time, so that the next one counts this promise.
 	// Planning runs without t.mu.
 	t.assignMu.Lock()
@@ -513,7 +514,7 @@ func (t *Tracker) assign(req AssignRequest, from clientAddr, models []chainplan.
 
 // donorAsked records an assignment request and returns every live donor as of
 // before it, and the asking donor's record.
-func (t *Tracker) donorAsked(req AssignRequest, from clientAddr, now time.Time) ([]chainDonor, *donorRecord, *refusal) {
+func (t *Tracker) donorAsked(req AssignRequest, from clientaddr.Addr, now time.Time) ([]chainDonor, *donorRecord, *refusal) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if refused := t.admitDonorLocked(req.DonorID, from, false, now); refused != nil {

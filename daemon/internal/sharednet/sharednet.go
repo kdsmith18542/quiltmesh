@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/clientaddr"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
@@ -55,6 +56,11 @@ const (
 	maxSessions     = 4096
 	maxFrames       = 256
 	maxMailboxBytes = 16 << 20
+
+	maxAddressSessions = 64
+	maxAddressBytes    = 32 << 20
+	maxBytes           = 1 << 30
+	abandonedAfter     = 30 * time.Second
 )
 
 var (
@@ -120,6 +126,14 @@ type RelayConfig struct {
 	MaxFrames      int
 	MaxMailboxSize int
 	MaxWait        time.Duration
+	// MaxAddressSessions and MaxAddressBytes bound what the sessions one
+	// client address opened may use, and MaxBytes what all of them may.
+	MaxAddressSessions int
+	MaxAddressBytes    int
+	MaxBytes           int
+	// TrustProxy takes client addresses from X-Forwarded-For. Only a relay
+	// reached through a proxy that sets the header may trust it.
+	TrustProxy bool
 }
 
 type mailbox struct {
@@ -129,6 +143,14 @@ type mailbox struct {
 	last        time.Time
 	notify      chan struct{}
 	claims      map[relaywire.Role]string // see HeaderClaim
+	owner       *usage                    // of the address that opened it; nil is not limited
+}
+
+// usage is what one client address holds.
+type usage struct {
+	id       [sha256.Size]byte
+	sessions int
+	bytes    int
 }
 
 // Relay is a bounded in-memory HTTPS relay handler for opaque frames.
@@ -136,6 +158,9 @@ type Relay struct {
 	cfg    RelayConfig
 	mu     sync.Mutex
 	boxes  map[string]*mailbox
+	bytes  int
+	key    [sha256.Size]byte // addresses are kept only as digests under it
+	usage  map[[sha256.Size]byte]*usage
 	closed bool
 }
 
@@ -162,7 +187,18 @@ func NewRelay(cfg RelayConfig) *Relay {
 	if cfg.MaxWait > maxWait {
 		cfg.MaxWait = maxWait
 	}
-	return &Relay{cfg: cfg, boxes: map[string]*mailbox{}}
+	if cfg.MaxAddressSessions <= 0 {
+		cfg.MaxAddressSessions = maxAddressSessions
+	}
+	if cfg.MaxAddressBytes <= 0 {
+		cfg.MaxAddressBytes = maxAddressBytes
+	}
+	if cfg.MaxBytes <= 0 {
+		cfg.MaxBytes = maxBytes
+	}
+	r := &Relay{cfg: cfg, boxes: map[string]*mailbox{}, usage: map[[sha256.Size]byte]*usage{}}
+	_, _ = rand.Read(r.key[:]) // never fails
+	return r
 }
 
 // Handler returns the relay HTTP handler.
@@ -225,22 +261,84 @@ func (b *mailbox) admit(role relaywire.Role, claim string) bool {
 func (r *Relay) pruneLocked(now time.Time) {
 	for key, box := range r.boxes {
 		if now.Sub(box.last) > r.cfg.TTL {
-			delete(r.boxes, key)
+			r.dropLocked(key, box)
 		}
 	}
 }
 
-func (r *Relay) mailboxLocked(ticket, session string, now time.Time) *mailbox {
+func (r *Relay) dropLocked(key string, box *mailbox) {
+	delete(r.boxes, key)
+	r.countLocked(box, -box.bytes)
+	if u := box.owner; u != nil {
+		if u.sessions--; u.sessions == 0 {
+			delete(r.usage, u.id)
+		}
+	}
+}
+
+// countLocked adds n to the bytes box holds.
+func (r *Relay) countLocked(box *mailbox, n int) {
+	box.bytes += n
+	r.bytes += n
+	if box.owner != nil {
+		box.owner.bytes += n
+	}
+}
+
+// evictLocked drops the session unused longest, of owner's if it is not nil,
+// and reports whether there was one. Both ends of a live session keep asking
+// for frames, so one unused for abandonedAfter has been left behind.
+func (r *Relay) evictLocked(owner *usage, now time.Time) bool {
+	var oldestKey string
+	var oldest *mailbox
+	for key, box := range r.boxes {
+		if (owner == nil || box.owner == owner) && now.Sub(box.last) > abandonedAfter &&
+			(oldest == nil || box.last.Before(oldest.last)) {
+			oldestKey, oldest = key, box
+		}
+	}
+	if oldest == nil {
+		return false
+	}
+	r.dropLocked(oldestKey, oldest)
+	return true
+}
+
+// ownerLocked is the usage a new session counts toward. Clients on the relay's
+// own machine are not limited.
+func (r *Relay) ownerLocked(addr clientaddr.Addr) *usage {
+	if addr.Loopback {
+		return nil
+	}
+	mac := hmac.New(sha256.New, r.key[:])
+	mac.Write([]byte(addr.Key))
+	var id [sha256.Size]byte
+	mac.Sum(id[:0])
+	if u := r.usage[id]; u != nil {
+		return u
+	}
+	return &usage{id: id}
+}
+
+func (r *Relay) mailboxLocked(addr clientaddr.Addr, ticket, session string, now time.Time) *mailbox {
 	key := mailboxKey(ticket, session)
 	if box, ok := r.boxes[key]; ok {
 		box.last = now
 		return box
 	}
 	r.pruneLocked(now)
-	if len(r.boxes) >= r.cfg.MaxSessions {
+	owner := r.ownerLocked(addr)
+	if owner != nil && owner.sessions >= r.cfg.MaxAddressSessions && !r.evictLocked(owner, now) {
 		return nil
 	}
-	box := &mailbox{last: now, notify: make(chan struct{})}
+	if len(r.boxes) >= r.cfg.MaxSessions && !r.evictLocked(nil, now) {
+		return nil
+	}
+	box := &mailbox{last: now, notify: make(chan struct{}), owner: owner}
+	if owner != nil {
+		owner.sessions++
+		r.usage[owner.id] = owner
+	}
 	r.boxes[key] = box
 	return box
 }
@@ -281,6 +379,7 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 		writeRelayError(w, http.StatusBadRequest, "invalid frame size")
 		return
 	}
+	addr := clientaddr.FromRequest(req, r.cfg.TrustProxy)
 	now := r.cfg.Now().UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -288,7 +387,7 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 		writeRelayError(w, http.StatusServiceUnavailable, "relay unavailable")
 		return
 	}
-	box := r.mailboxLocked(ticket, session, now)
+	box := r.mailboxLocked(addr, ticket, session, now)
 	if box == nil {
 		writeRelayError(w, http.StatusServiceUnavailable, "relay session limit reached")
 		return
@@ -301,12 +400,14 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 	if role == relaywire.RoleDonor {
 		target = &box.toRequester
 	}
-	if len(*target) >= r.cfg.MaxFrames || box.bytes+len(frame) > r.cfg.MaxMailboxSize {
+	if len(*target) >= r.cfg.MaxFrames || box.bytes+len(frame) > r.cfg.MaxMailboxSize ||
+		r.bytes+len(frame) > r.cfg.MaxBytes ||
+		(box.owner != nil && box.owner.bytes+len(frame) > r.cfg.MaxAddressBytes) {
 		writeRelayError(w, http.StatusTooManyRequests, "relay mailbox full")
 		return
 	}
 	*target = append(*target, append([]byte(nil), frame...))
-	box.bytes += len(frame)
+	r.countLocked(box, len(frame))
 	box.last = now
 	close(box.notify)
 	box.notify = make(chan struct{})
@@ -324,10 +425,7 @@ func (r *Relay) popLocked(box *mailbox, role relaywire.Role) ([]byte, bool) {
 	}
 	frame := (*queue)[0]
 	*queue = (*queue)[1:]
-	box.bytes -= len(frame)
-	if box.bytes < 0 {
-		box.bytes = 0
-	}
+	r.countLocked(box, -len(frame))
 	return frame, true
 }
 
@@ -367,6 +465,7 @@ func (r *Relay) handleGet(w http.ResponseWriter, req *http.Request) {
 	}
 	wait := parseWaitMs(req.Header.Get(HeaderWaitMs), r.cfg.MaxWait)
 	deadline := time.Now().Add(wait)
+	addr := clientaddr.FromRequest(req, r.cfg.TrustProxy)
 	for {
 		now := r.cfg.Now().UTC()
 		r.mu.Lock()
@@ -375,7 +474,7 @@ func (r *Relay) handleGet(w http.ResponseWriter, req *http.Request) {
 			writeRelayError(w, http.StatusServiceUnavailable, "relay unavailable")
 			return
 		}
-		box := r.mailboxLocked(ticket, session, now)
+		box := r.mailboxLocked(addr, ticket, session, now)
 		if box == nil {
 			r.mu.Unlock()
 			writeRelayError(w, http.StatusServiceUnavailable, "relay session limit reached")
@@ -430,7 +529,7 @@ func (r *Relay) Close() {
 	for _, box := range r.boxes {
 		close(box.notify)
 	}
-	r.boxes = map[string]*mailbox{}
+	r.boxes, r.usage, r.bytes = map[string]*mailbox{}, map[[sha256.Size]byte]*usage{}, 0
 }
 
 // Sessions returns the number of live mailboxes (metadata-only diagnostic).

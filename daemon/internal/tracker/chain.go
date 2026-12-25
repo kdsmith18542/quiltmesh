@@ -81,7 +81,7 @@ func canonicalNodeID(id string) bool {
 // chainRequest counts a request against its address and checks it. It answers
 // the request itself when ok is false.
 func (t *Tracker) chainRequest(w http.ResponseWriter, r *http.Request) (ask chainAsk, ok bool) {
-	addr := t.clientAddr(r).key
+	addr := t.clientAddr(r).Key
 	if !t.allowChainRequest(addr) {
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusTooManyRequests, "chain rate limit exceeded")
