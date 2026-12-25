@@ -19,5 +19,5 @@ require kernel.org/pub/linux/libs/security/libcap/psx v1.2.78 // indirect
 
 require (
 	github.com/klauspost/cpuid/v2 v2.0.9 // indirect
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.51.0
 )
