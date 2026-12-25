@@ -17,15 +17,16 @@ func ConfinedCommand(cfg Config) ([]string, error) {
 		return nil, err
 	}
 	raw, err := json.Marshal(innerConfig{
-		StateDir:          cfg.DaemonStateDir,
-		BindPort:          cfg.BindPort,
-		ExtraBindPorts:    cfg.ExtraBindPorts,
-		ConnectPorts:      cfg.ConnectPorts,
-		ExtraReadOnly:     cfg.ExtraReadOnly,
-		ExtraROFiles:      cfg.ExtraROFiles,
-		GPU:               cfg.GPU,
-		StreamSocketsOnly: cfg.StreamSocketsOnly,
-		CgroupReason:      "inherits the caller's cgroup",
+		StateDir:           cfg.DaemonStateDir,
+		BindPort:           cfg.BindPort,
+		ExtraBindPorts:     cfg.ExtraBindPorts,
+		ConnectPorts:       cfg.ConnectPorts,
+		ExtraReadOnly:      cfg.ExtraReadOnly,
+		ExtraROFiles:       cfg.ExtraROFiles,
+		GPU:                cfg.GPU,
+		StreamSocketsOnly:  cfg.StreamSocketsOnly,
+		RequireConfinement: cfg.RequireConfinement,
+		CgroupReason:       "inherits the caller's cgroup",
 	})
 	if err != nil {
 		return nil, err

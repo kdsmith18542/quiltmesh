@@ -23,6 +23,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/compression"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
@@ -186,8 +187,28 @@ func loadSharedDonorConfig(path string, entries []catalog.Entry, st *store.Store
 	return buildSharedDonorPlan(cfg, entries, st, stageCfg, priorityVerifier)
 }
 
+// hostingConfined refuses to host for others if the governor reports that it
+// could not limit this daemon's files or sockets. A daemon that runs without
+// the governor has no report, and whoever runs it confines it.
+func hostingConfined(report string) error {
+	if strings.TrimSpace(report) == "" {
+		return nil
+	}
+	var r supervisor.Report
+	if err := json.Unmarshal([]byte(report), &r); err != nil {
+		return fmt.Errorf("shared donor: sandbox report: %w", err)
+	}
+	if missing := r.Unconfined(); missing != "" {
+		return fmt.Errorf("shared donor: this system does not enforce %s, so it cannot host for others", missing)
+	}
+	return nil
+}
+
 // buildSharedDonorPlan checks a donor's settings against the catalogue.
 func buildSharedDonorPlan(cfg sharedDonorFile, entries []catalog.Entry, st *store.Store, stageCfg stageexec.Config, priorityVerifier sharednode.PriorityVerifier) (*sharedDonorPlan, error) {
+	if err := hostingConfined(os.Getenv("QUILTMESH_SANDBOX_REPORT")); err != nil {
+		return nil, err
+	}
 	cfg.Stage = strings.TrimSpace(cfg.Stage)
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if cfg.Schema != 0 || strings.TrimSpace(cfg.ModelID) == "" {

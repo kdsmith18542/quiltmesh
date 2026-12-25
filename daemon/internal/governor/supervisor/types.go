@@ -56,6 +56,21 @@ func (r Report) LayerStatusOf(name string) (Layer, bool) {
 	return Layer{}, false
 }
 
+// Unconfined names the layer that is missing if this process can reach any file
+// or open any kind of socket, or returns "". Such a process must not compute
+// for strangers. An older kernel that enforces only part of a layer passes.
+func (r Report) Unconfined() string {
+	if r.Platform != "linux" {
+		return ""
+	}
+	for _, name := range []string{"landlock", "seccomp"} {
+		if l, ok := r.LayerStatusOf(name); !ok || l.Status == StatusUnavailable {
+			return name
+		}
+	}
+	return ""
+}
+
 // FinalizeReport computes the overall mode honestly: all layers enforced ->
 // enforced; at least one layer enforced -> degraded; none -> unavailable.
 func FinalizeReport(r Report) Report {

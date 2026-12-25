@@ -40,6 +40,7 @@ type innerConfig struct {
 	ExtraRWFiles        []string `json:"extraRWFiles"`
 	GPU                 bool     `json:"gpu"`
 	StreamSocketsOnly   bool     `json:"streamSocketsOnly"`
+	RequireConfinement  bool     `json:"requireConfinement,omitempty"`
 	CPUPct              float64  `json:"cpuPct"`
 	MemoryBytes         uint64   `json:"memoryBytes"`
 	TasksMax            int      `json:"tasksMax"`
@@ -357,6 +358,7 @@ func (s *linuxSupervisor) startOne(cfg Config, useSystemd bool, systemdRunPath, 
 		ExtraRWFiles:        append([]string(nil), cfg.ExtraRWFiles...),
 		GPU:                 cfg.GPU,
 		StreamSocketsOnly:   cfg.StreamSocketsOnly,
+		RequireConfinement:  cfg.RequireConfinement,
 		CPUPct:              cfg.CPUPct,
 		MemoryBytes:         cfg.MemoryBytes,
 		TasksMax:            cfg.TasksMax,
@@ -902,6 +904,10 @@ func ExecInner(args []string) int {
 	})
 	repJSON, _ := json.Marshal(rep)
 	_, _ = fmt.Fprintf(os.Stderr, "%s%s\n", sandboxReportPrefix, repJSON)
+	if missing := rep.Unconfined(); cfg.RequireConfinement && missing != "" {
+		fmt.Fprintf(os.Stderr, "sandbox-exec: not started: this system does not enforce %s\n", missing)
+		return 3
+	}
 
 	env := envValueWith(os.Environ(), "QUILTMESH_SANDBOX_REPORT", string(repJSON))
 	env = envValueWith(env, "TMPDIR", filepath.Join(cfg.StateDir, "tmp"))

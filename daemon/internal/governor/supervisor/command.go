@@ -44,7 +44,10 @@ type Config struct {
 	// Landlock confines to BindPort/ConnectPorts): no UDP, raw, netlink or
 	// MPTCP sockets and no io_uring. For Shared-mode workers; the daemon
 	// itself needs UDP for DNS.
-	StreamSocketsOnly   bool
+	StreamSocketsOnly bool
+	// RequireConfinement refuses to start the command where the system cannot
+	// limit its files or sockets, instead of only reporting it. Linux only.
+	RequireConfinement  bool
 	CPUPct              float64
 	MemoryMiB           uint64
 	MemoryBytes         uint64

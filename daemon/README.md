@@ -398,7 +398,9 @@ Wiring in this build:
   include the metadata-only `sandbox` report, and the app shows a
   degraded-sandbox notice. Missing/failed systemd-user cgroup delegation falls
   back to direct Landlock/seccomp launch and reports `cgroup` and
-  `local-executor` unavailable with reasons.
+  `local-executor` unavailable with reasons. Without Landlock or seccomp the
+  daemon still runs Local, but refuses to host for others, and a Skippy stage
+  does not start. An older kernel that limits files but not TCP ports passes.
 - **Windows and macOS supervisor adapters (`cmd/qm-governor
   -supervise-daemon`, `internal/governor/supervisor`):** Windows creates the
   daemon suspended with `PROC_THREAD_ATTRIBUTE_JOB_LIST` and

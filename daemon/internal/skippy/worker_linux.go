@@ -252,6 +252,8 @@ func (w *worker) command(ctx context.Context, args []string, bind, connect []uin
 		GPU:            w.opts.GPU,
 
 		StreamSocketsOnly: true,
+		// A stage computes what other people's computers send it.
+		RequireConfinement: true,
 		// The environment is built here, so nothing can override the opt-out.
 		Env: []string{"HOME=" + w.dir, "TMPDIR=" + w.dir, "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
 			"DO_NOT_TRACK=1",
