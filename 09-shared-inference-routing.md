@@ -432,7 +432,10 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   merges prefix+remainder and the over-wire receipt validation binds the
   merged full output to the donor's full output hash, so inconsistent
   continuation fails closed. Relay 429 mailbox-full responses are bounded
-  back-pressure retries rather than dropped frames. Each peer claims its side
+  back-pressure retries rather than dropped frames. A request that fails or
+  hangs on the way is repeated for up to 10 seconds under the same
+  `X-QM-Frame` number, so its frame still arrives once
+  ([relay-resend](docs/design/relay-resend.md)). Each peer claims its side
   of a session with an `X-QM-Claim` value; the relay then refuses other
   clients on that side with 409. Session IDs and tickets are public, so a
   donor signs its introduce with its node key, and a requester sends nothing

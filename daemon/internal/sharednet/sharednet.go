@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/clientaddr"
@@ -149,7 +150,8 @@ type mailbox struct {
 	opened      time.Time
 	notify      chan struct{}
 	claims      map[relaywire.Role]string // see HeaderClaim
-	owner       *usage                    // of the address that opened it; nil is not limited
+	lanes       map[relaywire.Role]*laneSet
+	owner       *usage // of the address that opened it; nil is not limited
 }
 
 // usage is what one client address holds.
@@ -409,6 +411,11 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
 		return
 	}
+	at, ok := parseLane(req)
+	if !ok {
+		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
+		return
+	}
 	media, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if err != nil || media != "application/octet-stream" {
 		writeRelayError(w, http.StatusUnsupportedMediaType, "content type must be application/octet-stream")
@@ -446,6 +453,12 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 		writeRelayError(w, http.StatusConflict, "relay session in use")
 		return
 	}
+	post := box.lanesLocked(r, role, at).post(at)
+	if post != nil && at.number <= *post {
+		at.echo(w)
+		w.WriteHeader(http.StatusAccepted) // a repeat of a frame already stored
+		return
+	}
 	target := &box.toDonor
 	if role == relaywire.RoleDonor {
 		target = &box.toRequester
@@ -458,10 +471,13 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 	}
 	*target = append(*target, append([]byte(nil), frame...))
 	r.countLocked(box, len(frame))
+	if post != nil {
+		*post = at.number
+	}
 	box.last = now
 	close(box.notify)
 	box.notify = make(chan struct{})
-	relayHeaders(w)
+	at.echo(w)
 	w.WriteHeader(http.StatusAccepted)
 }
 
@@ -474,6 +490,7 @@ func (r *Relay) popLocked(box *mailbox, role relaywire.Role) ([]byte, bool) {
 		return nil, false
 	}
 	frame := (*queue)[0]
+	(*queue)[0] = nil
 	*queue = (*queue)[1:]
 	r.countLocked(box, -len(frame))
 	return frame, true
@@ -513,6 +530,12 @@ func (r *Relay) handleGet(w http.ResponseWriter, req *http.Request) {
 		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
 		return
 	}
+	at, ok := parseLane(req)
+	if !ok {
+		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
+		return
+	}
+	at.echo(w)
 	wait := parseWaitMs(req.Header.Get(HeaderWaitMs), r.cfg.MaxWait)
 	deadline := time.Now().Add(wait)
 	addr := clientaddr.FromRequest(req, r.cfg.TrustProxy)
@@ -535,7 +558,13 @@ func (r *Relay) handleGet(w http.ResponseWriter, req *http.Request) {
 			writeRelayError(w, http.StatusConflict, "relay session in use")
 			return
 		}
-		if frame, ok := r.popLocked(box, role); ok {
+		frame, stale := r.fetchLocked(box, role, at)
+		if stale {
+			r.mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if frame != nil {
 			r.mu.Unlock()
 			relayHeaders(w)
 			w.Header().Set("Content-Type", "application/octet-stream")
@@ -616,6 +645,11 @@ type Endpoint struct {
 	http      *http.Client
 	wait      time.Duration
 	claim     string
+
+	instance     string
+	posts, polls laneClient
+	tryTime      time.Duration
+	resends      atomic.Bool // the relay has shown that it knows HeaderFrame
 }
 
 // NewEndpoint validates the HTTPS relay-only path and creates a client.
@@ -653,7 +687,7 @@ func NewEndpoint(cfg EndpointConfig) (*Endpoint, error) {
 	return &Endpoint{
 		claim:    cfg.Claim,
 		frameURL: base.String(), ticket: cfg.RelayTicket, sessionID: cfg.SessionID,
-		role: role, http: client, wait: wait,
+		role: role, http: client, wait: wait, instance: newInstance(), tryTime: tryTime,
 	}, nil
 }
 
@@ -672,13 +706,14 @@ func donorClaim(key ed25519.PrivateKey, sessionID string) string {
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
-func (e *Endpoint) setHeaders(req *http.Request) {
+func (e *Endpoint) setHeaders(req *http.Request, lane int, number uint64) {
 	req.Header.Set(HeaderTicket, e.ticket)
 	req.Header.Set(HeaderSession, e.sessionID)
 	req.Header.Set(HeaderRole, string(e.role))
 	if e.claim != "" {
 		req.Header.Set(HeaderClaim, e.claim)
 	}
+	req.Header.Set(HeaderFrame, laneAt{e.instance, lane, number}.String())
 }
 
 const maxRelayBackpressureWait = 30 * time.Second
@@ -687,7 +722,8 @@ const maxRelayBackpressureWait = 30 * time.Second
 // 429 mailbox-full response is treated as back-pressure and retried with
 // capped backoff while ctx allows (at most 30s when ctx has no deadline), so
 // large multi-chunk tensors remain preemption-safe under a small relay
-// mailbox without dropping or reordering frames.
+// mailbox without dropping or reordering frames. A post that fails on the way
+// is repeated; see HeaderFrame.
 func (e *Endpoint) Send(ctx context.Context, frame []byte) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -695,25 +731,38 @@ func (e *Endpoint) Send(ctx context.Context, frame []byte) error {
 	if e == nil || len(frame) == 0 || len(frame) > relaywire.MaxFrameBytes {
 		return ErrInvalidFrame
 	}
+	lane, number, err := e.posts.take(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRelayRejected, err)
+	}
+	// A late copy of this post may still reach the relay, so its number is
+	// never used again, even if it failed.
+	defer e.posts.release(lane, true)
 	start := time.Now()
 	backoff := 10 * time.Millisecond
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.frameURL, bytes.NewReader(frame))
-		if err != nil {
-			return ErrInvalidConfig
-		}
-		e.setHeaders(req)
-		req.Header.Set("Content-Type", "application/octet-stream")
-		resp, err := e.http.Do(req)
-		if err != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("%w: %v", ErrRelayRejected, ctx.Err())
+		var status int
+		var body []byte
+		err := e.repeat(ctx, func(ctx context.Context, try *attempt) error {
+			try.allow(len(frame))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.frameURL, bytes.NewReader(frame))
+			if err != nil {
+				return ErrInvalidConfig
 			}
-			return fmt.Errorf("%w: %v", ErrRelayRejected, err)
+			e.setHeaders(req, lane, number)
+			req.Header.Set("Content-Type", "application/octet-stream")
+			resp, err := e.do(req)
+			if err != nil {
+				return err
+			}
+			body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+			status = resp.StatusCode
+			resp.Body.Close()
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		status := resp.StatusCode
-		resp.Body.Close()
 		if status == http.StatusAccepted || status == http.StatusOK {
 			return nil
 		}
@@ -723,19 +772,10 @@ func (e *Endpoint) Send(ctx context.Context, frame []byte) error {
 		if _, hasDeadline := ctx.Deadline(); !hasDeadline && time.Since(start) >= maxRelayBackpressureWait {
 			return fmt.Errorf("%w: HTTP 429", ErrRelayRejected)
 		}
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return fmt.Errorf("%w: %v", ErrRelayRejected, ctx.Err())
-		case <-timer.C:
+		if err := sleep(ctx, backoff); err != nil {
+			return fmt.Errorf("%w: %v", ErrRelayRejected, err)
 		}
-		if backoff < 250*time.Millisecond {
-			backoff *= 2
-			if backoff > 250*time.Millisecond {
-				backoff = 250 * time.Millisecond
-			}
-		}
+		backoff = min(2*backoff, 250*time.Millisecond)
 	}
 }
 
@@ -744,9 +784,8 @@ func (e *Endpoint) Recv(ctx context.Context) ([]byte, error) {
 	if e == nil {
 		return nil, ErrInvalidConfig
 	}
-	waitMS := strconv.FormatInt(e.wait.Milliseconds(), 10)
 	for {
-		raw, err := e.recvOnce(ctx, waitMS)
+		raw, err := e.recvOnce(ctx, e.wait)
 		if err != nil || raw != nil {
 			return raw, err
 		}
@@ -759,42 +798,55 @@ func (e *Endpoint) TryRecv(ctx context.Context) ([]byte, error) {
 	if e == nil {
 		return nil, ErrInvalidConfig
 	}
-	return e.recvOnce(ctx, "0")
+	return e.recvOnce(ctx, 0)
 }
 
 // recvOnce makes one GET; a 204 (no frame before the wait ends) is nil, nil.
-func (e *Endpoint) recvOnce(ctx context.Context, waitMS string) ([]byte, error) {
+// If it fails, the frame it may have taken comes with the next one.
+func (e *Endpoint) recvOnce(ctx context.Context, wait time.Duration) (raw []byte, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.frameURL, nil)
+	lane, number, err := e.polls.take(ctx)
 	if err != nil {
-		return nil, ErrInvalidConfig
+		return nil, err
 	}
-	e.setHeaders(req)
-	req.Header.Set(HeaderWaitMs, waitMS)
-	resp, err := e.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrRelayRejected, err)
-	}
-	if resp.StatusCode == http.StatusNoContent {
-		resp.Body.Close()
-		return nil, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		resp.Body.Close()
-		return nil, relayHTTPError(resp.StatusCode, body)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, relaywire.MaxFrameBytes+1))
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("%w: read frame", ErrRelayRejected)
-	}
-	if len(raw) == 0 || len(raw) > relaywire.MaxFrameBytes {
-		return nil, ErrInvalidFrame
-	}
-	return raw, nil
+	answered := false
+	defer func() { e.polls.release(lane, answered) }()
+	err = e.repeat(ctx, func(ctx context.Context, try *attempt) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.frameURL, nil)
+		if err != nil {
+			return ErrInvalidConfig
+		}
+		e.setHeaders(req, lane, number)
+		req.Header.Set(HeaderWaitMs, strconv.FormatInt(wait.Milliseconds(), 10))
+		try.add(wait)
+		resp, err := e.do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNoContent {
+			answered = true
+			return nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			return relayHTTPError(resp.StatusCode, body)
+		}
+		try.allow(int(min(max(resp.ContentLength, 0), relaywire.MaxFrameBytes)))
+		got, err := io.ReadAll(io.LimitReader(resp.Body, relaywire.MaxFrameBytes+1))
+		if err != nil {
+			return &lostError{errors.New("read frame")}
+		}
+		answered = true
+		if len(got) == 0 || len(got) > relaywire.MaxFrameBytes {
+			return ErrInvalidFrame
+		}
+		raw = got
+		return nil
+	})
+	return raw, err
 }
 
 // PeerConfig configures a production relay-only Shared protocol peer.
@@ -1020,9 +1072,19 @@ func (p *Peer) Close() error {
 // bounded timeout for tests/dev callers that do not inject one. Loopback tests
 // should inject httptest.Server.Client() to trust the ephemeral test CA.
 func DefaultTLSClient() *http.Client {
-	// ForceAttemptHTTP2: setting TLSClientConfig would otherwise turn HTTP/2
-	// off, and one shared connection keeps its send window between tokens.
-	return &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ForceAttemptHTTP2: true,
-	}}
+	return &http.Client{Timeout: 15 * time.Second, Transport: RelayTransport(&tls.Config{MinVersion: tls.VersionTLS13})}
+}
+
+// RelayTransport returns the transport for a relay client.
+func RelayTransport(conf *tls.Config) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig: conf,
+		// Setting TLSClientConfig would otherwise turn HTTP/2 off, and one
+		// shared connection keeps its send window between tokens.
+		ForceAttemptHTTP2: true,
+		// Every request shares that connection, so a dead one is found and
+		// closed soon enough for a repeat to use another.
+		HTTP2:               &http.HTTP2Config{SendPingTimeout: 2 * time.Second, PingTimeout: 2 * time.Second},
+		TLSHandshakeTimeout: 5 * time.Second,
+	}
 }
