@@ -321,6 +321,8 @@ export interface ApiSeedStatus {
   announceOk: boolean;
   announceError?: string;
   lastError?: string;
+  /** Who the announced addresses let in; absent from older daemons. */
+  reach?: 'public' | 'home' | 'blocked';
 }
 
 export interface ApiDonationSettings {

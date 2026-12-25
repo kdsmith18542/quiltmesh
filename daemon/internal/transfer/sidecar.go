@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +32,7 @@ type sidecarEvent struct {
 	Msg       string            `json:"msg"`
 	Peers     []json.RawMessage `json:"peers"`
 	Outboard  []byte            `json:"outboard"`
+	Addr      string            `json:"addr"`
 }
 
 type sidecar struct {
@@ -44,9 +47,16 @@ type sidecar struct {
 	onExit       func()
 	onUpload     func(uint64)
 	onDownload   func(uint64)
+	onExternal   func()
 	rateMbit     float64
 	downRateMbit float64
 	rateSet      bool
+
+	// external is the public address the router opened for seeding, if any.
+	external atomic.Pointer[netip.AddrPort]
+	// behindNAT is set when the router opened a port but is itself behind
+	// another NAT, so its address is not public.
+	behindNAT atomic.Bool
 
 	writeMu sync.Mutex
 
@@ -82,6 +92,42 @@ func (s *sidecar) setOnUpload(fn func(uint64)) {
 	s.startMu.Lock()
 	s.onUpload = fn
 	s.startMu.Unlock()
+}
+
+// setOnExternal registers a callback for a change of the router-opened address.
+func (s *sidecar) setOnExternal(fn func()) {
+	s.startMu.Lock()
+	s.onExternal = fn
+	s.startMu.Unlock()
+}
+
+// externalAddr returns the public address the router opened, or nil.
+func (s *sidecar) externalAddr() *netip.AddrPort {
+	if s == nil {
+		return nil
+	}
+	return s.external.Load()
+}
+
+// setExternal stores the router-opened address. An address that is not public
+// (a router behind another router) helps nobody and counts as none.
+func (s *sidecar) setExternal(raw string) {
+	var next *netip.AddrPort
+	ap, err := netip.ParseAddrPort(raw)
+	if err == nil && publicAddr(ap.Addr()) {
+		next = &ap
+	}
+	s.behindNAT.Store(err == nil && next == nil)
+	prev := s.external.Swap(next)
+	if (prev == nil && next == nil) || (prev != nil && next != nil && *prev == *next) {
+		return
+	}
+	s.startMu.Lock()
+	fn := s.onExternal
+	s.startMu.Unlock()
+	if fn != nil {
+		go fn()
+	}
 }
 
 // setOnDownload registers a callback for session peer-fetch byte metering.
@@ -161,6 +207,10 @@ func (s *sidecar) readLoop(out io.Reader, cmd *exec.Cmd, done chan struct{}) {
 			}
 			continue
 		}
+		if ev.Ev == "external_addr" {
+			s.setExternal(ev.Addr)
+			continue
+		}
 		s.subsMu.Lock()
 		ch := s.subs[ev.ID]
 		s.subsMu.Unlock()
@@ -172,6 +222,8 @@ func (s *sidecar) readLoop(out io.Reader, cmd *exec.Cmd, done chan struct{}) {
 		}
 	}
 	_ = cmd.Wait()
+	s.external.Store(nil)
+	s.behindNAT.Store(false)
 	close(done)
 	s.startMu.Lock()
 	onExit := s.onExit

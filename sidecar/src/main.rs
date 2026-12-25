@@ -13,6 +13,9 @@
 //!   outboard {id, tile_id, peers}           -> outboard {id, outboard} (Bao proof)
 //!   shutdown {id}                           -> ack {id}
 //!
+//! Sent unasked: upload/download {bytes}, and external_addr {addr} when the
+//! router opens a port for seeding (empty when it closes).
+//!
 //! Bulk bytes never cross IPC: the sidecar writes verified pieces straight
 //! into the sparse model file. Bulk bytes never go through relays: only
 //! direct IP paths are accepted.
@@ -365,6 +368,7 @@ pub async fn run_sidecar() -> Result<()> {
         peer_book.clone(),
         priority_book.clone(),
         uploads,
+        tx.clone(),
     ));
     let seeds: Arc<tokio::sync::Mutex<HashMap<u64, seed::SeedHandle>>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));

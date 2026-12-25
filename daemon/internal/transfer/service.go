@@ -268,6 +268,7 @@ func New(cfg Config) *Service {
 		s.sidecar.setOnExit(s.handleSidecarExit)
 		s.sidecar.setOnUpload(s.handleUploadBytes)
 		s.sidecar.setOnDownload(s.handleDownloadBytes)
+		s.sidecar.setOnExternal(s.handleExternalAddr)
 	}
 	if cfg.Store != nil {
 		s.uploadMonth, s.uploadBytes = cfg.Store.UploadUsage(now())
@@ -1201,7 +1202,7 @@ func (s *Service) announceTracker(ctx context.Context, tr *tracker.Client, model
 	ann := tracker.AnnounceRequest{
 		Man:    digest,
 		Have:   "all",
-		Ticket: ticket,
+		Ticket: withExternalAddr(ticket, s.sidecar.externalAddr()),
 	}
 	if s.operatorTrust != nil && len(s.nodeKey) == ed25519.PrivateKeySize {
 		if certEnv := s.operatorTrust.CertificateEnvelope(); certEnv != nil {

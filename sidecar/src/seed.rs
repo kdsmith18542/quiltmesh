@@ -208,6 +208,7 @@ pub struct SeedService {
     uploads: Arc<UploadGate>,
     endpoint: tokio::sync::Mutex<Option<SharedEndpoint>>,
     mapping: tokio::sync::Mutex<MappingState>,
+    events: tokio::sync::mpsc::UnboundedSender<Value>,
 }
 
 impl SeedService {
@@ -216,6 +217,7 @@ impl SeedService {
         peers: Arc<PeerBook>,
         priorities: Arc<PriorityBook>,
         uploads: Arc<UploadGate>,
+        events: tokio::sync::mpsc::UnboundedSender<Value>,
     ) -> Self {
         SeedService {
             limiter,
@@ -225,6 +227,7 @@ impl SeedService {
             uploads,
             endpoint: tokio::sync::Mutex::new(None),
             mapping: tokio::sync::Mutex::new(MappingState::default()),
+            events,
         }
     }
 
@@ -236,16 +239,16 @@ impl SeedService {
         if st.client.is_none() {
             let client = portmapper::Client::new(portmapper::Config::default());
             let mut changed = client.watch_external_address();
+            let events = self.events.clone();
             tokio::spawn(async move {
-                let mut announced = false;
+                // The daemon adds this address to its tracker announces, so
+                // peers outside the home network can connect.
                 while changed.changed().await.is_ok() {
-                    let addr = *changed.borrow();
-                    if let Some(addr) = addr {
-                        if !announced {
-                            announced = true;
-                            eprintln!("qm-transfer: router port mapping active: {addr}");
-                        }
-                    }
+                    let addr = changed.borrow_and_update().map(|a| a.to_string());
+                    let _ = events.send(serde_json::json!({
+                        "ev": "external_addr",
+                        "addr": addr.unwrap_or_default(),
+                    }));
                 }
             });
             st.client = Some(client);

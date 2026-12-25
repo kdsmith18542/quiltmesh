@@ -58,6 +58,16 @@ export function describeSeedStatus(status: ApiSeedStatus | null | undefined, now
   })();
   switch (status.state) {
     case 'seeding':
+      if (status.reach === 'home' || status.reach === 'blocked') {
+        return {
+          tone: 'waiting',
+          headline: `Sharing ${plural(status.seeding, 'model')} at home only`,
+          detail:
+            status.reach === 'blocked'
+              ? "Others can't connect yet. Your internet provider or a second router is in the way."
+              : "Others can't connect yet. Try turning on UPnP in your router.",
+        };
+      }
       return {
         tone: status.announceOk ? 'on' : 'error',
         headline: `Sharing ${plural(status.seeding, 'model')}`,

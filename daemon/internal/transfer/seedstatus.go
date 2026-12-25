@@ -42,6 +42,7 @@ type SeedStatus struct {
 	AnnounceOK    bool       `json:"announceOk"`
 	AnnounceError string     `json:"announceError,omitempty"`
 	LastError     string     `json:"lastError,omitempty"`
+	Reach         string     `json:"reach,omitempty"` // SeedReach*, while seeding
 }
 
 const maxStatusErrorLen = 200
@@ -101,7 +102,13 @@ func (s *Service) SeedStatus() SeedStatus {
 			st.Starting++
 		} else {
 			st.Seeding++
+			if st.Reach != SeedReachPublic {
+				st.Reach = ticketReach(withExternalAddr(seed.ticket, s.sidecar.externalAddr()))
+			}
 		}
+	}
+	if st.Reach == SeedReachHome && s.sidecar != nil && s.sidecar.behindNAT.Load() {
+		st.Reach = SeedReachBlocked
 	}
 	switch {
 	case !s.settings.Seeding:

@@ -17,6 +17,19 @@ describe('describeSeedStatus', () => {
     expect(view).toEqual({ tone: 'on', headline: 'Sharing 2 models', detail: 'Listed on the tracker 3 minutes ago.' });
   });
 
+  it('says when only the home network can connect', () => {
+    const view = describeSeedStatus({ ...base, state: 'seeding', seeding: 1, announceOk: true, reach: 'home' }, now);
+    expect(view?.tone).toBe('waiting');
+    expect(view?.headline).toBe('Sharing 1 model at home only');
+    expect(view?.detail).toContain('UPnP');
+    const blocked = describeSeedStatus({ ...base, state: 'seeding', seeding: 1, announceOk: true, reach: 'blocked' }, now);
+    expect(blocked?.headline).toBe('Sharing 1 model at home only');
+    expect(blocked?.detail).not.toContain('UPnP');
+    expect(describeSeedStatus({ ...base, state: 'seeding', seeding: 1, announceOk: true, reach: 'public' }, now)?.headline).toBe(
+      'Sharing 1 model',
+    );
+  });
+
   it('flags a failed tracker announce while seeding', () => {
     const view = describeSeedStatus(
       { ...base, state: 'seeding', seeding: 1, lastAnnounce: '2026-12-21T11:59:50Z', announceError: 'x' },
