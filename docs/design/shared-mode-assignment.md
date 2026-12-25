@@ -37,7 +37,7 @@ downloaded and chats with it.
   workers stay loaded between replies.
 - Donor-to-donor slice downloads; slices come from the mirror and the
   manifest's sources.
-- Other catalog chat models, which first need signed tokenizer data.
+- Catalog chat models other than Qwen3 8B and Qwen4 35B A3B.
 - Several replies at once on one donor.
 
 **Must not happen**
@@ -341,7 +341,7 @@ Each step is usable in tests without the next.
 ## Next projects
 
 Windows donors; keeping chain links, leases and KV state warm across replies;
-tokenizer data for the other catalog models; a measured speed estimate; a
+enabling the other catalog chat models; a measured speed estimate; a
 headless CLI for local and operator workflows
 ([plan](headless-cli.md)).
 

@@ -9,9 +9,10 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 )
 
-func TestQwen8BIsEnabled(t *testing.T) {
+func TestEnabledModels(t *testing.T) {
 	ms, err := Models()
-	if err != nil || len(ms) != 1 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 {
+	if err != nil || len(ms) != 2 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
+		ms[1].ID != "qwen4-35b-a3b-q4km" || ms[1].Layers != 40 {
 		t.Fatalf("%v %v", ms, err)
 	}
 	m := ms[0]
@@ -223,10 +224,6 @@ func TestFromEntryRefusesAShapeTheTilesContradict(t *testing.T) {
 		}
 	}
 }
-
-// qwen4Shape is what Qwen4-35B-A3B needs once it is enabled.
-var qwen4Shape = Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
-	Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}, ExtraMemory: 256 * mib}
 
 // The peaks were measured on CPU stages with a context of 4096 and prompts of
 // up to 3900 tokens. The 19-40 run is left out: it was measured only with a

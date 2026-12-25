@@ -69,12 +69,17 @@ func (m Model) tiedHead() bool {
 // maxOtherBytes bounds the other/ tiles a model may leave uncosted.
 const maxOtherBytes = 64 << 20
 
+// qwen4Shape also covers the working buffers of its residual streams.
+var qwen4Shape = Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
+	Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}, ExtraMemory: 256 << 20}
+
 // enabled lists the shared models in fill order.
 var enabled = []struct {
 	id    string
 	shape Shape
 }{
 	{"qwen3-8b-q4km", Shape{KVHeads: 8, KVHeadDim: 128}},
+	{"qwen4-35b-a3b-q4km", qwen4Shape},
 }
 
 // Models returns the enabled models in fill order.
