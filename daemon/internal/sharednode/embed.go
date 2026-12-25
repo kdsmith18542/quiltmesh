@@ -67,6 +67,10 @@ type EmbedDonorResult struct {
 
 const defaultMaxEmbedBytes = 4 << 20
 
+// embedGrantWait is how long a requester waits for the donor to answer its
+// offer, which a donor does at once.
+const embedGrantWait = 10 * time.Second
+
 // ServeEmbedDonor runs the donor side of one embedding session. It sends
 // content-free gen_decline/gen_error on admission or execution failures and
 // never logs vectors.
@@ -326,18 +330,23 @@ func RequestEmbed(ctx context.Context, link Link, req EmbedRequest) (*EmbedRespo
 		// One forward per embed request (maxTokens 1) joins the donor queue
 		// before the offer, matching the whole-model requester.
 		if err := waitInQueue(ctx, link, req.Manifest, "model", offer.Req, offer.Session, 1, deadline, req.Queue); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
 		}
 	}
 	if err := link.SendMessage(ctx, offer); err != nil {
-		return nil, fmt.Errorf("%w: send embed_offer: %v", ErrProtocol, err)
+		return nil, fmt.Errorf("%w: %w: send embed_offer: %v", ErrNotStarted, ErrProtocol, err)
 	}
-	grant, err := link.RecvMessage(ctx)
+	grantCtx, cancel := context.WithTimeout(ctx, embedGrantWait)
+	defer cancel()
+	grant, err := link.RecvMessage(grantCtx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: receive embed grant: %v", ErrProtocol, err)
+		return nil, fmt.Errorf("%w: %w: receive embed grant: %v", ErrNotStarted, ErrProtocol, err)
 	}
 	switch grant.Type {
 	case sharedproto.TypeGenDecline:
+		if grant.Reason == string(sharedproto.ErrCodeBusy) {
+			return nil, fmt.Errorf("%w: %w: %s", ErrNotStarted, ErrDeclined, grant.Reason)
+		}
 		return nil, fmt.Errorf("%w: %s", ErrDeclined, grant.Reason)
 	case sharedproto.TypeGenAccept:
 	default:

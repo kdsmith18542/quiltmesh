@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math"
+	mathrand "math/rand/v2"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
@@ -60,8 +62,19 @@ type EmbedResponse struct {
 	Labels    *rolecert.Labels         `json:"labels,omitempty"`
 }
 
+// How long an embedding request keeps trying a busy donor, and one that no
+// tracker lists, which happens for a moment between a donor's sessions.
+const (
+	embedRetryPause    = 200 * time.Millisecond
+	embedRetryMaxPause = 500 * time.Millisecond
+	embedNoRouteWindow = 1500 * time.Millisecond
+	embedBusyWindow    = 15 * time.Second
+)
+
 // RequestEmbedShared performs one route selection + relay-only Shared
-// embedding request and applies the resulting receipt. Activity metadata is
+// embedding request and applies the resulting receipt. A donor serves one
+// request at a time, so while it is busy or opening its next session the
+// request is tried again for a short while. Activity metadata is
 // model id, token count and dim only — never text or vectors (08).
 func (s *Service) RequestEmbedShared(ctx context.Context, req EmbedRequest) (*EmbedResponse, error) {
 	start := time.Now()
@@ -88,7 +101,51 @@ func (s *Service) RequestEmbedShared(ctx context.Context, req EmbedRequest) (*Em
 }
 
 func (s *Service) requestEmbedShared(ctx context.Context, req EmbedRequest) (*EmbedResponse, error) {
-	return s.requestEmbedSharedOpts(ctx, req, requestOptions{})
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if req.DeadlineMs <= sharedproto.MaxDeadlineMs {
+		deadline := sharednode.DefaultDeadlineMs * time.Millisecond
+		if req.DeadlineMs > 0 {
+			deadline = time.Duration(req.DeadlineMs) * time.Millisecond
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, deadline)
+		defer cancel()
+	}
+	start := time.Now()
+	var busy error
+	for pause := embedRetryPause; ; pause = min(2*pause, embedRetryMaxPause) {
+		resp, err := s.requestEmbedSharedOpts(ctx, req, requestOptions{})
+		if err == nil {
+			return resp, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		window := embedNoRouteWindow
+		switch {
+		case len(req.Routes) > 0: // only discovery finds the donor's next session
+			return nil, err
+		case errors.Is(err, sharednode.ErrNotStarted):
+			busy = err
+		case !errors.Is(err, ErrNoRoute):
+			return nil, err
+		}
+		if busy != nil {
+			window = embedBusyWindow
+		}
+		if time.Since(start)+pause > window {
+			if busy != nil {
+				return nil, busy
+			}
+			return nil, err
+		}
+		// Uneven pauses keep waiting requesters from trying all at once.
+		if err := s.pause(ctx, pause/2+mathrand.N(pause/2)); err != nil {
+			return nil, err
+		}
+	}
 }
 
 func (s *Service) requestEmbedSharedOpts(ctx context.Context, req EmbedRequest, opts requestOptions) (*EmbedResponse, error) {
@@ -193,13 +250,13 @@ func (s *Service) requestEmbedSharedOpts(ctx context.Context, req EmbedRequest, 
 	peer, err := sharednet.OpenPeer(reqCtx, sharednet.PeerConfig{
 		RelayURL: chosen.RelayURL, RelayTicket: chosen.RelayTicket, SessionID: sessionID,
 		Role: relaywire.RoleRequester, Mode: sharedflow.ModeWhole,
-		HTTP: s.HTTP, Now: nowFn, RelayClock: s.Now == nil,
+		HTTP: s.HTTP, Now: nowFn, RelayClock: s.Now == nil, Exclusive: true,
 	})
 	if err != nil {
 		if reqCtx.Err() != nil {
 			return nil, reqCtx.Err()
 		}
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", sharednode.ErrNotStarted, err)
 	}
 	defer peer.Close()
 	resp, err := sharednode.RequestEmbed(ctx, peer, sharednode.EmbedRequest{

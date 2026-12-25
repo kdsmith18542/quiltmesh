@@ -67,6 +67,7 @@ export function describeSharedEmbedError(message: string): string {
   if (message.includes('max_seq_len') || message.includes('input too long')) {
     return 'This text is too long for the model. Shorten it and try again.';
   }
+  if (message.includes('busy')) return 'The donor is busy right now. Try again in a moment.';
   if (message.includes('timed out')) return 'The donor took too long to answer. Try again.';
   if (message.includes('Shared mode is not enabled')) return 'Shared mode is off.';
   return `The Shared mode request failed (${message}).`;

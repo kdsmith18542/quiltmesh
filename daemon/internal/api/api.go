@@ -1032,6 +1032,15 @@ func writeSharedRequestError(w http.ResponseWriter, err error) {
 	}
 }
 
+// writeSharedEmbedError tells a donor that stayed busy from a failed request.
+func writeSharedEmbedError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sharednode.ErrNotStarted) && !errors.Is(err, context.DeadlineExceeded) {
+		writeError(w, http.StatusConflict, "shared donor is busy")
+		return
+	}
+	writeSharedRequestError(w, err)
+}
+
 type sharedChatTextRequest struct {
 	Messages       []infer.Message          `json:"messages"`
 	MaxTokens      uint64                   `json:"maxTokens,omitempty"`
@@ -1435,7 +1444,7 @@ func (s *Server) handleSharedEmbeddingsText(w http.ResponseWriter, r *http.Reque
 			ManifestSigned: strings.HasPrefix(entry.Trust, "Signed manifest"),
 		})
 		if err != nil {
-			writeSharedRequestError(w, err)
+			writeSharedEmbedError(w, err)
 			return
 		}
 		vectors = append(vectors, resp.Vector)

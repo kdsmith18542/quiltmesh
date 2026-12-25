@@ -118,7 +118,15 @@ scripts, such as Hindi and Korean, differently from the signed one. Local and
 Shared vectors for such text can differ.
 
 A request with several texts runs them one after another, each as its own
-session. With a single donor the second can fail while the donor reconnects.
+session. A donor serves one session at a time. While it is busy or opening the
+next one, the requester looks the route up again and retries for up to 15
+seconds. It retries only when the donor was not sent the text. The relay gives
+the requester side of a session to the first client that claims it and refuses
+others at once.
+
+The daemon has the project's public operator keys built in and accepts a
+whole-model route only from a server they certify. `-operator-roots` replaces
+them.
 
 Whole-model donor path, not a new transport (since 06 #45 this runs on
 certified maintainer nodes until embedding slices exist):

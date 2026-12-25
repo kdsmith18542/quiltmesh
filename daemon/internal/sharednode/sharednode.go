@@ -43,6 +43,9 @@ var (
 	ErrInvalidConfig = errors.New("sharednode: invalid config")
 	ErrDeclined      = errors.New("sharednode: request declined")
 	ErrProtocol      = errors.New("sharednode: protocol failure")
+	// ErrNotStarted marks a request that ended before the donor was sent any
+	// input, because it was busy or its session was gone. Trying again is safe.
+	ErrNotStarted = errors.New("sharednode: request not started")
 	// ErrNoOffer reports a peer that joined and then asked for nothing.
 	ErrNoOffer = errors.New("sharednode: no offer arrived")
 )
