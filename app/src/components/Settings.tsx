@@ -85,7 +85,7 @@ export function Settings({ device, appearance, onAppearanceChange, onReviewConse
             </div>
             <div>
               <strong>Quiltmesh</strong>
-              <p className="muted-text small-text">Phase 0 UI · v0.1.0 · AGPL-3.0-or-later</p>
+              <p className="muted-text small-text">Early test version · v0.1.0 · AGPL-3.0-or-later</p>
             </div>
           </div>
           <p className="fine-print">

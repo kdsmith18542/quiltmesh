@@ -124,7 +124,7 @@ export function Sidebar({ view, onNavigate, activeDownloads, hasLocalModel, shar
       <SponsorCard />
 
       <div className="sidebar-foot">
-        <span>Phase 0 MVP</span>
+        <span>Early test version</span>
         <span>v0.1</span>
       </div>
     </aside>
