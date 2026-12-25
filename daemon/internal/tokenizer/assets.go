@@ -23,6 +23,9 @@ type Config struct {
 	CacheDir  string
 	HTTP      *http.Client
 	AllowHost func(host string) bool
+	// MirrorBase is the project mirror. When set, every asset is tried first
+	// at <MirrorBase>/m/<sha256>, then at its manifest sources.
+	MirrorBase string
 }
 
 // Service fetches/caches signed tokenizer assets and caches parsed tokenizers
@@ -31,6 +34,7 @@ type Service struct {
 	dir       string
 	http      *http.Client
 	allowHost func(string) bool
+	mirror    string
 	mu        sync.Mutex
 	parsed    map[string]*Tokenizer
 }
@@ -50,6 +54,15 @@ func NewService(cfg Config) (*Service, error) {
 	if allow == nil {
 		allow = defaultAllowHost
 	}
+	mirror := strings.TrimRight(strings.TrimSpace(cfg.MirrorBase), "/")
+	if mirror != "" {
+		u, err := url.Parse(mirror)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, errors.New("tokenizer: mirror base must be an https URL")
+		}
+		mirrorHost, base := strings.ToLower(u.Hostname()), allow
+		allow = func(h string) bool { return strings.EqualFold(h, mirrorHost) || base(h) }
+	}
 	hc := cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 60 * time.Second}
@@ -58,6 +71,7 @@ func NewService(cfg Config) (*Service, error) {
 		dir:       cfg.CacheDir,
 		http:      hc,
 		allowHost: allow,
+		mirror:    mirror,
 		parsed:    map[string]*Tokenizer{},
 	}, nil
 }
@@ -98,6 +112,21 @@ func (s *Service) sourceAllowed(rawURL string) bool {
 	return s.allowHost(strings.ToLower(u.Hostname()))
 }
 
+// sourcesFor lists where to fetch f, the project mirror first.
+func (s *Service) sourcesFor(f manifest.File) []string {
+	if s.mirror == "" {
+		return f.Sources
+	}
+	first := s.mirror + "/m/" + f.SHA256
+	out := []string{first}
+	for _, src := range f.Sources {
+		if src != first {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
 func (s *Service) fetchAsset(ctx context.Context, f manifest.File) ([]byte, error) {
 	if raw, ok, err := s.findCached(f); err == nil && ok {
 		return raw, nil
@@ -123,7 +152,7 @@ func (s *Service) fetchAsset(ctx context.Context, f manifest.File) ([]byte, erro
 		}
 		return nil
 	}
-	for _, source := range f.Sources {
+	for _, source := range s.sourcesFor(f) {
 		if !s.sourceAllowed(source) {
 			continue
 		}

@@ -898,9 +898,10 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	tokenizerHTTP := *sharedClient
 	tokenizerHTTP.Timeout = 2 * time.Minute
 	sharedTokenizer, err := tokenizer.NewService(tokenizer.Config{
-		CacheDir:  filepath.Join(stateDir, "tokenizer-cache"),
-		HTTP:      &tokenizerHTTP,
-		AllowHost: allowHost,
+		CacheDir:   filepath.Join(stateDir, "tokenizer-cache"),
+		HTTP:       &tokenizerHTTP,
+		AllowHost:  allowHost,
+		MirrorBase: *mirrorBaseFlag,
 	})
 	if err != nil {
 		return fmt.Errorf("shared tokenizer: %w", err)

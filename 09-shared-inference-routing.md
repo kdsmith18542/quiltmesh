@@ -155,7 +155,8 @@ requester verifies and owns its route (06 #52).
    hashed model-style assets (bounded total 64 MiB, HTTPS sources under the
    catalogue allowlist), `template_hash` is `sha256:<hex>` over the
    `chat_template` string in `tokenizer_config.json`, or over the `.jinja`
-   file that `template_path` names, and assets are cached
+   file that `template_path` names, and assets are fetched from the
+   project mirror first, then their sources, and cached
    content-addressed under `<state-dir>/tokenizer-cache` (0700/0600). The
    requester verifies file sizes/hashes and template hash before use; the
    daemon's `POST /api/models/{id}/shared-chat` renders the pinned
