@@ -325,24 +325,37 @@ func (s *Server) handleSharedCapacity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.capacityMu.Unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	for _, raw := range s.sharedTrackers {
-		base := strings.TrimSpace(raw)
-		if base == "" {
-			continue
+	var best tracker.Capacity
+	found := false
+	for _, base := range s.trackerHealth.Order(s.sharedTrackers) {
+		if found && s.trackerHealth.Down(base) {
+			break
 		}
-		c, err := tracker.NewClient(base, s.sharedHTTP).Capacity(ctx)
+		var c tracker.Capacity
+		err := s.trackerHealth.Ask(r.Context(), base, s.sharedHTTP, func(ctx context.Context, cli *tracker.Client) (err error) {
+			c, err = cli.Capacity(ctx)
+			return err
+		})
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
 			}
 			continue
 		}
+		if !found {
+			best, found = c, true
+		}
+		// A tracker that has just started knows no donors yet.
+		if c.Donors.Helping+c.Donors.Busy > 0 {
+			best = c
+			break
+		}
+	}
+	if found {
 		s.capacityMu.Lock()
-		s.capacity, s.capacityAt, s.capacityOK = c, time.Now(), true
+		s.capacity, s.capacityAt, s.capacityOK = best, time.Now(), true
 		s.capacityMu.Unlock()
-		writeJSON(w, http.StatusOK, c)
+		writeJSON(w, http.StatusOK, best)
 		return
 	}
 	if r.Context().Err() != nil {

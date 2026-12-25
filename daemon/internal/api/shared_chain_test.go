@@ -537,3 +537,36 @@ func writeTestJSONForAPI(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+func TestSharedCapacityUsesTheNextTracker(t *testing.T) {
+	serve := func(status, helping int) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if status != http.StatusOK {
+				http.Error(w, "down", status)
+				return
+			}
+			writeTestJSONForAPI(w, tracker.Capacity{Donors: tracker.CapacityDonors{Helping: helping}})
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	down, empty, full := serve(http.StatusBadGateway, 0), serve(http.StatusOK, 0), serve(http.StatusOK, 2)
+	for name, c := range map[string]struct {
+		trackers []string
+		helping  int
+	}{
+		"first is down":     {[]string{down.URL, full.URL}, 2},
+		"first is empty":    {[]string{empty.URL, full.URL}, 2},
+		"only an empty one": {[]string{down.URL, empty.URL}, 0},
+	} {
+		env := setup(t)
+		env.srv.sharedRequester = &plannedAPIRequester{}
+		env.srv.sharedInference = true
+		env.srv.sharedTrackers = c.trackers
+		w := request(env.srv.Handler(), http.MethodGet, "/api/shared/capacity", "")
+		var got tracker.Capacity
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Donors.Helping != c.helping {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+}

@@ -332,6 +332,7 @@ type Server struct {
 	sharedTokenizer SharedTokenizer
 	sharedInference bool
 	sharedTrackers  []string
+	trackerHealth   tracker.Failover
 	sharedHTTP      *http.Client
 	help            func() HelpStatus
 	capacityMu      sync.Mutex

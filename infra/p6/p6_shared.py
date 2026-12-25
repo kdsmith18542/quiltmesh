@@ -544,12 +544,13 @@ def daemon_api(daemon, method, path, body=None, timeout=30):
                      {"Authorization": "Bearer " + daemon["token"]}, timeout=timeout)
 
 
-def start_daemon(procs, name, state_dir, gov_cfg, tracker_url, extra, env=None):
+def start_daemon(procs, name, state_dir, gov_cfg, tracker_urls, extra, env=None):
+    trackers = [arg for url in tracker_urls for arg in ("-tracker", url)]
     proc = procs.start(name, [
         os.path.join(procs.bins, "qm-daemon"),
         "-state-dir", state_dir, "-addr", "127.0.0.1:0",
         "-sidecar", os.path.join(procs.work, "no-sidecar"),
-        "-requests-url", "", "-governor-config", gov_cfg, "-tracker", tracker_url,
+        "-requests-url", "", "-governor-config", gov_cfg, *trackers,
         "-assume-idle", "-local-gpu", "off", *extra,
     ], env=env)
     cfg = wait_for(lambda: daemon_config(state_dir), 20, f"{name} daemon config")
@@ -558,7 +559,7 @@ def start_daemon(procs, name, state_dir, gov_cfg, tracker_url, extra, env=None):
     return info
 
 
-def start_donor(procs, work, skippy_dir, tracker_url, relay_url, backup_url, cert, mirror_url,
+def start_donor(procs, work, skippy_dir, tracker_urls, relay_url, backup_url, cert, mirror_url,
                 index, share_pct, ram_cap, gpu_enabled, gpu_cap, used_ports):
     name = f"donor{index}"
     gov = start_governor(procs, work, name, make_envelope(share_pct, ram_cap, gpu_enabled, gpu_cap))
@@ -573,19 +574,19 @@ def start_donor(procs, work, skippy_dir, tracker_url, relay_url, backup_url, cer
         "-chain-port-base", str(base),
         "-activity-retention", "0",
     ]
-    info = start_daemon(procs, name, gov["state_dir"], gov["cfg_path"], tracker_url, extra, env=denv)
+    info = start_daemon(procs, name, gov["state_dir"], gov["cfg_path"], tracker_urls, extra, env=denv)
     info.update({"gov": gov, "share_pct": share_pct, "ram_cap": ram_cap,
                  "gpu_enabled": gpu_enabled, "base": base, "help": None, "status": None})
     return info
 
 
-def start_requester(procs, work, tracker_url, relay_url, cert):
+def start_requester(procs, work, tracker_urls, relay_url, cert):
     gov = start_governor(procs, work, "requester", requester_envelope())
     extra = [
         "-shared-inference", "-shared-relay", relay_url, "-shared-ca-cert", cert,
         "-activity-retention", "0",
     ]
-    info = start_daemon(procs, "requester", gov["state_dir"], gov["cfg_path"], tracker_url, extra,
+    info = start_daemon(procs, "requester", gov["state_dir"], gov["cfg_path"], tracker_urls, extra,
                         env=dict(os.environ, QUILTMESH_METERED="0"))
     info["gov"] = gov
     return info
@@ -842,11 +843,16 @@ def main():
         cert, key = generate_cert(work)
         mirror = LocalMirror(model_path, info["sha256"], info["size"], cert, key)
 
+        def start_tracker(name, port):
+            proc = procs.start(name, [os.path.join(procs.bins, "qm-tracker"),
+                                      "-addr", f"127.0.0.1:{port}"])
+            url = f"http://127.0.0.1:{port}"
+            wait_for(lambda: http_json("GET", url + "/healthz", timeout=2)[0] == 200, 20, name)
+            return proc, url
+
         tracker_port = free_port()
-        procs.start("tracker", [os.path.join(procs.bins, "qm-tracker"),
-                                "-addr", f"127.0.0.1:{tracker_port}"])
-        tracker_url = f"http://127.0.0.1:{tracker_port}"
-        wait_for(lambda: http_json("GET", tracker_url + "/healthz", timeout=2)[0] == 200, 20, "tracker")
+        tracker_proc, tracker_url = start_tracker("tracker", tracker_port)
+        spare_tracker_url = start_tracker("tracker-spare", free_port())[1]
 
         def start_relay(name, port):
             proc = procs.start(name, [
@@ -900,7 +906,7 @@ def main():
         for i in range(3):
             gpu_on = bool(a.gpu and i == 0)
             donor = start_donor(procs, work, skippy_gpu_dir if gpu_on else skippy_dir,
-                                tracker_url, relay_url, backup_url, cert, mirror.url,
+                                [tracker_url, spare_tracker_url], relay_url, backup_url, cert, mirror.url,
                                 i, shares[i], caps[i], gpu_on, caps[i] if gpu_on else 0, used_ports)
             donors.append(donor)
             log(f"started donor{i} share {shares[i]}% ram cap {caps[i] >> 20} MiB"
@@ -976,7 +982,7 @@ def main():
                    + f" full={info['size'] >> 20}MiB")
 
         # Requester with no model file and Shared mode on (share 0).
-        requester = start_requester(procs, work, tracker_url, relay_url, cert)
+        requester = start_requester(procs, work, [tracker_url, spare_tracker_url], relay_url, cert)
         enable_shared_requester(requester)
         models_dir = os.path.join(requester["state_dir"], "models")
         report["requester_model_files"] = os.path.isdir(models_dir) and len(os.listdir(models_dir)) > 0
@@ -1098,6 +1104,25 @@ def main():
             wait_for(all_helping_again, 60, "donors to settle back to helping", 1)
         except RuntimeError:
             pass
+
+        # Stop the first tracker: the second plans the chain. Then start it again
+        # and ask before the donors are listed on it.
+        for name in ("tracker_down_second_answers", "tracker_restarted_second_answers"):
+            if name == "tracker_down_second_answers":
+                procs.stop_proc(tracker_proc)
+            else:
+                start_tracker("tracker-again", tracker_port)
+            wait_for(lambda: (((capacity(spare_tracker_url) or {}).get("donors") or {}).get("helping") == 3),
+                     60, "donors on the second tracker", 0.5)
+            res = stream_shared_chat(requester, references[0]["prompt"])
+            checks.add(name, not res["error"] and res["reply"] == references[0]["reply"],
+                       f"ttft_s={res['first_delta_s']} error={res['error']}")
+        try:
+            wait_for(all_helping_again, 90, "donors to be listed on the first tracker again", 1)
+        except RuntimeError as exc:
+            checks.add("donors_listed_on_the_first_tracker_again", False, str(exc))
+        else:
+            checks.add("donors_listed_on_the_first_tracker_again", True)
 
         # Kill a donor that holds a unique layer when possible, then watch capacity.
         coverage = [0] * LAYERS

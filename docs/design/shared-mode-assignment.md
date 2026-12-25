@@ -182,6 +182,22 @@ A donor has an ordered list of relays (`-shared-relay` more than once, or
 - A donor that alone cannot reach the first relay waits on the backup, where it
   is of use only with others.
 
+### When a tracker is down
+
+The daemon takes several trackers (`-tracker` more than once), in order.
+
+- Donors announce to all of them, each on its own, so every tracker lists the
+  same donors. Trackers do not talk to each other.
+- Requests, the availability list and assignments use the first that answers.
+  Each gets 5 seconds. Requests and the availability list ask one that failed
+  after the others for the next minute.
+- "No route" from one tracker is final only when no other one that is up has a
+  route: a tracker that has just started knows no donors until they announce
+  again. "Full" is final, because the waiting line is the first tracker's.
+- Holds and the waiting line are kept by one tracker. A requester that waits in
+  the line of a tracker that stops starts again at the next one. If two
+  trackers give out the same donor, that donor refuses the second request.
+
 ### When everything is busy
 
 - If a model has full coverage but no free route, the tracker gives the

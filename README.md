@@ -96,10 +96,10 @@ Full instructions: [app/README.md](app/README.md) (desktop app) and
 ## Public services
 
 `https://mirror.quiltmesh.com`, `https://tracker.quiltmesh.com`,
-`https://requests.quiltmesh.com`, `https://catalog.quiltmesh.com`,
-`https://updates.quiltmesh.com`, `https://relay1.quiltmesh.com` and
-`https://relay2.quiltmesh.com`. A project seed node serves the built-in
-preview models.
+`https://tracker2.quiltmesh.com`, `https://requests.quiltmesh.com`,
+`https://catalog.quiltmesh.com`, `https://updates.quiltmesh.com`,
+`https://relay1.quiltmesh.com` and `https://relay2.quiltmesh.com`. A project
+seed node serves the built-in preview models.
 
 ## Documentation
 

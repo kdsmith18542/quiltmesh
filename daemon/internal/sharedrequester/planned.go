@@ -336,24 +336,29 @@ func (s *Service) fetchPlannedRoute(ctx context.Context, m chainplan.Model, tick
 	if ticketURL != "" {
 		urls = append(urls, ticketURL)
 	}
-	for _, raw := range s.TrackerURLs {
-		base := strings.TrimSpace(raw)
-		if base == "" {
-			continue
-		}
+	for _, base := range s.trackers.Order(s.TrackerURLs) {
 		if ticketURL != "" && strings.TrimRight(base, "/") == strings.TrimRight(ticketURL, "/") {
 			continue
 		}
 		urls = append(urls, base)
 	}
 	var lastErr error
+	// A tracker that has just started knows no donors yet, so its "no route" is
+	// final only when no other tracker has one. "Full" is: there is one line.
+	noRoute := 0
 	for _, base := range urls {
-		cli := tracker.NewClient(base, s.HTTP)
+		if noRoute > 0 && s.trackers.Down(base) {
+			break
+		}
 		tk := ""
 		if ticketURL != "" && strings.TrimRight(base, "/") == strings.TrimRight(ticketURL, "/") {
 			tk = ticket
 		}
-		resp, err := cli.Chain(ctx, m.Manifest, tk, exclude)
+		var resp tracker.ChainResponse
+		err := s.trackers.Ask(ctx, base, s.HTTP, func(ctx context.Context, cli *tracker.Client) (err error) {
+			resp, err = cli.Chain(ctx, m.Manifest, tk, exclude)
+			return err
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return plannedAsk{}, ctx.Err()
@@ -374,10 +379,15 @@ func (s *Service) fetchPlannedRoute(ctx context.Context, m chainplan.Model, tick
 		case resp.Reason == "full":
 			return plannedAsk{reason: "full"}, nil
 		case resp.Reason == "no_route":
-			return plannedAsk{reason: "no_route", needed: resp.Needed}, nil
+			if needed := max(1, resp.Needed); noRoute == 0 || needed < noRoute {
+				noRoute = needed
+			}
 		default:
 			lastErr = errors.New("tracker returned neither a chain, a line place nor a reason")
 		}
+	}
+	if noRoute > 0 {
+		return plannedAsk{reason: "no_route", needed: noRoute}, nil
 	}
 	stages, needed, err := s.localPlannedRoute(ctx, m, exclude, now)
 	if err == nil {
@@ -483,13 +493,16 @@ func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, excl
 	var lastErr error
 	var candidates []plannedHop
 	seen := map[string]bool{}
-	for _, raw := range s.TrackerURLs {
-		base := strings.TrimSpace(raw)
-		if base == "" {
-			continue
+	for _, base := range s.trackers.Order(s.TrackerURLs) {
+		if responded && s.trackers.Down(base) {
+			break
 		}
 		queried = true
-		resp, err := tracker.NewClient(base, s.HTTP).Routes(ctx, m.Manifest, tracker.ChainStageID)
+		var resp tracker.RouteResponse
+		err := s.trackers.Ask(ctx, base, s.HTTP, func(ctx context.Context, cli *tracker.Client) (err error) {
+			resp, err = cli.Routes(ctx, m.Manifest, tracker.ChainStageID)
+			return err
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, ctx.Err()

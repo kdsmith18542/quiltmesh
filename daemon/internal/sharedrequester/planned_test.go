@@ -780,3 +780,44 @@ func TestPlannedChainReportsMaintainer(t *testing.T) {
 	}
 	h.wait()
 }
+
+// The second tracker answers when the first is down, and when the first has
+// just started and knows no donors.
+func TestPlannedChainAsksTheNextTracker(t *testing.T) {
+	for name, status := range map[string]int{"down": http.StatusBadGateway, "empty": http.StatusOK} {
+		t.Run(name, func(t *testing.T) {
+			h := newPlannedHarness(t, 2, nil)
+			now := time.Now().UTC()
+			first, second := newPlannedTracker(t), newPlannedTracker(t)
+			first.chainStatus = status
+			second.responses = []tracker.ChainResponse{{
+				Stages: chainStages([]tracker.RouteAnnounceRequest{h.hint(0, 0, 4, now), h.hint(1, 4, 8, now)}, [][2]int{{0, 4}, {4, 8}}),
+				Ticket: "ticket-0123456789",
+			}}
+			h.svc.TrackerURLs = []string{first.server.URL, second.server.URL}
+			h.serve()
+			ask := func() (*PipelineResponse, error) {
+				return h.svc.RequestPlannedChain(context.Background(), PlannedRequest{
+					Model: h.model, TemplateHash: h.templateHash, PromptTokens: []uint64{9, 10},
+					MaxTokens: 8, DeadlineMs: 10000,
+				})
+			}
+			resp, err := ask()
+			if err != nil || !slices.Equal(resp.OutputTokens, []uint64{9, 10}) {
+				t.Fatalf("resp = %+v err = %v", resp, err)
+			}
+			h.wait()
+			// Nobody has a route now.
+			var none *NoRouteError
+			if _, err := ask(); !errors.As(err, &none) {
+				t.Fatalf("err = %v", err)
+			}
+			first.mu.Lock()
+			defer first.mu.Unlock()
+			// One that is down is left alone for a while.
+			if want := map[string]int{"down": 1, "empty": 2}[name]; len(first.chainCalls) != want {
+				t.Fatalf("the first tracker was asked %d times, want %d", len(first.chainCalls), want)
+			}
+		})
+	}
+}

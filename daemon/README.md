@@ -207,8 +207,8 @@ Go daemon behind the Tauri UI.
   `GET /v0/peers?man=...` for lookups; run it with
   `go run ./cmd/qm-tracker -addr 127.0.0.1:8787` and pass
   `-tracker https://tracker.quiltmesh.com` (or `-tracker http://127.0.0.1:8787`
-  locally) to daemons. The packaged desktop shell passes the public tracker;
-  Local mode does not contact it. Announces are Ed25519-signed
+  locally) to daemons. The packaged desktop shell passes both public
+  trackers; Local mode does not contact them. Announces are Ed25519-signed
   with the daemon's persistent node key (`<state-dir>/node.key`, 0600) and
   include a timestamp (15-minute skew window); the tracker rejects unsigned,
   tampered, wrong-key or stale announces. It also rate-limits each signed node

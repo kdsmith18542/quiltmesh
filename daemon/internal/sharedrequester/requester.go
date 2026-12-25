@@ -107,6 +107,7 @@ type Service struct {
 	Now           func() time.Time
 	chainSetup    time.Duration // replaces sharedflow.ChainSetupTTL in tests
 	TrackerURLs   []string
+	trackers      tracker.Failover
 	Activity      *activity.Log
 	OperatorTrust *rolecert.RouteVerifier
 	// RelayAllowed optionally pins relay endpoints to a verified relay
@@ -254,14 +255,16 @@ func (s *Service) discoverRoutes(ctx context.Context, manifest, stage string, no
 	lastErr := error(nil)
 	responded := false
 	queried := false
-	for _, raw := range s.TrackerURLs {
-		base := strings.TrimSpace(raw)
-		if base == "" {
-			continue
+	for _, base := range s.trackers.Order(s.TrackerURLs) {
+		if responded && s.trackers.Down(base) {
+			break
 		}
 		queried = true
-		cli := tracker.NewClient(base, s.HTTP)
-		resp, err := cli.Routes(ctx, manifest, stage)
+		var resp tracker.RouteResponse
+		err := s.trackers.Ask(ctx, base, s.HTTP, func(ctx context.Context, cli *tracker.Client) (err error) {
+			resp, err = cli.Routes(ctx, manifest, stage)
+			return err
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

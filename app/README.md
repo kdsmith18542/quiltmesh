@@ -37,7 +37,8 @@ src-tauri/target/debug/quiltmesh
 
 (`qm-daemon` is built with `go build -p 8 -o qm-daemon ./cmd/qm-daemon` in
 `../daemon`.) The desktop shell starts the daemon on a random loopback port,
-passes `-tracker https://tracker.quiltmesh.com` (only contacted after opt-in
+passes `-tracker https://tracker.quiltmesh.com` and
+`-tracker https://tracker2.quiltmesh.com` (only contacted after opt-in
 Shared/seeding activity; never in Local mode), and reads its config from
 `<state-dir>/daemon.json`. The daemon defaults its requests-board proxy to
 `https://requests.quiltmesh.com` unless overridden.
