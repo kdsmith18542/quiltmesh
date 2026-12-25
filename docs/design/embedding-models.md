@@ -103,8 +103,22 @@ CLI: `qm-embed -model <id> -input "text"` for scripts and tests.
 ## Shared mode
 
 Built in the daemon and tested across hosts
-([EP1](../../spikes/results/EP1.md), [EP2](../../spikes/results/EP2.md)). The
-app's embeddings screen is Local only.
+([EP1](../../spikes/results/EP1.md), [EP2](../../spikes/results/EP2.md)).
+
+In the app, the embeddings screen offers "This device" or "Shared mode" when
+Shared mode is on. This device stays the default for a downloaded model. Without
+a download, Shared mode is the only choice. The screen says that the donor can
+read the text and its vector. Overlong text is refused, not clipped.
+
+The app uses `POST /api/models/{id}/shared-embeddings`, which takes text. The
+requester's daemon turns it into tokens with the model's signed tokenizer
+(byte-level BPE or BERT WordPiece), special tokens included. The donor runs those
+tokens as they are. Local mode uses llama.cpp's own tokenizer, which splits some
+scripts, such as Hindi and Korean, differently from the signed one. Local and
+Shared vectors for such text can differ.
+
+A request with several texts runs them one after another, each as its own
+session. With a single donor the second can fail while the donor reconnects.
 
 Whole-model donor path, not a new transport (since 06 #45 this runs on
 certified maintainer nodes until embedding slices exist):

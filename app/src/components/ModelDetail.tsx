@@ -93,6 +93,11 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
               Get &amp; run <Icon name="arrow-right" size={17} />
             </button>
           )}
+          {isEmbedding && !downloaded && sharedMode && model.sharedReady && (
+            <button type="button" className="btn btn-secondary btn-lg" onClick={() => onOpenEmbed(model.id)}>
+              Use in Shared mode
+            </button>
+          )}
         </div>
       </header>
 

@@ -566,7 +566,8 @@ func TestSharedEmbeddingsTextAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resp.Dim != 2 || resp.Pooling != manifest.PoolingMean || len(resp.Vectors) != 1 ||
-		fakeTok.encodeCalls != 1 || fakeReq.embedReq.OutputDim != 2 || len(fakeReq.embedReq.Input) != 2 {
+		fakeTok.encodeCalls != 1 || fakeReq.embedReq.OutputDim != 2 || len(fakeReq.embedReq.Input) != 2 ||
+		fakeReq.embedReq.MaxContext != 512 {
 		t.Fatalf("shared embeddings text response = %+v req=%+v tokCalls=%d", resp, fakeReq.embedReq, fakeTok.encodeCalls)
 	}
 	// Chat-class model is refused on the embedding route.

@@ -113,6 +113,15 @@ func runFakeLlama() {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if want := os.Getenv("QM_FAKE_LLAMA_EMBED_INPUT"); want != "" {
+			var req struct {
+				Input json.RawMessage `json:"input"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || string(req.Input) != want {
+				http.Error(w, "unexpected input", http.StatusBadRequest)
+				return
+			}
+		}
 		if raw := os.Getenv("QM_FAKE_LLAMA_EMBED_DELAY_MS"); raw != "" {
 			if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
 				time.Sleep(time.Duration(ms) * time.Millisecond)

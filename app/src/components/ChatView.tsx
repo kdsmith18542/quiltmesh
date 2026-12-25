@@ -46,7 +46,7 @@ const PROVENANCE_LABELS: Record<string, string> = {
   'third-party-relay': 'Third-party relay',
 };
 
-function trustLabelText(labels: ApiTrustLabels | undefined, sharedMode: boolean): string {
+export function trustLabelText(labels: ApiTrustLabels | undefined, sharedMode: boolean): string {
   if (!labels) return sharedMode ? 'Shared mode · donor-readable · relay-only' : 'Local · private on this device';
   const readability = READABILITY_LABELS[labels.contentReadability];
   if (!readability) return 'Trust label unavailable';

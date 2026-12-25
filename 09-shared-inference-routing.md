@@ -445,7 +445,8 @@ Vectors ride in a sealed tensor payload (stage-style), not in these headers.
 - `embed_offer` (requester→donor): `man`, `req`, `session`, `relay_ticket`,
   `max_context`, `deadline`, optional `input_digest`. MUST NOT carry
   `sampling`/`max_tokens`/`step_range`/`tokens`/`topk`.
-- `embed_input` (requester→donor): `lease`, `template_hash`, `tokens`.
+- `embed_input` (requester→donor): `lease`, `template_hash`, `tokens`
+  (special tokens included; the donor runs them unchanged).
 - `embed_output` (donor→requester): `lease`, `done`, `out_len` (vector dim
   on the done frame), optional `receipt_digest`. MUST NOT carry token
   stream fields.
@@ -714,7 +715,8 @@ specs:
 1. **Tokenizer/config asset schema** in the manifest (`tokenizer` file list,
    template/version hashes) and exact client flow when assets are missing.
    The v0 `hf-tokenizer-json-bpe/0` signed schema, verified asset cache,
-   local byte-level BPE encode/decode, template hash check, bounded
+   local byte-level BPE encode/decode, BERT WordPiece encode for embedding
+   models (same format string, told apart by the tokenizer file), template hash check, bounded
    chat-template rendering (Qwen3 fixture plus ChatML-style templates) and
    fail-closed missing-assets flow are implemented. The sequential pipeline
    requester tokenizer/token-tensor path uses the same signed assets with an

@@ -1,6 +1,7 @@
 // Package tokenizer implements the requester-side Shared-mode tokenizer:
 // strict parsing of signed manifest tokenizer assets (HuggingFace
-// tokenizer.json byte-level BPE + tokenizer_config.json chat template hash),
+// tokenizer.json, byte-level BPE or BERT WordPiece, + tokenizer_config.json
+// chat template hash),
 // local encoding/detokenization, and a bounded verified asset fetcher/cache.
 // Prompt and reply text is processed in memory only and never logged.
 package tokenizer
@@ -58,6 +59,7 @@ type Tokenizer struct {
 	norm       normalizer
 	splitRegex bool // apply Qwen/GPT byte-level regex splitter
 	template   *chatTemplate
+	wordPiece  *wordPiece // nil for byte-level BPE
 }
 
 func normalizeFunc(n normalizer) normalizer {
@@ -339,12 +341,15 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 			Merges       []json.RawMessage `json:"merges"`
 			ByteFallback bool              `json:"byte_fallback"`
 			IgnoreMerges bool              `json:"ignore_merges"`
+			UnkToken     string            `json:"unk_token"`
+			Prefix       string            `json:"continuing_subword_prefix"`
+			MaxWordChars int               `json:"max_input_chars_per_word"`
 		} `json:"model"`
 	}
 	if err := json.Unmarshal(tokRaw, &doc); err != nil {
 		return nil, ErrInvalidFormat
 	}
-	if doc.Model.Type != "BPE" || doc.Model.ByteFallback || doc.Model.IgnoreMerges ||
+	if doc.Model.Type != "BPE" && doc.Model.Type != "WordPiece" || doc.Model.ByteFallback || doc.Model.IgnoreMerges ||
 		len(doc.Model.Vocab) == 0 || len(doc.Model.Vocab) > maxVocabEntries ||
 		len(doc.AddedTokens) > maxAddedTokens {
 		return nil, ErrUnsupported
@@ -394,6 +399,15 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 	})
 	for _, a := range t.added {
 		t.addedList = append(t.addedList, a.content)
+	}
+	if doc.Model.Type == "WordPiece" {
+		wp, err := parseWordPiece(t.vocab, doc.Model.UnkToken, doc.Model.Prefix, doc.Model.MaxWordChars,
+			doc.Normalizer, doc.PreTokenizer, doc.PostProcessor, doc.Decoder)
+		if err != nil {
+			return nil, err
+		}
+		t.wordPiece, t.template = wp, template
+		return t, nil
 	}
 	if err := validatePostProcessor(doc.PostProcessor); err != nil {
 		return nil, err
@@ -603,6 +617,9 @@ func (t *Tokenizer) encodePlain(text string) ([]uint64, error) {
 	if text == "" {
 		return nil, nil
 	}
+	if t.wordPiece != nil {
+		return t.wordPiece.encode(t.vocab, text), nil
+	}
 	text = t.norm(text)
 	var pieces []string
 	if t.splitRegex {
@@ -632,11 +649,21 @@ func (t *Tokenizer) encodePlain(text string) ([]uint64, error) {
 }
 
 // Encode tokenizes text using the signed tokenizer assets. Output token IDs
-// are bounded to uint32 by the protocol.
+// are bounded to uint32 by the protocol. For BERT models they include the
+// special tokens the model expects around the text.
 func (t *Tokenizer) Encode(text string) ([]uint64, error) {
 	if t == nil {
 		return nil, ErrInvalidFormat
 	}
+	ids, err := t.encodeText(text)
+	if err != nil || t.wordPiece == nil {
+		return ids, err
+	}
+	out := append([]uint64(nil), t.wordPiece.before...)
+	return append(append(out, ids...), t.wordPiece.after...), nil
+}
+
+func (t *Tokenizer) encodeText(text string) ([]uint64, error) {
 	if len(text) > 1<<20 {
 		return nil, ErrInvalidText
 	}
@@ -691,6 +718,9 @@ func (t *Tokenizer) Encode(text string) ([]uint64, error) {
 func (t *Tokenizer) Decode(tokens []uint64) (string, error) {
 	if t == nil {
 		return "", ErrInvalidFormat
+	}
+	if t.wordPiece != nil {
+		return "", ErrUnsupported // embedding models produce no tokens
 	}
 	var buf bytes.Buffer
 	for _, id := range tokens {

@@ -208,7 +208,7 @@ export default function App() {
 
   const lastDownloaded = downloadedIds.length > 0 ? downloadedIds[downloadedIds.length - 1] : undefined;
   const localFallback = useMemo(() => largestLocalFit(models, status?.device ?? null), [models, status?.device]);
-  const sharedChatIds = useMemo(() => models.filter((m) => m.sharedReady).map((m) => m.id), [models]);
+  const sharedChatIds = useMemo(() => models.filter((m) => m.sharedReady && m.class !== 'embedding').map((m) => m.id), [models]);
   const preferredChatModel = lastDownloaded ?? (settings.sharedMode ? sharedChatIds[sharedChatIds.length - 1] : undefined);
   const sharingState: 'off' | 'paused' | 'on' = !settings.sharedMode
     ? 'off'
@@ -760,7 +760,9 @@ export default function App() {
         )}
         {view.name === 'embed' && featuredModel && (
           <EmbedView
+            key={featuredModel.id}
             model={featuredModel}
+            downloaded={downloadedIds.includes(featuredModel.id)}
             sharedMode={settings.sharedMode}
             onBack={() => setView({ name: 'model', id: featuredModel.id })}
           />

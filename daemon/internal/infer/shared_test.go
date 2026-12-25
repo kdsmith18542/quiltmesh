@@ -564,6 +564,9 @@ func TestP3P6SharedCanarySweepLogsStateAndErrors(t *testing.T) {
 // The whole embedding forward runs after the only pre-work checkpoint; it
 // must still be charged against the duty cap.
 func TestEmbedSharedChargesForwardTimeToDutyCap(t *testing.T) {
+	// The tokens must reach the engine unchanged: turning them back into text
+	// would lose or repeat the model's special tokens.
+	t.Setenv("QM_FAKE_LLAMA_EMBED_INPUT", "[73,106]")
 	t.Setenv("QM_FAKE_LLAMA_EMBED_DELAY_MS", "120")
 	f := newSharedFixture(t, "", nil)
 	spec := f.spec

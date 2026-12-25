@@ -706,8 +706,8 @@ Not in v1/v2; specified so catalogue and wire choices stay compatible.
   `embed_output` messages (not `gen_*` sampling fields). One forward, one
   sealed vector frame (P5 padding rules). Donor runtime (`sharednode.ServeEmbedDonor`/`RequestEmbed`) and daemon wiring
   (`mode: "embedding"` donor config, `POST /api/shared/embeddings`,
-  `POST /api/models/{id}/shared-embeddings`) are built; the user-facing
-  Shared gate stays with the rest of post-v2 (05). Donor-readable warning must cover
+  `POST /api/models/{id}/shared-embeddings`) and the app's Shared choice are
+  built; the user-facing Shared gate stays with the rest of post-v2 (05). Donor-readable warning must cover
   embedding work. Spot check = alternate-donor re-embed, cosine ≥ 0.999
   (Q8_0 tolerance; not bitwise). Receipts stay metadata-only — no vectors.
 - **Gate (05):** cosine(Ours, Reference) ≥ 0.999 mean on a fixed sentence

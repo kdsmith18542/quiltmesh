@@ -1324,6 +1324,81 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.getByText(/768 dimensions/)).toBeTruthy();
   });
 
+  it('sends text to a donor only when Shared embeddings are chosen', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models = models.map((m) =>
+      m.id === 'qwen3-0.6b-q8'
+        ? { ...m, id: 'nomic-embed', name: 'nomic-embed v1.5', class: 'embedding', pooling: 'mean', outputDim: 768, sharedReady: true, downloaded: true }
+        : m,
+    );
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    const calls: { url: string; body: string }[] = [];
+    let noRoute = false;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.endsWith('embeddings')) return original(input, init);
+      calls.push({ url, body: String(init?.body ?? '') });
+      if (noRoute) return jsonResponse({ error: 'no eligible shared route' }, 400);
+      return jsonResponse({ model: 'nomic-embed', dim: 2, pooling: 'mean', vectors: [[0.5, -0.25]] });
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Embed text/ }));
+
+    // Local stays the default with Shared mode on.
+    expect(screen.getByRole('radio', { name: 'This device' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.change(screen.getByLabelText('Text to embed'), { target: { value: 'my password is hunter2' } });
+    expect(screen.queryByText(/The donor can read it/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Embed$/ }));
+    await screen.findByText(/0\.500000/);
+    expect(calls[0].url).toBe('/api/models/nomic-embed/embeddings');
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Shared mode' }));
+    expect(screen.queryByText(/0\.500000/)).toBeNull();
+    expect(screen.getByText(/who can read the text and its vector/)).toBeTruthy();
+    expect(screen.getByText(/The donor can read it/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Embed$/ }));
+    await screen.findByText(/0\.500000/);
+    expect(calls[1]).toEqual({
+      url: '/api/models/nomic-embed/shared-embeddings',
+      body: JSON.stringify({ input: ['my password is hunter2'] }),
+    });
+    expect(screen.getByText('Shared mode · donor-readable · relay-only')).toBeTruthy();
+
+    noRoute = true;
+    fireEvent.click(screen.getByRole('button', { name: /^Embed$/ }));
+    expect(await screen.findByText('Nobody is sharing this model right now.')).toBeTruthy();
+  });
+
+  it('offers Shared embeddings without a download only in Shared mode', async () => {
+    models = models.map((m) =>
+      m.id === 'qwen3-0.6b-q8'
+        ? { ...m, id: 'nomic-embed', name: 'nomic-embed v1.5', class: 'embedding', pooling: 'mean', sharedReady: true, downloaded: false }
+        : { ...m, sharedReady: false, downloaded: false },
+    );
+    for (const sharedMode of [false, true]) {
+      settings = { ...baseSettings, sharedMode };
+      const { unmount } = render(<App />);
+      if (!sharedMode) {
+        await screen.findByText('Your models. Your computer. Your call.');
+        fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+        fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+      }
+      fireEvent.click((await screen.findAllByRole('button', { name: /View model/ }))[0]);
+      await screen.findByRole('heading', { name: 'nomic-embed v1.5' });
+      const use = screen.queryByRole('button', { name: 'Use in Shared mode' });
+      expect(Boolean(use)).toBe(sharedMode);
+      if (use) {
+        fireEvent.click(use);
+        expect(screen.getByRole('radio', { name: 'Shared mode' }).getAttribute('aria-checked')).toBe('true');
+        expect((screen.getByRole('radio', { name: 'This device' }) as HTMLButtonElement).disabled).toBe(true);
+      }
+      unmount();
+    }
+  });
+
   it('appearance toggle switches data-theme and persists across reload', async () => {
     render(<App />);
     await screen.findByText('Your models. Your computer. Your call.');

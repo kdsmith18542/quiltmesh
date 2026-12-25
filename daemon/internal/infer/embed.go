@@ -162,8 +162,8 @@ type EmbedSharedRequest struct {
 	Normalize bool
 }
 
-// EmbedSharedTokens detokenizes admitted input tokens and runs one governed
-// embedding forward, returning the pooled vector. The vector is never logged
+// EmbedSharedTokens runs one governed embedding forward on the admitted input
+// tokens as they are, returning the pooled vector. The vector is never logged
 // or persisted; executor errors stay content-free metadata.
 func (m *Manager) EmbedSharedTokens(ctx context.Context, modelID, modelPath string, req EmbedSharedRequest) ([]float32, error) {
 	if len(req.Input) == 0 || len(req.Input) > 8192 {
@@ -189,14 +189,8 @@ func (m *Manager) EmbedSharedTokens(ctx context.Context, modelID, modelPath stri
 		if err := beforeDelta(); err != nil {
 			return err
 		}
-		var detok struct {
-			Content string `json:"content"`
-		}
-		if err := m.llamaRPC(ctx, proc, "/detokenize", map[string]any{"tokens": req.Input}, &detok); err != nil {
-			return err
-		}
 		// Shared fails closed on overlong input (no silent truncate).
-		res, err := embedViaProc(ctx, m, proc, detok.Content, pool, req.MaxSeqLen, false, req.Normalize)
+		res, err := embedViaProc(ctx, m, proc, req.Input, pool, req.MaxSeqLen, false, req.Normalize)
 		if err != nil {
 			return err
 		}
@@ -214,11 +208,11 @@ func (m *Manager) EmbedSharedTokens(ctx context.Context, modelID, modelPath stri
 
 // embedViaProc runs one llama-server embedding forward and pools the token
 // hidden sequence. Shared and Local both funnel through here so pooling and
-// normalize behave identically.
-func embedViaProc(ctx context.Context, m *Manager, proc *serverProc, text, pool string, maxSeq uint32, truncate, normalize bool) ([]float32, error) {
+// normalize behave identically. input is a text or a list of token IDs.
+func embedViaProc(ctx context.Context, m *Manager, proc *serverProc, input any, pool string, maxSeq uint32, truncate, normalize bool) ([]float32, error) {
 	payload := map[string]any{
-		"content": text,
-		"input":   text,
+		"content": input,
+		"input":   input,
 	}
 	seq, err := embedRPCSeq(ctx, m, proc, "/embeddings", payload)
 	if err != nil {

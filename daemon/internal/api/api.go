@@ -1400,6 +1400,10 @@ func (s *Server) handleSharedEmbeddingsText(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	maxSeq := entry.Manifest.Model.MaxSeqLen
+	if req.MaxContext == 0 {
+		// Donors list the model's own limit, which is below the general default.
+		req.MaxContext = uint64(maxSeq)
+	}
 	outputDim := int(entry.Manifest.Model.OutputDim)
 	vectors := make([][]float32, 0, len(req.Input))
 	var donorID, leaseID, receiptID string

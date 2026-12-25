@@ -422,7 +422,9 @@ export interface ApiEmbeddingsResult {
   dim: number;
   pooling: string;
   vectors: number[][];
-  truncate: boolean;
+  truncate?: boolean;
+  /** Who computed a Shared mode result; absent for Local. */
+  labels?: ApiTrustLabels;
 }
 
 export type ApiRequestStatus =
@@ -760,6 +762,14 @@ export const daemonApi = {
     const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/embeddings`, {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
+    });
+    return (await res.json()) as ApiEmbeddingsResult;
+  },
+  sharedEmbed: async (id: string, input: string[], signal?: AbortSignal): Promise<ApiEmbeddingsResult> => {
+    const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/shared-embeddings`, {
+      method: 'POST',
+      body: JSON.stringify({ input }),
       signal,
     });
     return (await res.json()) as ApiEmbeddingsResult;
