@@ -719,6 +719,14 @@ only behind passed gates.
     - Battery and metered connections pause everything in both.
     - Choosing "Always" goes through the governor's native approval dialog;
       going back to "When idle" does not.
+63. **Peer relay on by default in the app** (25 Dec 2026). Many home
+    providers put customers behind a shared public address, where router port
+    mapping (#26) cannot help. While sharing or fetching from peers, the app
+    uses the project's iroh relay for introductions and address discovery;
+    model data still needs a direct path. From behind such a provider, a
+    20 MB transfer to a firewalled server went from no connection to a direct
+    one at about 107 Mbit/s. Two homes, and providers that change the port for
+    each destination, are not measured.
 
 ## Still open
 

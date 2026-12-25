@@ -65,14 +65,15 @@ footer { max-width: 46rem; margin: 0 auto; padding: 0 1.5rem 2.5rem; color: var(
 <header class="top"><div class="top-inner"><a href="/" aria-label="Quiltmesh home"><span class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span><span><span class="brand-name">Quiltmesh</span><span class="brand-tag">Open models, together.</span></span></a></div></header>
 <main>
 <h1>Privacy and operator note</h1>
-<p class="muted">For the services at quiltmesh.com. Last updated 20 December 2026.</p>
+<p class="muted">For the services at quiltmesh.com. Last updated 25 December 2026.</p>
 <div class="card">
 <h2>Who runs these services</h2>
 <p>The Quiltmesh project maintainers run them. They are project-operated, not
 third-party. Jurisdiction: United States.</p>
 <p>The services are <code>quiltmesh.com</code>, <code>mirror</code>,
 <code>tracker</code>, <code>requests</code>, <code>catalog</code>,
-<code>updates</code>, <code>relay1</code> and <code>relay2</code> (all under
+<code>updates</code>, <code>relay1</code>, <code>relay2</code> and
+<code>iroh</code> (all under
 quiltmesh.com), plus
 one project node that shares the preview model files with other peers.</p>
 
@@ -110,6 +111,10 @@ one project node that shares the preview model files with other peers.</p>
     between two apps when they cannot connect directly. They cannot read them,
     store nothing to disk, and forget each session after 10 minutes without
     traffic.</li>
+  <li><strong>Connection helper (iroh).</strong> Only while you share models or
+    download them from other people, it introduces two computers so they can
+    connect directly. It sees both internet addresses while they connect and
+    does not log them. Model files do not pass through it.</li>
   <li><strong>Catalogue and updates.</strong> Static signed files; nothing is
     recorded about who downloads them.</li>
 </ul>

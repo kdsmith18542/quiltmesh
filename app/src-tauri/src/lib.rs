@@ -155,6 +155,10 @@ fn daemon_args() -> Vec<String> {
         // Donors and seeders announce to both; it is asked when the first fails.
         "-tracker".to_string(),
         "https://tracker2.quiltmesh.com".to_string(),
+        // Introduces two PCs that are both behind home routers, so they can
+        // connect directly. Used only while sharing or fetching from peers.
+        "-relay-url".to_string(),
+        "https://iroh.quiltmesh.com".to_string(),
     ];
     if cfg!(debug_assertions) {
         args.push("-allow-origin".to_string());
@@ -1185,6 +1189,7 @@ mod tests {
         assert!(has_pair("-addr", "127.0.0.1:0"));
         assert!(has_pair("-tracker", "https://tracker.quiltmesh.com"));
         assert!(has_pair("-tracker", "https://tracker2.quiltmesh.com"));
+        assert!(has_pair("-relay-url", "https://iroh.quiltmesh.com"));
         assert!(args.iter().any(|arg| arg == "-watch-stdin"));
     }
 

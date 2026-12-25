@@ -305,10 +305,11 @@ Go daemon behind the Tauri UI.
 - **One model at a time:** switching models restarts `llama-server`. For
   split models the first verified file is passed as the model path;
   split-shard discovery is not covered by an end-to-end test.
-- **Relays:** off unless set with `-relay-url` or `QUILTMESH_RELAYS`. The
-  sidecar gets 10 s to find a direct path and refuses bulk transfer over
-  a relay. Public development relays are deployed; a relay on an independent
-  provider is still open.
+- **Relays:** off unless set with `-relay-url` or `QUILTMESH_RELAYS`; the
+  desktop app sets `https://iroh.quiltmesh.com`. The relay introduces two
+  peers and tells each its public address. The sidecar gets 10 s to find a
+  direct path and refuses bulk transfer over a relay. A second relay on an
+  independent provider is still open.
 - **Sidecar restarts:** if the sidecar exits, the daemon clears stale
   seed handles and re-seeds opted-in models after a capped backoff
   (1 s doubling to 32 s); pending peer fetches fail over to HTTPS.
