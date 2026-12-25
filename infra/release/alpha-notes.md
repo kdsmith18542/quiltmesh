@@ -2,21 +2,15 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.5
+## New since alpha.6
 
-- **Chats can remember things about you.** Write short facts on the new Memory
-  page, or let a model suggest some from a chat and keep the ones you like.
-  Memory is off until you turn it on, works only in Local chats, and shows
-  which memories went with each message. They are plain files on your computer
-  and are not encrypted, so don't save passwords in them.
-- **Shared embeddings cope better with a bad connection.** A short drop no
-  longer loses the request, and the app uses a second project server when the
-  first is down.
-- **Local replies can be four times longer.** Long answers are less often cut
-  off, and models that think first have more room to answer. The chat says
-  "Thinking…" while they do.
-- After its background service restarts, the app reconnects without showing an
-  error first.
+- **Quiltmesh can update itself.** It asks once whether to check for new
+  versions, and you can change that in Settings. Nothing installs until you
+  press Update, and it accepts only files signed by the project. This works on
+  Windows and Linux, starting with the version after this one: install this one
+  by hand. The app shows its version as 0.1.7.
+- **Clearer sharing messages.** The Share page now says why sharing is waiting,
+  for example because you are using the PC.
 
 ## What works
 
@@ -41,7 +35,8 @@ problems. Expect rough edges.
   minutes.
 - Graphics-card support is new: tested on an NVIDIA GTX 1080 on Linux;
   Windows, AMD, Intel and Mac graphics are untested so far. Reports welcome.
-- No automatic updates. Install the next version by hand.
+- Updating from inside the app is new and has had little testing. On a Mac,
+  install new versions by hand.
 
 ## Installing
 
