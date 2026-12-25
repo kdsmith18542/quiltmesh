@@ -111,10 +111,14 @@ func (w *wordPiece) normalize(text string) string {
 	var b strings.Builder
 	for _, r := range text {
 		if w.cleanText {
-			if unicode.IsSpace(r) {
+			// Of the control characters only these three count as spaces.
+			switch {
+			case r == '\t', r == '\n', r == '\r':
 				r = ' '
-			} else if r == 0 || r == unicode.ReplacementChar || unicode.Is(unicode.C, r) {
+			case r == unicode.ReplacementChar, unicode.Is(unicode.C, r):
 				continue
+			case unicode.IsSpace(r):
+				r = ' '
 			}
 		}
 		if w.chineseChars && isChineseChar(r) {

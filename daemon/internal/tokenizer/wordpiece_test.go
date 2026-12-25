@@ -63,14 +63,15 @@ func TestWordPieceEncode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for text, want := range map[string][]uint64{
-		"Embeddings":             {1, 3, 4, 5, 2},
-		"  CAFÉ!\n":              {1, 6, 7, 2},
-		"don't":                  {1, 8, 9, 10, 2},
-		"中文":                     {1, 11, 12, 2},
-		"embed\u200b $":          {1, 3, 13, 2},
-		"embedx cafe":            {1, 0, 6, 2},
-		strings.Repeat("s", 101): {1, 0, 2},
-		"":                       {1, 2},
+		"Embeddings":               {1, 3, 4, 5, 2},
+		"  CAFÉ!\n":                {1, 6, 7, 2},
+		"don't":                    {1, 8, 9, 10, 2},
+		"中文":                       {1, 11, 12, 2},
+		"embed\u200b $":            {1, 3, 13, 2},
+		"embedx cafe":              {1, 0, 6, 2},
+		"embed\u0085ding\vs\tcafe": {1, 3, 4, 5, 6, 2},
+		strings.Repeat("s", 101):   {1, 0, 2},
+		"":                         {1, 2},
 	} {
 		got, err := tok.Encode(text)
 		if err != nil || !reflect.DeepEqual(got, want) {
