@@ -240,7 +240,7 @@ fn spawn_daemon_if_needed() -> Option<Child> {
         return None; // an existing daemon is running
     }
     let binary = daemon_binary()?;
-    let mut command = Command::new(&binary);
+    let mut command = service_command(&binary);
     command.args(daemon_args());
     command
         .stdin(Stdio::piped())
@@ -311,6 +311,16 @@ fn governor_config_reachable(path: &Path) -> bool {
     service_url_reachable(&cfg.url)
 }
 
+/// A command without the AppImage's library path, which stops system programs
+/// such as systemd-run from starting.
+fn service_command(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    if std::env::var_os("APPDIR").is_some() {
+        command.env_remove("LD_LIBRARY_PATH");
+    }
+    command
+}
+
 fn spawn_governor_if_needed() -> Option<Child> {
     if let Some(path) = governor_config_path() {
         if path.exists() {
@@ -321,7 +331,7 @@ fn spawn_governor_if_needed() -> Option<Child> {
         }
     }
     let binary = governor_binary()?;
-    let mut command = Command::new(&binary);
+    let mut command = service_command(&binary);
     command.arg("-addr").arg("127.0.0.1:0").arg("-watch-stdin");
     // The governor supervisor launches the daemon under the platform adapter
     // (Linux cgroup v2 + Landlock/seccomp, Windows Job Object limits, macOS
