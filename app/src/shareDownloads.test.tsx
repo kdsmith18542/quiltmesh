@@ -16,6 +16,14 @@ const envelope = {
 } as never;
 
 describe('sharing downloads in Local mode (06 #47)', () => {
+  it('always share asks first and lifts both idle rules; going back restores them', () => {
+    const always = { ...local, idleOnly: false };
+    expect(requiresNativeApproval(local, always)).toBe(true);
+    expect(requiresNativeApproval(always, local)).toBe(false);
+    expect(envelopeForSettings(envelope, always).guards).toMatchObject({ idleOnly: false, foregroundEvict: false });
+    expect(envelopeForSettings(envelope, local).guards).toMatchObject({ idleOnly: true, foregroundEvict: true });
+  });
+
   it('needs native approval to switch on', () => {
     expect(requiresNativeApproval(local, { ...local, seeding: true })).toBe(true);
   });

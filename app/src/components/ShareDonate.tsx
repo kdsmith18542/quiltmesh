@@ -291,6 +291,33 @@ export function ShareDonate({
             )}
           </div>
 
+          <div className="cap-control" role="radiogroup" aria-labelledby="share-when">
+            <span className="toggle-label" id="share-when">When to share</span>
+            <div className="share-when">
+              {[
+                { idleOnly: true, label: 'When idle' },
+                { idleOnly: false, label: 'Always' },
+              ].map((option) => (
+                <button
+                  key={option.label}
+                  type="button"
+                  role="radio"
+                  aria-checked={settings.idleOnly === option.idleOnly}
+                  className={`btn btn-sm ${settings.idleOnly === option.idleOnly ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => settings.idleOnly !== option.idleOnly && update({ idleOnly: option.idleOnly })}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <p className="fine-print">
+              {settings.idleOnly
+                ? 'Shares after 5 minutes without keyboard or mouse input, and stops when you come back.'
+                : 'Shares while you use the PC too, never more than the limits you set below.'}
+              {' '}Sharing always pauses on battery power and on metered connections when detected.
+            </p>
+          </div>
+
           <div className="toggle-card-list">
             <div className="toggle-card">
               <Toggle
@@ -315,8 +342,7 @@ export function ShareDonate({
                     <span className="range-value">{settings.uploadCapPct}% max</span>
                   </div>
                   <p className="fine-print">
-                    Hard ceiling is 10% of your upload connection. Pauses on battery power, while you are active, and on metered connections when detected.
-                    When enabled, completed downloads are shared from this PC by the local transfer sidecar. Only the models you
+                    Hard ceiling is 10% of your upload connection. When enabled, completed downloads are shared from this PC by the local transfer sidecar. Only the models you
                     chose to download are served; no other model is fetched for other users.
                   </p>
                   <label htmlFor="download-cap">Download limit</label>
@@ -370,7 +396,7 @@ export function ShareDonate({
                   </div>
                   <p className="toggle-description">
                     {settings.sharedMode
-                      ? 'Choose how much of your CPU time, GPU time, memory and graphics memory Shared mode may use while your PC is idle. Your PC only ever holds pieces of a model. People whose requests run on your PC may be readable by you, and yours by them.'
+                      ? 'Choose how much of your CPU time, GPU time, memory and graphics memory Shared mode may use. Your PC only ever holds pieces of a model. People whose requests run on your PC may be readable by you, and yours by them.'
                       : 'Available in Shared mode.'}
                   </p>
                 </div>
@@ -412,10 +438,10 @@ export function ShareDonate({
             </p>
             <ul className="cap-list">
               <li><span><Icon name="cpu" size={15} /> CPU</span><strong>≤ {envShare}% (your choice)</strong></li>
-              <li><span><Icon name="zap" size={15} /> GPU</span><strong>≤ {envShare}% idle only</strong></li>
+              <li><span><Icon name="zap" size={15} /> GPU</span><strong>≤ {envShare}% (your choice)</strong></li>
               <li><span><Icon name="drive" size={15} /> Disk cache</span><strong>≤ 10% · max 50 GB</strong></li>
               <li><span><Icon name="wifi" size={15} /> Bandwidth</span><strong>≤ 10% up/down · 50 GiB/month upload</strong></li>
-              <li><span><Icon name="clock" size={15} /> Hours</span><strong>Idle only</strong></li>
+              <li><span><Icon name="clock" size={15} /> Hours</span><strong>{settings.idleOnly ? 'When idle' : 'Always'}</strong></li>
             </ul>
           </section>
 

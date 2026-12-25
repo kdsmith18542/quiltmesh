@@ -166,3 +166,49 @@ func TestEvaluateGuardsFailClosed(t *testing.T) {
 		t.Fatalf("Local shared guard = %v %s", ok, reason)
 	}
 }
+
+// "Always share" lets donated work go on while the PC is in use. The chosen
+// share still limits it, and battery power still pauses it.
+func TestAlwaysShareWhileInUse(t *testing.T) {
+	now := time.Now()
+	inUse := GuardState{IdleKnown: true, PowerKnown: true, Foreground: true}
+	idle := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true}
+	battery := inUse
+	battery.OnBattery = true
+	for _, tc := range []struct {
+		name     string
+		always   bool
+		share    float64
+		resource ResourceKind
+		guards   GuardState
+		want     DenyReason
+	}{
+		{"idle only, network", false, 10, ResourceNetwork, inUse, DenyIdleNotMet},
+		{"always, network", true, 50, ResourceNetwork, inUse, DenyNone},
+		{"idle only, CPU", false, 50, ResourceCPU, inUse, DenyIdleNotMet},
+		{"idle only, CPU when idle", false, 50, ResourceCPU, idle, DenyNone},
+		{"always, CPU", true, 50, ResourceCPU, inUse, DenyNone},
+		{"always, GPU", true, 50, ResourceGPU, inUse, DenyNone},
+		{"always, on battery", true, 10, ResourceNetwork, battery, DenyOnBattery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := DefaultEnvelope()
+			env.SharedMode, env.SharePct = true, tc.share
+			env.Resources.CPU.Enabled, env.Resources.GPU.Enabled = true, true
+			env.Resources.RAM.Enabled, env.Resources.Network.Enabled = true, true
+			env.Guards.IdleOnly, env.Guards.ForegroundEvict = !tc.always, !tc.always
+			g, err := New(env, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, err := g.GrantLease(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok, reason := g.NextQuantumAllowed(lease.ID, tc.resource, tc.guards, now)
+			if ok != (tc.want == DenyNone) || reason != tc.want {
+				t.Fatalf("allowed = %v %q, want %q", ok, reason, tc.want)
+			}
+		})
+	}
+}

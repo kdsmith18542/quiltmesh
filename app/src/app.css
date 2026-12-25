@@ -2354,6 +2354,12 @@ h3 {
   margin-top: 10px;
 }
 
+.share-when {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+
 .update-notice {
   display: flex;
   flex-wrap: wrap;

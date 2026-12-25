@@ -54,6 +54,8 @@ export function envelopeForSettings(
     if (vram > out.resources.gpu.vramBytes) out.resources.gpu.vramBytes = vram;
   }
   out.guards.idleOnly = next.idleOnly;
+  // "Always" also lifts the pause on keyboard or mouse input (06 #62).
+  if (!out.operator) out.guards.foregroundEvict = next.idleOnly;
   return out;
 }
 

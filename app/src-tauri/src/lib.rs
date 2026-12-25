@@ -649,6 +649,11 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
             "Share of this PC: {share_pct:.0}% of CPU and GPU time, memory and graphics memory\n"
         )
     };
+    let when = if json_bool_at(env, &["guards", "idleOnly"])? {
+        "only while this PC is idle"
+    } else {
+        "always, also while you are using this PC"
+    };
     let disk_bytes = json_number_at(env, &["resources", "disk", "maxBytes"])?;
     let lease_ms = json_number_at(env, &["leaseMs"])?;
     let gib = 1024.0 * 1024.0 * 1024.0;
@@ -659,8 +664,9 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
         ""
     };
     Ok(format!(
-        "Shared mode: {}\n\n{}Network seeding donation: {} (up to {:.1}% of upload)\nCPU donation: {} (up to {:.1}% duty)\nGPU donation: {} (up to {:.1}% duty)\nRAM allowance: {:.1} GiB\nGraphics memory allowance: {:.1} GiB\nDisk cache allowance: {:.1} GiB\nLease: {:.0} ms\n\n{}Shared mode can run work on other people's machines and lets donors read the prompts and answers they compute; a malicious host can inspect its machine. Local inference remains private. You can lower limits, disable resources or leave Shared mode at any time.",
+        "Shared mode: {}\nShare: {}\n\n{}Network seeding donation: {} (up to {:.1}% of upload)\nCPU donation: {} (up to {:.1}% duty)\nGPU donation: {} (up to {:.1}% duty)\nRAM allowance: {:.1} GiB\nGraphics memory allowance: {:.1} GiB\nDisk cache allowance: {:.1} GiB\nLease: {:.0} ms\n\n{}Shared mode can run work on other people's machines and lets donors read the prompts and answers they compute; a malicious host can inspect its machine. Local inference remains private. You can lower limits, disable resources or leave Shared mode at any time.",
         on_off(shared),
+        when,
         share_line,
         on_off(net),
         up_pct,
@@ -1084,9 +1090,14 @@ mod tests {
         assert!(summary.contains("Shared mode: ON"));
         assert!(summary.contains("Network seeding donation: ON"));
         assert!(summary.contains("see your IP address"));
+        assert!(summary.contains("Share: only while this PC is idle"));
         assert!(summary.contains("donors read the prompts"));
         // An envelope without a share shows 0%.
         assert!(summary.contains("Share of this PC: 0%"));
+        let mut always = sample_envelope();
+        always["guards"]["idleOnly"] = json!(false);
+        let summary = governor_confirmation_text(&always).unwrap();
+        assert!(summary.contains("Share: always, also while you are using this PC"));
         let mut shared = sample_envelope();
         shared["sharePct"] = json!(50);
         let summary = governor_confirmation_text(&shared).unwrap();

@@ -127,6 +127,22 @@ func TestDonationCannotRaiseCaps(t *testing.T) {
 	if _, err := s.UpdateDonation(weaken); !errors.Is(err, ErrCapRaise) || !errors.Is(err, governor.ErrNativeApprovalRequired) {
 		t.Fatalf("weaken idleOnly error = %v", err)
 	}
+	// Native approval can allow sharing while the PC is in use; the UI can
+	// take that back, which restores the pause on input too.
+	always := s.GovernorEnvelope()
+	always.Guards.IdleOnly, always.Guards.ForegroundEvict = false, false
+	if _, err := s.UpdateGovernorEnvelopeNative(always); err != nil {
+		t.Fatalf("native always share failed: %v", err)
+	}
+	if s.Donation().IdleOnly {
+		t.Fatal("always share not shown in settings")
+	}
+	if _, err := s.UpdateDonation(got); err != nil {
+		t.Fatalf("back to idle only: %v", err)
+	}
+	if g := s.GovernorEnvelope().Guards; !g.IdleOnly || !g.ForegroundEvict {
+		t.Fatalf("idle guards not restored: %+v", g)
+	}
 	// Native approval can enable CPU/GPU/RAM within hard ceilings.
 	env2 := s.GovernorEnvelope()
 	env2.Resources.CPU.Enabled = true

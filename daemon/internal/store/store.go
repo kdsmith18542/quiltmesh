@@ -497,6 +497,10 @@ func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) 
 		applyShare(&req, next.SharePct)
 	}
 	req.Guards.IdleOnly = next.IdleOnly
+	if next.IdleOnly && !curEnv.Operator {
+		// "Always" also lifts the pause on input; going back restores it.
+		req.Guards.ForegroundEvict = true
+	}
 	out, err := governor.ApplyUIUpdate(curEnv, req)
 	if err != nil {
 		if errors.Is(err, governor.ErrNativeApprovalRequired) {

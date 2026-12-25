@@ -697,14 +697,10 @@ only behind passed gates.
       lower of the byte limit and the share of the machine. Operator
       envelopes ignore it. Bandwidth (at most 10%) and the monthly data
       cap keep their own limits.
-    - Still to decide: whether the idle boost stays as "give more while
-      idle" above the chosen share. No idle boost is built.
-    - As built (25 Dec 2026): there is no separate rate for a PC in use. All
-      donated work, seeding included, waits until the PC has been idle for 5
-      minutes, and any keyboard or mouse input pauses it. The app has no
-      switch for this. Full-screen and game detection are not built. Public
-      builds keep Shared inference off, so the slider lends nothing in them;
-      only seeding downloads works.
+    - When donated work may run is #62, which also replaces the idle boost.
+    - Full-screen and game detection are not built. Public builds keep Shared
+      inference off, so the slider lends nothing in them; only seeding
+      downloads works.
     - Built 23 Dec 2026: the "share too small"
       message ("At this level your PC can't hold a model piece yet") is shown
       from the donor's `too_small` help status.
@@ -713,6 +709,16 @@ only behind passed gates.
     ([design](docs/design/chat-memory.md)). Off by default, and never used in
     Shared mode. A Shared mode switch and questions about a folder of notes
     are possible later.
+62. **Share when idle, or always** (25 Dec 2026; replaces the idle boost of
+    #49 and the idle-only default hours of #47 as the only choice). "When
+    idle" is the default: donated work waits for 5 minutes without input and
+    stops when the user comes back. "Always" goes on while the PC is in use.
+    - The switch sets only when work runs. How much is up to the governor in
+      both: the chosen share (#60), at most 10% of bandwidth and the monthly
+      cap.
+    - Battery and metered connections pause everything in both.
+    - Choosing "Always" goes through the governor's native approval dialog;
+      going back to "When idle" does not.
 
 ## Still open
 
