@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the run of the one before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rust:
     runs-on: ubuntu-latest
