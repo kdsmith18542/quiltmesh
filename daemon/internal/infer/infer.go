@@ -164,6 +164,7 @@ type Manager struct {
 
 	mu          sync.Mutex
 	active      *serverProc // Local inference slot
+	embed       *serverProc // Local embedding slot, so embedding keeps the chat model loaded
 	shared      *serverProc // Shared donor slot (never uses uncapped local scope)
 	localClient *localexec.Client
 	// gpuAutoFailed is set when an automatic GPU start failed; later Local
@@ -346,8 +347,11 @@ func (m *Manager) buildArgs(host, port, modelPath string, embedding bool, mode o
 	return args
 }
 
-func (m *Manager) slot(local bool) **serverProc {
-	if local {
+func (m *Manager) slot(local, embedding bool) **serverProc {
+	switch {
+	case local && embedding:
+		return &m.embed
+	case local:
 		return &m.active
 	}
 	return &m.shared
@@ -356,18 +360,18 @@ func (m *Manager) slot(local bool) **serverProc {
 func (m *Manager) ensure(modelID, modelPath string, local, embedding bool) (*serverProc, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	slot := m.slot(local)
+	slot := m.slot(local, embedding)
 	if *slot != nil {
 		select {
 		case <-(*slot).done:
-			m.cleanupSlotLocked(local)
+			cleanupSlotLocked(slot)
 		default:
 			// Reuse only when the model and the embedding-mode flag match;
 			// --embedding changes the served routes.
 			if (*slot).modelID == modelID && (*slot).embedding == embedding {
 				return *slot, nil
 			}
-			m.stopSlotLocked(local)
+			stopSlotLocked(slot)
 		}
 	}
 	proc, err := m.startLocked(modelID, modelPath, local, embedding)
@@ -378,8 +382,7 @@ func (m *Manager) ensure(modelID, modelPath string, local, embedding bool) (*ser
 	return proc, nil
 }
 
-func (m *Manager) cleanupSlotLocked(local bool) {
-	slot := m.slot(local)
+func cleanupSlotLocked(slot **serverProc) {
 	p := *slot
 	if p == nil {
 		return
@@ -390,13 +393,13 @@ func (m *Manager) cleanupSlotLocked(local bool) {
 	*slot = nil
 }
 
-func (m *Manager) stopSlotLocked(local bool) {
-	p := *m.slot(local)
+func stopSlotLocked(slot **serverProc) {
+	p := *slot
 	if p == nil {
 		return
 	}
 	p.stop()
-	m.cleanupSlotLocked(local)
+	cleanupSlotLocked(slot)
 }
 
 // Close stops Local and Shared executors, if any, and closes the local
@@ -404,8 +407,9 @@ func (m *Manager) stopSlotLocked(local bool) {
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.stopSlotLocked(true)
-	m.stopSlotLocked(false)
+	stopSlotLocked(&m.active)
+	stopSlotLocked(&m.embed)
+	stopSlotLocked(&m.shared)
 	if m.localClient != nil {
 		m.localClient.Close()
 		m.localClient = nil
@@ -602,7 +606,7 @@ func (p *serverProc) pid() int {
 func (m *Manager) stopSharedProcess(proc *serverProc) {
 	m.mu.Lock()
 	if m.shared == proc {
-		m.stopSlotLocked(false)
+		stopSlotLocked(&m.shared)
 	}
 	m.mu.Unlock()
 }
@@ -1270,10 +1274,11 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 func (m *Manager) invalidate(p *serverProc) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active == p {
-		m.cleanupSlotLocked(true)
-	} else if m.shared == p {
-		m.cleanupSlotLocked(false)
+	for _, slot := range []**serverProc{&m.active, &m.embed, &m.shared} {
+		if *slot == p {
+			cleanupSlotLocked(slot)
+			return
+		}
 	}
 }
 

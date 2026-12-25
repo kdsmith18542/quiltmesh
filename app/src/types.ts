@@ -6,6 +6,7 @@ export type View =
   | { name: 'requests' }
   | { name: 'downloads' }
   | { name: 'share' }
+  | { name: 'memory' }
   | { name: 'settings' };
 
 export type FitTone = 'good' | 'warn' | 'bad';
@@ -52,6 +53,8 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  /** Local chats: the saved memories that went with this message. */
+  memories?: string[];
   streaming?: boolean;
   /** Set when a smaller draft model answered instead of the chosen model. */
   answeredByDraft?: string;

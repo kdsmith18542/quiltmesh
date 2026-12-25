@@ -590,6 +590,19 @@ async function getJson<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface ApiMemory {
+  id: string;
+  text: string;
+  /** Edited outside the app past the length chats use. */
+  tooLong?: boolean;
+}
+
+export interface ApiMemories {
+  enabled: boolean;
+  folder: string;
+  memories: ApiMemory[];
+}
+
 export const daemonApi = {
   status: () => getJson<ApiStatus>('/api/status'),
   activity: (limit = 50) => getJson<ApiActivityList>(`/api/activity?limit=${limit}`),
@@ -615,6 +628,26 @@ export const daemonApi = {
   },
   cancelDownload: async (id: string): Promise<void> => {
     await apiFetch(`/api/models/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+  },
+  memories: () => getJson<ApiMemories>('/api/memories'),
+  setMemoryEnabled: async (enabled: boolean): Promise<void> => {
+    await apiFetch('/api/memories', { method: 'PUT', body: JSON.stringify({ enabled }) });
+  },
+  addMemory: async (text: string): Promise<ApiMemory> => {
+    const res = await apiFetch('/api/memories', { method: 'POST', body: JSON.stringify({ text }) });
+    return (await res.json()) as ApiMemory;
+  },
+  updateMemory: async (id: string, text: string): Promise<ApiMemory> => {
+    const res = await apiFetch(`/api/memories/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ text }) });
+    return (await res.json()) as ApiMemory;
+  },
+  deleteMemory: async (id: string): Promise<void> => {
+    await apiFetch(`/api/memories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  /** Memories to send with a Local chat message, without those in skip. */
+  pickMemories: async (message: string, skip: string[], signal?: AbortSignal): Promise<ApiMemory[]> => {
+    const res = await apiFetch('/api/memories/pick', { method: 'POST', body: JSON.stringify({ message, skip }), signal });
+    return ((await res.json()) as { memories: ApiMemory[] }).memories;
   },
   removeModel: async (id: string): Promise<void> => {
     await apiFetch(`/api/models/${encodeURIComponent(id)}`, { method: 'DELETE' });

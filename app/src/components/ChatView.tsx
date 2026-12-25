@@ -5,6 +5,7 @@ import { detectSensitiveContent, sensitiveCategoryLabel } from '../lib/sensitive
 import { describeWaiting } from '../lib/sharedModels';
 import type { ChatMessage, Model } from '../types';
 import { Icon } from './Icons';
+import { MemorySuggestions } from './MemorySuggestions';
 
 interface ChatViewProps {
   model: Model | undefined;
@@ -14,6 +15,8 @@ interface ChatViewProps {
   messages: ChatMessage[];
   labels?: ApiTrustLabels;
   sharedMode?: boolean;
+  /** The user turned memory on; only Local chats use it. */
+  memoryOn?: boolean;
   /** Largest catalogue model that fits this PC, offered when Shared mode is full. */
   localFallback?: Model | null;
   streaming: boolean;
@@ -66,8 +69,9 @@ const suggestions = [
   'Help me plan a simple weeknight dinner',
 ];
 
-export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, localFallback = null, streaming, onSend, onRetry, onUseLocal, onOpenShare, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
+export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, memoryOn = false, localFallback = null, streaming, onSend, onRetry, onUseLocal, onOpenShare, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
   const [draft, setDraft] = useState('');
+  const [suggesting, setSuggesting] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [reportingId, setReportingId] = useState<string | null>(null);
@@ -203,6 +207,17 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
         </div>
         <div className="chat-badges">
           <span className="pill pill-verified"><Icon name="shield" size={13} /> {trustLabel}</span>
+          {memoryOn && !sharedMode && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setSuggesting(true)}
+              disabled={messages.length === 0 || streaming || suggesting}
+              title="Ask the model on this PC for facts worth remembering. You choose which to save."
+            >
+              <Icon name="memory" size={14} /> Suggest memories
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -276,6 +291,16 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                     </span>
                   )}
                   <p>{message.content}</p>
+                  {message.memories && message.memories.length > 0 && (
+                    <details className="used-memories">
+                      <summary>
+                        Used {message.memories.length} {message.memories.length === 1 ? 'memory' : 'memories'}
+                      </summary>
+                      <ul>
+                        {message.memories.map((memory) => <li key={memory}>{memory}</li>)}
+                      </ul>
+                    </details>
+                  )}
                   {message.role === 'assistant' && message.projectServers && (
                     <span className="shared-project-label">helped by project servers</span>
                   )}
@@ -397,6 +422,9 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
       </div>
 
       <div className="composer-wrap">
+        {suggesting && memoryOn && !sharedMode && (
+          <MemorySuggestions modelId={model.id} messages={messages} onClose={() => setSuggesting(false)} />
+        )}
         <form
           className="composer"
           onSubmit={(event) => {
@@ -439,7 +467,7 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
         <p className="chat-fineprint">
           {sharedMode
             ? 'Shared mode replies come from a donor that can read the prompt. Detected personal details are replaced with local in-memory placeholders and restored in the reply; prompts and replies are never logged or stored. New chat clears this conversation and its placeholders from memory. Export only downloads a file when you ask.'
-            : 'Replies stream from the local daemon. Prompts stay on this PC, are never logged, and this chat clears from memory when you close the app or start a new chat. Export only downloads a file when you ask.'} Press Enter to send, Shift+Enter for a new line.
+            : 'Replies stream from the local daemon. Prompts stay on this PC, are never logged, and this chat clears from memory when you close the app or start a new chat. Export only downloads a file when you ask.'}{memoryOn ? sharedMode ? ' Your saved memories are not used in Shared mode.' : ' Saved memories that fit are sent to the model on this PC with your messages.' : ''} Press Enter to send, Shift+Enter for a new line.
         </p>
       </div>
     </div>

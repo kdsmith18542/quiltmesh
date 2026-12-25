@@ -1118,6 +1118,116 @@ describe('Quiltmesh app with daemon API', () => {
     expect(storageDump()).not.toContain('bob@example.com');
   });
 
+  const memoryRoutes = (enabled: boolean, chat: (url: string, body: string) => Response | undefined) => {
+    const saved = [{ id: 'is-vegetarian.md', text: 'Is vegetarian.' }];
+    const calls: string[] = [];
+    let on = enabled;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = String(init?.body ?? '');
+      if (url.includes('/api/memories')) {
+        calls.push(`${init?.method ?? 'GET'} ${url.slice(url.indexOf('/api/memories'))} ${body}`);
+        if (url.endsWith('/pick')) {
+          const { skip } = JSON.parse(body) as { skip: string[] };
+          return jsonResponse({ memories: saved.filter((memory) => !skip.includes(memory.text)) });
+        }
+        if (init?.method === 'PUT') on = (JSON.parse(body) as { enabled: boolean }).enabled;
+        if (init?.method === 'POST') saved.unshift({ id: `${saved.length}.md`, ...(JSON.parse(body) as { text: string }) });
+        if (init?.method === 'DELETE') {
+          saved.splice(0, 1);
+          return new Response(null, { status: 204 });
+        }
+        return jsonResponse({ enabled: on, folder: '/state/memory', memories: saved });
+      }
+      return chat(url, body) ?? original(input, init);
+    });
+    return calls;
+  };
+  const enterApp = async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+  };
+  const say = (text: string) => {
+    fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: text } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+  };
+
+  it('sends each memory once in a Local chat, shows it and saves only chosen suggestions', async () => {
+    models[0].downloaded = true;
+    const bodies: string[] = [];
+    const calls = memoryRoutes(true, (url, body) => {
+      if (!url.endsWith('/api/models/qwen3-0.6b-q8/chat')) return undefined;
+      bodies.push(body);
+      return sseResponse(body.includes('What the person wrote') ? ['- Has a cat.\n- Lives in Leeds.\n- Password is hunter2.'] : [`reply ${bodies.length}`]);
+    });
+    await enterApp();
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('button', { name: /Suggest memories/ });
+    say('Dinner ideas?');
+    await screen.findByText('reply 1');
+    expect(bodies[0]).toContain('- Is vegetarian.');
+    expect(screen.getByText('Used 1 memory')).toBeTruthy();
+    say('And dessert?');
+    await screen.findByText('reply 2');
+    expect(bodies[1].match(/Is vegetarian/g)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Suggest memories/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Save: Has a cat.' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip: Lives in Leeds.' }));
+    await screen.findByText('Nothing else to save.');
+    expect(screen.queryByText(/hunter2/)).toBeNull();
+    expect(calls.filter((call) => call.startsWith('POST /api/memories '))).toEqual(['POST /api/memories {"text":"Has a cat."}']);
+  });
+
+  it('never picks or sends memories in Shared mode', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[0].sharedReady = true;
+    let sent = '';
+    const calls = memoryRoutes(true, (url, body) => {
+      if (!url.endsWith('/shared-chat')) return undefined;
+      sent = body;
+      return jsonResponse({ reply: 'shared reply', requestId: 'r', receipt: null });
+    });
+    await enterApp();
+    fireEvent.click(await screen.findByRole('button', { name: /Open Shared chat/ }));
+    await screen.findByText(/Your saved memories are not used in Shared mode/);
+    expect(screen.queryByRole('button', { name: /Suggest memories/ })).toBeNull();
+    say('Dinner ideas?');
+    await screen.findByText('shared reply');
+    expect(sent).toContain('Dinner ideas?');
+    expect(sent).not.toContain('vegetarian');
+    expect(calls.some((call) => call.includes('/pick'))).toBe(false);
+  });
+
+  it('leaves memories alone until they are turned on', async () => {
+    models[0].downloaded = true;
+    const calls = memoryRoutes(false, (url) => (url.endsWith('/chat') ? sseResponse(['plain reply']) : undefined));
+    await enterApp();
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    expect(screen.queryByRole('button', { name: /Suggest memories/ })).toBeNull();
+    say('Hello');
+    await screen.findByText('plain reply');
+    expect(calls.some((call) => call.includes('/pick'))).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Memory$/ }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Use memories in Local chats' }));
+    await waitFor(() => expect(calls).toContain('PUT /api/memories {"enabled":true}'));
+    fireEvent.change(screen.getByLabelText('New memory'), { target: { value: 'Has a cat.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Has a cat.');
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete: Has a cat.' }));
+    await waitFor(() => expect(screen.queryByText('Has a cat.')).toBeNull());
+    expect(calls.some((call) => call.startsWith('DELETE /api/memories/1.md'))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    expect(await screen.findByRole('button', { name: /Suggest memories/ })).toBeTruthy();
+  });
+
   it('lets the user report a Shared mode answer with metadata only', async () => {
     settings = { ...baseSettings, sharedMode: true };
     models[0].sharedReady = true;

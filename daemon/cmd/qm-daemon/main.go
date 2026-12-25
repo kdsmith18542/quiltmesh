@@ -40,6 +40,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/memory"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
@@ -1032,6 +1033,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		Downloads:        dl,
 		Executor:         exec,
 		Seeding:          xfer,
+		Memory:           memory.Open(stateDir),
 		Token:            token,
 		AllowedHosts:     apiLn.allowedHosts,
 		AllowedOrigins:   allowedOrigins,

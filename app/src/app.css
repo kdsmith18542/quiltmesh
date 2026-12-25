@@ -2774,3 +2774,66 @@ h3 {
   max-height: 220px;
   overflow-y: auto;
 }
+
+.memory-form {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 9px;
+}
+
+.memory-form textarea {
+  flex: 1 1 260px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.memory-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.memory-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.memory-list li:first-child {
+  border-top: 0;
+}
+
+.memory-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.memory-suggestions {
+  max-height: 40vh;
+  overflow-y: auto;
+  margin: 0 0 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.used-memories {
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.used-memories ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}

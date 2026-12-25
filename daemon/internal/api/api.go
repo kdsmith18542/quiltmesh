@@ -33,6 +33,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/memory"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
@@ -294,6 +295,8 @@ type Config struct {
 	EmbedSpotChecks EmbedSpotCheckReporter
 	// Updates is the optional update verification state controller.
 	Updates UpdateController
+	// Memory holds the facts the user wants Local chats to know.
+	Memory *memory.Store
 }
 
 type Server struct {
@@ -339,6 +342,7 @@ type Server struct {
 	stageSpotChecks StageSpotCheckReporter
 	embedSpotChecks EmbedSpotCheckReporter
 	updates         UpdateController
+	memory          *memory.Store
 	prog            progressiveState
 }
 
@@ -387,6 +391,7 @@ func New(cfg Config) (*Server, error) {
 		stageSpotChecks: cfg.StageSpotChecks,
 		embedSpotChecks: cfg.EmbedSpotChecks,
 		updates:         cfg.Updates,
+		memory:          cfg.Memory,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
 		u, err := url.Parse(strings.TrimSpace(cfg.RequestsURL))
@@ -456,6 +461,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models/{id}/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /api/models/{id}/shared-chat", s.handleSharedChatText)
 	mux.HandleFunc("POST /api/models/{id}/shared-embeddings", s.handleSharedEmbeddingsText)
+	mux.HandleFunc("GET /api/memories", s.handleMemoriesGet)
+	mux.HandleFunc("PUT /api/memories", s.handleMemoriesPut)
+	mux.HandleFunc("POST /api/memories", s.handleMemoryAdd)
+	mux.HandleFunc("POST /api/memories/pick", s.handleMemoryPick)
+	mux.HandleFunc("PUT /api/memories/{id}", s.handleMemoryUpdate)
+	mux.HandleFunc("DELETE /api/memories/{id}", s.handleMemoryDelete)
 	mux.HandleFunc("PUT /api/idle", s.handleIdlePut)
 	mux.HandleFunc("PUT /api/power", s.handlePowerPut)
 	mux.HandleFunc("GET /api/requests", s.handleRequestsList)

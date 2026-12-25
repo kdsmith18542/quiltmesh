@@ -701,6 +701,11 @@ only behind passed gates.
       idle" above the chosen share. Built 23 Dec 2026: the "share too small"
       message ("At this level your PC can't hold a model piece yet") is shown
       from the donor's `too_small` help status.
+61. **Memory between chats** (24 Dec 2026). Local chats can use short facts
+    the user has written or approved, kept as text files on their PC
+    ([design](docs/design/chat-memory.md)). Off by default, and never used in
+    Shared mode. A Shared mode switch and questions about a folder of notes
+    are possible later.
 
 ## Still open
 

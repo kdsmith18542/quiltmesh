@@ -51,6 +51,7 @@ Honest non-goals:
 |---|---|---|
 | Prompt, answer, token IDs, hidden states, KV cache, activations | Memory only; never logged or persisted | Local inference process; Shared mode donor/requester memory; relay forwards encrypted bytes only |
 | Local chat history | Memory only; cleared on app exit or conversation delete. Explicit per-conversation export is opt-in and user-initiated with a plain warning | User's chosen local file (download) only after explicit export |
+| Memories (short facts for Local chats) | Off by default. Only text the user writes or approves is saved, unencrypted, 0600 in a 0700 folder; never logged, never used in Shared mode | `memory/` in the local state dir, user-visible, editable and deletable; Local inference process |
 | Model files/stages | Stored locally only when user downloads/runs or explicitly opts into caching/seeding | Local model/cache directory, user-visible and deletable |
 | Device/node/session keys | Secret, 0600 in 0700 state directory; per-session API keys in env, never argv | Local state dir / process env |
 | Settings and donation usage | Local state, 0600/0700; upload counters per UTC month | Local state dir |
@@ -197,6 +198,10 @@ MUST:
   IndexedDB, state files, logs or crash recovery. Explicit history/export is
   per-conversation opt-in, writes only to a user-chosen location after a plain
   warning, and leaves no app-side copy.
+- Memories are separate from chat history. The app MUST NOT save one without
+  the user's action, and MUST NOT send any with a Shared mode chat. The model
+  that suggests or picks memories runs on this device. Each message shows the
+  memories sent with it. Vectors made from memories stay in RAM.
 - Shared mode donor processes:
   - never write prompts/answers/activations/KV cache to disk or logs;
   - never show prompt/answer content in the donor UI;

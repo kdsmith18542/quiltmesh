@@ -9,6 +9,7 @@ import { ModelRequests } from './components/ModelRequests';
 import { Onboarding } from './components/Onboarding';
 import { Settings } from './components/Settings';
 import { ShareDonate } from './components/ShareDonate';
+import { MemoryView } from './components/MemoryView';
 import { Sidebar } from './components/Sidebar';
 import {
   daemonApi,
@@ -23,6 +24,7 @@ import {
 import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
 import { createPlaceholderVault, type PlaceholderVault } from './lib/placeholder';
 import { describeSharedError, largestLocalFit } from './lib/sharedModels';
+import { localMessages, sharedMessages } from './lib/memory';
 import { applyAppearance, loadAppearance, saveAppearance } from './lib/theme';
 import type { Appearance, ChatMessage, DownloadJob, Model, View } from './types';
 
@@ -71,6 +73,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [capacity, setCapacity] = useState<ApiCapacity | null>(null);
   const [forceLocal, setForceLocal] = useState<Record<string, boolean>>({});
+  const [memoryOn, setMemoryOn] = useState(false);
   const [appearance, setAppearance] = useState<Appearance>(() => loadAppearance());
   const abortRef = useRef<Map<string, AbortController>>(new Map());
   const placeholderVaults = useRef<Map<string, PlaceholderVault>>(new Map());
@@ -119,6 +122,12 @@ export default function App() {
   useEffect(() => {
     void load(true);
   }, [load]);
+
+  useEffect(() => {
+    if (loading || bootError) return;
+    // Without an answer chats go on without memories.
+    daemonApi.memories().then((memories) => setMemoryOn(memories.enabled), () => setMemoryOn(false));
+  }, [loading, bootError]);
 
   const redeemPortable = useCallback(async () => {
     try {
@@ -370,10 +379,30 @@ export default function App() {
     }
   };
 
+  /** Adds the memories that fit the last message and shows them with it. */
+  const withMemories = async (modelId: string, history: ChatMessage[], signal: AbortSignal): Promise<ChatMessage[]> => {
+    const last = history[history.length - 1];
+    if (!memoryOn || last?.role !== 'user') return history;
+    const sent = history.flatMap((message) => message.memories ?? []);
+    let memories: string[];
+    try {
+      const picked = await daemonApi.pickMemories(last.content, sent, signal);
+      memories = [...(last.memories ?? []), ...picked.map((memory) => memory.text)];
+    } catch (err) {
+      if (signal.aborted) throw err;
+      return history;
+    }
+    if (memories.length === 0) return history;
+    setSessions((prev) => (prev[modelId]
+      ? { ...prev, [modelId]: prev[modelId].map((message) => (message.id === last.id ? { ...message, memories } : message)) }
+      : prev));
+    return [...history.slice(0, -1), { ...last, memories }];
+  };
+
   const runAssistant = (
     modelId: string,
     model: ApiModel | undefined,
-    apiMessages: ApiChatMessage[],
+    history: ChatMessage[],
     assistantId: string,
   ) => {
     const useShared = settings.sharedMode && Boolean(model?.sharedReady) && !forceLocal[modelId];
@@ -462,7 +491,7 @@ export default function App() {
 
     if (useShared) {
       const vault = placeholderVaultFor(modelId);
-      const protectedMessages = apiMessages.map((message) => ({
+      const protectedMessages = sharedMessages(history).map((message) => ({
         role: message.role,
         content: vault.protect(message.content),
       }));
@@ -508,17 +537,19 @@ export default function App() {
       return;
     }
 
-    daemonApi
-      .chat(
-        modelId,
-        apiMessages,
-        appendDelta,
-        controller.signal,
-        (labels) => setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
-        (answeredBy) => {
-          if (!answeredBy.draft) return;
-          updateAssistant({ answeredByDraft: answeredBy.name || answeredBy.modelId });
-        },
+    withMemories(modelId, history, controller.signal)
+      .then((messages) =>
+        daemonApi.chat(
+          modelId,
+          localMessages(messages),
+          appendDelta,
+          controller.signal,
+          (labels) => setTrustLabels((prev) => ({ ...prev, [modelId]: labels })),
+          (answeredBy) => {
+            if (!answeredBy.draft) return;
+            updateAssistant({ answeredByDraft: answeredBy.name || answeredBy.modelId });
+          },
+        ),
       )
       .then(() => finishCompleted())
       .catch((err: unknown) => {
@@ -534,12 +565,6 @@ export default function App() {
   const sendMessage = (modelId: string, text: string) => {
     const model = models.find((item) => item.id === modelId);
     const existing = sessions[modelId] ?? [];
-    const apiMessages: ApiChatMessage[] = [
-      ...existing
-        .filter((message) => message.content.trim().length > 0)
-        .map((message) => ({ role: message.role, content: message.content })),
-      { role: 'user', content: text },
-    ];
     const userMessage: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: text };
     const assistantId = crypto.randomUUID();
     setSessions((prev) => ({
@@ -550,7 +575,7 @@ export default function App() {
         { id: assistantId, role: 'assistant', content: '', streaming: true },
       ],
     }));
-    runAssistant(modelId, model, apiMessages, assistantId);
+    runAssistant(modelId, model, [...existing, userMessage], assistantId);
   };
 
   const retryMessage = (modelId: string, assistantId: string) => {
@@ -566,10 +591,6 @@ export default function App() {
       }
     }
     if (userIndex < 0) return;
-    const apiMessages: ApiChatMessage[] = existing
-      .slice(0, userIndex + 1)
-      .filter((message) => message.content.trim().length > 0)
-      .map((message) => ({ role: message.role, content: message.content }));
     setSessions((prev) => ({
       ...prev,
       [modelId]: (prev[modelId] ?? []).map((message) =>
@@ -578,7 +599,7 @@ export default function App() {
           : message,
       ),
     }));
-    runAssistant(modelId, model, apiMessages, assistantId);
+    runAssistant(modelId, model, existing.slice(0, userIndex + 1), assistantId);
   };
 
   const useLocalModel = (modelId: string) => {
@@ -753,6 +774,7 @@ export default function App() {
             messages={featuredModel ? sessions[featuredModel.id] ?? [] : []}
             labels={featuredModel ? trustLabels[featuredModel.id] : undefined}
             sharedMode={chatUsesShared}
+            memoryOn={memoryOn}
             localFallback={chatUsesShared ? localFallback : null}
             streaming={featuredModel ? streamingModel === featuredModel.id : false}
             onSend={(text) => {
@@ -802,6 +824,7 @@ export default function App() {
             onChange={(next) => void changeSettings(next)}
           />
         )}
+        {view.name === 'memory' && <MemoryView onEnabledChange={setMemoryOn} />}
         {view.name === 'settings' && (
           <Settings
             device={status?.device ?? null}
