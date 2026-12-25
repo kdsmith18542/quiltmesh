@@ -2,6 +2,7 @@ name: Daemon
 
 on:
   push:
+    branches: [main]
     paths: ["daemon/**", ".github/workflows/daemon.yml"]
   pull_request:
     paths: ["daemon/**", ".github/workflows/daemon.yml"]

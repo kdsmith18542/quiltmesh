@@ -2,6 +2,7 @@ name: App UI
 
 on:
   push:
+    branches: [main]
     paths: ["app/**", ".github/workflows/app.yml"]
   pull_request:
     paths: ["app/**", ".github/workflows/app.yml"]

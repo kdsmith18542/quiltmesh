@@ -2,6 +2,7 @@ name: S5 Windows sandbox
 
 on:
   push:
+    branches: [main]
     paths:
       - "spikes/S5-sandbox/**"
       - ".github/workflows/s5-windows.yml"

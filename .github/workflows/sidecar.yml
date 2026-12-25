@@ -2,6 +2,7 @@ name: Sidecar
 
 on:
   push:
+    branches: [main]
     paths: ["sidecar/**", ".github/workflows/sidecar.yml"]
   pull_request:
     paths: ["sidecar/**", ".github/workflows/sidecar.yml"]

@@ -5,6 +5,7 @@ name: S3 daemon + sidecar
 # cache) runs weekly or by hand; S4's release workflow will run it on tags.
 on:
   push:
+    branches: [main]
     paths: ["spikes/S1-transfer/**", "spikes/S3-daemon/**", ".github/workflows/s3-sidecar.yml"]
   pull_request:
     paths: ["spikes/S1-transfer/**", "spikes/S3-daemon/**", ".github/workflows/s3-sidecar.yml"]

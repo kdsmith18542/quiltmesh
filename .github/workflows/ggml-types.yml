@@ -7,6 +7,7 @@ name: ggml type table
 
 on:
   push:
+    branches: [main]
     paths:
       - "daemon/internal/gguf/**"
       - "infra/ci/ggml_types_from_gguf_py.py"

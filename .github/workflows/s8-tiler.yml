@@ -2,6 +2,7 @@ name: S8 tiler
 
 on:
   push:
+    branches: [main]
     paths: ["spikes/S8-tiler/**", ".github/workflows/s8-tiler.yml"]
   pull_request:
     paths: ["spikes/S8-tiler/**", ".github/workflows/s8-tiler.yml"]
