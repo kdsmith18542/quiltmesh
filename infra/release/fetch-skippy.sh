@@ -30,6 +30,6 @@ runtimes=("$WORK/$NAME"/native-runtimes/*/)
 [ "${#runtimes[@]}" -eq 1 ] && [ -d "${runtimes[0]}" ] || { echo "expected one native runtime in $NAME" >&2; exit 1; }
 test -x "$WORK/$NAME/skippy"
 rm -rf "$OUT" && mkdir -p "$OUT"
-cp "$WORK/$NAME/skippy" "$WORK/$NAME/LICENSE" "$OUT/"
+cp "$WORK/$NAME/skippy" "$WORK/$NAME/"LICEN* "$OUT/"
 cp -a "${runtimes[0]}" "$OUT/runtime"
 echo "Skippy $TAG ($VARIANT) installed in $OUT"
