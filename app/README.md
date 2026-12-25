@@ -150,3 +150,25 @@ GPU test settings are in `../07-phase0-spikes.md`.
   placeholder.
 - Rekor transparency-log inclusion proofs, production signing-key custody
   (06 #13) and a hosted/index publishing flow are pending.
+
+## In-app updates
+
+The app asks `https://quiltmesh.com/updates.json` for the newest version only
+after the user turns checking on or presses "Check now", and installs only when
+the user presses "Update". Linux AppImage and `.deb` and Windows installs can
+update; macOS installs cannot yet. An empty `pubkey` in
+`src-tauri/tauri.conf.json` turns the feature off.
+
+Each release needs a higher version number, set in `package.json`,
+`src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `src/lib/version.ts`.
+The number is plain (`0.1.7` for `alpha.7`) because the Windows MSI format does
+not take names like `0.1.0-alpha.7`.
+
+The update key stays off CI:
+
+1. Once: `npx tauri signer generate -w <key file>` with a password, then put
+   the public key in `tauri.conf.json`. Back up both: without them, installed
+   apps cannot be updated.
+2. After publishing a release:
+   `QUILTMESH_UPDATE_KEY=<key file> infra/release/sign-update.sh <tag> updates.json`
+3. Put `updates.json` on the website. Until then no app is offered the release.

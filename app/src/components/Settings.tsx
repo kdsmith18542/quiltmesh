@@ -2,7 +2,10 @@ import { getFit } from '../data/catalog';
 import type { Appearance, DownloadJob, Model } from '../types';
 import type { DeviceProfile } from '../lib/daemon';
 import { formatBytes } from '../lib/format';
+import type { Updates } from '../lib/updates';
+import { APP_VERSION } from '../lib/version';
 import { Icon } from './Icons';
+import { Toggle } from './Toggle';
 
 interface SettingsProps {
   device: DeviceProfile | null;
@@ -10,9 +13,11 @@ interface SettingsProps {
   onAppearanceChange: (appearance: Appearance) => void;
   onReviewConsent: () => void;
   onReload: () => void;
+  updates: Updates;
 }
 
-export function Settings({ device, appearance, onAppearanceChange, onReviewConsent, onReload }: SettingsProps) {
+export function Settings({ device, appearance, onAppearanceChange, onReviewConsent, onReload, updates }: SettingsProps) {
+  const update = updates.state;
   return (
     <div className="page">
       <header className="page-head">
@@ -75,6 +80,46 @@ export function Settings({ device, appearance, onAppearanceChange, onReviewConse
         </section>
 
         <section className="card">
+          <h2 className="card-title">Updates</h2>
+          {updates.supported ? (
+            <>
+              <Toggle
+                checked={updates.choice === true}
+                onChange={updates.choose}
+                label="Check for new versions"
+                description="Asks quiltmesh.com at each start. Nothing installs unless you press Update."
+              />
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={updates.check}
+                  disabled={update.step === 'checking' || update.step === 'installing'}
+                >
+                  Check now
+                </button>
+                {update.step === 'available' && (
+                  <button type="button" className="btn btn-primary" onClick={updates.install}>
+                    Update to {update.version}
+                  </button>
+                )}
+              </div>
+              <p className="fine-print" role="status">
+                {update.step === 'checking' && 'Checking…'}
+                {update.step === 'current' && 'You have the newest version.'}
+                {update.step === 'available' && `Version ${update.version} is available.`}
+                {update.step === 'installing' && `Installing ${update.version}…`}
+                {update.step === 'failed' && update.message}
+              </p>
+            </>
+          ) : (
+            <p className="muted-text small-text">
+              This install does not update itself. New versions are on the download page at quiltmesh.com.
+            </p>
+          )}
+        </section>
+
+        <section className="card">
           <h2 className="card-title">About</h2>
           <div className="about-row">
             <div className="brand-mark brand-mark-small" aria-hidden="true">
@@ -85,7 +130,7 @@ export function Settings({ device, appearance, onAppearanceChange, onReviewConse
             </div>
             <div>
               <strong>Quiltmesh</strong>
-              <p className="muted-text small-text">Early test version · v0.1.0 · AGPL-3.0-or-later</p>
+              <p className="muted-text small-text">Early test version · v{APP_VERSION} · AGPL-3.0-or-later</p>
             </div>
           </div>
           <p className="fine-print">

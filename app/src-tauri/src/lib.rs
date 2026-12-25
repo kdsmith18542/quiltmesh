@@ -10,6 +10,8 @@ use std::{
 
 use tauri::Manager;
 
+mod update;
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct DaemonConfig {
     #[serde(default)]
@@ -26,6 +28,7 @@ struct DaemonConfig {
 struct DaemonState {
     child: Mutex<Option<Child>>,
     governor: Mutex<Option<Child>>,
+    stopping: std::sync::atomic::AtomicBool,
 }
 
 #[derive(serde::Deserialize)]
@@ -508,6 +511,9 @@ fn has_ended(child: &Mutex<Option<Child>>) -> bool {
 fn restart_ended_services(state: &DaemonState) {
     static RESTART: Mutex<()> = Mutex::new(());
     let _one = RESTART.lock().unwrap_or_else(|err| err.into_inner());
+    if state.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     if has_ended(&state.governor) || has_ended(&state.child) {
         start_services(state);
     }
@@ -957,8 +963,12 @@ pub fn run() {
         .manage(DaemonState::default())
         .invoke_handler(tauri::generate_handler![
             daemon_config,
-            approve_governor_envelope
+            approve_governor_envelope,
+            update::update_supported,
+            update::update_check,
+            update::update_install
         ])
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             use_bundled_llama_server(app);
             use_bundled_skippy(app);
@@ -970,26 +980,34 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            if let Some(state) = app_handle.try_state::<DaemonState>() {
-                if let Ok(mut guard) = state.child.lock() {
-                    if let Some(mut child) = guard.take() {
-                        stop_child(&mut child, Duration::from_secs(3));
-                        if let Some(path) = daemon_config_path() {
-                            let _ = fs::remove_file(path);
-                        }
-                    }
-                }
-                if let Ok(mut guard) = state.governor.lock() {
-                    if let Some(mut child) = guard.take() {
-                        stop_child(&mut child, Duration::from_secs(6));
-                        if let Some(path) = governor_config_path() {
-                            let _ = fs::remove_file(path);
-                        }
-                    }
-                }
-            }
+            stop_services(app_handle);
         }
     });
+}
+
+/// Stops the services this app started, for good: a window that is still open
+/// must not start them again while the app is being replaced or closed.
+pub(crate) fn stop_services(app_handle: &tauri::AppHandle) {
+    let Some(state) = app_handle.try_state::<DaemonState>() else {
+        return;
+    };
+    state.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut guard) = state.child.lock() {
+        if let Some(mut child) = guard.take() {
+            stop_child(&mut child, Duration::from_secs(3));
+            if let Some(path) = daemon_config_path() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    if let Ok(mut guard) = state.governor.lock() {
+        if let Some(mut child) = guard.take() {
+            stop_child(&mut child, Duration::from_secs(6));
+            if let Some(path) = governor_config_path() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    };
 }
 
 #[cfg(test)]

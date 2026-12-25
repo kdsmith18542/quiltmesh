@@ -8,6 +8,8 @@ import { ModelDetail } from './components/ModelDetail';
 import { ModelRequests } from './components/ModelRequests';
 import { Onboarding } from './components/Onboarding';
 import { Settings } from './components/Settings';
+import { UpdateNotice } from './components/UpdateNotice';
+import { useUpdates } from './lib/updates';
 import { ShareDonate } from './components/ShareDonate';
 import { MemoryView } from './components/MemoryView';
 import { Sidebar } from './components/Sidebar';
@@ -59,6 +61,7 @@ function errorMessage(err: unknown): string {
 
 export default function App() {
   const [onboarded, setOnboarded] = useState(loadOnboarded);
+  const updates = useUpdates();
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const [models, setModels] = useState<ApiModel[]>([]);
@@ -710,6 +713,7 @@ export default function App() {
         sharingState={sharingState}
       />
       <main className="main">
+        <UpdateNotice updates={updates} />
         {view.name === 'discover' && (
           <Discover
             models={models}
@@ -836,6 +840,7 @@ export default function App() {
               setView({ name: 'discover' });
             }}
             onReload={() => void load(false)}
+            updates={updates}
           />
         )}
 

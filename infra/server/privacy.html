@@ -92,6 +92,10 @@ one project node that shares the preview model files with other peers.</p>
   <li><strong>Model mirror.</strong> Serves model files. It does not log
     addresses; once an hour it records only totals (requests, bytes,
     refusals).</li>
+  <li><strong>Update check.</strong> Only if you turn it on, or press Check
+    now, the app fetches one small file from this website to learn the newest
+    version. It sends the app's usual request and no identifier, and the
+    visit is not logged. The update itself downloads from GitHub.</li>
   <li><strong>Peer tracker.</strong> Holds the announcements that let apps
     find each other: a node's public key, how to reach it, and which models
     it shares. This is kept in memory only and is deleted one hour after a

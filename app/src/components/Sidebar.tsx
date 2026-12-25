@@ -1,6 +1,7 @@
 import type { View } from '../types';
 import { Icon, type IconName } from './Icons';
 import { SponsorCard } from './SponsorCard';
+import { APP_VERSION } from '../lib/version';
 
 interface SidebarProps {
   view: View;
@@ -125,7 +126,7 @@ export function Sidebar({ view, onNavigate, activeDownloads, hasLocalModel, shar
 
       <div className="sidebar-foot">
         <span>Early test version</span>
-        <span>v0.1</span>
+        <span>v{APP_VERSION}</span>
       </div>
     </aside>
   );

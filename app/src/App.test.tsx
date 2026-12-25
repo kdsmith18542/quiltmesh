@@ -440,6 +440,47 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.queryByText(/Cannot reach Quiltmesh daemon/)).toBeNull();
   });
 
+  it('updates: asks first, checks only after a yes, and installs only on Update', async () => {
+    const invoke = tauriInvoke.getMockImplementation() as (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    tauriInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'update_supported') return true;
+      if (cmd === 'update_check') return { version: '9.9.9' };
+      if (cmd === 'update_install') throw 'signature mismatch';
+      return invoke(cmd, args);
+    });
+    const called = (name: string) => tauriInvoke.mock.calls.filter(([cmd]) => cmd === name).length;
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    expect(await screen.findByText('Check for new versions?')).toBeTruthy();
+    expect(called('update_check')).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, check' }));
+    expect(await screen.findByText('Version 9.9.9 is available')).toBeTruthy();
+    expect(called('update_install')).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: /^Update$/ }));
+    await waitFor(() => expect(called('update_install')).toBe(1));
+    expect(await screen.findByText('The update was not installed')).toBeTruthy();
+    expect(screen.getByText("Couldn't install 9.9.9: signature mismatch")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByText('The update was not installed')).toBeNull();
+  });
+
+  it('updates: a No is remembered and no server is asked', async () => {
+    const invoke = tauriInvoke.getMockImplementation() as (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    tauriInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+      cmd === 'update_supported' ? true : invoke(cmd, args),
+    );
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'No' }));
+    expect(screen.queryByText('Check for new versions?')).toBeNull();
+    expect(window.localStorage.getItem('qm.updates.check')).toBe('0');
+    expect(tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'update_check').length).toBe(0);
+  });
+
   it('allows no other settings change while an approval is open', async () => {
     render(<App />);
     await screen.findByText('Your models. Your computer. Your call.');
