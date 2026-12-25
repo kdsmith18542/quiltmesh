@@ -156,11 +156,21 @@ carried 32 or 128 passes besides the prompt and the closing, all the same size.
 Replies of 5, 20 and 31 tokens gave the same counts on a loaded chain. The
 median time between messages differed by at most 1 ms before and after the end of
 a reply. When the requester cut the filler of two more, the chain closed within
-0.1 s. All seven replies were the same as from a single Skippy. Runs between
-machines are still needed.
+0.1 s. All seven replies were the same as from a single Skippy.
+
+Between two machines through the public relay, with Qwen3 8B in three stages on
+CPUs, replies of 5, 20 and 40 tokens also gave the same counts on every link,
+and the text of a single Skippy. Passes with guesses were slower than the beat
+there, so filler copies the last eight passes of each stage: the median time
+between messages on a link was then 431 to 435 ms in filler, against 435 to 436
+ms in the 20- and 40-token replies. With the last 32 it was 401 ms in the
+20-token reply. A 5-token reply has two passes and is too short to compare.
 
 What it does not hide:
 
+- Filler repeats how the end of the reply was timed. Until every pass has the
+  same width, a reply whose text stops being predictable shows that, and its
+  filler does not change in that way.
 - A quick next message cuts the filler short. The relay then sees an upper
   bound on that reply's length that is tighter than the bucket.
 - A cancelled or failed reply ends when it ends.

@@ -234,7 +234,8 @@ func (f *Filler) pass(ctx context.Context) error {
 }
 
 // recentHolds is how many of a stage's last passes say how long filler is held.
-const recentHolds = 32
+// It is small so that filler resembles the end of the reply and not earlier text.
+const recentHolds = 8
 
 // maxSlip is the most by which a timer is expected to be late.
 const maxSlip = 5 * time.Millisecond
