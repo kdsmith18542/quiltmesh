@@ -286,10 +286,12 @@ const (
 	kindDecode        = 2
 	kindVerify        = 21
 	flagSampling      = 1 << 3
-	samplingBase      = 28 * 4 // the settings of fixed size
+	flagChatMetadata  = 1 << 5
+	flagTrace         = 1 << 20
+	traceContext      = 25
 	replyToken        = 2
 	replyTokens       = 3
-	replyFixed        = 5*4 + 34*8 // all but the tokens and a draft
+	replyFixed        = 5*4 + 34*8 // all but the tokens
 	maxReplyTokens    = 64
 	maxDecodeSideband = 1 << 16
 )
@@ -307,21 +309,74 @@ func wholeDecode(b []byte) bool {
 		tokens > maxDecodeSideband || positions > maxDecodeSideband || activation == 0 {
 		return false
 	}
-	need := stageHeader + 4*(tokens+positions) + activation
-	if field(8)&flagSampling != 0 {
-		need += samplingBase
+	at, ok := stageHeader, true
+	flags := field(8)
+	if flags&flagSampling != 0 {
+		at, ok = skipSampling(b, at)
 	}
-	return uint64(len(b)) >= need
+	if ok && flags&flagChatMetadata != 0 {
+		at, ok = skipCounted(b, at, 1)
+	}
+	if flags&flagTrace != 0 {
+		at += traceContext
+	}
+	return ok && uint64(len(b)) >= uint64(at)+4*(tokens+positions)+activation
 }
 
-// wholeReply reports whether b holds a complete reply with generated tokens.
+// skipSampling returns where the sampling settings that start at b[at] end, or
+// false if b holds too little to tell.
+func skipSampling(b []byte, at int) (int, bool) {
+	at, ok := skipCounted(b, at+10*4, 8) // numbers, then a bias for some tokens
+	if ok {
+		at, ok = skipStrings(b, at+8*4)
+	}
+	if ok {
+		at, ok = skipStrings(b, at+5*4)
+	}
+	return at + 2*4, ok
+}
+
+// skipCounted skips a count at b[at] and that many items of size bytes.
+func skipCounted(b []byte, at, size int) (int, bool) {
+	if at+4 > len(b) {
+		return at, false
+	}
+	n := binary.LittleEndian.Uint32(b[at:])
+	if uint64(n)*uint64(size) > uint64(len(b)) {
+		return at, false
+	}
+	return at + 4 + int(n)*size, true
+}
+
+// skipStrings skips a count at b[at] and that many strings with their lengths.
+func skipStrings(b []byte, at int) (int, bool) {
+	if at+4 > len(b) {
+		return at, false
+	}
+	n := binary.LittleEndian.Uint32(b[at:])
+	at += 4
+	for ok := true; n > 0; n-- {
+		if at, ok = skipCounted(b, at, 1); !ok {
+			return at, false
+		}
+	}
+	return at, true
+}
+
+// wholeReply reports whether b holds a complete reply with generated tokens. One
+// with a draft from the model's own guessing blocks, which stages are told not
+// to use, is not recognised.
 func wholeReply(b []byte) bool {
 	if len(b) < replyFixed {
 		return false
 	}
 	kind, tokens := binary.LittleEndian.Uint32(b), binary.LittleEndian.Uint32(b[8:])
-	return (kind == replyToken || kind == replyTokens) && tokens <= maxReplyTokens &&
-		len(b) >= replyFixed+4*int(tokens)
+	if kind != replyToken && kind != replyTokens || tokens > maxReplyTokens ||
+		len(b) < replyFixed+4*int(tokens) {
+		return false
+	}
+	draft := binary.LittleEndian.Uint32(b[4*(4+tokens):])
+	return draft == 0
 }
 
 // gatherPasses runs read and passes what it sends to emit in batches, each

@@ -226,18 +226,43 @@ func TestWholeDecode(t *testing.T) {
 		put(5, stageVersion)
 		put(8, flags)
 		put(15, uint32(activation))
+		count := func(n int) { b = binary.LittleEndian.AppendUint32(b, uint32(n)) }
+		list := func(items ...string) {
+			count(len(items))
+			for _, item := range items {
+				count(len(item))
+				b = append(b, item...)
+			}
+		}
 		if flags&flagSampling != 0 {
-			b = append(b, make([]byte, samplingBase)...)
+			b = append(b, make([]byte, 10*4)...)
+			count(2)
+			b = append(b, make([]byte, 2*8+8*4)...)
+			list("\n", ":", "\"", "*")
+			b = append(b, make([]byte, 5*4)...)
+			list("penalties", "dry", "top_k", "temperature")
+			b = append(b, make([]byte, 2*4)...)
+		}
+		if flags&flagChatMetadata != 0 {
+			list("{}")
+			b = append(b[:len(b)-10], b[len(b)-6:]...) // one string, without a count of strings
+		}
+		if flags&flagTrace != 0 {
+			b = append(b, make([]byte, traceContext)...)
 		}
 		return append(b, make([]byte, 4*tokens+activation)...)
 	}
 	for _, m := range [][]byte{
 		message(kindDecode, 0, 0, 2048), message(kindDecode, flagSampling, 1, 16<<10), message(kindVerify, flagSampling, 0, 48<<10),
+		message(kindVerify, flagSampling|flagChatMetadata|flagTrace, 4, 64),
 	} {
 		if !wholeDecode(m) {
 			t.Errorf("a message of %d bytes is not recognised", len(m))
 		}
-		for _, n := range []int{0, 4, stageHeader - 1, stageHeader, len(m) / 2, len(m) - 1} {
+		for n := range m {
+			if n > 1024 && n < len(m)-1024 {
+				continue
+			}
 			if wholeDecode(m[:n]) {
 				t.Errorf("%d of %d bytes count as complete", n, len(m))
 			}
@@ -263,6 +288,11 @@ func TestWholeReply(t *testing.T) {
 		if !wholeReply(m) || wholeReply(m[:len(m)-1]) || wholeReply(m[:12]) || wholeReply(nil) {
 			t.Errorf("reply of %d bytes", len(m))
 		}
+	}
+	drafted := reply(replyTokens, 3)
+	drafted[4*(4+3)] = 1
+	if wholeReply(drafted) {
+		t.Error("a reply with a draft counts as complete before the draft")
 	}
 	if wholeReply(reply(1, 0)) || wholeReply(append(reply(20, 0), 1)) {
 		t.Error("another kind is recognised")
