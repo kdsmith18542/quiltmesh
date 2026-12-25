@@ -46,7 +46,7 @@ func TestChatThroughLocalExecutorBroker(t *testing.T) {
 	}
 	defer m.Close()
 	var got strings.Builder
-	if err := m.Chat(context.Background(), "m-broker", modelPath, []Message{{Role: "user", Content: "hi"}}, func(d string) error {
+	if err := m.Chat(context.Background(), "m-broker", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, func(d string) error {
 		got.WriteString(d)
 		return nil
 	}); err != nil {

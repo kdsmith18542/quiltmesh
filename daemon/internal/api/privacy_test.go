@@ -18,7 +18,7 @@ type canaryExecutor struct {
 	reply string
 }
 
-func (e *canaryExecutor) Chat(_ context.Context, _, _ string, _ []infer.Message, onDelta func(string) error) error {
+func (e *canaryExecutor) Chat(_ context.Context, _, _ string, _ []infer.Message, _ func() error, onDelta func(string) error) error {
 	return onDelta(e.reply)
 }
 

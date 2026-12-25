@@ -48,7 +48,7 @@ func readArgsLog(t *testing.T, path string) []string {
 
 func chatOnce(t *testing.T, m *Manager, model string) error {
 	t.Helper()
-	return m.Chat(context.Background(), "m1", model, []Message{{Role: "user", Content: "hi"}}, func(string) error { return nil })
+	return m.Chat(context.Background(), "m1", model, []Message{{Role: "user", Content: "hi"}}, nil, func(string) error { return nil })
 }
 
 func TestGPUAutoOffloadsLocalWithBackend(t *testing.T) {
@@ -98,7 +98,7 @@ func TestGPUAutoFallsBackToCPUOnce(t *testing.T) {
 		t.Fatalf("GPU status = %q", got)
 	}
 	// A later model load goes straight to CPU instead of crashing again.
-	if err := m.Chat(context.Background(), "m2", model, []Message{{Role: "user", Content: "hi"}}, func(string) error { return nil }); err != nil {
+	if err := m.Chat(context.Background(), "m2", model, []Message{{Role: "user", Content: "hi"}}, nil, func(string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	lines := readArgsLog(t, argsLog)

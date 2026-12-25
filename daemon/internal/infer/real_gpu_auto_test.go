@@ -27,7 +27,7 @@ func TestRealGPUAutoLocalInference(t *testing.T) {
 	defer m.Close()
 	var reply strings.Builder
 	start := time.Now()
-	if err := m.Chat(context.Background(), "real", model, []Message{{Role: "user", Content: "Say hello in five words."}}, func(d string) error {
+	if err := m.Chat(context.Background(), "real", model, []Message{{Role: "user", Content: "Say hello in five words."}}, nil, func(d string) error {
 		reply.WriteString(d)
 		return nil
 	}); err != nil {

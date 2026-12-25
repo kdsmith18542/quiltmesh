@@ -904,6 +904,44 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.getByText('Local · private on this device')).toBeTruthy();
   });
 
+  it('Local chat: says the model is thinking, then shows the answer or that it ran out of room', async () => {
+    models[0].downloaded = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let stream = controlledSseResponse();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) return stream.response;
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    const ask = (text: string) => {
+      fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: text } });
+      fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    };
+
+    ask('one');
+    stream.pushEvent({ thinking: true });
+    expect(await screen.findByText('Thinking…')).toBeTruthy();
+    stream.pushEvent({ delta: 'first answer' });
+    expect(await screen.findByText('first answer')).toBeTruthy();
+    expect(screen.queryByText('Thinking…')).toBeNull();
+    stream.close();
+    await screen.findByRole('button', { name: /^Send$/ });
+
+    stream = controlledSseResponse();
+    ask('two');
+    stream.pushEvent({ thinking: true });
+    expect(await screen.findByText('Thinking…')).toBeTruthy();
+    stream.close();
+    expect(await screen.findByText(/ran out of room while thinking/)).toBeTruthy();
+    expect(screen.queryByText('Thinking…')).toBeNull();
+  });
+
   it('draft-first start: chats on the ready draft, says so, and labels draft replies', async () => {
     Object.assign(models[1], {
       downloaded: false,

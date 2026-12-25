@@ -659,6 +659,7 @@ export const daemonApi = {
     signal?: AbortSignal,
     onLabels?: (labels: ApiTrustLabels) => void,
     onAnsweredBy?: (answeredBy: ApiAnsweredBy) => void,
+    onThinking?: () => void,
   ): Promise<void> => {
     const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/chat`, {
       method: 'POST',
@@ -681,7 +682,7 @@ export const daemonApi = {
           const payload = line.slice(5).trim();
           if (!payload) continue;
           if (payload === '[DONE]') return;
-          let parsed: { delta?: string; error?: string; labels?: ApiTrustLabels; answeredBy?: ApiAnsweredBy };
+          let parsed: { delta?: string; thinking?: boolean; error?: string; labels?: ApiTrustLabels; answeredBy?: ApiAnsweredBy };
           try {
             parsed = JSON.parse(payload) as typeof parsed;
           } catch {
@@ -706,6 +707,10 @@ export const daemonApi = {
             typeof parsed.labels.verification.spotCheck === 'string'
           ) {
             onLabels?.(parsed.labels);
+            continue;
+          }
+          if (parsed.thinking) {
+            onThinking?.();
             continue;
           }
           if (parsed.delta) onDelta(parsed.delta);

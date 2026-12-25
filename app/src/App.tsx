@@ -425,7 +425,7 @@ export default function App() {
       });
     };
     const appendDelta = (delta: string) => {
-      updateAssistant((message) => ({ ...message, content: message.content + delta }));
+      updateAssistant((message) => ({ ...message, content: message.content + delta, thinking: false }));
     };
     const emptyReply = (message: ChatMessage) =>
       message.thinking
@@ -549,6 +549,7 @@ export default function App() {
             if (!answeredBy.draft) return;
             updateAssistant({ answeredByDraft: answeredBy.name || answeredBy.modelId });
           },
+          () => updateAssistant({ thinking: true }),
         ),
       )
       .then(() => finishCompleted())

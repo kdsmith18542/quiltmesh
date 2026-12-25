@@ -12,6 +12,9 @@ problems. Expect rough edges.
 - **Shared embeddings cope better with a bad connection.** A short drop no
   longer loses the request, and the app uses a second project server when the
   first is down.
+- **Local replies can be four times longer.** Long answers are less often cut
+  off, and models that think first have more room to answer. The chat says
+  "Thinking…" while they do.
 - After its background service restarts, the app reconnects without showing an
   error first.
 

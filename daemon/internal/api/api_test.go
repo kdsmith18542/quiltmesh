@@ -96,7 +96,7 @@ func (f *fakeExecutor) Embed(ctx context.Context, req infer.EmbedRequest) (*infe
 	return &infer.EmbedResult{Dim: 3, Pooling: req.Pooling, Vectors: [][]float32{{1, 2, 3}, {4, 5, 6}}}, nil
 }
 
-func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, onDelta func(string) error) error {
+func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, onThinking func() error, onDelta func(string) error) error {
 	f.mu.Lock()
 	f.calls++
 	f.messages = append([]infer.Message(nil), messages...)
@@ -104,6 +104,9 @@ func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, mess
 	err := f.err
 	f.mu.Unlock()
 	if err != nil {
+		return err
+	}
+	if err := onThinking(); err != nil {
 		return err
 	}
 	if err := onDelta("Hello "); err != nil {
@@ -673,7 +676,7 @@ func TestChatStreaming(t *testing.T) {
 		t.Fatalf("content type = %q", ct)
 	}
 	out := w.Body.String()
-	if !strings.Contains(out, `{"delta":"Hello "}`) || !strings.Contains(out, `{"delta":"world"}`) || !strings.HasSuffix(out, "data: [DONE]\n\n") {
+	if !strings.Contains(out, `{"thinking":true}`) || !strings.Contains(out, `{"delta":"Hello "}`) || !strings.Contains(out, `{"delta":"world"}`) || !strings.HasSuffix(out, "data: [DONE]\n\n") {
 		t.Fatalf("SSE body = %q", out)
 	}
 	if env.ex.calls != 1 || env.ex.path != modelFile || len(env.ex.messages) != 1 {

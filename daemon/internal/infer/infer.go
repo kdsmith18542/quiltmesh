@@ -638,10 +638,17 @@ func (p *serverProc) stop() {
 	}
 }
 
+// localReplyTokens caps one Local reply. A reasoning model's thoughts count
+// toward it, so it leaves room for the answer after them. It is half of the
+// largest context.
+const localReplyTokens = 2048
+
 // Chat streams one Local inference completion from llama-server. onDelta
-// receives content fragments as they arrive. Local inference is never gated
+// receives content fragments as they arrive. onThinking, when set, is called
+// once if the model writes hidden thoughts first; their text is not passed
+// on. Local inference is never gated
 // by donation caps/leases (11 §1); Shared donor execution uses ChatShared.
-func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages []Message, onDelta func(string) error) error {
+func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages []Message, onThinking func() error, onDelta func(string) error) error {
 	if len(messages) == 0 {
 		return errors.New("no messages")
 	}
@@ -649,7 +656,7 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 	if err != nil {
 		return err
 	}
-	return m.streamChat(ctx, proc, messages, 512, onDelta, nil)
+	return m.streamChatWithLogprobs(ctx, proc, messages, localReplyTokens, false, onThinking, onDelta, nil, false, nil)
 }
 
 func (m *Manager) recordActivity(e activity.Event) {
@@ -876,7 +883,7 @@ func (m *Manager) chatSharedTokens(ctx context.Context, modelID, modelPath strin
 		}
 		var err error
 		if captureLogprobs {
-			err = m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, onDelta, beforeDelta, true, func(tok streamLogprobToken) error {
+			err = m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, nil, onDelta, beforeDelta, true, func(tok streamLogprobToken) error {
 				if len(generated) >= sharedMaxLogprobEntries {
 					return errors.New("shared executor: too many logprob entries")
 				}
@@ -898,7 +905,7 @@ func (m *Manager) chatSharedTokens(ctx context.Context, modelID, modelPath strin
 				return nil
 			})
 		} else {
-			err = m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, onDelta, beforeDelta, false, nil)
+			err = m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, nil, onDelta, beforeDelta, false, nil)
 		}
 		if err != nil {
 			return err
@@ -1078,7 +1085,7 @@ func (m *Manager) ChatSharedTokensStream(ctx context.Context, modelID, modelPath
 		lookups := 0
 		emitted := 0
 		check := &streamCheck{}
-		err := m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, func(string) error { return nil }, beforeDelta, true,
+		err := m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, true, nil, func(string) error { return nil }, beforeDelta, true,
 			func(tok streamLogprobToken) error {
 				if tok.ID == nil || *tok.ID > math.MaxUint32 {
 					return errors.New("shared executor: streamed token without id")
@@ -1138,7 +1145,7 @@ func (m *Manager) llamaRPC(ctx context.Context, proc *serverProc, path string, p
 }
 
 func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, onDelta func(string) error, beforeDelta func() error) error {
-	return m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, false, onDelta, beforeDelta, false, nil)
+	return m.streamChatWithLogprobs(ctx, proc, messages, maxTokens, false, nil, onDelta, beforeDelta, false, nil)
 }
 
 // streamChatWithLogprobs streams one chat completion. rawText asks
@@ -1146,7 +1153,8 @@ func (m *Manager) streamChat(ctx context.Context, proc *serverProc, messages []M
 // reasoning model's thoughts stay in delta.content: the Shared token path
 // must return every generated token, and its top-k logprobs cover them all.
 // Otherwise thoughts arrive as delta.reasoning_content and are not passed to
-// onDelta, but they still pass the beforeDelta duty/preemption gate.
+// onDelta, but they still pass the beforeDelta duty/preemption gate, and the
+// first one calls onThinking when it is set.
 // streamCheck makes streamChatWithLogprobs strict about token ids: a chunk
 // with generated text but no logprob entries fails, and the final chunk's
 // timings.predicted_n, when present, is stored in PredictedN.
@@ -1154,7 +1162,7 @@ type streamCheck struct {
 	PredictedN *uint64
 }
 
-func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, rawText bool, onDelta func(string) error, beforeDelta func() error, captureLogprobs bool, onLogprob func(streamLogprobToken) error, check ...*streamCheck) error {
+func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, messages []Message, maxTokens uint64, rawText bool, onThinking func() error, onDelta func(string) error, beforeDelta func() error, captureLogprobs bool, onLogprob func(streamLogprobToken) error, check ...*streamCheck) error {
 	var strict *streamCheck
 	if len(check) > 0 {
 		strict = check[0]
@@ -1246,6 +1254,12 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 						return err
 					}
 				}
+			}
+			if choice.Delta.ReasoningContent != "" && onThinking != nil {
+				if err := onThinking(); err != nil {
+					return err
+				}
+				onThinking = nil
 			}
 			if choice.Delta.Content == "" && choice.Delta.ReasoningContent != "" && beforeDelta != nil {
 				if err := beforeDelta(); err != nil {
