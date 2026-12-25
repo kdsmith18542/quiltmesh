@@ -2,19 +2,18 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.4
+## New since alpha.5
 
-- **The app recovers by itself.** If its background service stops or crashes,
-  Quiltmesh starts it again and reconnects. It also starts cleanly after a
-  crash or power cut.
-- **The window no longer freezes** while Quiltmesh starts or while an approval
-  dialog is open.
-- **Free embeddings in Shared mode.** With Shared mode on, you can turn text
-  into embeddings on a project server without downloading the model. The server
-  can read the text you send, so don't use it for anything private. It is a
-  trial and may be offline at times.
-- Shared mode connections check who is answering before they send your text.
-- Shared chat is no longer offered for models that nobody can serve yet.
+- **Chats can remember things about you.** Write short facts on the new Memory
+  page, or let a model suggest some from a chat and keep the ones you like.
+  Memory is off until you turn it on, works only in Local chats, and shows
+  which memories went with each message. They are plain files on your computer
+  and are not encrypted, so don't save passwords in them.
+- **Shared embeddings cope better with a bad connection.** A short drop no
+  longer loses the request, and the app uses a second project server when the
+  first is down.
+- After its background service restarts, the app reconnects without showing an
+  error first.
 
 ## What works
 
@@ -27,6 +26,9 @@ problems. Expect rough edges.
   you can start chatting, then switches to the full model on its own when it
   has finished downloading. Replies from the draft are labelled.
 - Downloads continue after you close and reopen the app.
+- Turn text into embeddings on your own computer, or on a project server with
+  Shared mode on. The server can read the text you send it, so don't use it for
+  anything private. It is a trial and may be offline at times.
 
 ## Limits of this alpha
 

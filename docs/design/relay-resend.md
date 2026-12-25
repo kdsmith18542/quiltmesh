@@ -1,6 +1,6 @@
 # Resending over the relay
 
-Status: built, not yet in a release.
+Status: built.
 
 ## Intent
 
