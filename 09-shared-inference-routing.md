@@ -430,7 +430,9 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   merges prefix+remainder and the over-wire receipt validation binds the
   merged full output to the donor's full output hash, so inconsistent
   continuation fails closed. Relay 429 mailbox-full responses are bounded
-  back-pressure retries rather than dropped frames; donor output buffers are
+  back-pressure retries rather than dropped frames. A client may claim its side
+  of a session with a random `X-QM-Claim` value; the relay then refuses other
+  clients on that side with 409. Donor output buffers are
   zeroed on send failure. Completing tensors >64 MiB and mid-tensor
   continuation are covered by real TLS relay tests.
 

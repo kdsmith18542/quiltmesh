@@ -14,8 +14,10 @@ package sharednet
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -35,11 +37,14 @@ import (
 )
 
 const (
-	RelayPath       = "/v1/relay/frame"
-	HeaderTicket    = "X-QM-Relay-Ticket"
-	HeaderSession   = "X-QM-Session"
-	HeaderRole      = "X-QM-Role"
-	HeaderWaitMs    = "X-QM-Wait-Ms"
+	RelayPath     = "/v1/relay/frame"
+	HeaderTicket  = "X-QM-Relay-Ticket"
+	HeaderSession = "X-QM-Session"
+	HeaderRole    = "X-QM-Role"
+	HeaderWaitMs  = "X-QM-Wait-Ms"
+	// HeaderClaim is a random value that gives its sender sole use of its side
+	// of a session. The relay refuses others on that side with 409.
+	HeaderClaim     = "X-QM-Claim"
 	defaultRelayTTL = 10 * time.Minute
 	defaultWait     = 500 * time.Millisecond
 	maxWait         = 5 * time.Second
@@ -120,6 +125,7 @@ type mailbox struct {
 	bytes       int
 	last        time.Time
 	notify      chan struct{}
+	claims      map[relaywire.Role]string // see HeaderClaim
 }
 
 // Relay is a bounded in-memory HTTPS relay handler for opaque frames.
@@ -189,8 +195,28 @@ func parseMailboxHeaders(r *http.Request) (ticket, session string, role relaywir
 	return ticket, session, role, true
 }
 
+func parseClaim(r *http.Request) (string, bool) {
+	claim := r.Header.Get(HeaderClaim)
+	return claim, claim == "" || safeTicket(claim)
+}
+
 func mailboxKey(ticket, session string) string {
 	return ticket + "\x00" + session
+}
+
+// admit reports whether a client may use its side of the session. The first
+// claim on a side holds for the session's life; clients that send no claim are
+// admitted only while nobody holds one.
+func (b *mailbox) admit(role relaywire.Role, claim string) bool {
+	held, ok := b.claims[role]
+	if ok || claim == "" {
+		return held == claim
+	}
+	if b.claims == nil {
+		b.claims = map[relaywire.Role]string{}
+	}
+	b.claims[role] = claim
+	return true
 }
 
 func (r *Relay) pruneLocked(now time.Time) {
@@ -227,6 +253,11 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
 		return
 	}
+	claim, ok := parseClaim(req)
+	if !ok {
+		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
+		return
+	}
 	media, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if err != nil || media != "application/octet-stream" {
 		writeRelayError(w, http.StatusUnsupportedMediaType, "content type must be application/octet-stream")
@@ -257,6 +288,10 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 	box := r.mailboxLocked(ticket, session, now)
 	if box == nil {
 		writeRelayError(w, http.StatusServiceUnavailable, "relay session limit reached")
+		return
+	}
+	if !box.admit(role, claim) {
+		writeRelayError(w, http.StatusConflict, "relay session in use")
 		return
 	}
 	target := &box.toDonor
@@ -322,6 +357,11 @@ func (r *Relay) handleGet(w http.ResponseWriter, req *http.Request) {
 		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
 		return
 	}
+	claim, ok := parseClaim(req)
+	if !ok {
+		writeRelayError(w, http.StatusBadRequest, "invalid relay headers")
+		return
+	}
 	wait := parseWaitMs(req.Header.Get(HeaderWaitMs), r.cfg.MaxWait)
 	deadline := time.Now().Add(wait)
 	for {
@@ -336,6 +376,11 @@ func (r *Relay) handleGet(w http.ResponseWriter, req *http.Request) {
 		if box == nil {
 			r.mu.Unlock()
 			writeRelayError(w, http.StatusServiceUnavailable, "relay session limit reached")
+			return
+		}
+		if !box.admit(role, claim) {
+			r.mu.Unlock()
+			writeRelayError(w, http.StatusConflict, "relay session in use")
 			return
 		}
 		if frame, ok := r.popLocked(box, role); ok {
@@ -403,6 +448,9 @@ type EndpointConfig struct {
 	Role        relaywire.Role
 	HTTP        *http.Client
 	Wait        time.Duration
+	// Exclusive claims this side of the session, so that a second client on it
+	// is refused instead of taking this one's frames.
+	Exclusive bool
 }
 
 // Endpoint is a relay-only HTTP(S) courier for one session/role. It implements
@@ -415,6 +463,7 @@ type Endpoint struct {
 	role      relaywire.Role
 	http      *http.Client
 	wait      time.Duration
+	claim     string
 }
 
 // NewEndpoint validates the HTTPS relay-only path and creates a client.
@@ -446,7 +495,16 @@ func NewEndpoint(cfg EndpointConfig) (*Endpoint, error) {
 	if wait > maxWait {
 		wait = maxWait
 	}
+	claim := ""
+	if cfg.Exclusive {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, fmt.Errorf("%w: claim", ErrInvalidConfig)
+		}
+		claim = hex.EncodeToString(b[:])
+	}
 	return &Endpoint{
+		claim:    claim,
 		frameURL: base.String(), ticket: cfg.RelayTicket, sessionID: cfg.SessionID,
 		role: role, http: client, wait: wait,
 	}, nil
@@ -456,6 +514,9 @@ func (e *Endpoint) setHeaders(req *http.Request) {
 	req.Header.Set(HeaderTicket, e.ticket)
 	req.Header.Set(HeaderSession, e.sessionID)
 	req.Header.Set(HeaderRole, string(e.role))
+	if e.claim != "" {
+		req.Header.Set(HeaderClaim, e.claim)
+	}
 }
 
 const maxRelayBackpressureWait = 30 * time.Second
@@ -585,6 +646,8 @@ type PeerConfig struct {
 	Now         func() time.Time
 	TTL         time.Duration
 	Wait        time.Duration
+	// Exclusive is EndpointConfig.Exclusive.
+	Exclusive bool
 	// OwnKey optionally supplies the local X25519 conversation key pair.
 	// Attested private-network donors use the exact key bound into their
 	// vendor attestation report; nil creates a fresh ephemeral key.
@@ -629,7 +692,7 @@ func OpenPeer(ctx context.Context, cfg PeerConfig) (*Peer, error) {
 	}
 	endpoint, err := NewEndpoint(EndpointConfig{
 		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID,
-		Role: role, HTTP: cfg.HTTP, Wait: cfg.Wait,
+		Role: role, HTTP: cfg.HTTP, Wait: cfg.Wait, Exclusive: cfg.Exclusive,
 	})
 	if err != nil {
 		return nil, err
