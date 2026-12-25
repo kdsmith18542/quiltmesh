@@ -16,7 +16,15 @@ var (
 	ErrNotFound              = errors.New("request not found")
 	ErrDuplicate             = errors.New("duplicate request")
 	ErrAcceptedNeedsManifest = errors.New("accepted requests require a linked manifest")
+	ErrFull                  = errors.New("request board is full")
 	ErrManifestNotLinked     = errors.New("no accepted request links that manifest")
+)
+
+// Every write saves the whole file, so what the public can add is bounded.
+// Reviewing open requests makes room for more.
+const (
+	maxOpenRequests = 2000
+	maxReports      = 5000
 )
 
 type fileData struct {
@@ -185,6 +193,15 @@ func (s *Store) Create(in CreateInput, now time.Time) (Request, bool, error) {
 		}
 		return cloneRequest(*existing), false, nil
 	}
+	open := 0
+	for _, r := range s.data.Requests {
+		if r.Status == StatusOpen {
+			open++
+		}
+	}
+	if open >= maxOpenRequests {
+		return Request{}, false, ErrFull
+	}
 	req.ID = nextRequestIDLocked(s.data.Requests, now)
 	req.CreatedAt = now
 	req.UpdatedAt = now
@@ -232,6 +249,9 @@ func (s *Store) AddReport(reqID, reason, note, contact string, now time.Time) (R
 	if !found {
 		return Report{}, ErrNotFound
 	}
+	if len(s.data.Reports) >= maxReports {
+		return Report{}, ErrFull
+	}
 	rep := Report{
 		ID:        nextReportIDLocked(s.data.Reports, now),
 		Kind:      ReportKindRequest,
@@ -256,6 +276,9 @@ func (s *Store) AddAnswerReport(model, reason, note, contact string, now time.Ti
 	now = now.UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.data.Reports) >= maxReports {
+		return Report{}, ErrFull
+	}
 	rep := Report{
 		ID:        nextReportIDLocked(s.data.Reports, now),
 		Kind:      ReportKindAnswer,

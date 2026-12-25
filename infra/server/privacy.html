@@ -97,9 +97,10 @@ one project node that shares the preview model files with other peers.</p>
     it shares. This is kept in memory only and is deleted one hour after a
     node stops announcing.</li>
   <li><strong>Model requests board.</strong> Keeps the model requests, votes
-    and reports you choose to post. To stop spam it keeps an anonymous,
-    scrambled rate-limit counter in memory for up to 24 hours, never your
-    address. If you add a contact to a report, only the maintainers can see
+    and reports you choose to post. To stop spam it counts posts per
+    app session and per address. Both are scrambled, kept in memory only and
+    forgotten when the day ends (UTC); your address is never stored with what
+    you post. If you add a contact to a report, only the maintainers can see
     it.</li>
   <li><strong>Relays (relay1, relay2).</strong> Pass encrypted Shared-mode messages
     between two apps when they cannot connect directly. They cannot read them,

@@ -308,9 +308,11 @@ Implemented in `daemon/internal/requests` (served by `daemon/cmd/qm-requests`):
   content types, unknown upload-like fields and oversize bodies; only bounded
   metadata fields are accepted and stored, with no upload paths or weights.
 - **Privacy (C2/P8):** no accounts, device keys, IPs or voter identities are
-  accepted or stored. Write routes require a client-generated anonymous
-  `bucket` token; only an HMAC of it is kept in memory for short-lived
-  dedupe/rate limits (never persisted, logged or returned). Votes are aggregate
+  accepted or stored with requests, votes or reports. Write routes require a
+  client-generated anonymous `bucket` token. Limits apply per bucket and per
+  client address (IPv6: per /64), because clients choose their own bucket. Only
+  an HMAC of each is kept, in memory, until the UTC day ends (never persisted,
+  logged or returned). `-trust-proxy` reads the address from a reverse proxy. Votes are aggregate
   counts only; tests scan the 0600 data file and logs for raw bucket/canary
   values. Reports and contacts are private to the admin-token report endpoint.
 - **Dedupe/merge (C3):** normalized host/repo (or URL)/file/license keys merge
@@ -376,5 +378,4 @@ project-index deployment (§4), automated signed catalogue
 publication from accepted requests (the verified publication helper and index
 policy exist; linking review/tiler/signing workflow remains manual),
 third-party hosted index onboarding (C6 policy/warning primitives exist),
-and the C8 usability test. Edge deployments should add short-lived anonymous
-rate limiting without retaining IPs with requests/votes.
+and the C8 usability test.

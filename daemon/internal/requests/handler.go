@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/clientaddr"
 )
 
 const (
@@ -28,6 +30,9 @@ type Config struct {
 	// HMACKey is optional; production uses a per-process random key.
 	HMACKey      []byte
 	MaxBodyBytes int64
+	// TrustProxy takes client addresses from X-Forwarded-For; only behind a
+	// proxy that sets it.
+	TrustProxy bool
 }
 
 type Server struct {
@@ -36,6 +41,7 @@ type Server struct {
 	now        func() time.Time
 	limiter    *anonymousLimiter
 	maxBody    int64
+	trustProxy bool
 }
 
 func New(cfg Config) (*Server, error) {
@@ -46,7 +52,7 @@ func New(cfg Config) (*Server, error) {
 	if now == nil {
 		now = time.Now
 	}
-	lim, err := newLimiter(cfg.HMACKey, now)
+	lim, err := newLimiter(cfg.HMACKey)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +66,16 @@ func New(cfg Config) (*Server, error) {
 		now:        now,
 		limiter:    lim,
 		maxBody:    maxBody,
+		trustProxy: cfg.TrustProxy,
 	}, nil
+}
+
+// ForgetPastDays drops rate-limit counts from days that have ended. Writes do
+// this too; call it regularly so that a quiet server forgets as well.
+func (s *Server) ForgetPastDays() { s.limiter.forgetPastDays(s.now()) }
+
+func (s *Server) clientFor(r *http.Request, bucket string) (client, error) {
+	return s.limiter.clientFor(bucket, clientaddr.FromRequest(r, s.trustProxy).Key)
 }
 
 type voteInput struct {
@@ -306,18 +321,22 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	key, err := s.limiter.keyFor(in.Bucket)
+	from, err := s.clientFor(r, in.Bucket)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "missing or invalid anonymous bucket")
 		return
 	}
 	now := s.now().UTC()
-	if !s.limiter.allowCreate(key, now) {
+	if !s.limiter.allowCreate(from, now) {
 		writeError(w, http.StatusTooManyRequests, "anonymous request rate limit exceeded")
 		return
 	}
 	req, created, err := s.store.Create(in, now)
 	if err != nil {
+		if errors.Is(err, ErrFull) {
+			writeError(w, http.StatusServiceUnavailable, "the board is full; please try again later")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "could not save request")
 		return
 	}
@@ -346,13 +365,13 @@ func (s *Server) handleVote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	key, err := s.limiter.keyFor(in.Bucket)
+	from, err := s.clientFor(r, in.Bucket)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "missing or invalid anonymous bucket")
 		return
 	}
 	now := s.now().UTC()
-	allowed, already := s.limiter.claimVote(key, id, now)
+	allowed, already := s.limiter.claimVote(from, id, now)
 	if already {
 		writeError(w, http.StatusConflict, "already voted with this anonymous bucket")
 		return
@@ -363,7 +382,7 @@ func (s *Server) handleVote(w http.ResponseWriter, r *http.Request) {
 	}
 	votes, err := s.store.AddVote(id)
 	if err != nil {
-		s.limiter.releaseVote(key, id, now)
+		s.limiter.releaseVote(from, id)
 		if errors.Is(err, ErrNotFound) {
 			writeError(w, http.StatusNotFound, "request not found")
 			return
@@ -407,19 +426,23 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "contact exceeds 200 characters")
 		return
 	}
-	key, err := s.limiter.keyFor(in.Bucket)
+	from, err := s.clientFor(r, in.Bucket)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "missing or invalid anonymous bucket")
 		return
 	}
 	now := s.now().UTC()
-	if !s.limiter.allowReport(key, now) {
+	if !s.limiter.allowReport(from, now) {
 		writeError(w, http.StatusTooManyRequests, "anonymous report rate limit exceeded")
 		return
 	}
 	if _, err := s.store.AddReport(id, reason, note, contact, now); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeError(w, http.StatusNotFound, "request not found")
+			return
+		}
+		if errors.Is(err, ErrFull) {
+			writeError(w, http.StatusServiceUnavailable, "the board is full; please try again later")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "could not save report")
@@ -461,17 +484,21 @@ func (s *Server) handleAnswerReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "contact exceeds 200 characters")
 		return
 	}
-	key, err := s.limiter.keyFor(in.Bucket)
+	from, err := s.clientFor(r, in.Bucket)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "missing or invalid anonymous bucket")
 		return
 	}
 	now := s.now().UTC()
-	if !s.limiter.allowReport(key, now) {
+	if !s.limiter.allowReport(from, now) {
 		writeError(w, http.StatusTooManyRequests, "anonymous report rate limit exceeded")
 		return
 	}
 	if _, err := s.store.AddAnswerReport(model, reason, note, contact, now); err != nil {
+		if errors.Is(err, ErrFull) {
+			writeError(w, http.StatusServiceUnavailable, "the board is full; please try again later")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "could not save report")
 		return
 	}

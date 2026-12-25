@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -493,7 +494,7 @@ func TestAnonymousRateLimitsAndDayRollover(t *testing.T) {
 	}
 
 	// Vote/report caps and invalid bucket syntax.
-	env.srv.limiter.maxVotes = 2
+	env.srv.limiter.perBucket.votes = 2
 	ids := []string{}
 	for i := 0; i < 3; i++ {
 		in := validCreate(bucketFor(byte(20+i)), "Vote Target "+string(rune('A'+i)))
@@ -522,7 +523,7 @@ func TestAnonymousRateLimitsAndDayRollover(t *testing.T) {
 		}
 	}
 
-	env.srv.limiter.maxReports = 2
+	env.srv.limiter.perBucket.reports = 2
 	rb := bucketFor(9)
 	for i := 0; i < 2; i++ {
 		rec := env.do("POST", "/v0/requests/"+ids[0]+"/report", map[string]string{"bucket": rb, "reason": "spam"})
@@ -747,7 +748,7 @@ func TestAnswerReportPrivacyValidationAndAdminQueue(t *testing.T) {
 	}
 
 	limited := newTestEnv(t, "")
-	limited.srv.limiter.maxReports = 1
+	limited.srv.limiter.perBucket.reports = 1
 	for i := 0; i < 2; i++ {
 		rec := limited.do("POST", "/v0/answers/report", map[string]string{
 			"bucket": bucketFor(64), "model": "qwen3-8b-q4km", "reason": "spam",
@@ -813,5 +814,124 @@ func TestCreateAcceptsEmbeddingClass(t *testing.T) {
 	chat.Class = "chat"
 	if rec := env.do("POST", "/v0/requests", chat); rec.Code != 200 && rec.Code != 201 {
 		t.Fatalf("chat class rejected: %s", rec.Body)
+	}
+}
+
+func (e *testEnv) from(address, target string, body any) int {
+	e.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Forwarded-For", address)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func freshBucket(n int) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("bucket-%020d", n)))
+}
+
+func TestNewBucketsDoNotAvoidTheAddressLimits(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.srv.trustProxy = true
+	const attacker, visitor = "192.0.2.1", "192.0.2.2"
+	n := 0
+	accepted := func(address, target string, tries int, body func(bucket string, i int) any) int {
+		ok := 0
+		for i := range tries {
+			n++
+			switch code := env.from(address, target, body(freshBucket(n), i)); code {
+			case http.StatusOK, http.StatusCreated, http.StatusAccepted:
+				ok++
+			case http.StatusTooManyRequests:
+			default:
+				t.Fatalf("%s = %d", target, code)
+			}
+		}
+		return ok
+	}
+	create := func(bucket string, i int) any { return validCreate(bucket, fmt.Sprintf("Model %d", n)) }
+	vote := func(bucket string, _ int) any { return voteInput{Bucket: bucket} }
+	report := func(bucket string, _ int) any { return reportInput{Bucket: bucket, Reason: "spam"} }
+	id := func(i int) string { return env.store.List()[i].ID }
+
+	if got := accepted(attacker, "/v0/requests", 60, create); got != maxOpenPerAddressPerDay {
+		t.Errorf("one address created %d requests", got)
+	}
+	if got := accepted(attacker, "/v0/requests/"+id(0)+"/vote", 20, vote); got != maxVotesPerAddressPerRequestADay {
+		t.Errorf("one address voted %d times for one request", got)
+	}
+	if got := accepted(attacker, "/v0/requests/"+id(0)+"/report", 60, report); got != maxReportsPerAddressPerDay {
+		t.Errorf("one address sent %d reports", got)
+	}
+	for _, target := range []struct {
+		path string
+		body func(string, int) any
+	}{{"/v0/requests", create}, {"/v0/requests/" + id(0) + "/vote", vote}, {"/v0/requests/" + id(0) + "/report", report}} {
+		if accepted(visitor, target.path, 1, target.body) != 1 {
+			t.Errorf("another visitor was refused at %s", target.path)
+		}
+	}
+	*env.clock = env.clock.Add(24 * time.Hour)
+	if accepted(attacker, "/v0/requests", 1, create) != 1 {
+		t.Error("limits did not reset the next day")
+	}
+}
+
+func TestForwardedAddressIsIgnoredWithoutAProxy(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.srv.limiter.perAddr.creates = 1
+	if code := env.from("192.0.2.1", "/v0/requests", validCreate(freshBucket(1), "One")); code != http.StatusCreated {
+		t.Fatalf("first = %d", code)
+	}
+	if code := env.from("192.0.2.2", "/v0/requests", validCreate(freshBucket(2), "Two")); code != http.StatusTooManyRequests {
+		t.Fatalf("forged address = %d", code)
+	}
+}
+
+func TestFullLimiterStillServesNewClients(t *testing.T) {
+	l, err := newLimiter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.maxStates = 3
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	for i := range 10 {
+		c, err := l.clientFor(freshBucket(i), fmt.Sprint("192.0.2.", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !l.allowCreate(c, now.Add(time.Duration(i)*time.Second)) {
+			t.Fatalf("client %d refused", i)
+		}
+	}
+	if len(l.buckets) != 3 || len(l.addresses) != 3 {
+		t.Fatalf("%d buckets, %d addresses", len(l.buckets), len(l.addresses))
+	}
+	l.forgetPastDays(now.Add(12 * time.Hour))
+	if len(l.buckets) != 0 || len(l.addresses) != 0 {
+		t.Fatal("counts kept after their day ended")
+	}
+}
+
+func TestBoardStopsGrowingWhenFull(t *testing.T) {
+	env := newTestEnv(t, "")
+	for i := range maxOpenRequests {
+		env.store.data.Requests = append(env.store.data.Requests, Request{ID: fmt.Sprint("r", i), Status: StatusOpen, ModelName: fmt.Sprint("m", i)})
+	}
+	env.store.data.Reports = make([]Report, maxReports)
+	if rec := env.do(http.MethodPost, "/v0/requests", validCreate(freshBucket(1), "New")); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("create = %d %s", rec.Code, rec.Body)
+	}
+	if rec := env.do(http.MethodPost, "/v0/requests/r0/report", reportInput{Bucket: freshBucket(1), Reason: "spam"}); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("report = %d %s", rec.Code, rec.Body)
+	}
+	env.store.data.Requests[0].Status = StatusDeclined
+	if rec := env.do(http.MethodPost, "/v0/requests", validCreate(freshBucket(1), "New")); rec.Code != http.StatusCreated {
+		t.Errorf("create after a review = %d %s", rec.Code, rec.Body)
 	}
 }

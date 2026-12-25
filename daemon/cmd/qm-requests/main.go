@@ -49,6 +49,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8788", "listen address")
 	data := flag.String("data", "requests-data/requests.json", "persistent request-board JSON file (0600)")
 	adminTokenFile := flag.String("admin-token-file", os.Getenv("QUILTMESH_REQUESTS_ADMIN_TOKEN_FILE"), "optional 0600 file with bearer token for maintainer PATCH/report endpoints")
+	trustProxy := flag.Bool("trust-proxy", false, "take client addresses from X-Forwarded-For; only behind a proxy that sets it")
 	flag.Parse()
 
 	adminToken, err := readAdminToken(*adminTokenFile)
@@ -59,7 +60,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv, err := requests.New(requests.Config{Store: st, AdminToken: adminToken})
+	srv, err := requests.New(requests.Config{Store: st, AdminToken: adminToken, TrustProxy: *trustProxy})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -76,6 +77,11 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		for range time.Tick(time.Minute) {
+			srv.ForgetPastDays()
+		}
+	}()
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
