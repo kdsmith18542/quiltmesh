@@ -84,6 +84,9 @@ Recommended starting topology (06 #12: two relays, more regional later):
   with `-trust-proxy` and have the proxy set `X-Forwarded-For`, or every client
   counts as local and is not limited. It keeps addresses in memory only, as
   digests under a random key, for as long as their sessions last.
+- **HTTP/2:** a proxy in front of the relay must offer HTTP/2 (`http2 on` in
+  nginx, which leaves it off). Over HTTP/1.1 each frame uses a connection that has
+  been idle, and a three-donor chain took about twice as long per token.
 - **Cost:** track egress/ingress bytes and peak concurrency separately for
   connection setup vs Shared mode inference. Budget against fixed costs
   and boost/reserve rules; publish aggregate capacity/usage reports without
