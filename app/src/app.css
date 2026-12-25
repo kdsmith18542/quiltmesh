@@ -1925,12 +1925,18 @@ h3 {
 .meter-head {
   display: flex;
   justify-content: space-between;
+  gap: 12px;
   font-size: 12px;
   color: var(--muted);
   margin-bottom: 4px;
 }
 
+.meter-head span:first-child {
+  flex-shrink: 0;
+}
+
 .meter-head span:last-child {
+  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 

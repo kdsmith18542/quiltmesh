@@ -634,7 +634,7 @@ describe('Quiltmesh app with daemon API', () => {
       return { url: '', token: '' };
     });
     fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
-    expect(await screen.findByText(/Native approval cancelled/)).toBeTruthy();
+    expect(await screen.findByText(/Cancelled\. Nothing was changed/)).toBeTruthy();
     expect(settings.sharedMode).toBe(false);
     expect(envelope.sharedMode).toBe(false);
     const settingsPuts = fetchMock.mock.calls.filter(
@@ -655,7 +655,7 @@ describe('Quiltmesh app with daemon API', () => {
     delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     tauriInvoke.mockClear();
     fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
-    expect(await screen.findByText(/Native confirmation is required/)).toBeTruthy();
+    expect(await screen.findByText(/needs your approval in the Quiltmesh desktop app/)).toBeTruthy();
     expect(settings.sharedMode).toBe(false);
     expect(envelope.sharedMode).toBe(false);
     expect(tauriInvoke).not.toHaveBeenCalled();

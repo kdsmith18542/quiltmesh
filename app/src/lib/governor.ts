@@ -69,7 +69,7 @@ export async function requestNativeGovernorApproval(
 ): Promise<ApiGovernorEnvelope> {
   if (!isTauriRuntime()) {
     throw new DaemonError(
-      'Native confirmation is required to enable Shared mode or raise limits. Open the Quiltmesh desktop app to approve this change.',
+      'This change needs your approval in the Quiltmesh desktop app.',
       403,
     );
   }
@@ -79,8 +79,8 @@ export async function requestNativeGovernorApproval(
   } catch (err) {
     const raw = typeof err === 'string' ? err : err instanceof Error ? err.message : 'native approval failed';
     if (raw.toLowerCase().includes('cancel')) {
-      throw new DaemonError('Native approval cancelled. Nothing was changed.', 403);
+      throw new DaemonError('Cancelled. Nothing was changed.', 403);
     }
-    throw new DaemonError(`Native approval failed: ${raw}`, 403);
+    throw new DaemonError(`Your sharing settings could not be changed: ${raw}`, 403);
   }
 }
