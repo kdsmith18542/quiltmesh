@@ -319,9 +319,17 @@ export default function App() {
     }
   };
 
+  const approvalOpen = useRef(false);
   const changeSettings = async (next: ApiDonationSettings) => {
+    // The open approval would overwrite a change made in the meantime.
+    if (approvalOpen.current) {
+      setNotice('Answer the open approval request first.');
+      return;
+    }
+    const asks = requiresNativeApproval(settings, next);
+    approvalOpen.current = asks;
     try {
-      if (requiresNativeApproval(settings, next)) {
+      if (asks) {
         const currentEnvelope = await daemonApi.governor();
         const device = status?.device;
         const desiredEnvelope = envelopeForSettings(currentEnvelope, next, device
@@ -357,6 +365,8 @@ export default function App() {
       } catch {
         // leave current UI state
       }
+    } finally {
+      if (asks) approvalOpen.current = false;
     }
   };
 

@@ -368,6 +368,55 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.getByText(/NVIDIA GeForce GTX 1080/)).toBeTruthy();
   });
 
+  it('asks for the daemon address again after the first try failed', async () => {
+    const invoke = tauriInvoke.getMockImplementation() as (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    tauriInvoke.mockImplementation(async () => {
+      throw 'daemon not running';
+    });
+    render(<App />);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    tauriInvoke.mockImplementation(invoke);
+    fireEvent.click(retry);
+    expect(await screen.findByText('Your models. Your computer. Your call.')).toBeTruthy();
+  });
+
+  it('asks for the daemon address again after the daemon stopped answering', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    render(<App />);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    const asked = tauriInvoke.mock.calls.length;
+    fetchMock.mockImplementation(answer);
+    fireEvent.click(retry);
+    expect(await screen.findByText('Your models. Your computer. Your call.')).toBeTruthy();
+    expect(tauriInvoke.mock.calls.length).toBeGreaterThan(asked);
+  });
+
+  it('allows no other settings change while an approval is open', async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    const invoke = tauriInvoke.getMockImplementation() as (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    let approve = () => {};
+    tauriInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'approve_governor_envelope') await new Promise<void>((resolve) => (approve = resolve));
+      return invoke(cmd, args);
+    });
+    const approvals = () => tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope').length;
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    await waitFor(() => expect(approvals()).toBe(1));
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    expect(await screen.findByText('Answer the open approval request first.')).toBeTruthy();
+    expect(approvals()).toBe(1);
+    approve();
+    await waitFor(() => expect(settings.sharedMode).toBe(true));
+  });
+
   it('opens the Model requests page from the sidebar', async () => {
     render(<App />);
     await screen.findByText('Your models. Your computer. Your call.');

@@ -524,9 +524,9 @@ function isTauri(): boolean {
   return isTauriRuntime();
 }
 
-async function getConfig(): Promise<DaemonConfig> {
+function getConfig(): Promise<DaemonConfig> {
   if (!configCache) {
-    configCache = (async () => {
+    const pending = (async () => {
       if (!isTauri()) {
         // Vite dev middleware proxies /api and injects the daemon token.
         return { url: '', token: '' };
@@ -534,8 +534,15 @@ async function getConfig(): Promise<DaemonConfig> {
       const { invoke } = await import('@tauri-apps/api/core');
       return await invoke<DaemonConfig>('daemon_config');
     })();
+    configCache = pending;
+    pending.catch(() => forgetConfig(pending));
   }
   return configCache;
+}
+
+/** Ask for the daemon's address again next time, unless that already happened. */
+function forgetConfig(used: Promise<DaemonConfig> | null): void {
+  if (configCache === used) configCache = null;
 }
 
 export function resetDaemonConfigCache(): void {
@@ -543,7 +550,8 @@ export function resetDaemonConfigCache(): void {
 }
 
 async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const cfg = await getConfig();
+  const used = getConfig();
+  const cfg = await used;
   const headers = new Headers(init.headers);
   if (cfg.token) headers.set('Authorization', `Bearer ${cfg.token}`);
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
@@ -551,9 +559,12 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
   try {
     res = await fetch(`${cfg.url}${path}`, { ...init, headers });
   } catch (err) {
+    // A restarted daemon has a new address and token.
+    if (!init.signal?.aborted) forgetConfig(used);
     throw new DaemonError(err instanceof Error ? `Cannot reach Quiltmesh daemon: ${err.message}` : 'Cannot reach Quiltmesh daemon');
   }
   if (!res.ok) {
+    if (res.status === 401) forgetConfig(used);
     let message = `Request failed (${res.status})`;
     try {
       const body = (await res.json()) as { error?: string };

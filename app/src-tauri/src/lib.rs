@@ -4,7 +4,7 @@ use std::{
     net::{TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -57,7 +57,11 @@ fn daemon_config_path() -> Option<PathBuf> {
 
 fn read_daemon_config() -> Result<DaemonConfig, String> {
     let path = daemon_config_path().ok_or_else(|| "cannot locate config directory".to_string())?;
-    let raw = fs::read_to_string(&path)
+    read_daemon_config_at(&path)
+}
+
+fn read_daemon_config_at(path: &Path) -> Result<DaemonConfig, String> {
+    let raw = fs::read_to_string(path)
         .map_err(|e| format!("daemon not running ({}): {e}", path.display()))?;
     serde_json::from_str::<DaemonConfig>(&raw).map_err(|e| format!("invalid daemon config: {e}"))
 }
@@ -221,17 +225,19 @@ fn use_bundled_skippy(app: &tauri::App) {
     }
 }
 
+/// Reports whether the daemon that `path` describes answers. If not, the file
+/// is left over from a killed app or daemon and is removed.
+fn daemon_running_or_remove_config(path: &Path) -> bool {
+    if read_daemon_config_at(path).is_ok_and(|cfg| daemon_reachable(&cfg)) {
+        return true;
+    }
+    let _ = fs::remove_file(path);
+    false
+}
+
 fn spawn_daemon_if_needed() -> Option<Child> {
-    if let Some(path) = daemon_config_path() {
-        if path.exists() {
-            if let Ok(cfg) = read_daemon_config() {
-                if daemon_reachable(&cfg) {
-                    return None; // an existing daemon is running
-                }
-            }
-            // stale config from a killed app/daemon: remove and spawn fresh
-            let _ = fs::remove_file(&path);
-        }
+    if daemon_config_path().is_some_and(|path| daemon_running_or_remove_config(&path)) {
+        return None; // an existing daemon is running
     }
     let binary = daemon_binary()?;
     let mut command = Command::new(&binary);
@@ -446,7 +452,8 @@ fn ensure_pipe_bridge(pipe: &str) -> Result<String, String> {
     pipe_bridge::ensure(pipe)
 }
 
-#[tauri::command]
+// Commands that wait run off the main thread, which draws the window.
+#[tauri::command(async)]
 fn daemon_config() -> Result<DaemonConfig, String> {
     // The daemon is normally spawned in setup by the governor supervisor;
     // allow up to 15s for config creation (slower VMs/AV scans can exceed 5s)
@@ -454,6 +461,7 @@ fn daemon_config() -> Result<DaemonConfig, String> {
     let mut last = String::new();
     for _ in 0..150 {
         match read_daemon_config() {
+            Ok(cfg) if !daemon_reachable(&cfg) => last = "daemon is not answering yet".to_string(),
             Ok(mut cfg) => {
                 if cfg.pipe.is_empty() {
                     return Ok(cfg);
@@ -865,8 +873,16 @@ where
 /// Native-governor approval command. The webview cannot read the 0600 token
 /// file directly; this command shows an OS-native confirmation dialog and
 /// calls the daemon's native approval endpoint only after the user approves.
-#[tauri::command]
+#[tauri::command(async)]
 fn approve_governor_envelope(envelope: serde_json::Value) -> Result<serde_json::Value, String> {
+    static OPEN: Mutex<()> = Mutex::new(());
+    let _open = match OPEN.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            return Err("another approval request is already open".to_string())
+        }
+    };
     let cfg = read_daemon_config()?;
     let token_path = native_token_path()?;
     let native_token = read_native_token(&token_path)?;
@@ -884,6 +900,10 @@ pub fn run() {
         .setup(|app| {
             use_bundled_llama_server(app);
             use_bundled_skippy(app);
+            // Before a new governor starts a daemon that writes its own.
+            if let Some(path) = daemon_config_path() {
+                daemon_running_or_remove_config(&path);
+            }
             let governor = spawn_governor_if_needed();
             let spawned_governor = governor.is_some();
             if let Some(child) = governor {
@@ -1150,6 +1170,20 @@ mod tests {
         assert!(!service_url_reachable("ftp://127.0.0.1:1"));
         let _ = fs::remove_file(&path);
         assert!(!governor_config_reachable(&path));
+    }
+
+    #[test]
+    fn leftover_daemon_config_is_removed_and_a_live_one_kept() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let path = std::env::temp_dir().join(format!("qm-daemon-config-test-{}.json", std::process::id()));
+        fs::write(&path, json!({"url": url, "token": "t"}).to_string()).unwrap();
+        assert!(daemon_running_or_remove_config(&path));
+        assert!(path.exists());
+        drop(listener);
+        assert!(!daemon_running_or_remove_config(&path));
+        assert!(!path.exists());
+        assert!(!daemon_running_or_remove_config(&path));
     }
 
     #[test]
