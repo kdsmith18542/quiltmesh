@@ -1,0 +1,96 @@
+name: Release bundle
+
+# Builds one system's installers for release.yml.
+on:
+  workflow_call:
+    inputs:
+      os:
+        type: string
+        required: true
+      label:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# Development/preview builds can set this repository variable to 1 to include
+# the Vulkan Skippy runtime and enable Shared inference. Public builds leave it
+# unset (06 #10).
+env:
+  QUILTMESH_SHARED_INFERENCE: ${{ vars.QUILTMESH_SHARED_INFERENCE }}
+
+jobs:
+  bundle:
+    runs-on: ${{ inputs.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: app/.nvmrc
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Linux build dependencies
+        if: inputs.label == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libvulkan1
+      - name: Build daemon, governor and transfer sidecar
+        run: |
+          TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+          EXT=""
+          [ "${{ inputs.label }}" = "windows" ] && EXT=".exe"
+          mkdir -p app/src-tauri/binaries
+          (cd daemon && go build -trimpath -ldflags "-s -w" -o "../app/src-tauri/binaries/qm-daemon-$TRIPLE$EXT" ./cmd/qm-daemon)
+          (cd daemon && go build -trimpath -ldflags "-s -w" -o "../app/src-tauri/binaries/qm-governor-$TRIPLE$EXT" ./cmd/qm-governor)
+          (cd sidecar && cargo build --locked --release)
+          cp "sidecar/target/release/qm-transfer$EXT" "app/src-tauri/binaries/qm-transfer-$TRIPLE$EXT"
+          ls -la app/src-tauri/binaries
+      - name: Fetch pinned llama-server
+        run: infra/release/fetch-llama.sh ${{ inputs.label }}
+      - name: Prepare Skippy resource directories
+        run: |
+          mkdir -p app/src-tauri/skippy app/src-tauri/skippy-vulkan
+          if [ "${{ inputs.label }}" != "linux" ]; then
+            touch app/src-tauri/skippy/.keep app/src-tauri/skippy-vulkan/.keep
+          fi
+      - name: Fetch pinned Skippy runtime
+        if: inputs.label == 'linux'
+        run: |
+          infra/release/fetch-skippy.sh cpu app/src-tauri/skippy
+          if [ "${QUILTMESH_SHARED_INFERENCE:-}" = "1" ]; then
+            infra/release/fetch-skippy.sh vulkan app/src-tauri/skippy-vulkan
+          else
+            touch app/src-tauri/skippy-vulkan/.keep
+          fi
+      - name: Install frontend deps
+        working-directory: app
+        run: npm ci
+      - name: Bundle
+        working-directory: app
+        run: npx tauri build --config src-tauri/tauri.release.conf.json
+      - name: Collect installers
+        run: |
+          mkdir -p out
+          B=app/src-tauri/target/release/bundle
+          case "${{ inputs.label }}" in
+            windows) find $B -type f -name 'Quiltmesh*' \( -name '*.msi' -o -name '*-setup.exe' \) -exec cp {} out/ \; ;;
+            macos)   find $B -type f -name 'Quiltmesh*.dmg' -exec cp {} out/ \; ;;
+            linux)   find $B -type f -name 'Quiltmesh*' \( -name '*.AppImage' -o -name '*.deb' \) -exec cp {} out/ \; ;;
+          esac
+          ls -la out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ inputs.label }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
