@@ -578,7 +578,15 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
 }
 
 async function getJson<T>(path: string): Promise<T> {
-  const res = await apiFetch(path);
+  let res: Response;
+  try {
+    res = await apiFetch(path);
+  } catch (err) {
+    // No answer, or a token from before a restart: ask once more with the
+    // daemon's current address. Reading twice is harmless.
+    if (!(err instanceof DaemonError) || (err.status !== 0 && err.status !== 401)) throw err;
+    res = await apiFetch(path);
+  }
   return (await res.json()) as T;
 }
 

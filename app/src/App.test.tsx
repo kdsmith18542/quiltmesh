@@ -394,6 +394,22 @@ describe('Quiltmesh app with daemon API', () => {
     expect(tauriInvoke.mock.calls.length).toBeGreaterThan(asked);
   });
 
+  it('reads again without an error when the daemon restarted', async () => {
+    const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => unknown;
+    let failures = 0;
+    fetchMock.mockImplementation(async (...args: unknown[]) => {
+      if (failures < 3) {
+        failures += 1;
+        throw new TypeError('Load failed');
+      }
+      return answer(...args);
+    });
+    render(<App />);
+    expect(await screen.findByText('Your models. Your computer. Your call.')).toBeTruthy();
+    expect(failures).toBe(3);
+    expect(screen.queryByText(/Cannot reach Quiltmesh daemon/)).toBeNull();
+  });
+
   it('allows no other settings change while an approval is open', async () => {
     render(<App />);
     await screen.findByText('Your models. Your computer. Your call.');
