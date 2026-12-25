@@ -485,7 +485,7 @@ only behind passed gates.
     at Shared request time.
 44. **Embedding models (20 Dec 2026).** Plan first-class embedding models
     after v2: signed `class=embedding` + `pooling` (`mean`/`cls`/`last`/`max`)
-    on the manifest; Local `POST /api/embeddings` + `qm-embed` first; Shared
+    on the manifest; Local `POST /api/models/{id}/embeddings` + `qm-embed` first; Shared
     mode later with dedicated `embed_*` messages, P5-sealed vector frames and
     donor warnings that cover embedding work. Vectors never appear in
     activity logs or receipts. Gate: cosine ≥ 0.999 vs a reference on a fixed

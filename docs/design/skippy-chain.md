@@ -249,4 +249,6 @@ reply.
 - 8-bit activations. They would halve link traffic again and need an
   evaluation of the replies they change.
 - Keeping a chain's links, leases and KV state warm between replies beyond
-  the loaded stage workers, and cross-host GPU chain measurements.
+  the loaded stage workers, and cross-host GPU chains through the whole app
+  (the stages alone are measured in
+  [P7](../../spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay)).

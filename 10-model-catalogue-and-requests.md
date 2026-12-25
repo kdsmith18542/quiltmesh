@@ -17,7 +17,7 @@ Model requests/vote flow, review workflow, third-party indexes and privacy/
 abuse requirements.
 
 **Planned model class (post-v2):** `embedding` models (signed `pooling`,
-Local `POST /api/embeddings`) enter the same curated catalogue and request
+Local `POST /api/models/{id}/embeddings`) enter the same curated catalogue and request
 flow with a `class=embedding` bucket. The requests API accepts
 `class: "chat" | "embedding"` on `POST /v0/requests` (default `chat`);
 unknown class is rejected; still no weight uploads. First eval numbers:

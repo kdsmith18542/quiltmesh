@@ -332,8 +332,8 @@ capacity expiry in 45.1 s, GPU maximum 35 °C). A warm-stage follow-up kept
 the Skippy stage workers loaded between replies and passed the same checks
 with 3/3 greedy matches, a waiting line, and both simultaneous replies
 correct; time to first text dropped from about 38 s to about 11 s after the
-first reply. Not measured: cross-host GPU chains, Windows/macOS donors, long
-context, MoE models or the speed targets.
+first reply. Not measured in these runs: cross-host GPU chains, Windows/macOS
+donors, long context, MoE models or the speed targets.
 
 Each step is usable in tests without the next.
 

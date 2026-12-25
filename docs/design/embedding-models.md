@@ -22,7 +22,7 @@ paint us into a corner.
 1. **Catalogue:** an embedding model is a normal signed manifest entry with
    an explicit model class (`embedding`) and a pooling policy. No arbitrary
    uploads (06 #35).
-2. **Local first:** one-click download + `POST /api/embeddings` on the
+2. **Local first:** one-click download + `POST /api/models/{id}/embeddings` on the
    daemon, same trust tiers and consent as Local chat. Fresh install never
    enables Shared mode.
 3. **Tiler-native:** `embed`/`head` tiles already exist (SPEC §2.1); an
@@ -77,12 +77,12 @@ Tiler rules stay unchanged: `header`, `layer/<i>`, `embed`, `head`,
 
 ## Local API (daemon)
 
-`POST /api/embeddings` (loopback, token/Host/Origin checks like chat):
+`POST /api/models/{id}/embeddings` (loopback, token/Host/Origin checks like chat):
 
 Request:
 
 ```json
-{ "model": "<id>", "input": ["hello", "world"], "truncate": true }
+{ "input": ["hello", "world"], "truncate": true }
 ```
 
 Response (metadata + vectors; never logged):
@@ -92,15 +92,19 @@ Response (metadata + vectors; never logged):
   "vectors": [[0.01, ...], [0.02, ...]] }
 ```
 
-- `input` is 1..N strings; total tokens bounded like chat `max_context`.
+- `input` is 1 to 32 strings, 256 KiB of text in all.
 - `truncate: true` clips to `max_seq_len`; `false` → 400 on overlong input.
-- Vectors are L2-normalized **only if** `pooling` block says so in a future
-  `normalize` field (default **unnormalized**, matching upstream weights).
+- Vectors are L2-normalized **only if** the manifest's `normalize` field says
+  so (default **unnormalized**, matching upstream weights).
 - Same mode boundary as chat: no listener/tracker/seeding in Local.
 
 CLI: `qm-embed -model <id> -input "text"` for scripts and tests.
 
-## Shared mode (later)
+## Shared mode
+
+Built in the daemon and tested across hosts
+([EP1](../../spikes/results/EP1.md), [EP2](../../spikes/results/EP2.md)). The
+app's embeddings screen is Local only.
 
 Whole-model donor path, not a new transport (since 06 #45 this runs on
 certified maintainer nodes until embedding slices exist):
@@ -147,7 +151,7 @@ certified maintainer nodes until embedding slices exist):
 
 ## Alternatives considered
 
-1. **Ship only `POST /api/embeddings` on chat models (last hidden).**
+1. **Ship only `POST /api/models/{id}/embeddings` on chat models (last hidden).**
    Rejected: pooling/normalization would be ad hoc; catalogue would not
    say what the vector is.
 2. **Require a separate embeddings binary.** Rejected: same daemon
@@ -159,8 +163,8 @@ certified maintainer nodes until embedding slices exist):
 ## Open questions (resolve in the plan / 06)
 
 - Whether Shared embeddings ship before or after Phase 3 chat gates pass.
-- Whether we L2-normalize by default (many embedding models are trained
-  that way; GGUF may already include a final norm).
 - Max N inputs per request on a donor (batching vs privacy).
-- Whether `nomic-embed-text` (already tiled in S8) is the first catalogue
-  entry or a Qwen3-embedding variant.
+
+Settled: `nomic-embed-text-v1.5` is the first catalogue entry; the manifest's
+`normalize` field decides L2 normalization; the Local API takes 1 to 32 texts
+a request.

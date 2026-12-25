@@ -78,9 +78,10 @@ this model.
 
 Still not verified:
 
-- Other architectures and larger models, including ones with next-token
-  prediction blocks: whether the worker reads tensors of those blocks that the
-  planner does not name.
+- Slices of other architectures and larger models, including ones with
+  next-token prediction blocks: whether the worker reads tensors of those
+  blocks that the planner does not name. The MoE chains run so far
+  did not use slices downloaded by the daemon.
 - Models split across several GGUF files, MoE expert groups, and cross-host
   or NAT chains.
 - Cross-host GPU/Vulkan chains, Windows or macOS donors, and long contexts or

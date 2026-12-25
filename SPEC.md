@@ -698,7 +698,7 @@ Not in v1/v2; specified so catalogue and wire choices stay compatible.
   invalid. Tokenizer assets unchanged (§2.2).
 - **Tiles:** unchanged §2.1 roles (`header`, `layer/<i>`, `embed`, `head`,
   `other/<k>`). Encoder-only models may omit `head`.
-- **Local API:** `POST /api/embeddings` — `{ model, input: [string],
+- **Local API:** `POST /api/models/{id}/embeddings` — `{ input: [string],
   truncate }` → `{ dim, pooling, vectors }`. Loopback, token/Host/Origin
   checks, metadata-only activity (model id, token count, dim; never text or
   vectors). Overlong input without `truncate` is 400.

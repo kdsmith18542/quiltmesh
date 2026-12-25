@@ -8,7 +8,10 @@ to [05 Phase 3b](../../05-roadmap-kill-gates.md#3b--pipeline-across-donors).
 GGUF run on ggml, so the ONNX work below (W1–W4, W6, the 4-bit slice and
 `TopK` proposals) is not needed for new work. W5 and W7–W10 still apply.
 Stage chains take contiguous layers only, so expert-group splits (W10) have
-no design yet, and no MoE model has been run through a chain. In a chain the
+no design yet. GLM-4.7-Flash and Qwen4 35B A3B have both run through
+three-stage chains in the lab, from files placed by hand rather than slices the
+daemon downloaded; neither is enabled in Shared mode, and Qwen4 needs changes
+to the Skippy fork that are newer than the pinned release. In a chain the
 first donor receives token IDs; the requester kit (06 #57) is not built. The
 donor counts below assume ONNX runtime overhead and have not been
 re-measured on ggml.
@@ -42,8 +45,9 @@ The GGUF has no multi-token-prediction layer, so it carries no built-in
 draft.
 
 Not suitable as early targets: the Nemotron models (hybrid Mamba; the
-state-space scan needs loop ops the slice policy forbids), Qwen4 35B
-(experimental architecture), and the 117–120B models (size).
+state-space scan needs loop ops the slice policy forbids) and the 117–120B
+models (size). Qwen4 35B was left out of the ONNX plan for its experimental
+architecture; as a stage chain it runs.
 
 ## How many donors
 

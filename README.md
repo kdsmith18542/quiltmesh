@@ -48,7 +48,7 @@ second donor to catch wrong results. See
 Pre-release. Working today:
 
 - Signed catalogue, verified peer + HTTPS downloads, resume and seeding.
-- Local chat and local embeddings (`POST /api/embeddings`).
+- Local chat and local embeddings (`POST /api/models/{id}/embeddings`).
 - Governor caps with OS enforcement on Linux, Windows and macOS.
 - Shared mode chat and embeddings over relays, with signed receipts,
   spot checks and denylist (the blind-token priority issuer is built but
@@ -66,8 +66,10 @@ Pre-release. Working today:
 
 Still open:
 
-- Cross-host GPU chains, long-context and MoE scale measurements, and wider
-  real-home donor/network tests.
+- Cross-host GPU chains, prompts near the 4,096-token limit and MoE models
+  have run in the lab ([P7](spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay),
+  [moe-pipeline](docs/design/moe-pipeline.md)), but not yet through the whole
+  app; longer contexts and wider real-home donor/network tests.
 - Windows and macOS donor stage chains.
 - Signed installers and production signing-key custody.
 - Public transparency log deployment.
@@ -123,8 +125,8 @@ preview models.
 The design draws on reviews of relay-mesh compressed inference, BitTorrent
 tile swarms and token-free open-weights networks. Findings it depends on:
 
-- Speculative decoding collapses below about 0.8 draft acceptance, so it
-  is optional and never load-bearing.
+- Speculative decoding helps only when enough guesses are accepted. Shared
+  mode relies on it for speed and keeps only tokens the model picks itself.
 - Over a WAN, recomputing beats migrating KV cache.
 - 4-bit weights with 8/4-bit KV cache is the quality sweet spot.
 - Signed receipts don't prove correct computation; spot checks do.

@@ -28,8 +28,9 @@ GPU and warm-stage runs, Qwen3 8B,
 [P6](spikes/results/P6.md)) and exercised in the live development rollout,
 including the public relay and a requester on a separate network; public
 builds keep Shared inference off. Still open: route and operator controls,
-measured speed estimate, long-context state beyond 512 slots, cross-host GPU
-chains, wider NAT/home-network measurements, Windows or macOS donors,
+measured speed estimate, contexts beyond 4,096 tokens, cross-host GPU
+chains through the whole app (the stages alone pass,
+[P7](spikes/results/P7-chain-guessing.md)), wider NAT/home-network measurements, Windows or macOS donors,
 DeepSeek-class MoE placement and the private-network runtime.
 
 ## 1. Scope and invariants

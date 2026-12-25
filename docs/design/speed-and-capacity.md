@@ -22,7 +22,7 @@ the changes listed here, chains stand as follows:
 | S3, B5 | Activations pass donor to donor through the relay and the last donor returns to the first |
 | S4 | Not built as a single stream; links keep several frames in flight over HTTP/2 |
 | S6 | Built with bf16 rather than f16 ([results](../../spikes/results/P7-chain-guessing.md)) |
-| S7 | Built for prompt lookup, up to three tokens per pass ([results](../../spikes/results/P7-chain-guessing.md)); needs a Skippy release with masked guesses |
+| S7 | Built for prompt lookup, up to three tokens per pass ([results](../../spikes/results/P7-chain-guessing.md)) |
 | S11 | Each donor keeps its layers' KV for one reply |
 | C1, C2 | First form built: tracker capacity (coverage, free route, waiting, needed; no tokens/s estimate) and automatic layer assignment; P6 lab ran three automatic donors to completion (CPU, one machine) |
 
@@ -234,8 +234,10 @@ waited in line and then answered, and a killed donor left capacity in 45 s
 ordinary volunteer chain stages and maintainer fallback stages served chats
 through the public relay, including a requester on another network. A GPU
 follow-up passed the same P6 checks on one Linux host with one Vulkan donor
-and two CPU donors (GPU maximum 35 °C); cross-host GPU, long-context and MoE
-measurements remain open.
+and two CPU donors (GPU maximum 35 °C); cross-host GPU stages have since run through
+the public relay ([P7](../../spikes/results/P7-chain-guessing.md)) and MoE
+models in the lab ([moe-pipeline](moe-pipeline.md)); the same through the whole
+app, and contexts over 4,096 tokens, remain open.
 
 Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has ordinary and
 maintainer chain route hints, and the development rollout has shown full

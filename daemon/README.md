@@ -28,9 +28,10 @@ Go daemon behind the Tauri UI.
   (`internal/gguf`).
 - Manages a local `llama-server` on a private Unix socket inside a 0700
   directory with a per-session API key passed in the environment
-  (`LLAMA_API_KEY`), never argv. **CPU-only (`-ngl 0`) is the default** in
-  the MVP for safe development on the 8 GB GTX 1080; pass `-gpu` to allow
-  GPU offload, with context capped at 4096.
+  (`LLAMA_API_KEY`), never argv. **The GPU is used by default**
+  (`-local-gpu auto`): as many layers as fit, with a retry on the CPU if that
+  fails; `-local-gpu off` keeps to the CPU. `-gpu` is a strict developer mode
+  that needs the whole model on the GPU. Context is capped at 4096.
 - Pipeline-stage donor boundary (`cmd/qm-stage-exec`, `internal/stageexec`,
   `internal/onnx`): validates a signed ONNX stage graph's ops, subgraph/
   function/training/sparse/embedded-data policy and external-weight
@@ -293,7 +294,8 @@ Go daemon behind the Tauri UI.
   exercised in the live development rollout, including a requester on a
   separate network and ordinary/maintainer chain stages. Public builds keep
   Shared inference off. Public issuer deployment, multi-instance issuer
-  state, wider home-network packet captures, cross-host GPU chains, GPU
+  state, wider home-network packet captures, cross-host GPU chains through
+  the daemon (the stages alone pass, P7), GPU
   ONNX pipelines at real model scale, MoE expert routing and the
   private-network runtime remain open.
 - **Operations:** hosted signed project-index deployment, production key
