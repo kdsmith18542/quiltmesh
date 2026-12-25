@@ -2,20 +2,18 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.6
+## New since alpha.8
 
-- **Quiltmesh can update itself.** It asks once whether to check for new
-  versions, and you can change that in Settings. Nothing installs until you
-  press Update, and it accepts only files signed by the project. This works on
-  Windows and Linux. From alpha.6 or older, install this one by hand. The app
-  shows its version as 0.1.8.
-- **Choose when to share.** The Share page now offers "When idle" or "Always".
-  Your limits stay the same, and sharing still pauses on battery and on
-  metered connections.
-- **Clearer sharing messages.** The Share page says why sharing is waiting, for
-  example because you are using the PC.
-- **No more system error when closing on Linux with an NVIDIA card.** The
-  window also uses less memory there.
+- **Sharing reaches people outside your home.** Many internet providers block
+  incoming connections. A project server now introduces the two computers so
+  they can connect directly. Model files never pass through it. Some
+  connections will still not work.
+- **An honest status.** If only your home network can reach you, the Share page
+  says so.
+- **A shorter Share page.** Less text, with details under "More".
+
+Alpha.8 updates to this version from inside the app on Windows and Linux. From
+alpha.6 or older, install it by hand. The app shows its version as 0.1.9.
 
 ## What works
 
