@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
@@ -197,6 +199,34 @@ func TestFetchSliceTriesTheNextSource(t *testing.T) {
 	}
 	if len(mirror.ranges) == 0 || !slices.Equal(source.ranges, rangesOf(f.tiles...)) {
 		t.Fatalf("mirror = %v, source = %v", mirror.ranges, source.ranges)
+	}
+}
+
+func TestFetchSliceLeavesAQuietSource(t *testing.T) {
+	quiet, source := 0, &rangeServer{}
+	f := newSliceFixture(t, func(data []byte) http.Handler {
+		source.data = data
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/m/") {
+				if r.URL.Path = "/file"; r.Method == http.MethodGet {
+					quiet++
+					w.WriteHeader(http.StatusPartialContent)
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					return
+				}
+			}
+			source.ServeHTTP(w, r)
+		})
+	}, true, nil)
+	f.mgr.quietLimit = 200 * time.Millisecond
+	if err := f.fetch(f.tiles...); err != nil {
+		t.Fatal(err)
+	}
+	assertSlice(t, f, f.tiles...)
+	// One try and one measurement; the tiles that follow stay with the other.
+	if quiet != 2 {
+		t.Errorf("the quiet mirror was asked %d times", quiet)
 	}
 }
 

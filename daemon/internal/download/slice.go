@@ -196,15 +196,17 @@ func openSlice(path string, size int64) (file *os.File, fresh bool, err error) {
 	return f, true, nil
 }
 
-// sliceSources returns one download state per source, in the order to try
-// them, so that fetchTile can be held to a single source at a time.
+// sliceSources returns one download state per source, in the order to try them.
+// Each starts with its own source and leaves it only for a faster one, so that
+// a source with wrong bytes can be told from the others.
 func (m *Manager) sliceSources(e catalog.Entry, modelID, parts string) []*runState {
 	var out []*runState
-	for _, source := range m.sourcesFor(e.Manifest.Files[0]) {
+	all := m.sourcesFor(e.Manifest.Files[0])
+	for i := range all {
 		one := e
 		file := e.Manifest.Files[0]
 		// Without a content hash, sourcesFor adds no mirror of its own.
-		file.SHA256, file.Sources = "", []string{source}
+		file.SHA256, file.Sources = "", slices.Concat(all[i:], all[:i])
 		one.Manifest.Files = []manifest.File{file}
 		out = append(out, &runState{entry: one, modelID: modelID, modelDir: parts})
 	}
