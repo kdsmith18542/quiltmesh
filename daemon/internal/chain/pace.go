@@ -2,8 +2,6 @@ package chain
 
 import (
 	"context"
-	"errors"
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -15,6 +13,9 @@ const (
 	minBeat  = 5 * time.Millisecond
 	maxBeat  = 10 * time.Second
 	beatStep = 1.02
+	// noBeat is used if the model ends every made-up text at once. It is slower
+	// than most routes need, so that passes still wait for it.
+	noBeat = 500 * time.Millisecond
 
 	// A late pass starts at the next of this many steps in a beat, so the relay
 	// sees roughly how late it was. Waiting for a whole beat instead would
@@ -22,17 +23,16 @@ const (
 	lateSteps = 16
 )
 
-// ErrNoBeat reports a rehearsal with nothing to choose a beat from.
-var ErrNoBeat = errors.New("chain: the rehearsal had no passes")
-
 // Pacer makes the first stage start its passes on an even beat, so that when a
 // message leaves does not show how long the pass before it took. The beat comes
 // from a rehearsal with made-up tokens and never from a conversation
 // (docs/design/chain-pass-spacing.md). It is kept even if passes later take
 // longer, as they do in a long conversation: they then start a few steps late.
+// Another route gets its own beat.
 type Pacer struct {
 	mu         sync.Mutex
 	beat       time.Duration
+	route      string // the beat is for
 	rehearsing bool
 	took       []time.Duration // by the passes of a rehearsal
 	last       time.Time       // when the previous pass was due to start
@@ -66,24 +66,23 @@ func (p *Pacer) NextRun() {
 	p.last = time.Time{}
 }
 
-// Settle ends the rehearsal and chooses the beat.
-func (p *Pacer) Settle() error {
+// Settle ends the rehearsal and chooses the beat for route.
+func (p *Pacer) Settle(route string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.rehearsing = false
-	if len(p.took) == 0 {
-		return ErrNoBeat
+	p.rehearsing, p.route, p.beat = false, route, noBeat
+	if len(p.took) > 0 {
+		p.beat = beatFor(p.took)
 	}
-	p.beat = beatFor(p.took)
 	p.sent, p.late, p.last, p.took = 0, 0, time.Time{}, nil
-	return nil
 }
 
-// Begin starts a reply. It reports false if a rehearsal has to come first.
-func (p *Pacer) Begin() bool {
+// Begin starts a reply over route. It reports false if a rehearsal has to come
+// first.
+func (p *Pacer) Begin(route string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.beat == 0 {
+	if p.beat == 0 || p.route != route {
 		return false
 	}
 	p.last, p.sent, p.late = time.Time{}, 0, 0
@@ -143,9 +142,9 @@ func (p *Pacer) next(now time.Time) time.Time {
 func beatFor(took []time.Duration) time.Duration {
 	sorted := slices.Sorted(slices.Values(took))
 	need := sorted[(len(sorted)-1)/2]
-	if need <= minBeat {
-		return minBeat
+	beat := minBeat
+	for beat < need && beat < maxBeat {
+		beat = time.Duration(float64(beat) * beatStep)
 	}
-	n := math.Ceil(math.Log(float64(need)/float64(minBeat)) / math.Log(beatStep))
-	return min(maxBeat, time.Duration(float64(minBeat)*math.Pow(beatStep, n)))
+	return min(beat, maxBeat)
 }

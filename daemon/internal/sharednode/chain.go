@@ -380,7 +380,9 @@ func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error
 			return fmt.Errorf("%w: load: %w", errChainWorker, err)
 		}
 		if s.offer.StageIndex == 0 {
-			if err := rehearse(wctx, s.worker); err != nil {
+			// A loaded stage may serve another route next.
+			route := s.links[0].end.PeerID + " " + s.links[1].end.PeerID
+			if err := rehearse(wctx, s.worker, route); err != nil {
 				return fmt.Errorf("%w: rehearsal: %w", errChainWorker, err)
 			}
 		}

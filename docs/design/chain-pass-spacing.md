@@ -96,8 +96,10 @@ roughly how long they took. Too long, and every pass waits.
   relay learns how fast the route is, which it sees anyway.
 - Donor 0 picks the median of 12 or more passes with made-up tokens, run when
   its stage has loaded. It depends on the donors and links and never on the
-  prompt. The beat is kept while the stage stays loaded, so only the first
-  reply waits for this: about 12 passes, or 2 to 5 seconds.
+  prompt. The beat is kept while the stage stays loaded and its neighbours in
+  the chain are the same, so only the first reply waits for this: about 12
+  passes, or 2 to 5 seconds. A model that ends every made-up text at once gets
+  a beat of 500 ms.
 - Passes take longer as a conversation grows. They are then a few steps late,
   and the beat stays as it is.
 - The requester's messages follow the same beat from the first token to the
@@ -111,7 +113,8 @@ roughly how long they took. Too long, and every pass waits.
 
 1. Record how pass times vary on a real chain: median, 90th and 95th
    percentile, and one token against three. The requester now keeps these for
-   each reply, on its own PC. In four replies of 64 tokens between two hosts
+   each reply, on its own PC; with a beat they show when tokens arrived, not
+   how long passes took. In four replies of 64 tokens between two hosts
    through the public relay, without guesses, the median was 357 to 365 ms,
    the 95th percentile 363 to 403 ms and the longest pass 392 to 423 ms. Runs
    across home connections are still needed. This

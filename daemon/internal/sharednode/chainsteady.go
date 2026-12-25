@@ -52,10 +52,10 @@ func ReplyFromChain(spec sharedproto.TensorSpec, data []byte) ([]uint64, error) 
 	return row[1 : 1+row[0]], nil
 }
 
-// rehearse gives the worker's pacer a beat, unless it has one.
-func rehearse(ctx context.Context, w ChainWorker) error {
+// rehearse gives the worker's pacer a beat for route, unless it has one.
+func rehearse(ctx context.Context, w ChainWorker, route string) error {
 	pace := w.Pace()
-	if pace == nil || pace.Begin() {
+	if pace == nil || pace.Begin(route) {
 		return nil
 	}
 	pace.Rehearse()
@@ -65,10 +65,7 @@ func rehearse(ctx context.Context, w ChainWorker) error {
 		}
 		pace.NextRun()
 	}
-	if err := pace.Settle(); err != nil {
-		return err
-	}
-	pace.Begin()
+	pace.Settle(route)
 	return nil
 }
 

@@ -308,6 +308,22 @@ func TestRequestChainTimesOutAStalledReply(t *testing.T) {
 	c.stopped()
 }
 
+// Messages without tokens keep coming on the beat, and are not progress.
+func TestRequestChainTimesOutAStalledReplyOnABeat(t *testing.T) {
+	c := newChainTest(t, 2)
+	c.donors[0].worker.Stall = true
+	c.donors[0].worker.Pacer = &chain.Pacer{}
+	c.req.StallTimeoutMs = 300
+	start := time.Now()
+	if _, err := c.run(); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("took %v", d)
+	}
+	c.stopped()
+}
+
 // unready never says that its stage has loaded.
 type unready struct{ sharednode.Link }
 

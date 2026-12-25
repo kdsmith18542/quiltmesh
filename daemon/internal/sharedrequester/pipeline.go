@@ -130,7 +130,8 @@ type ChainTiming struct {
 	StageSetupMs []int64 `json:"stageSetupMs"`
 }
 
-// PassTiming says how long a reply's passes took and how much that varied.
+// PassTiming says how far apart the tokens of a reply arrived and how much that
+// varied. A donor that sends on a beat hides how long its passes really took.
 type PassTiming struct {
 	Count int     `json:"count"`
 	P50Ms float64 `json:"p50Ms"`

@@ -38,12 +38,16 @@ func TestBeatFor(t *testing.T) {
 func TestPacerHoldsPassesToTheBeat(t *testing.T) {
 	ctx := context.Background()
 	p := &Pacer{}
-	if p.Begin() {
+	if p.Begin("a") {
 		t.Fatal("began without a beat")
 	}
 	p.Rehearse()
-	if err := p.Settle(); !errors.Is(err, ErrNoBeat) {
-		t.Fatalf("empty rehearsal: %v", err)
+	p.Settle("a")
+	if beat := p.Stats().Beat; beat != noBeat {
+		t.Fatalf("empty rehearsal gave %v", beat)
+	}
+	if p.Begin("b") {
+		t.Fatal("used the beat of another route")
 	}
 	p.Rehearse()
 	for range 2 {
@@ -57,14 +61,12 @@ func TestPacerHoldsPassesToTheBeat(t *testing.T) {
 	if n := p.Rehearsed(); n != 4 {
 		t.Fatalf("%d passes timed", n)
 	}
-	if err := p.Settle(); err != nil {
-		t.Fatal(err)
-	}
+	p.Settle("b")
 	beat := p.Stats().Beat
 	if beat < 20*time.Millisecond || beat > 80*time.Millisecond {
 		t.Fatalf("beat %v", beat)
 	}
-	if !p.Begin() {
+	if !p.Begin("b") {
 		t.Fatal("no beat after a rehearsal")
 	}
 	// A quick pass waits for the beat, and a late one for the next step.

@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 )
 
 func TestReplySlotsHaveOneSize(t *testing.T) {
@@ -30,6 +34,32 @@ func TestReplySlotsHaveOneSize(t *testing.T) {
 		if _, err := ReplyFromChain(spec, data); !errors.Is(err, ErrProtocol) {
 			t.Errorf("slot %v: %v", bad, err)
 		}
+	}
+}
+
+// The relay sees the padded size of a message, whatever its slot holds and
+// however far the reply is.
+func TestReplySlotsSealToOneSize(t *testing.T) {
+	sizes := map[uint64]bool{}
+	for _, tokens := range [][]uint64{nil, {1}, {1 << 20, 1 << 20, 1 << 20}} {
+		for _, step := range []uint64{0, 24, 256, 1 << 16} {
+			spec, data := chainSlot(tokens)
+			raw, err := sharedproto.Encode(&sharedproto.Message{
+				Type: sharedproto.TypeStageOutput, Lease: "lease-" + strings.Repeat("a", 32), Step: step,
+				Tensor: spec, Data: data, SHA256: sharedproto.HashBytes(data),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			padded, err := sharedflow.PadWireBytes(uint64(4 + len(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sizes[padded] = true
+		}
+	}
+	if len(sizes) != 1 {
+		t.Errorf("sizes %v", sizes)
 	}
 }
 

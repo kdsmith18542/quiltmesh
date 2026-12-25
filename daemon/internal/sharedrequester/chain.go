@@ -437,8 +437,11 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 		stall = defaultChainStall
 	}
 	var out []uint64
-	// Slots without tokens do not show that the reply is still coming.
-	giveUp := time.Now().Add(firstTokenWait(stall, len(req.PromptTokens)))
+	// Slots without tokens do not show that the reply is still coming, but a
+	// token waits for the next slot, so one slot more is allowed.
+	last := time.Now()
+	progress := last.Add(firstTokenWait(stall, len(req.PromptTokens)))
+	giveUp := progress
 	for {
 		rctx, cancel := context.WithDeadline(ctx, giveUp)
 		msg, err := first.peer.RecvMessage(rctx)
@@ -458,10 +461,13 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 			if err != nil || uint64(len(out)+len(tokens)) > maxTokens {
 				return nil, firstErr(fmt.Errorf("%w: bad output", ErrChainFailed))
 			}
+			now := time.Now()
 			if len(tokens) == 0 {
+				giveUp, last = progress.Add(min(now.Sub(last), stall)), now
 				continue
 			}
-			giveUp = time.Now().Add(stall)
+			progress = now.Add(stall)
+			giveUp, last = progress, now
 			out = append(out, tokens...)
 			if req.OnTokens != nil {
 				req.OnTokens(tokens)
