@@ -129,6 +129,8 @@ type Manager struct {
 	rateStart    time.Time
 	rateBps      uint64
 
+	quietLimit, slowWindow time.Duration
+
 	mu   sync.Mutex
 	jobs map[string]*jobState
 }
@@ -231,7 +233,9 @@ func New(cfg Config) (*Manager, error) {
 				return nil
 			},
 		},
-		jobs: map[string]*jobState{},
+		quietLimit: quietLimit,
+		slowWindow: slowWindow,
+		jobs:       map[string]*jobState{},
 	}, nil
 }
 
@@ -848,7 +852,9 @@ type runState struct {
 	cdnMu         sync.Mutex
 	cdnURL        string
 	cdnResolvedAt time.Time
+	source        string // the source in use, if not the first
 	resolveMu     sync.Mutex
+	comparedAt    time.Time // guarded by resolveMu
 	entry         catalog.Entry
 	modelID       string
 	modelDir      string
@@ -885,7 +891,7 @@ func (r *runState) resolveURL(ctx context.Context, m *Manager) (string, error) {
 	if u, ok := r.validURL(m.now()); ok {
 		return u, nil
 	}
-	u, err := m.resolve(ctx, m.sourcesFor(r.entry.Manifest.Files[r.fileIdx]))
+	u, err := m.resolve(ctx, r.sources(m))
 	if err != nil {
 		return "", err
 	}
@@ -1654,19 +1660,14 @@ func (m *Manager) fetchVerifiedHTTPSPiece(ctx context.Context, rs *runState, st 
 		}
 		start := st.tile.Offset + piece.offset
 		end := start + piece.length - 1
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cdn, nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-		resp, err := m.downloadHTTP.Do(req)
+		resp, err := m.getRange(ctx, rs, cdn, start, end)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
 			resp.Body.Close()
-			u, rerr := m.resolve(ctx, m.sourcesFor(rs.entry.Manifest.Files[rs.fileIdx]))
+			u, rerr := m.resolve(ctx, rs.sources(m))
 			if rerr == nil {
 				rs.setURL(u, m.now())
 			}
@@ -1850,19 +1851,14 @@ func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Til
 			}
 			continue
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cdn, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", tile.Offset, tile.Offset+tile.Length-1))
-		resp, err := m.downloadHTTP.Do(req)
+		resp, err := m.getRange(ctx, rs, cdn, tile.Offset, tile.Offset+tile.Length-1)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
 			resp.Body.Close()
-			u, rerr := m.resolve(ctx, m.sourcesFor(rs.entry.Manifest.Files[rs.fileIdx]))
+			u, rerr := m.resolve(ctx, rs.sources(m))
 			if rerr == nil {
 				rs.setURL(u, m.now())
 			}
