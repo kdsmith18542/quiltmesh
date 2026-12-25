@@ -195,8 +195,8 @@ func TestTableAndNextTokenBlocksAreCostedWhereTheyAreStored(t *testing.T) {
 		{0, 1, 273 + 495, 273 + 495}, // the table's layer is in the next run
 		{1, 14, 13 * 495, 13*495 + table},
 		{13, 27, 14 * 495, 14 * 495},
-		{27, 40, 14*495 + 398 + 273, 14*495 + 398 + 273},
-		{0, 40, 41*495 + 398 + 273, 41*495 + 398 + 273 + table},
+		{27, 40, 13*495 + 398, 14*495 + 398 + 273},
+		{0, 40, 40*495 + 398 + 273, 41*495 + 398 + 273 + table},
 	} {
 		if got := m.RunDisk(c.start, c.end); got != uint64(c.disk)*mib {
 			t.Errorf("RunDisk(%d,%d) = %d MiB, want %d", c.start, c.end, got/mib, c.disk)
@@ -224,14 +224,13 @@ func TestFromEntryRefusesAShapeTheTilesContradict(t *testing.T) {
 	}
 }
 
-// The disk costs match the tensors Skippy's planner lists for each stage of the
-// model. The table's tiles also hold 2.3 MiB of the last stage's tensors.
 // qwen4Shape is what Qwen4-35B-A3B needs once it is enabled.
 var qwen4Shape = Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
 	Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}, ExtraMemory: 256 * mib}
 
-// The peaks were measured on CPU stages with a context of 4096, the last two
-// with a prompt of 3900 tokens and the others with up to 1500.
+// The peaks were measured on CPU stages with a context of 4096 and prompts of
+// up to 3900 tokens. The 19-40 run is left out: it was measured only with a
+// Skippy that loads the next-token block.
 func TestQwen4CostLeavesRoomAboveMeasuredMemory(t *testing.T) {
 	e, ok := catalog.Get("qwen4-35b-a3b-q4km")
 	if !ok {
@@ -244,13 +243,15 @@ func TestQwen4CostLeavesRoomAboveMeasuredMemory(t *testing.T) {
 	for _, c := range []struct {
 		start, end int
 		peak       uint64 // MiB
-	}{{0, 13, 7167}, {13, 27, 7208}, {27, 40, 8246}, {13, 19, 3423}, {19, 40, 12310}} {
+	}{{0, 13, 7173}, {13, 27, 7250}, {27, 40, 7510}, {13, 19, 3423}} {
 		if got := m.RunCost(c.start, c.end) / mib; got < c.peak+200 {
 			t.Errorf("layers %d-%d: %d MiB planned, %d used", c.start, c.end, got, c.peak)
 		}
 	}
 }
 
+// The disk costs match the tensors Skippy's planner lists for each stage of the
+// model. The table's tiles also hold 2.3 MiB of the last stage's tensors.
 func TestQwen4CostsWhatItsStagesStore(t *testing.T) {
 	e, ok := catalog.Get("qwen4-35b-a3b-q4km")
 	if !ok {

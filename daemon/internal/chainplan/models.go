@@ -30,7 +30,8 @@ type Model struct {
 	EmbedBytes, HeadBytes uint64 // HeadBytes is the head role's tiles, output norm included
 	KVHeads, KVHeadDim    uint64 // f16
 	// NextTokenBytes is the size of the model's next-token prediction blocks,
-	// which are not among Layers. The last run stores them.
+	// which are not among Layers. The last run stores them but does not load
+	// them: donors run with the model's own prediction turned off.
 	NextTokenBytes uint64
 	// Table is the model's table that is read from disk, nil if it has none.
 	Table      *Table
@@ -173,24 +174,31 @@ func FromEntry(e catalog.Entry, shape Shape) (Model, error) {
 // 0 <= start <= end <= Layers.
 func (m Model) RunDisk(start, end int) uint64 {
 	n := m.runMemory(start, end)
+	if end == m.Layers && m.NextTokenBytes > 0 {
+		n += m.NextTokenBytes
+		if start > 0 && !m.tiedHead() {
+			n += m.EmbedBytes // the blocks read it
+		}
+	}
 	if m.Table != nil && start <= m.Table.Layer && m.Table.Layer < end {
 		n += m.TableBytes
 	}
 	return n
 }
 
-// runMemory is the part of RunDisk that is loaded: all but the table.
+// runMemory is the part of RunDisk that is loaded: all but the table and the
+// next-token blocks with their copy of the embedding.
 func (m Model) runMemory(start, end int) uint64 {
 	var n uint64
 	for _, b := range m.LayerBytes[start:end] {
 		n += b
 	}
 	first, last := start == 0, end == m.Layers
-	if first || (last && (m.tiedHead() || m.NextTokenBytes > 0)) {
+	if first || (last && m.tiedHead()) {
 		n += m.EmbedBytes
 	}
 	if last {
-		n += m.HeadBytes + m.NextTokenBytes
+		n += m.HeadBytes
 	}
 	return n
 }

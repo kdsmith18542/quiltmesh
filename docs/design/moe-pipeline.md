@@ -10,8 +10,8 @@ GGUF run on ggml, so the ONNX work below (W1–W4, W6, the 4-bit slice and
 Stage chains take contiguous layers only, so expert-group splits (W10) have
 no design yet. GLM-4.7-Flash and Qwen4 35B A3B have both run through
 three-stage chains in the lab, from files placed by hand rather than slices the
-daemon downloaded; neither is enabled in Shared mode, and Qwen4 needs changes
-to the Skippy fork that are newer than the pinned release. In a chain the
+daemon downloaded. Neither is enabled in Shared mode: their catalog entries do
+not pin tokenizer files yet, which a requester needs. In a chain the
 first donor receives token IDs; the requester kit (06 #57) is not built. The
 donor counts below assume ONNX runtime overhead and have not been
 re-measured on ggml.
