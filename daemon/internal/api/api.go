@@ -570,6 +570,13 @@ func (s *Server) modelView(e catalog.Entry) ModelView {
 	for _, f := range e.Manifest.Files {
 		size += f.Size
 	}
+	// Donors hold only layers of the planned chat models, so no other chat
+	// model can be answered in Shared mode.
+	sharedReady := s.sharedRequester != nil && s.sharedTokenizer != nil && e.Manifest.Tokenizer != nil
+	if e.Manifest.Model.Class != manifest.ClassEmbedding {
+		_, planned := s.plannedChainModel(e)
+		sharedReady = sharedReady && planned && s.sharedInference
+	}
 	v := ModelView{
 		ID:          e.ID,
 		Name:        e.Name,
@@ -584,7 +591,7 @@ func (s *Server) modelView(e catalog.Entry) ModelView {
 		Source:      e.Source,
 		Trust:       e.Trust,
 		Tags:        e.Tags,
-		SharedReady: s.sharedRequester != nil && s.sharedTokenizer != nil && e.Manifest.Tokenizer != nil,
+		SharedReady: sharedReady,
 		Class:       strings.TrimSpace(e.Manifest.Model.Class),
 		Pooling:     strings.TrimSpace(e.Manifest.Model.Pooling),
 		OutputDim:   e.Manifest.Model.OutputDim,

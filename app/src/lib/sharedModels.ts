@@ -2,9 +2,9 @@ import { getFit, type FitDevice } from '../data/catalog';
 import type { Model } from '../types';
 import type { ApiCapacity, ApiCapacityModel } from './daemon';
 
-// chainplan enables shared models in a fixed fill order. Only Qwen3 8B is
-// enabled for planned chains in this version.
-const PLANNED_MODEL_IDS = ['qwen3-8b-q4km'];
+// chainplan enables shared models in a fixed fill order, which the
+// tracker's capacity list follows.
+const PLANNED_MODEL_IDS = ['qwen3-8b-q4km', 'qwen4-35b-a3b-q4km'];
 
 export interface AvailabilityView {
   ready: boolean;

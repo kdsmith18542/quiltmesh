@@ -128,7 +128,7 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
           <Icon name="info" size={18} />
           <div>
             <strong>Local download only for now</strong>
-            <span>This model has no signed tokenizer/chat-template asset yet, so Shared mode chat is unavailable. You can still download and run it locally.</span>
+            <span>Shared mode chat is not available for this model. You can still download and run it locally.</span>
           </div>
         </section>
       )}

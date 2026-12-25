@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -199,11 +200,31 @@ func TestSharedChatTextAPIAndDiscovery(t *testing.T) {
 	if _, err := env.st.UpdateGovernorEnvelopeNative(envp); err != nil {
 		t.Fatal(err)
 	}
-	// Catalog advertises Shared requester readiness when both requester and
-	// tokenizer services and signed tokenizer assets are present.
-	if w := request(h, http.MethodGet, "/api/catalog", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sharedReady":true`) {
-		t.Fatalf("catalog sharedReady = %d %s", w.Code, w.Body)
+	// The catalog offers Shared mode only for what donors can serve: embeddings,
+	// and the planned chat models where Shared inference is enabled.
+	for _, enabled := range []bool{false, true} {
+		env.srv.sharedInference = enabled
+		w := request(h, http.MethodGet, "/api/catalog", "")
+		var models []ModelView
+		if err := json.Unmarshal(w.Body.Bytes(), &models); err != nil {
+			t.Fatalf("catalog = %d %v", w.Code, err)
+		}
+		var ready []string
+		for _, m := range models {
+			if m.SharedReady {
+				ready = append(ready, m.ID)
+			}
+		}
+		slices.Sort(ready)
+		want := []string{"nomic-embed-text-v1.5-q4km"}
+		if enabled {
+			want = append(want, "qwen3-8b-q4km", "qwen4-35b-a3b-q4km")
+		}
+		if !slices.Equal(ready, want) {
+			t.Errorf("enabled %v: offered %v, want %v", enabled, ready, want)
+		}
 	}
+	env.srv.sharedInference = false
 	w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/shared-chat", body)
 	if w.Code != http.StatusOK {
 		t.Fatalf("shared text API = %d %s", w.Code, w.Body)
