@@ -428,7 +428,10 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 			// where the model picks the same token.
 			n := strconv.Itoa(w.window)
 			args = append(args, "--speculative-strategy", "ngram", "--ngram-kind", "suffix",
-				"--ngram-min", "3", "--ngram-max", "32", "--ngram-max-tokens", n, "--verify-max-tokens", n)
+				"--ngram-min", "3", "--ngram-max", "32", "--ngram-max-tokens", n, "--verify-max-tokens", n,
+				// A pass over three tokens takes longer than one, and would
+				// show how predictable the text is.
+				"--verify-fill")
 		}
 		bind = append(bind, w.opts.PortBase+apiPort)
 	} else {

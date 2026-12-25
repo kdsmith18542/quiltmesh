@@ -152,8 +152,8 @@ path MUST satisfy all of the following:
 - **Metadata padding:** prompt and output sizes are padded to buckets and
   tokens/activations are sent in small batches on a fixed cadence as
   specified in SPEC §10.2. The cadence covers whole-model replies; donor
-  chains pad sizes and start their passes on a beat, but the number of
-  passes still shows
+  chains pad sizes, start their passes on a beat and round up how many there
+  are to a power of two
   ([chain-pass-spacing](docs/design/chain-pass-spacing.md)). Padding does
   not hide all timing/volume; the
   residual metadata is documented in the privacy notes and usability copy.

@@ -145,8 +145,10 @@ worker still runs only the signed slice within the governor's caps.
   bucket, so message sizes do not show guessing (06 #54). For Qwen3 8B the
   bucket is 32 KiB.
 - Passes start on a beat ([chain-pass-spacing](chain-pass-spacing.md)). The
-  relay still sees roughly how late a slow one is, and a pass over three tokens
-  takes longer. Filler rounds up how many there are to a power of two.
+  relay still sees roughly how late a slow one is. Every pass checks as many
+  tokens, with repeats of the current one where there are too few guesses, so
+  its time does not show guessing. Filler rounds up how many passes there are to
+  a power of two.
 - An accepted guess is confirmed by a field in the next message rather than by
   a message of its own.
 

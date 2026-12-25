@@ -224,7 +224,8 @@ func TestStagesWaitForASlowDonorToLoad(t *testing.T) {
 	}
 }
 
-// Only the first stage guesses, and only when the window allows it.
+// Only the first stage guesses, and only when the window allows it. Where it
+// does, every pass is as wide as the window.
 func TestFirstStageGuessesWithinTheWindow(t *testing.T) {
 	for _, c := range []struct {
 		stage, window int
@@ -239,7 +240,7 @@ func TestFirstStageGuessesWithinTheWindow(t *testing.T) {
 		if i := slices.Index(serve, "--verify-max-tokens"); i >= 0 {
 			got = serve[i+1]
 		}
-		if got != c.want || slices.Contains(serve, "ngram") != (c.want != "") {
+		if got != c.want || slices.Contains(serve, "ngram") != (c.want != "") || slices.Contains(serve, "--verify-fill") != (c.want != "") {
 			t.Errorf("stage %d, window %d: %v", c.stage, c.window, serve)
 		}
 	}

@@ -1,8 +1,9 @@
 # Even pass spacing on donor chains
 
-Status: partly built, 25 Dec 2026. Pass times are recorded, passes start on a
-beat, the requester gets one message per beat, and filler hides where a reply
-ends (steps 1, 3, 4 and 5 below). Fixed-width passes are not built.
+Status: built, 25 Dec 2026. Pass times are recorded, every pass has the same
+width, passes start on a beat, the requester gets one message per beat, and
+filler hides where a reply ends (steps 1 to 5 below). On donors without a
+graphics card the steps together go over the cost limit.
 Covers the timing gap listed in [skippy-chain](skippy-chain.md) and required
 by [06 #54](../../06-decisions.md).
 
@@ -120,8 +121,8 @@ roughly how long they took. Too long, and every pass waits.
    across home connections are still needed. This
    sets the beats and the true cost. If the 95th percentile is far above the median, A costs more than it
    appears to here and B should be compared again.
-2. Make every pass the same width. Models that do not guess already do.
-   Until then, passes with and without guesses still differ in time.
+2. Make every pass the same width. Built, see below. Models that do not guess
+   already did.
 3. Send the requester one message per slot, with a field for how many tokens
    are real. Built.
 4. Start passes on the beat at donor 0. Built. With 3, this added 8.0% per
@@ -133,6 +134,35 @@ roughly how long they took. Too long, and every pass waits.
 
 Each step works without the next. The number of passes is only bucketed after
 step 5.
+
+## Same-width passes
+
+Where the first stage has fewer than two guesses, Skippy's `--verify-fill` adds
+the current token again until the pass checks three. The last stage picks its
+own token at every position, so filler is dropped like any wrong guess.
+
+Milliseconds per token for Qwen3 8B in two stages through the public relay, in
+40-token replies:
+
+| Stages on | Text | Guesses as they come | Same width | No guessing |
+|---|---|---|---|---|
+| Two CPUs | prose | 226 to 252 | 250 to 280 | 350 |
+| Two CPUs | lists | 139 | 140 | 341 to 350 |
+| GPU and CPU, two home-type connections | prose | 165 to 185 | 162 to 188 | not measured |
+| GPU and CPU, two home-type connections | lists | 91 to 92 | 94 | not measured |
+| One GPU, both stages | prose | 162 to 181 | 155 to 175 | 254 |
+| One GPU, both stages | lists | 91 to 97 | 91 | not measured |
+
+On CPUs prose takes about 11% longer, which with the beat is more than the 10%
+limit. Same-width passes are on for every donor all the same. The other way to
+hide this signal, no guessing, costs far more, and a chain without filler
+would stand out.
+
+The text was the same as without filler in all but one run. That run, with both
+stages on one GPU, gave two replies that were wrong from the first token, which
+comes from the prompt and not from a guess. About 1,800 later replies on three
+GPUs were right, more than half of them with same-width passes. The cause is
+not known.
 
 ## Filler
 
@@ -168,9 +198,8 @@ ms in the 20- and 40-token replies. With the last 32 it was 401 ms in the
 
 What it does not hide:
 
-- Filler repeats how the end of the reply was timed. Until every pass has the
-  same width, a reply whose text stops being predictable shows that, and its
-  filler does not change in that way.
+- Filler repeats how the end of the reply was timed, while a real reply's
+  timing can drift.
 - A quick next message cuts the filler short. The relay then sees an upper
   bound on that reply's length that is tighter than the bucket.
 - A cancelled or failed reply ends when it ends.
