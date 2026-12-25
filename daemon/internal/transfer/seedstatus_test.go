@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
 
@@ -183,4 +184,13 @@ func TestSharesDownloadsInLocalMode(t *testing.T) {
 	settings.Seeding = false
 	svc.ApplySettings(settings)
 	waitSeedStatus(t, svc, func(s SeedStatus) bool { return s.State == SeedStateOff && s.Seeding == 0 })
+}
+
+func TestSeedStatusNamesTheCheckThatBlocks(t *testing.T) {
+	svc, st := newSeedStatusService(t, okTracker, true)
+	svc.userIdle = func() bool { return false }
+	enableSeeding(svc, st)
+	waitSeedStatus(t, svc, func(s SeedStatus) bool {
+		return s.State == SeedStateWaiting && s.Reason == string(governor.DenyIdleNotMet)
+	})
 }

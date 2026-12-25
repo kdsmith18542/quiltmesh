@@ -3,6 +3,8 @@ package transfer
 import (
 	"strings"
 	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
 // Seed status states reported to the app.
@@ -133,6 +135,11 @@ func (s *Service) seedHoldReasonLocked(complete, shareable int) string {
 		return SeedReasonUploadCapReached
 	}
 	if s.leaseID == "" {
+		// The lease is dropped whenever a check blocks sharing. Asking without
+		// one runs the checks first, so it names the one that blocks.
+		if _, reason := s.gov.NetworkWorkAllowed("", s.guardNow(), s.now()); reason != "" && reason != governor.DenyLeaseRequired {
+			return string(reason)
+		}
 		return SeedReasonNoLease
 	}
 	if ok, reason := s.gov.NetworkWorkAllowed(s.leaseID, s.guardNow(), s.now()); !ok {
