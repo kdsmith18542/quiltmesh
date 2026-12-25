@@ -153,6 +153,7 @@ func TestSpotRuntimeScheduleReplayPassFailRetryAndPrivacy(t *testing.T) {
 		}
 		return SpotObservation{ReplayDonor: "donor-replay", TopK: cloneTopKSteps(r.Expected)}, nil
 	}
+	var runtime *SpotRuntime
 	runtime, err := NewSpotRuntime(SpotRuntimeConfig{
 		Policy: SpotPolicy{StepPct: 50, NewDonorLeases: 1, MaxSampledSteps: 4},
 		StepsFn: func(n uint64) (uint64, error) {
@@ -161,6 +162,9 @@ func TestSpotRuntimeScheduleReplayPassFailRetryAndPrivacy(t *testing.T) {
 		},
 		Replay: replay,
 		OnResult: func(res SpotResult) {
+			if n := runtime.Stats().Active; n != 0 {
+				t.Errorf("%d jobs active when the result was reported", n)
+			}
 			results <- res
 		},
 		QueueSize: 8, MaxAttempts: 2, Timeout: 2 * time.Second, Tolerance: 1000,

@@ -340,12 +340,7 @@ func (r *EmbedSpotRuntime) runJob(job *embedSpotJob) {
 	r.mu.Lock()
 	r.active++
 	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		r.active--
-		r.mu.Unlock()
-		zeroEmbedSpotJob(job)
-	}()
+	defer zeroEmbedSpotJob(job)
 
 	replay := EmbedSpotReplay{
 		Manifest: job.candidate.Manifest, TemplateHash: job.candidate.TemplateHash,
@@ -419,6 +414,7 @@ func (r *EmbedSpotRuntime) runJob(job *embedSpotJob) {
 		r.results = r.results[1:]
 	}
 	r.results = append(r.results, res)
+	r.active-- // before reporting, so that Stats no longer counts the job
 	r.mu.Unlock()
 	if r.onResult != nil {
 		r.onResult(res)

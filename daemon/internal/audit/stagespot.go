@@ -485,18 +485,22 @@ func (r *StageSpotRuntime) worker() {
 			r.mu.Lock()
 			r.active++
 			r.mu.Unlock()
-			r.execute(job)
+			result := r.execute(job)
 			zeroStageSpotJob(job)
 			r.mu.Lock()
 			if r.active > 0 {
 				r.active--
 			}
 			r.mu.Unlock()
+			// Reported last, so that Stats no longer counts the job as active.
+			if result != nil && r.onResult != nil {
+				r.onResult(*result)
+			}
 		}
 	}
 }
 
-func (r *StageSpotRuntime) execute(job *stageSpotJob) {
+func (r *StageSpotRuntime) execute(job *stageSpotJob) *StageSpotResult {
 	started := r.now().UTC()
 	var outcome, reason string
 	var observation StageSpotObservation
@@ -504,7 +508,7 @@ func (r *StageSpotRuntime) execute(job *stageSpotJob) {
 	attempts := 0
 	for attempts < r.maxAttempts {
 		if r.ctx.Err() != nil {
-			return
+			return nil
 		}
 		attempts++
 		view := StageSpotReplay{
@@ -533,13 +537,13 @@ func (r *StageSpotRuntime) execute(job *stageSpotJob) {
 			break
 		}
 		if r.ctx.Err() != nil {
-			return
+			return nil
 		}
 		reason = classifyReplayError(err)
 		if attempts < r.maxAttempts && r.retryDelay > 0 {
 			select {
 			case <-r.ctx.Done():
-				return
+				return nil
 			case <-time.After(r.retryDelay):
 			}
 		}
@@ -576,12 +580,9 @@ func (r *StageSpotRuntime) execute(job *stageSpotJob) {
 	if len(r.results) > DefaultSpotResultHistory {
 		r.results = append([]StageSpotResult(nil), r.results[len(r.results)-DefaultSpotResultHistory:]...)
 	}
-	cb := r.onResult
 	r.mu.Unlock()
-	if cb != nil {
-		cb(result)
-	}
 	zeroStageSpotObservation(&observation)
+	return &result
 }
 
 func stageTensorSpecEqual(a, b sharedproto.TensorSpec) bool {
