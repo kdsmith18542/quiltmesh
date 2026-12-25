@@ -7,7 +7,7 @@ toolchain go1.26.12
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/cloudflare/circl v1.6.5
-	github.com/klauspost/compress v1.20.3
+	github.com/klauspost/compress v1.21.0
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/yalue/onnxruntime_go v1.21.0
