@@ -577,17 +577,22 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
   return res;
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  let res: Response;
+/**
+ * For requests that are harmless to send twice: with no answer, or a token from
+ * before a restart, ask once more with the daemon's current address.
+ */
+async function apiFetchRepeatable(path: string, init: RequestInit = {}): Promise<Response> {
   try {
-    res = await apiFetch(path);
+    return await apiFetch(path, init);
   } catch (err) {
-    // No answer, or a token from before a restart: ask once more with the
-    // daemon's current address. Reading twice is harmless.
+    if (init.signal?.aborted) throw err;
     if (!(err instanceof DaemonError) || (err.status !== 0 && err.status !== 401)) throw err;
-    res = await apiFetch(path);
+    return apiFetch(path, init);
   }
-  return (await res.json()) as T;
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  return (await (await apiFetchRepeatable(path)).json()) as T;
 }
 
 export interface ApiMemory {
@@ -646,7 +651,7 @@ export const daemonApi = {
   },
   /** Memories to send with a Local chat message, without those in skip. */
   pickMemories: async (message: string, skip: string[], signal?: AbortSignal): Promise<ApiMemory[]> => {
-    const res = await apiFetch('/api/memories/pick', { method: 'POST', body: JSON.stringify({ message, skip }), signal });
+    const res = await apiFetchRepeatable('/api/memories/pick', { method: 'POST', body: JSON.stringify({ message, skip }), signal });
     return ((await res.json()) as { memories: ApiMemory[] }).memories;
   },
   removeModel: async (id: string): Promise<void> => {
@@ -661,7 +666,8 @@ export const daemonApi = {
     onAnsweredBy?: (answeredBy: ApiAnsweredBy) => void,
     onThinking?: () => void,
   ): Promise<void> => {
-    const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/chat`, {
+    // A Local reply changes nothing on the daemon, so it can be asked for again.
+    const res = await apiFetchRepeatable(`/api/models/${encodeURIComponent(id)}/chat`, {
       method: 'POST',
       body: JSON.stringify({ messages }),
       signal,

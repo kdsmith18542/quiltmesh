@@ -410,6 +410,36 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.queryByText(/Cannot reach Quiltmesh daemon/)).toBeNull();
   });
 
+  it('sends a Local chat message again, without an error, when the daemon restarted', async () => {
+    models[0].downloaded = true;
+    const answer = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    let failures = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) {
+        if (failures < 1) {
+          failures += 1;
+          throw new TypeError('Load failed');
+        }
+        return sseResponse(['answer after the restart']);
+      }
+      return answer(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    const asked = tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'daemon_config').length;
+    fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    expect(await screen.findByText('answer after the restart')).toBeTruthy();
+    expect(failures).toBe(1);
+    expect(tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'daemon_config').length).toBeGreaterThan(asked);
+    expect(screen.queryByText(/Cannot reach Quiltmesh daemon/)).toBeNull();
+  });
+
   it('allows no other settings change while an approval is open', async () => {
     render(<App />);
     await screen.findByText('Your models. Your computer. Your call.');
