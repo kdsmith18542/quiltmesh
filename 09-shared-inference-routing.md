@@ -154,14 +154,15 @@ requester verifies and owns its route (06 #52).
    tokenizer_path, template_path, template_hash, files:[...]}` where files are
    hashed model-style assets (bounded total 64 MiB, HTTPS sources under the
    catalogue allowlist), `template_hash` is `sha256:<hex>` over the
-   `chat_template` string in `tokenizer_config.json`, and assets are cached
+   `chat_template` string in `tokenizer_config.json`, or over the `.jinja`
+   file that `template_path` names, and assets are cached
    content-addressed under `<state-dir>/tokenizer-cache` (0700/0600). The
    requester verifies file sizes/hashes and template hash before use; the
    daemon's `POST /api/models/{id}/shared-chat` renders the pinned
    `chat_template` with a bounded data-only Jinja subset (loops/conditionals,
-   namespace variables, slicing, safe string methods, `length`/`tojson` and
-   related filters; Qwen3/ChatML templates covered, unsupported constructs
-   fail closed), tokenizes the rendered transcript, and detokenizes reply
+   macros, namespace variables, slicing, safe string methods, `length`/`tojson`
+   and related filters; it covers the published templates of the catalog's chat
+   models without tools, and unsupported constructs fail closed), tokenizes the rendered transcript, and detokenizes reply
    tokens locally. `enableThinking` is passed as an explicit template variable
    (default false). If the signed manifest carries a `pipeline` descriptor,
    the same endpoint uses the sequential stage requester: the first stage
@@ -717,9 +718,10 @@ specs:
 1. **Tokenizer/config asset schema** in the manifest (`tokenizer` file list,
    template/version hashes) and exact client flow when assets are missing.
    The v0 `hf-tokenizer-json-bpe/0` signed schema, verified asset cache,
-   local byte-level BPE encode/decode, BERT WordPiece encode for embedding
+   local BPE encode/decode (byte-level with the split patterns of the catalog's
+   models, or characters with byte tokens as in Gemma), BERT WordPiece encode for embedding
    models (same format string, told apart by the tokenizer file), template hash check, bounded
-   chat-template rendering (Qwen3 fixture plus ChatML-style templates) and
+   chat-template rendering and
    fail-closed missing-assets flow are implemented. The sequential pipeline
    requester tokenizer/token-tensor path uses the same signed assets with an
    optional v0 manifest `pipeline` descriptor (stage DAG/tensors validated),

@@ -870,7 +870,7 @@ the helper exits fail-closed. See `spikes/results/P3d.md`.
   endpoint for the app (409 in Local mode): strict JSON messages plus optional
   limits/sampling, `enableThinking` and relay-only `routes` hints. Fetches/
   verifies signed manifest tokenizer assets, renders the pinned chat template
-  locally with a bounded data-only Jinja subset (Qwen3/ChatML coverage;
+  locally with a bounded data-only Jinja subset (the catalog's chat models;
   unsupported constructs fail closed), tokenizes locally and detokenizes the
   returned output tokens locally. Whole-model manifests call `RequestShared`
   with the manifest tokenizer `template_hash`; manifests with a validated

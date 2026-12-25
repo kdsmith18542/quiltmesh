@@ -40,7 +40,7 @@ func syntheticTokenizer(t *testing.T) syntheticSpec {
 			"pretokenizers": []any{
 				map[string]any{
 					"type":     "Split",
-					"pattern":  map[string]any{"Regex": qwenSplitPattern},
+					"pattern":  map[string]any{"Regex": splitPatterns[0]},
 					"behavior": "Isolated",
 					"invert":   false,
 				},
@@ -277,7 +277,7 @@ func TestParseEmbeddingNoChatTemplate(t *testing.T) {
 	spec.Files[1].Size = uint64(len(cfgDoc))
 	spec.Files[1].SHA256 = hex.EncodeToString(sum[:])
 	tok, err := Parse(spec, map[string][]byte{
-		"tokenizer.json":       fix.tokenizerJSON,
+		"tokenizer.json":        fix.tokenizerJSON,
 		"tokenizer_config.json": cfgDoc,
 	})
 	if err != nil {
@@ -294,7 +294,7 @@ func TestParseEmbeddingNoChatTemplate(t *testing.T) {
 	bad := spec
 	bad.TemplateHash = manifest.TemplateHashForChatTemplate("x")
 	if _, err := Parse(bad, map[string][]byte{
-		"tokenizer.json":       fix.tokenizerJSON,
+		"tokenizer.json":        fix.tokenizerJSON,
 		"tokenizer_config.json": cfgDoc,
 	}); err == nil {
 		t.Fatal("accepted mismatched no-template pin")

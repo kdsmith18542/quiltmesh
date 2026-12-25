@@ -172,7 +172,11 @@ Field notes:
   0.3.0 emits `experts/<i>/<g>` when `-experts-group-size` is set).
 - `tokenizer` optionally pins hashed tokenizer.json/tokenizer_config.json
   assets plus the chat-template SHA-256; the requester applies the bounded
-  chat template locally (Qwen3/ChatML subset), tokenizes and detokenizes.
+  chat template locally, tokenizes and detokenizes. `template_path` names
+  either `tokenizer_config.json`, whose `chat_template` field is the template,
+  or a `.jinja` file that is the template itself. `template_hash` covers the
+  template without surrounding white space. A `.jinja` manifest also lists
+  `tokenizer_config.json` when its template prints the start or end token.
 - `pipeline` optionally carries a validated stage descriptor for pipeline
   manifests (`variant.format: "onnx"` and tokenizer assets required). The
   requester supports an `i64` token-ID root input and either integer token-ID

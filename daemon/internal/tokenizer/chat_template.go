@@ -1,12 +1,16 @@
 package tokenizer
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -22,6 +26,7 @@ const (
 	maxChatTemplateLoops  = 10000
 	maxChatTemplateOutput = 1 << 20
 	maxChatTemplateDepth  = 64
+	maxChatTemplateCalls  = 32 // macros inside macros
 )
 
 // ChatMessage is one role-tagged message passed to the manifest chat
@@ -37,6 +42,8 @@ type ChatMessage struct {
 type ChatOptions struct {
 	AddGenerationPrompt bool
 	EnableThinking      *bool
+	// Now is the date for templates that state it; zero means the current time.
+	Now time.Time
 }
 
 type tplTokenKind int
@@ -58,6 +65,12 @@ func trimTplLeft(s string) string  { return strings.TrimLeftFunc(s, isTplSpace) 
 func trimTplRight(s string) string { return strings.TrimRightFunc(s, isTplSpace) }
 
 func findTplTagEnd(src string, start int, closeA, closeB byte) (int, error) {
+	if closeA == '#' { // quotes mean nothing in a comment
+		if i := strings.Index(src[start:], "#}"); i >= 0 {
+			return start + i, nil
+		}
+		return 0, fmt.Errorf("%w: unterminated tag", ErrTemplateUnsupported)
+	}
 	var quote byte
 	escaped := false
 	for i := start; i+1 < len(src); i++ {
@@ -87,6 +100,9 @@ func findTplTagEnd(src string, start int, closeA, closeB byte) (int, error) {
 	return 0, fmt.Errorf("%w: unterminated tag", ErrTemplateUnsupported)
 }
 
+// lexTemplate follows the settings chat templates are written for: the newline
+// after a block or comment tag is dropped (trim_blocks), and so are the spaces
+// before one that starts its line (lstrip_blocks).
 func lexTemplate(src string) ([]tplToken, error) {
 	if len(src) == 0 || len(src) > maxChatTemplateBytes {
 		return nil, fmt.Errorf("%w: template size", ErrTemplateUnsupported)
@@ -108,6 +124,7 @@ func lexTemplate(src string) ([]tplToken, error) {
 		out = append(out, tplToken{kind: tplKindText, text: text})
 	}
 	i := 0
+	lineStart := true // src[i:] starts a line
 	for i < len(src) {
 		rel := -1
 		var closeA, closeB byte
@@ -126,11 +143,16 @@ func lexTemplate(src string) ([]tplToken, error) {
 			break
 		}
 		open := i + rel
-		if open > i {
-			appendText(src[i:open])
-		}
 		kindByte := src[open+1]
 		innerStart := open + 2
+		text := src[i:open]
+		if kindByte != '{' && innerStart < len(src) && src[innerStart] != '+' {
+			line := strings.LastIndexByte(text, '\n') + 1
+			if (line > 0 || lineStart) && trimTplLeft(text[line:]) == "" {
+				text = text[:line]
+			}
+		}
+		appendText(text)
 		end, err := findTplTagEnd(src, innerStart, closeA, closeB)
 		if err != nil {
 			return nil, err
@@ -140,10 +162,15 @@ func lexTemplate(src string) ([]tplToken, error) {
 		if innerStart < innerEnd && src[innerStart] == '-' {
 			trimLeft = true
 			innerStart++
+		} else if kindByte != '{' && innerStart < innerEnd && src[innerStart] == '+' {
+			innerStart++
 		}
-		trimRight := false
+		trimRight, keepLine := false, kindByte == '{'
 		if innerEnd > innerStart && src[innerEnd-1] == '-' {
 			trimRight = true
+			innerEnd--
+		} else if !keepLine && innerEnd > innerStart && src[innerEnd-1] == '+' {
+			keepLine = true
 			innerEnd--
 		}
 		if trimLeft && len(out) > 0 && out[len(out)-1].kind == tplKindText {
@@ -171,6 +198,11 @@ func lexTemplate(src string) ([]tplToken, error) {
 			trimNext = true
 		}
 		i = end + 2
+		lineStart = false
+		if !keepLine && !trimRight && i < len(src) && src[i] == '\n' {
+			i++
+			lineStart = true
+		}
 	}
 	return out, nil
 }
@@ -184,6 +216,13 @@ type tplExprNode struct{ expr tplExpr }
 type tplSetNode struct {
 	target []string
 	expr   tplExpr
+	body   []tplNode // what a block set captures, when expr is nil
+}
+type tplMacroNode struct {
+	name     string
+	params   []string
+	defaults map[string]tplExpr
+	body     []tplNode
 }
 type tplBranch struct {
 	cond tplExpr
@@ -194,20 +233,23 @@ type tplIfNode struct {
 	elseBody []tplNode
 }
 type tplForNode struct {
-	varName  string
+	vars     []string
 	iter     tplExpr
+	cond     tplExpr // nil without an if clause
 	body     []tplNode
 	elseBody []tplNode
 }
 
-func (*tplTextNode) isTplNode() {}
-func (*tplExprNode) isTplNode() {}
-func (*tplSetNode) isTplNode()  {}
-func (*tplIfNode) isTplNode()   {}
-func (*tplForNode) isTplNode()  {}
+func (*tplTextNode) isTplNode()  {}
+func (*tplExprNode) isTplNode()  {}
+func (*tplSetNode) isTplNode()   {}
+func (*tplMacroNode) isTplNode() {}
+func (*tplIfNode) isTplNode()    {}
+func (*tplForNode) isTplNode()   {}
 
 type chatTemplate struct {
-	nodes []tplNode
+	nodes    []tplNode
+	bos, eos string // the tokenizer_config.json tokens templates may print
 }
 
 type tplParser struct {
@@ -260,6 +302,10 @@ func countTplNodes(nodes []tplNode) int {
 			n += countTplNodes(x.elseBody)
 		case *tplForNode:
 			n += countTplNodes(x.body) + countTplNodes(x.elseBody)
+		case *tplSetNode:
+			n += countTplNodes(x.body)
+		case *tplMacroNode:
+			n += countTplNodes(x.body)
 		}
 		if n > maxChatTemplateNodes {
 			return n
@@ -336,11 +382,14 @@ func (p *tplParser) parseBody(stops map[string]bool) ([]tplNode, string, string,
 				}
 				nodes = append(nodes, in)
 			case "for":
-				varName, exprSrc, ok := parseForHeader(rest)
+				if p.depth >= maxChatTemplateDepth {
+					return nil, "", "", fmt.Errorf("%w: nesting", ErrTemplateUnsupported)
+				}
+				vars, exprSrc, ok := parseForHeader(rest)
 				if !ok {
 					return nil, "", "", fmt.Errorf("%w: for", ErrTemplateUnsupported)
 				}
-				iter, err := parseExprString(exprSrc)
+				iter, cond, err := parseForIter(exprSrc)
 				if err != nil {
 					return nil, "", "", err
 				}
@@ -350,7 +399,7 @@ func (p *tplParser) parseBody(stops map[string]bool) ([]tplNode, string, string,
 				if err != nil {
 					return nil, "", "", err
 				}
-				fn := &tplForNode{varName: varName, iter: iter, body: body}
+				fn := &tplForNode{vars: vars, iter: iter, cond: cond, body: body}
 				if stop == "else" {
 					if strings.TrimSpace(stopRest) != "" {
 						return nil, "", "", fmt.Errorf("%w: for else", ErrTemplateUnsupported)
@@ -369,7 +418,34 @@ func (p *tplParser) parseBody(stops map[string]bool) ([]tplNode, string, string,
 					return nil, "", "", fmt.Errorf("%w: missing endfor", ErrTemplateUnsupported)
 				}
 				nodes = append(nodes, fn)
+			case "macro":
+				name, params, defaults, err := parseMacroHeader(rest)
+				if err != nil {
+					return nil, "", "", err
+				}
+				body, err := p.parseBlock("endmacro")
+				if err != nil {
+					return nil, "", "", err
+				}
+				nodes = append(nodes, &tplMacroNode{name: name, params: params, defaults: defaults, body: body})
+			case "generation": // marks training text, prints its body
+				if rest != "" {
+					return nil, "", "", fmt.Errorf("%w: generation", ErrTemplateUnsupported)
+				}
+				body, err := p.parseBlock("endgeneration")
+				if err != nil {
+					return nil, "", "", err
+				}
+				nodes = append(nodes, body...)
 			case "set":
+				if isValidIdent(rest) {
+					body, err := p.parseBlock("endset")
+					if err != nil {
+						return nil, "", "", err
+					}
+					nodes = append(nodes, &tplSetNode{target: []string{rest}, body: body})
+					continue
+				}
 				target, rhs, ok := splitSetHeader(rest)
 				if !ok {
 					return nil, "", "", fmt.Errorf("%w: set", ErrTemplateUnsupported)
@@ -401,24 +477,90 @@ func (p *tplParser) parseBody(stops map[string]bool) ([]tplNode, string, string,
 	return nodes, "", "", nil
 }
 
-func parseForHeader(rest string) (string, string, bool) {
-	rest = strings.TrimSpace(rest)
-	i := 0
-	for i < len(rest) && isIdentPart(rest[i]) {
-		i++
+// parseBlock reads the body of a statement up to its closing word.
+func (p *tplParser) parseBlock(end string) ([]tplNode, error) {
+	if p.depth >= maxChatTemplateDepth {
+		return nil, fmt.Errorf("%w: nesting", ErrTemplateUnsupported)
 	}
-	if i == 0 {
-		return "", "", false
+	p.depth++
+	body, _, _, err := p.parseBody(map[string]bool{end: true})
+	p.depth--
+	return body, err
+}
+
+// parseMacroHeader reads "name(a, b=default)".
+func parseMacroHeader(rest string) (string, []string, map[string]tplExpr, error) {
+	bad := fmt.Errorf("%w: macro", ErrTemplateUnsupported)
+	toks, err := lexExpr(rest)
+	if err != nil {
+		return "", nil, nil, err
 	}
-	name := rest[:i]
-	after := strings.TrimSpace(rest[i:])
-	if !strings.HasPrefix(after, "in") || len(after) <= 2 || !isSpaceByte(after[2]) {
-		return "", "", false
+	p := &exprParser{tokens: toks}
+	name := p.next()
+	if name.kind != exprIdent || !p.matchOp("(") {
+		return "", nil, nil, bad
 	}
-	if !isValidIdent(name) {
-		return "", "", false
+	var params []string
+	defaults := map[string]tplExpr{}
+	for !p.matchOp(")") {
+		if len(params) > 0 && !p.matchOp(",") {
+			return "", nil, nil, bad
+		}
+		tok := p.next()
+		if tok.kind != exprIdent || slices.Contains(params, tok.text) {
+			return "", nil, nil, bad
+		}
+		params = append(params, tok.text)
+		if p.matchOp("=") {
+			if defaults[tok.text], err = p.parseTernary(); err != nil {
+				return "", nil, nil, err
+			}
+		}
 	}
-	return name, strings.TrimSpace(after[2:]), true
+	if p.peek().kind != exprEOF {
+		return "", nil, nil, bad
+	}
+	return name.text, params, defaults, nil
+}
+
+// parseForHeader splits "a, b in rest" into its names and the rest.
+func parseForHeader(rest string) ([]string, string, bool) {
+	var names []string
+	for {
+		var name string
+		name, rest = splitStmtWord(rest)
+		if !isValidIdent(name) {
+			return nil, "", false
+		}
+		names = append(names, name)
+		if !strings.HasPrefix(rest, ",") {
+			break
+		}
+		rest = rest[1:]
+	}
+	word, rest := splitStmtWord(rest)
+	return names, rest, word == "in" && rest != "" && len(names) <= 2
+}
+
+// parseForIter reads what a loop runs over and its optional if clause.
+func parseForIter(src string) (iter, cond tplExpr, err error) {
+	toks, err := lexExpr(src)
+	if err != nil {
+		return nil, nil, err
+	}
+	p := &exprParser{tokens: toks}
+	if iter, err = p.parseOr(); err != nil {
+		return nil, nil, err
+	}
+	if p.matchIdent("if") {
+		if cond, err = p.parseTernary(); err != nil {
+			return nil, nil, err
+		}
+	}
+	if p.peek().kind != exprEOF {
+		return nil, nil, fmt.Errorf("%w: for", ErrTemplateUnsupported)
+	}
+	return iter, cond, nil
 }
 
 func isSpaceByte(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
@@ -446,9 +588,9 @@ func splitSetHeader(rest string) (string, string, bool) {
 			continue
 		}
 		switch c {
-		case '(', '[':
+		case '(', '[', '{':
 			depth++
-		case ')', ']':
+		case ')', ']', '}':
 			depth--
 		case '=':
 			if depth == 0 {
@@ -613,7 +755,7 @@ func lexExpr(src string) ([]exprToken, error) {
 			}
 		}
 		switch c {
-		case '+', '-', '*', '/', '%', '|', '(', ')', '[', ']', '.', ',', ':', '=', '~', '<', '>':
+		case '+', '-', '*', '/', '%', '|', '(', ')', '[', ']', '{', '}', '.', ',', ':', '=', '~', '<', '>':
 			out = append(out, exprToken{kind: exprOp, text: string(c)})
 			i++
 		default:
@@ -656,6 +798,7 @@ type exprCall struct {
 	kwargs map[string]tplExpr
 }
 type exprList struct{ items []tplExpr }
+type exprDict struct{ keys, values []tplExpr }
 type exprFilter struct {
 	base   tplExpr
 	name   string
@@ -666,7 +809,6 @@ type exprTest struct {
 	base tplExpr
 	name string
 	neg  bool
-	args []tplExpr
 }
 type exprTernary struct {
 	thenExpr, cond, elseExpr tplExpr
@@ -734,7 +876,7 @@ func (p *exprParser) parseTernary() (tplExpr, error) {
 			return nil, err
 		}
 		if !p.matchIdent("else") {
-			return nil, fmt.Errorf("%w: ternary", ErrTemplateUnsupported)
+			return &exprTernary{thenExpr: thenExpr, cond: cond, elseExpr: &exprLiteral{v: undefinedVal}}, nil
 		}
 		elseExpr, err := p.parseTernary()
 		if err != nil {
@@ -819,24 +961,6 @@ func (p *exprParser) parseComparison() (tplExpr, error) {
 				return nil, err
 			}
 			left = &exprBinary{op: "not in", l: left, r: right}
-			continue
-		}
-		if tok.kind == exprIdent && tok.text == "is" {
-			p.next()
-			neg := p.matchIdent("not")
-			nameTok := p.next()
-			if nameTok.kind != exprIdent {
-				return nil, fmt.Errorf("%w: test", ErrTemplateUnsupported)
-			}
-			var args []tplExpr
-			if p.matchOp("(") {
-				a, _, err := p.parseCallArgs()
-				if err != nil {
-					return nil, err
-				}
-				args = a
-			}
-			left = &exprTest{base: left, name: nameTok.text, neg: neg, args: args}
 			continue
 		}
 		break
@@ -1000,6 +1124,13 @@ func (p *exprParser) parsePostfix() (tplExpr, error) {
 				}
 			}
 			base = &exprFilter{base: base, name: tok.text, args: args, kwargs: kwargs}
+		case p.matchIdent("is"):
+			neg := p.matchIdent("not")
+			tok := p.next()
+			if tok.kind != exprIdent || !tplTests[tok.text] {
+				return nil, fmt.Errorf("%w: test %s", ErrTemplateUnsupported, tok.text)
+			}
+			base = &exprTest{base: base, name: tok.text, neg: neg}
 		default:
 			return base, nil
 		}
@@ -1056,7 +1187,11 @@ func (p *exprParser) parsePrimary() (tplExpr, error) {
 	case exprFloat:
 		return &exprLiteral{v: tok.f64}, nil
 	case exprString:
-		return &exprLiteral{v: tok.str}, nil
+		text := tok.str
+		for p.peek().kind == exprString { // neighbouring strings are one
+			text += p.next().str
+		}
+		return &exprLiteral{v: text}, nil
 	case exprIdent:
 		switch tok.text {
 		case "true", "True":
@@ -1073,10 +1208,49 @@ func (p *exprParser) parsePrimary() (tplExpr, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := p.expectOp(")"); err != nil {
-				return nil, err
+			if p.matchOp(")") {
+				return e, nil
 			}
-			return e, nil
+			items := []tplExpr{e} // a tuple
+			for !p.matchOp(")") {
+				if err := p.expectOp(","); err != nil {
+					return nil, err
+				}
+				if p.matchOp(")") {
+					break
+				}
+				if e, err = p.parseTernary(); err != nil {
+					return nil, err
+				}
+				items = append(items, e)
+			}
+			return &exprList{items: items}, nil
+		}
+		if tok.text == "{" {
+			d := &exprDict{}
+			for !p.matchOp("}") {
+				if len(d.keys) > 0 {
+					if err := p.expectOp(","); err != nil {
+						return nil, err
+					}
+					if p.matchOp("}") {
+						break
+					}
+				}
+				k, err := p.parseTernary()
+				if err != nil {
+					return nil, err
+				}
+				if err := p.expectOp(":"); err != nil {
+					return nil, err
+				}
+				v, err := p.parseTernary()
+				if err != nil {
+					return nil, err
+				}
+				d.keys, d.values = append(d.keys, k), append(d.values, v)
+			}
+			return d, nil
 		}
 		if tok.text == "[" {
 			var items []tplExpr
@@ -1114,6 +1288,7 @@ type tplLoop struct {
 	index, index0, length int
 	first, last           bool
 	revindex, revindex0   int
+	prev, next            any
 }
 
 type tplBuiltin struct{ name string }
@@ -1122,10 +1297,14 @@ type tplBoundMethod struct {
 	name string
 }
 
+type tplMacro struct{ node *tplMacroNode }
+
 type tplEval struct {
 	scopes []map[string]any
 	steps  int
-	out    strings.Builder
+	calls  int // macros being rendered
+	now    time.Time
+	out    *strings.Builder
 }
 
 func (e *tplEval) step() error {
@@ -1143,7 +1322,7 @@ func (e *tplEval) lookup(name string) any {
 		}
 	}
 	switch name {
-	case "namespace", "range", "dict":
+	case "namespace", "range", "dict", "raise_exception", "strftime_now":
 		return tplBuiltin{name: name}
 	}
 	return undefinedVal
@@ -1153,14 +1332,7 @@ func (e *tplEval) setLocal(name string, v any) {
 	if len(e.scopes) == 0 {
 		e.scopes = append(e.scopes, map[string]any{})
 	}
-	// Prefer an existing scope that defines the name so top-level names stay
-	// visible; otherwise write to the innermost scope.
-	for i := len(e.scopes) - 1; i >= 0; i-- {
-		if _, ok := e.scopes[i][name]; ok {
-			e.scopes[i][name] = v
-			return
-		}
-	}
+	// As in Jinja, a loop body cannot change a name outside it.
 	e.scopes[len(e.scopes)-1][name] = v
 }
 
@@ -1216,23 +1388,29 @@ func intValue(v any) (int64, bool) {
 	return 0, false
 }
 
+// toString prints a value as Python does. Lists and maps print as nothing:
+// templates turn them into text with tojson or join.
 func toString(v any) string {
 	switch x := v.(type) {
-	case nil, tplUndefined:
-		return ""
+	case nil:
+		return "None"
 	case string:
 		return x
 	case bool:
 		if x {
-			return "true"
+			return "True"
 		}
-		return "false"
+		return "False"
 	case int64:
 		return strconv.FormatInt(x, 10)
 	case int:
 		return strconv.Itoa(x)
 	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
+		text := strconv.FormatFloat(x, 'f', -1, 64)
+		if !strings.Contains(text, ".") {
+			text += ".0"
+		}
+		return text
 	default:
 		return ""
 	}
@@ -1266,7 +1444,7 @@ func valuesEqual(a, b any) bool {
 	case nil:
 		return b == nil
 	}
-	return false
+	return reflect.DeepEqual(a, b)
 }
 
 func (e *tplEval) evalExpr(x tplExpr) (any, error) {
@@ -1286,6 +1464,22 @@ func (e *tplEval) evalExpr(x tplExpr) (any, error) {
 				return nil, err
 			}
 			out = append(out, v)
+		}
+		return out, nil
+	case *exprDict:
+		out := make(map[string]any, len(n.keys))
+		for i := range n.keys {
+			k, err := e.evalExpr(n.keys[i])
+			if err != nil {
+				return nil, err
+			}
+			name, ok := k.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: map key", ErrTemplateUnsupported)
+			}
+			if out[name], err = e.evalExpr(n.values[i]); err != nil {
+				return nil, err
+			}
 		}
 		return out, nil
 	case *exprUnary:
@@ -1364,9 +1558,13 @@ func (e *tplEval) evalExpr(x tplExpr) (any, error) {
 				return int64(b.revindex), nil
 			case "revindex0":
 				return int64(b.revindex0), nil
+			case "previtem":
+				return b.prev, nil
+			case "nextitem":
+				return b.next, nil
 			}
 			return undefinedVal, nil
-		case tplUndefined:
+		case nil, tplUndefined, bool, int64, float64, []any:
 			return undefinedVal, nil
 		case string:
 			return tplBoundMethod{base: b, name: n.name}, nil
@@ -1381,6 +1579,16 @@ func (e *tplEval) evalExpr(x tplExpr) (any, error) {
 		idxVal, err := e.evalExpr(n.idx)
 		if err != nil {
 			return nil, err
+		}
+		if m, ok := base.(map[string]any); ok {
+			key, ok := idxVal.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: index", ErrTemplateUnsupported)
+			}
+			if v, ok := m[key]; ok {
+				return v, nil
+			}
+			return undefinedVal, nil
 		}
 		idx, ok := intValue(idxVal)
 		if !ok {
@@ -1450,7 +1658,10 @@ func (e *tplEval) evalExpr(x tplExpr) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return callBuiltin(callee, args, kwargs)
+		if m, ok := callee.(tplMacro); ok {
+			return e.callMacro(m.node, args, kwargs)
+		}
+		return e.callBuiltin(callee, args, kwargs)
 	case *exprFilter:
 		base, err := e.evalExpr(n.base)
 		if err != nil {
@@ -1504,6 +1715,14 @@ func evalArgs(e *tplEval, args []tplExpr, kwargs map[string]tplExpr) ([]any, map
 	return vals, kw, nil
 }
 
+// joinText keeps repeated doubling from outgrowing the output limit.
+func joinText(a, b string) (any, error) {
+	if len(a)+len(b) > maxChatTemplateOutput {
+		return nil, fmt.Errorf("%w: output size", ErrInvalidText)
+	}
+	return a + b, nil
+}
+
 func evalBinary(op string, l, r any) (any, error) {
 	switch op {
 	case "+":
@@ -1512,7 +1731,14 @@ func evalBinary(op string, l, r any) (any, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w: string concat", ErrTemplateUnsupported)
 			}
-			return ls + rs, nil
+			return joinText(ls, rs)
+		}
+		if ll, ok := l.([]any); ok {
+			rl, ok := r.([]any)
+			if !ok || len(ll)+len(rl) > maxChatTemplateLoops {
+				return nil, fmt.Errorf("%w: list concat", ErrTemplateUnsupported)
+			}
+			return slices.Concat(ll, rl), nil
 		}
 		if li, ok := l.(int64); ok {
 			ri, ok := r.(int64)
@@ -1579,7 +1805,7 @@ func evalBinary(op string, l, r any) (any, error) {
 			return math.Pow(lf, rf), nil
 		}
 	case "~":
-		return toString(l) + toString(r), nil
+		return joinText(toString(l), toString(r))
 	case "==":
 		return valuesEqual(l, r), nil
 	case "!=":
@@ -1896,7 +2122,10 @@ func callMethod(base any, name string, args []any, kwargs map[string]any) (any, 
 			if len(args) == 2 {
 				return args[1], nil
 			}
-			return undefinedVal, nil
+			return nil, nil
+		}
+		if name == "items" && len(args) == 0 {
+			return mapItems(b), nil
 		}
 	case tplUndefined:
 		return undefinedVal, nil
@@ -1904,12 +2133,92 @@ func callMethod(base any, name string, args []any, kwargs map[string]any) (any, 
 	return nil, fmt.Errorf("%w: method", ErrTemplateUnsupported)
 }
 
-func callBuiltin(callee any, args []any, kwargs map[string]any) (any, error) {
+// callMacro renders a macro's body to text. It sees the top-level names and its
+// own parameters.
+func (e *tplEval) callMacro(m *tplMacroNode, args []any, kwargs map[string]any) (any, error) {
+	if e.calls >= maxChatTemplateCalls || len(args) > len(m.params) {
+		return nil, fmt.Errorf("%w: macro call", ErrTemplateUnsupported)
+	}
+	outer, out := e.scopes, e.out
+	scope := make(map[string]any, len(m.params))
+	e.scopes, e.out = []map[string]any{outer[0], scope}, &strings.Builder{}
+	e.calls++
+	defer func() { e.scopes, e.out, e.calls = outer, out, e.calls-1 }()
+	used := 0
+	for i, name := range m.params {
+		v, given := kwargs[name]
+		switch {
+		case given && i < len(args):
+			return nil, fmt.Errorf("%w: macro argument %s", ErrTemplateUnsupported, name)
+		case given:
+			used++
+		case i < len(args):
+			v = args[i]
+		case m.defaults[name] != nil:
+			var err error
+			if v, err = e.evalExpr(m.defaults[name]); err != nil {
+				return nil, err
+			}
+		default:
+			v = undefinedVal
+		}
+		scope[name] = v
+	}
+	if used != len(kwargs) {
+		return nil, fmt.Errorf("%w: macro arguments", ErrTemplateUnsupported)
+	}
+	if err := e.renderNodes(m.body); err != nil {
+		return nil, err
+	}
+	return e.out.String(), nil
+}
+
+// capture renders nodes to text in the current scope.
+func (e *tplEval) capture(nodes []tplNode) (any, error) {
+	out := e.out
+	e.out = &strings.Builder{}
+	defer func() { e.out = out }()
+	if err := e.renderNodes(nodes); err != nil {
+		return nil, err
+	}
+	return e.out.String(), nil
+}
+
+// strftime formats the parts of a date that chat templates use.
+func strftime(now time.Time, format string) (string, error) {
+	layouts := map[byte]string{'Y': "2006", 'm': "01", 'd': "02", 'B': "January", 'b': "Jan", 'A': "Monday", 'a': "Mon", 'H': "15", 'M': "04", 'S': "05"}
+	var out strings.Builder
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			out.WriteByte(format[i])
+			continue
+		}
+		i++
+		if i == len(format) || layouts[format[i]] == "" {
+			return "", fmt.Errorf("%w: date format", ErrTemplateUnsupported)
+		}
+		out.WriteString(now.Format(layouts[format[i]]))
+	}
+	return out.String(), nil
+}
+
+func (e *tplEval) callBuiltin(callee any, args []any, kwargs map[string]any) (any, error) {
 	b, ok := callee.(tplBuiltin)
 	if !ok {
 		return nil, fmt.Errorf("%w: call", ErrTemplateUnsupported)
 	}
 	switch b.name {
+	case "raise_exception": // the template refuses these messages
+		return nil, fmt.Errorf("%w: refused by the chat template", ErrInvalidText)
+	case "strftime_now":
+		if len(args) != 1 || len(kwargs) != 0 {
+			return nil, fmt.Errorf("%w: strftime_now", ErrTemplateUnsupported)
+		}
+		format, ok := args[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: strftime_now", ErrTemplateUnsupported)
+		}
+		return strftime(e.now, format)
 	case "namespace", "dict":
 		if len(args) != 0 {
 			return nil, fmt.Errorf("%w: namespace", ErrTemplateUnsupported)
@@ -1967,11 +2276,75 @@ func callBuiltin(callee any, args []any, kwargs map[string]any) (any, error) {
 	return nil, fmt.Errorf("%w: builtin", ErrTemplateUnsupported)
 }
 
+// mapItems lists a map's [key, value] pairs in key order.
+func mapItems(m map[string]any) []any {
+	out := make([]any, 0, len(m))
+	for _, k := range iterItems(m) {
+		out = append(out, []any{k, m[k.(string)]})
+	}
+	return out
+}
+
 func applyFilter(name string, base any, args []any, kwargs map[string]any) (any, error) {
+	if name == "tojson" {
+		delete(kwargs, "ensure_ascii") // text is never escaped to ASCII
+	}
+	if name == "sort" && len(args) == 0 && len(kwargs) == 1 {
+		return sortByAttribute(base, kwargs["attribute"])
+	}
 	if len(kwargs) > 0 {
 		return nil, fmt.Errorf("%w: filter kwargs", ErrTemplateUnsupported)
 	}
 	switch name {
+	case "default":
+		if len(args) < 1 || len(args) > 2 {
+			return nil, fmt.Errorf("%w: default", ErrTemplateUnsupported)
+		}
+		if _, undef := base.(tplUndefined); undef || len(args) == 2 && truthy(args[1]) && !truthy(base) {
+			return args[0], nil
+		}
+		return base, nil
+	case "safe":
+		return base, nil
+	case "int":
+		if n, ok := intValue(base); ok {
+			return n, nil
+		}
+		text, ok := base.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: int", ErrTemplateUnsupported)
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if err != nil {
+			return int64(0), nil
+		}
+		return n, nil
+	case "items", "dictsort":
+		switch b := base.(type) {
+		case map[string]any:
+			return mapItems(b), nil
+		case tplUndefined:
+			return []any{}, nil
+		}
+		return nil, fmt.Errorf("%w: %s", ErrTemplateUnsupported, name)
+	case "map":
+		list, isList := base.([]any)
+		if len(args) != 1 || !isList {
+			return nil, fmt.Errorf("%w: map", ErrTemplateUnsupported)
+		}
+		inner, ok := args[0].(string)
+		if !ok || inner == "map" {
+			return nil, fmt.Errorf("%w: map", ErrTemplateUnsupported)
+		}
+		out := make([]any, len(list))
+		for i, item := range list {
+			v, err := applyFilter(inner, item, nil, nil)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
 	case "length":
 		if len(args) != 0 {
 			return nil, fmt.Errorf("%w: length", ErrTemplateUnsupported)
@@ -1995,11 +2368,13 @@ func applyFilter(name string, base any, args []any, kwargs map[string]any) (any,
 		if _, ok := base.(tplUndefined); ok {
 			return "null", nil
 		}
-		raw, err := json.Marshal(base)
-		if err != nil {
+		var raw strings.Builder
+		enc := json.NewEncoder(&raw)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(base); err != nil {
 			return nil, fmt.Errorf("%w: tojson", ErrTemplateUnsupported)
 		}
-		return string(raw), nil
+		return strings.TrimSuffix(raw.String(), "\n"), nil
 	case "string":
 		return toString(base), nil
 	case "lower":
@@ -2082,6 +2457,35 @@ func applyFilter(name string, base any, args []any, kwargs map[string]any) (any,
 	return nil, fmt.Errorf("%w: filter %s", ErrTemplateUnsupported, name)
 }
 
+// sortByAttribute sorts maps by a member that is a number in every one.
+func sortByAttribute(base, attribute any) (any, error) {
+	list, ok1 := base.([]any)
+	name, ok2 := attribute.(string)
+	if !ok1 || !ok2 {
+		return nil, fmt.Errorf("%w: sort", ErrTemplateUnsupported)
+	}
+	keys := make(map[int]int64, len(list))
+	order := make([]int, len(list))
+	for i, item := range list {
+		m, _ := item.(map[string]any)
+		n, ok := intValue(m[name])
+		if !ok {
+			return nil, fmt.Errorf("%w: sort", ErrTemplateUnsupported)
+		}
+		keys[i], order[i] = n, i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(keys[a], keys[b]) })
+	out := make([]any, len(list))
+	for i, from := range order {
+		out[i] = list[from]
+	}
+	return out, nil
+}
+
+// tplTests are the names evalTest knows; the parser refuses others.
+var tplTests = map[string]bool{"defined": true, "undefined": true, "string": true, "number": true, "boolean": true,
+	"mapping": true, "sequence": true, "iterable": true, "true": true, "false": true, "none": true}
+
 func evalTest(name string, base any) bool {
 	switch name {
 	case "defined":
@@ -2101,13 +2505,16 @@ func evalTest(name string, base any) bool {
 		return ok
 	case "sequence":
 		switch base.(type) {
-		case []any, string:
+		case []any, string, map[string]any, tplUndefined:
 			return true
 		}
 		return false
+	case "boolean":
+		_, ok := base.(bool)
+		return ok
 	case "iterable":
 		switch base.(type) {
-		case []any, string, map[string]any:
+		case []any, string, map[string]any, tplUndefined:
 			return true
 		}
 		return false
@@ -2144,8 +2551,16 @@ func (e *tplEval) renderNodes(nodes []tplNode) error {
 				return fmt.Errorf("%w: output size", ErrInvalidText)
 			}
 			e.out.WriteString(s)
+		case *tplMacroNode:
+			e.setLocal(n.name, tplMacro{node: n})
 		case *tplSetNode:
-			v, err := e.evalExpr(n.expr)
+			var v any
+			var err error
+			if n.expr == nil {
+				v, err = e.capture(n.body)
+			} else {
+				v, err = e.evalExpr(n.expr)
+			}
 			if err != nil {
 				return err
 			}
@@ -2188,6 +2603,30 @@ func (e *tplEval) renderNodes(nodes []tplNode) error {
 			if len(items) > maxChatTemplateLoops {
 				return fmt.Errorf("%w: loop size", ErrTemplateUnsupported)
 			}
+			scopes := make([]map[string]any, 0, len(items))
+			kept := make([]any, 0, len(items))
+			for _, item := range items {
+				if err := e.step(); err != nil {
+					return err
+				}
+				scope, err := loopScope(n.vars, item)
+				if err != nil {
+					return err
+				}
+				if n.cond != nil {
+					e.scopes = append(e.scopes, scope)
+					keep, err := e.evalExpr(n.cond)
+					e.scopes = e.scopes[:len(e.scopes)-1]
+					if err != nil {
+						return err
+					}
+					if !truthy(keep) {
+						continue
+					}
+				}
+				scopes, kept = append(scopes, scope), append(kept, item)
+			}
+			items = kept
 			if len(items) == 0 {
 				if err := e.renderNodes(n.elseBody); err != nil {
 					return err
@@ -2195,13 +2634,21 @@ func (e *tplEval) renderNodes(nodes []tplNode) error {
 				continue
 			}
 			length := len(items)
-			for i, item := range items {
+			for i := range items {
 				loop := &tplLoop{
+					prev: undefinedVal, next: undefinedVal,
 					index: i + 1, index0: i, length: length,
 					first: i == 0, last: i == length-1,
 					revindex: length - i, revindex0: length - i - 1,
 				}
-				e.scopes = append(e.scopes, map[string]any{n.varName: item, "loop": loop})
+				if i > 0 {
+					loop.prev = items[i-1]
+				}
+				if i < length-1 {
+					loop.next = items[i+1]
+				}
+				scopes[i]["loop"] = loop
+				e.scopes = append(e.scopes, scopes[i])
 				err := e.renderNodes(n.body)
 				e.scopes = e.scopes[:len(e.scopes)-1]
 				if err != nil {
@@ -2211,6 +2658,22 @@ func (e *tplEval) renderNodes(nodes []tplNode) error {
 		}
 	}
 	return nil
+}
+
+// loopScope binds one loop item to the loop's names.
+func loopScope(vars []string, item any) (map[string]any, error) {
+	if len(vars) == 1 {
+		return map[string]any{vars[0]: item}, nil
+	}
+	parts, ok := item.([]any)
+	if !ok || len(parts) != len(vars) {
+		return nil, fmt.Errorf("%w: loop names", ErrTemplateUnsupported)
+	}
+	scope := make(map[string]any, len(vars)+1)
+	for i, name := range vars {
+		scope[name] = parts[i]
+	}
+	return scope, nil
 }
 
 func iterItems(v any) []any {
@@ -2255,6 +2718,8 @@ func (t *chatTemplate) render(messages []ChatMessage, opts ChatOptions) (string,
 		msgs = append(msgs, map[string]any{"role": m.Role, "content": m.Content})
 	}
 	scope := map[string]any{
+		"bos_token":             t.bos,
+		"eos_token":             t.eos,
 		"messages":              msgs,
 		"tools":                 nil,
 		"add_generation_prompt": opts.AddGenerationPrompt,
@@ -2262,7 +2727,11 @@ func (t *chatTemplate) render(messages []ChatMessage, opts ChatOptions) (string,
 	if opts.EnableThinking != nil {
 		scope["enable_thinking"] = *opts.EnableThinking
 	}
-	e := &tplEval{scopes: []map[string]any{scope}}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	e := &tplEval{scopes: []map[string]any{scope}, now: now, out: &strings.Builder{}}
 	if err := e.renderNodes(t.nodes); err != nil {
 		return "", err
 	}

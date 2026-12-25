@@ -123,7 +123,7 @@ func TestQwen3ChatTemplateFixture(t *testing.T) {
 		t.Fatalf("multi-turn render = %q, want %q", got, wantMulti)
 	}
 	// Unsupported statement fails closed.
-	if _, err := parseTemplate("{% macro x() %}hi{% endmacro %}"); !errors.Is(err, ErrTemplateUnsupported) {
+	if _, err := parseTemplate(`{% import "x" as y %}`); !errors.Is(err, ErrTemplateUnsupported) {
 		t.Fatalf("unsupported template err = %v", err)
 	}
 }

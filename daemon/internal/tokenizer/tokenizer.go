@@ -15,7 +15,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
@@ -32,10 +31,9 @@ var (
 )
 
 const (
-	maxVocabEntries  = 1_000_000
-	maxMerges        = 2_000_000
-	maxAddedTokens   = 10_000
-	qwenSplitPattern = `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
+	maxVocabEntries = 1_000_000
+	maxMerges       = 2_000_000
+	maxAddedTokens  = 10_000
 )
 
 type mergePair struct{ a, b string }
@@ -50,16 +48,18 @@ type normalizer func(string) string
 
 // Tokenizer is an immutable parsed tokenizer instance.
 type Tokenizer struct {
-	vocab      map[string]uint64
-	idToToken  map[uint64]string
-	ranks      map[mergePair]int
-	added      []addedToken
-	addedByID  map[uint64]addedToken
-	addedList  []string
-	norm       normalizer
-	splitRegex bool // apply Qwen/GPT byte-level regex splitter
-	template   *chatTemplate
-	wordPiece  *wordPiece // nil for byte-level BPE
+	vocab        map[string]uint64
+	idToToken    map[uint64]string
+	ranks        map[mergePair]int
+	added        []addedToken
+	addedByID    map[uint64]addedToken
+	addedList    []string
+	norm         normalizer
+	split        *splitter // nil leaves text whole
+	wholeWords   bool      // a piece in the vocabulary is not merged from bytes
+	template     *chatTemplate
+	wordPiece    *wordPiece    // nil for byte-level BPE
+	byteFallback *byteFallback // nil unless the vocabulary has byte tokens
 }
 
 func normalizeFunc(n normalizer) normalizer {
@@ -112,72 +112,48 @@ func parseNormalizer(raw json.RawMessage) (normalizer, error) {
 	}
 }
 
-func parsePreTokenizer(raw json.RawMessage) (bool, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return false, ErrUnsupported
-	}
-	var head struct {
-		Type          string            `json:"type"`
-		Pretokenizers []json.RawMessage `json:"pretokenizers"`
-		Pattern       struct {
+func parsePreTokenizer(raw json.RawMessage) (*splitter, error) {
+	type part struct {
+		Type    string `json:"type"`
+		Pattern struct {
 			Regex *string `json:"Regex"`
 		} `json:"pattern"`
 		Behavior  string `json:"behavior"`
 		Invert    bool   `json:"invert"`
 		UseRegex  bool   `json:"use_regex"`
-		Trim      bool   `json:"trim_offsets"`
 		AddPrefix bool   `json:"add_prefix_space"`
 	}
-	if err := json.Unmarshal(raw, &head); err != nil {
-		return false, ErrUnsupported
+	var head struct {
+		part
+		Pretokenizers []part `json:"pretokenizers"`
 	}
-	switch head.Type {
-	case "ByteLevel":
-		return head.UseRegex, nil
-	case "Sequence":
-		if len(head.Pretokenizers) == 0 || len(head.Pretokenizers) > 8 {
-			return false, ErrUnsupported
-		}
-		haveByteLevel := false
-		split := false
-		for _, item := range head.Pretokenizers {
-			var part struct {
-				Type    string `json:"type"`
-				Pattern struct {
-					Regex *string `json:"Regex"`
-				} `json:"pattern"`
-				Behavior  string `json:"behavior"`
-				Invert    bool   `json:"invert"`
-				UseRegex  bool   `json:"use_regex"`
-				AddPrefix bool   `json:"add_prefix_space"`
-				Trim      bool   `json:"trim_offsets"`
-			}
-			if err := json.Unmarshal(item, &part); err != nil {
-				return false, ErrUnsupported
-			}
-			switch part.Type {
-			case "Split":
-				if split || part.Invert || part.Behavior != "Isolated" || part.Pattern.Regex == nil ||
-					*part.Pattern.Regex != qwenSplitPattern {
-					return false, ErrUnsupported
-				}
-				split = true
-			case "ByteLevel":
-				if haveByteLevel {
-					return false, ErrUnsupported
-				}
-				haveByteLevel = true
-			default:
-				return false, ErrUnsupported
-			}
-		}
-		if !haveByteLevel {
-			return false, ErrUnsupported
-		}
-		return split, nil
-	default:
-		return false, ErrUnsupported
+	if len(raw) == 0 || json.Unmarshal(raw, &head) != nil {
+		return nil, ErrUnsupported
 	}
+	parts := head.Pretokenizers
+	if head.Type != "Sequence" {
+		parts = []part{head.part}
+	}
+	// One optional Split, then the byte mapping.
+	if len(parts) == 0 || len(parts) > 2 {
+		return nil, ErrUnsupported
+	}
+	last := parts[len(parts)-1]
+	if last.Type != "ByteLevel" || last.AddPrefix || last.UseRegex && len(parts) == 2 {
+		return nil, ErrUnsupported
+	}
+	if len(parts) == 1 {
+		if last.UseRegex {
+			return splitters[gpt2SplitPattern], nil
+		}
+		return nil, nil
+	}
+	first := parts[0]
+	if first.Type != "Split" || first.Invert || first.Behavior != "Isolated" ||
+		first.Pattern.Regex == nil || splitters[*first.Pattern.Regex] == nil {
+		return nil, ErrUnsupported
+	}
+	return splitters[*first.Pattern.Regex], nil
 }
 
 func validateDecoder(raw json.RawMessage) error {
@@ -259,6 +235,21 @@ func parseMerges(raw []json.RawMessage) (map[mergePair]int, error) {
 	return ranks, nil
 }
 
+const configFile = "tokenizer_config.json"
+
+// configToken reads a token given as text or as an object with its content.
+func configToken(raw json.RawMessage) string {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	var token struct {
+		Content string `json:"content"`
+	}
+	_ = json.Unmarshal(raw, &token)
+	return token.Content
+}
+
 // Parse validates the signed manifest tokenizer assets and parses the
 // tokenizer JSON/config. The caller supplies the verified asset bytes keyed by
 // manifest file path.
@@ -280,11 +271,14 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 		}
 		return raw, nil
 	}
-	var tokRaw, cfgRaw []byte
+	var tokRaw, cfgRaw, config []byte
 	for _, f := range spec.Files {
 		raw, err := verifyFile(f)
 		if err != nil {
 			return nil, err
+		}
+		if f.Path == configFile {
+			config = raw
 		}
 		switch f.Path {
 		case spec.TokenizerPath:
@@ -296,11 +290,24 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 	if len(tokRaw) == 0 || len(cfgRaw) == 0 {
 		return nil, ErrInvalidFormat
 	}
+	// The template is a field of tokenizer_config.json or a .jinja file of its
+	// own. A .jinja file may print the tokens that the config names.
 	var cfg struct {
-		ChatTemplate string `json:"chat_template"`
+		ChatTemplate string          `json:"chat_template"`
+		BOS          json.RawMessage `json:"bos_token"`
+		EOS          json.RawMessage `json:"eos_token"`
 	}
-	if err := json.Unmarshal(cfgRaw, &cfg); err != nil {
-		return nil, ErrInvalidFormat
+	standalone := strings.HasSuffix(spec.TemplatePath, ".jinja")
+	if !standalone {
+		config = cfgRaw
+	}
+	if len(config) > 0 {
+		if err := json.Unmarshal(config, &cfg); err != nil {
+			return nil, ErrInvalidFormat
+		}
+	}
+	if standalone {
+		cfg.ChatTemplate = string(cfgRaw)
 	}
 	// Embedding models have no chat template. The signed template_hash is
 	// then TemplateHashForChatTemplate("") — a no-template pin — and the
@@ -319,6 +326,7 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 		if err != nil {
 			return nil, err
 		}
+		parsed.bos, parsed.eos = configToken(cfg.BOS), configToken(cfg.EOS)
 		template = parsed
 	}
 
@@ -349,7 +357,7 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 	if err := json.Unmarshal(tokRaw, &doc); err != nil {
 		return nil, ErrInvalidFormat
 	}
-	if doc.Model.Type != "BPE" && doc.Model.Type != "WordPiece" || doc.Model.ByteFallback || doc.Model.IgnoreMerges ||
+	if doc.Model.Type != "BPE" && doc.Model.Type != "WordPiece" || doc.Model.ByteFallback && doc.Model.Type != "BPE" ||
 		len(doc.Model.Vocab) == 0 || len(doc.Model.Vocab) > maxVocabEntries ||
 		len(doc.AddedTokens) > maxAddedTokens {
 		return nil, ErrUnsupported
@@ -409,6 +417,14 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 		t.wordPiece, t.template = wp, template
 		return t, nil
 	}
+	if doc.Model.ByteFallback {
+		bf, err := parseByteFallback(t.vocab, doc.Normalizer, doc.PreTokenizer, doc.PostProcessor, doc.Decoder)
+		if err != nil {
+			return nil, err
+		}
+		t.byteFallback, t.template = bf, template
+		return t, nil
+	}
 	if err := validatePostProcessor(doc.PostProcessor); err != nil {
 		return nil, err
 	}
@@ -424,7 +440,7 @@ func Parse(spec *manifest.TokenizerSpec, files map[string][]byte) (*Tokenizer, e
 	if err != nil {
 		return nil, err
 	}
-	t.splitRegex = split
+	t.split, t.wholeWords = split, doc.Model.IgnoreMerges
 	t.template = template
 	return t, nil
 }
@@ -478,141 +494,6 @@ func init() {
 	}
 }
 
-func isLetter(r rune) bool { return unicode.IsLetter(r) }
-func isNumber(r rune) bool { return unicode.IsNumber(r) }
-func isCRLF(r rune) bool   { return r == '\r' || r == '\n' }
-
-func contractionLen(r []rune) int {
-	lower := strings.ToLower(string(r[:min(len(r), 4)]))
-	for _, c := range []string{"'re", "'ve", "'ll", "'s", "'t", "'m", "'d"} {
-		if strings.HasPrefix(lower, c) {
-			return len([]rune(c))
-		}
-	}
-	return 0
-}
-
-func splitQwen(text string) []string {
-	r := []rune(text)
-	out := make([]string, 0, len(r)/2+1)
-	for i := 0; i < len(r); {
-		start := i
-		if r[i] == '\'' {
-			if n := contractionLen(r[i:]); n > 0 {
-				out = append(out, string(r[i:i+n]))
-				i += n
-				continue
-			}
-		}
-		if isLetter(r[i]) {
-			i++
-			for i < len(r) && isLetter(r[i]) {
-				i++
-			}
-			out = append(out, string(r[start:i]))
-			continue
-		}
-		if !isCRLF(r[i]) && !isLetter(r[i]) && !isNumber(r[i]) && i+1 < len(r) && isLetter(r[i+1]) {
-			i += 2
-			for i < len(r) && isLetter(r[i]) {
-				i++
-			}
-			out = append(out, string(r[start:i]))
-			continue
-		}
-		if isNumber(r[i]) {
-			i++
-			out = append(out, string(r[start:i]))
-			continue
-		}
-		if r[i] == ' ' && i+1 < len(r) && !unicode.IsSpace(r[i+1]) && !isLetter(r[i+1]) && !isNumber(r[i+1]) {
-			j := i + 1
-			for j < len(r) && !unicode.IsSpace(r[j]) && !isLetter(r[j]) && !isNumber(r[j]) {
-				j++
-			}
-			if j > i+1 {
-				for j < len(r) && isCRLF(r[j]) {
-					j++
-				}
-				out = append(out, string(r[start:j]))
-				i = j
-				continue
-			}
-		}
-		if !unicode.IsSpace(r[i]) && !isLetter(r[i]) && !isNumber(r[i]) {
-			j := i + 1
-			for j < len(r) && !unicode.IsSpace(r[j]) && !isLetter(r[j]) && !isNumber(r[j]) {
-				j++
-			}
-			for j < len(r) && isCRLF(r[j]) {
-				j++
-			}
-			out = append(out, string(r[start:j]))
-			i = j
-			continue
-		}
-		if unicode.IsSpace(r[i]) {
-			j := i
-			lastNL := -1
-			for j < len(r) && unicode.IsSpace(r[j]) {
-				if isCRLF(r[j]) {
-					lastNL = j
-				}
-				j++
-			}
-			end := j
-			if lastNL >= i {
-				end = lastNL + 1
-			}
-			out = append(out, string(r[start:end]))
-			i = end
-			continue
-		}
-		_, size := utf8.DecodeRuneInString(string(r[i]))
-		if size == 0 {
-			size = 1
-		}
-		out = append(out, string(r[i]))
-		i++
-	}
-	return out
-}
-
-func (t *Tokenizer) bpeWord(word string) ([]string, error) {
-	symbols := make([]string, 0, len(word))
-	for _, r := range word {
-		symbols = append(symbols, string(r))
-	}
-	if len(symbols) == 0 {
-		return nil, nil
-	}
-	for len(symbols) > 1 {
-		bestRank := math.MaxInt
-		bestA, bestB := "", ""
-		for i := 0; i+1 < len(symbols); i++ {
-			if rank, ok := t.ranks[mergePair{a: symbols[i], b: symbols[i+1]}]; ok && rank < bestRank {
-				bestRank = rank
-				bestA, bestB = symbols[i], symbols[i+1]
-			}
-		}
-		if bestRank == math.MaxInt {
-			break
-		}
-		merged := make([]string, 0, len(symbols))
-		for i := 0; i < len(symbols); {
-			if i+1 < len(symbols) && symbols[i] == bestA && symbols[i+1] == bestB {
-				merged = append(merged, bestA+bestB)
-				i += 2
-			} else {
-				merged = append(merged, symbols[i])
-				i++
-			}
-		}
-		symbols = merged
-	}
-	return symbols, nil
-}
-
 func (t *Tokenizer) encodePlain(text string) ([]uint64, error) {
 	if text == "" {
 		return nil, nil
@@ -620,10 +501,13 @@ func (t *Tokenizer) encodePlain(text string) ([]uint64, error) {
 	if t.wordPiece != nil {
 		return t.wordPiece.encode(t.vocab, text), nil
 	}
+	if t.byteFallback != nil {
+		return t.byteFallback.encode(t, text), nil
+	}
 	text = t.norm(text)
 	var pieces []string
-	if t.splitRegex {
-		pieces = splitQwen(text)
+	if t.split != nil {
+		pieces = t.split.split(text)
 	} else {
 		pieces = []string{text}
 	}
@@ -633,11 +517,15 @@ func (t *Tokenizer) encodePlain(text string) ([]uint64, error) {
 		for i := 0; i < len(piece); i++ {
 			mapped.WriteString(byteToChar[piece[i]])
 		}
-		symbols, err := t.bpeWord(mapped.String())
-		if err != nil {
-			return nil, err
+		if id, ok := t.vocab[mapped.String()]; ok && t.wholeWords {
+			out = append(out, id)
+			continue
 		}
-		for _, sym := range symbols {
+		var symbols []string
+		for _, r := range mapped.String() {
+			symbols = append(symbols, string(r))
+		}
+		for _, sym := range t.merge(symbols) {
 			id, ok := t.vocab[sym]
 			if !ok {
 				return nil, ErrInvalidText
@@ -721,6 +609,9 @@ func (t *Tokenizer) Decode(tokens []uint64) (string, error) {
 	}
 	if t.wordPiece != nil {
 		return "", ErrUnsupported // embedding models produce no tokens
+	}
+	if t.byteFallback != nil {
+		return t.byteFallback.decode(t, tokens)
 	}
 	var buf bytes.Buffer
 	for _, id := range tokens {

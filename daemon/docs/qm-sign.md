@@ -109,9 +109,9 @@ files and the chat-template SHA-256. `qm-tile` can add them with
 -tokenizer-config-source URL`; the daemon caches verified assets under
 `<state-dir>/tokenizer-cache` (0700, files 0600, SHA-256/size checked) using
 the same HTTPS source allowlist as model files. The requester compiles the
-pinned chat template into a bounded interpreter (loops/conditionals,
+pinned chat template into a bounded interpreter (loops/conditionals, macros,
 namespace variables, slices, safe string methods/filters including `length`,
-`tojson`, `split`, `first`/`last`; Qwen3 template fixture covered) and fails
+`tojson`, `split`, `first`/`last`) and fails
 closed on unsupported constructs. The built-in Qwen3 preview manifests
 reference pinned Hugging Face tokenizer assets. Optional manifest `pipeline`
 descriptors are validated against manifest files/ops and drive the sequential
