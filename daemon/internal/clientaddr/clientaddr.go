@@ -8,7 +8,7 @@ import (
 )
 
 // Addr is the address a request is counted for: an IPv4 address or an
-// IPv6 /64.
+// IPv6 /56, the block a home connection commonly gets.
 type Addr struct {
 	Key      string
 	Loopback bool
@@ -43,7 +43,7 @@ func Parse(s string) (Addr, bool) {
 	ip = ip.WithZone("").Unmap()
 	a := Addr{Key: ip.String(), Loopback: ip.IsLoopback()}
 	if ip.Is6() {
-		a.Key = netip.PrefixFrom(ip, 64).Masked().Addr().String()
+		a.Key = netip.PrefixFrom(ip, 56).Masked().Addr().String()
 	}
 	return a, true
 }

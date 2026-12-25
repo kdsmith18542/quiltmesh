@@ -310,7 +310,7 @@ Implemented in `daemon/internal/requests` (served by `daemon/cmd/qm-requests`):
 - **Privacy (C2/P8):** no accounts, device keys, IPs or voter identities are
   accepted or stored with requests, votes or reports. Write routes require a
   client-generated anonymous `bucket` token. Limits apply per bucket and per
-  client address (IPv6: per /64), because clients choose their own bucket. Only
+  client address (IPv6: per /56), because clients choose their own bucket. Only
   an HMAC of each is kept, in memory, until the UTC day ends (never persisted,
   logged or returned). `-trust-proxy` reads the address from a reverse proxy. Votes are aggregate
   counts only; tests scan the 0600 data file and logs for raw bucket/canary

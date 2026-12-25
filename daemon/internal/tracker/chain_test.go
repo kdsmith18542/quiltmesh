@@ -621,9 +621,9 @@ func TestIPv6IsCountedPerSubnet(t *testing.T) {
 	c := newLineTest(t)
 	c.busyRoute()
 	c.askPlace(1, "2001:db8:0:1::1", "")
-	c.askPlace(2, "2001:db8:0:1:ffff::2", "")
+	c.askPlace(2, "2001:db8:0:ff::2", "")
 	c.askFull("2001:db8:0:1::3", "")
-	c.askPlace(3, "2001:db8:0:2::1", "")
+	c.askPlace(3, "2001:db8:0:100::1", "")
 }
 
 func (c *chainTest) signAssign(key ed25519.PrivateKey) AssignRequest {

@@ -146,6 +146,7 @@ type mailbox struct {
 	toDonor     [][]byte
 	bytes       int
 	last        time.Time
+	opened      time.Time
 	notify      chan struct{}
 	claims      map[relaywire.Role]string // see HeaderClaim
 	owner       *usage                    // of the address that opened it; nil is not limited
@@ -309,6 +310,50 @@ func (r *Relay) evictLocked(owner *usage, now time.Time) bool {
 	return true
 }
 
+// reclaimLocked drops one session of the address with the largest size, if that
+// is more than to's plus n, so that no group of addresses keeps a full relay
+// from others. The session with the most weight goes, or the newest of those.
+func (r *Relay) reclaimLocked(to *usage, n int, size func(*usage) int, weight func(*mailbox) int) bool {
+	if to != nil {
+		n += size(to)
+	}
+	var most *usage
+	for _, u := range r.usage {
+		if size(u) > n {
+			most, n = u, size(u)
+		}
+	}
+	if most == nil {
+		return false
+	}
+	var dropKey string
+	var drop *mailbox
+	for key, box := range r.boxes {
+		if box.owner == most && (drop == nil || weight(box) > weight(drop) ||
+			(weight(box) == weight(drop) && box.opened.After(drop.opened))) {
+			dropKey, drop = key, box
+		}
+	}
+	r.dropLocked(dropKey, drop)
+	return true
+}
+
+// roomForSessionLocked makes room for one more session of owner.
+func (r *Relay) roomForSessionLocked(owner *usage, now time.Time) bool {
+	return len(r.boxes) < r.cfg.MaxSessions || r.evictLocked(nil, now) ||
+		r.reclaimLocked(owner, 1, func(u *usage) int { return u.sessions }, func(*mailbox) int { return 0 })
+}
+
+// roomForBytesLocked makes room for n more bytes of owner.
+func (r *Relay) roomForBytesLocked(owner *usage, n int) bool {
+	for r.bytes+n > r.cfg.MaxBytes {
+		if !r.reclaimLocked(owner, n, func(u *usage) int { return u.bytes }, func(b *mailbox) int { return b.bytes }) {
+			return false
+		}
+	}
+	return true
+}
+
 // ownerLocked is the usage a new session counts toward. Clients on the relay's
 // own machine are not limited.
 func (r *Relay) ownerLocked(addr clientaddr.Addr) *usage {
@@ -336,10 +381,10 @@ func (r *Relay) mailboxLocked(addr clientaddr.Addr, ticket, session string, now 
 	if owner != nil && owner.sessions >= r.cfg.MaxAddressSessions && !r.evictLocked(owner, now) {
 		return nil
 	}
-	if len(r.boxes) >= r.cfg.MaxSessions && !r.evictLocked(nil, now) {
+	if !r.roomForSessionLocked(owner, now) {
 		return nil
 	}
-	box := &mailbox{last: now, notify: make(chan struct{}), owner: owner}
+	box := &mailbox{last: now, opened: now, notify: make(chan struct{}), owner: owner}
 	if owner != nil {
 		owner.sessions++
 		r.usage[owner.id] = owner
@@ -406,8 +451,8 @@ func (r *Relay) handlePost(w http.ResponseWriter, req *http.Request) {
 		target = &box.toRequester
 	}
 	if len(*target) >= r.cfg.MaxFrames || box.bytes+len(frame) > r.cfg.MaxMailboxSize ||
-		r.bytes+len(frame) > r.cfg.MaxBytes ||
-		(box.owner != nil && box.owner.bytes+len(frame) > r.cfg.MaxAddressBytes) {
+		(box.owner != nil && box.owner.bytes+len(frame) > r.cfg.MaxAddressBytes) ||
+		!r.roomForBytesLocked(box.owner, len(frame)) {
 		writeRelayError(w, http.StatusTooManyRequests, "relay mailbox full")
 		return
 	}

@@ -124,7 +124,6 @@ func TestRelayLimitsEachAddress(t *testing.T) {
 	expect("someone else", post("198.51.100.2", "other-0", 60), http.StatusAccepted)
 	expect("too many bytes in all", post("198.51.100.2", "other-0", 60), http.StatusTooManyRequests)
 	expect("IPv6", post("2001:db8::1", "six-0", 1), http.StatusAccepted)
-	expect("the relay is full", post("2001:db8::2", "six-1", 1), full)
 
 	// Sessions nobody has touched for a while make room; live ones do not.
 	now = now.Add(abandonedAfter / 2)
@@ -141,5 +140,76 @@ func TestRelayLimitsEachAddress(t *testing.T) {
 	expect("after expiry", post("198.51.100.3", "new-0", 7), http.StatusAccepted)
 	if relay.bytes != 7 || len(relay.usage) != 1 {
 		t.Fatalf("still counting %d bytes and %d addresses", relay.bytes, len(relay.usage))
+	}
+}
+
+func TestFullRelayIsShared(t *testing.T) {
+	now := time.Now()
+	relay := NewRelay(RelayConfig{Now: func() time.Time { now = now.Add(time.Millisecond); return now },
+		TTL: time.Hour, MaxSessions: 40, MaxAddressSessions: 8, MaxBytes: 4000, TrustProxy: true})
+	defer relay.Close()
+	post := func(addr, session string, size int) int {
+		r := httptest.NewRequest(http.MethodPost, RelayPath, bytes.NewReader(make([]byte, size)))
+		r.Header.Set("Content-Type", "application/octet-stream")
+		r.Header.Set("X-Forwarded-For", addr)
+		r.Header.Set(HeaderTicket, netTicket)
+		r.Header.Set(HeaderSession, "session-"+session)
+		r.Header.Set(HeaderRole, "donor")
+		w := httptest.NewRecorder()
+		relay.Handler().ServeHTTP(w, r)
+		return w.Code
+	}
+	open := func(session string) bool { return relay.boxes[mailboxKey(netTicket, "session-"+session)] != nil }
+	// Ten addresses, two of them in one IPv6 /56, fill every place.
+	flood := func(size int) {
+		for i := range 10 {
+			addr := "198.51.100." + strconv.Itoa(i)
+			if i >= 8 {
+				addr = "2001:db8:0:" + strconv.Itoa(i) + "::1"
+			}
+			for n := range 8 {
+				post(addr, "flood-"+strconv.Itoa(i)+"-"+strconv.Itoa(n), size)
+			}
+		}
+	}
+	flood(1)
+	if got := relay.Sessions(); got != 40 {
+		t.Fatalf("%d sessions, want 40", got)
+	}
+	if len(relay.usage) != 9 {
+		t.Fatalf("%d addresses, want 9", len(relay.usage))
+	}
+	for i := range 3 {
+		if code := post("192.0.2.1", "visitor-"+strconv.Itoa(i), 1); code != http.StatusAccepted {
+			t.Fatalf("visitor's session %d: HTTP %d", i, code)
+		}
+	}
+	for range 5 {
+		flood(1)
+	}
+	for i := range 3 {
+		if !open("visitor-" + strconv.Itoa(i)) {
+			t.Fatalf("the flood took the visitor's session %d", i)
+		}
+	}
+	if !open("flood-0-0") {
+		t.Fatal("an address lost its oldest session")
+	}
+
+	// The same for the bytes that waiting frames take.
+	flood(400)
+	if code := post("192.0.2.1", "visitor-0", 100); code != http.StatusAccepted {
+		t.Fatalf("visitor's frame: HTTP %d", code)
+	}
+	flood(400)
+	if !open("visitor-0") || relay.bytes > 4000 {
+		t.Fatalf("visitor kept: %v, %d bytes", open("visitor-0"), relay.bytes)
+	}
+	sum := 0
+	for _, box := range relay.boxes {
+		sum += box.bytes
+	}
+	if sum != relay.bytes {
+		t.Fatalf("counted %d bytes, hold %d", relay.bytes, sum)
 	}
 }
