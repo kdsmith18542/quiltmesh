@@ -452,9 +452,55 @@ fn ensure_pipe_bridge(pipe: &str) -> Result<String, String> {
     pipe_bridge::ensure(pipe)
 }
 
+/// Starts the governor and the daemon unless they already run.
+fn start_services(state: &DaemonState) {
+    // Before a new governor starts a daemon that writes its own.
+    if let Some(path) = daemon_config_path() {
+        daemon_running_or_remove_config(&path);
+    }
+    let governor = spawn_governor_if_needed();
+    let spawned_governor = governor.is_some();
+    if let Some(child) = governor {
+        *state.governor.lock().expect("governor state mutex") = Some(child);
+    }
+    if spawned_governor {
+        wait_for_governor_config(Duration::from_secs(3));
+    }
+    // A freshly spawned governor supervises the daemon on Linux, Windows and
+    // macOS; only spawn the daemon directly when an external governor was
+    // already running without it or on an unsupported platform.
+    let governor_supervises = spawned_governor
+        && cfg!(any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos"
+        ));
+    if !governor_supervises {
+        if let Some(child) = spawn_daemon_if_needed() {
+            *state.child.lock().expect("daemon state mutex") = Some(child);
+        }
+    }
+}
+
+fn has_ended(child: &Mutex<Option<Child>>) -> bool {
+    let mut child = child.lock().expect("child state mutex");
+    matches!(child.as_mut().map(Child::try_wait), Some(Ok(Some(_))))
+}
+
+/// Starts the services again if one that this app started has ended. A
+/// supervising governor ends together with its daemon.
+fn restart_ended_services(state: &DaemonState) {
+    static RESTART: Mutex<()> = Mutex::new(());
+    let _one = RESTART.lock().unwrap_or_else(|err| err.into_inner());
+    if has_ended(&state.governor) || has_ended(&state.child) {
+        start_services(state);
+    }
+}
+
 // Commands that wait run off the main thread, which draws the window.
 #[tauri::command(async)]
-fn daemon_config() -> Result<DaemonConfig, String> {
+fn daemon_config(state: tauri::State<'_, DaemonState>) -> Result<DaemonConfig, String> {
+    restart_ended_services(&state);
     // The daemon is normally spawned in setup by the governor supervisor;
     // allow up to 15s for config creation (slower VMs/AV scans can exceed 5s)
     // so the first webview call does not fail before the daemon is ready.
@@ -900,35 +946,7 @@ pub fn run() {
         .setup(|app| {
             use_bundled_llama_server(app);
             use_bundled_skippy(app);
-            // Before a new governor starts a daemon that writes its own.
-            if let Some(path) = daemon_config_path() {
-                daemon_running_or_remove_config(&path);
-            }
-            let governor = spawn_governor_if_needed();
-            let spawned_governor = governor.is_some();
-            if let Some(child) = governor {
-                let state = app.state::<DaemonState>();
-                *state.governor.lock().expect("governor state mutex") = Some(child);
-            }
-            if spawned_governor {
-                wait_for_governor_config(Duration::from_secs(3));
-            }
-            // A freshly spawned governor supervises the daemon on Linux,
-            // Windows and macOS; only spawn the daemon directly when an
-            // external governor was already running without it or on an
-            // unsupported platform.
-            let governor_supervises = spawned_governor
-                && cfg!(any(
-                    target_os = "linux",
-                    target_os = "windows",
-                    target_os = "macos"
-                ));
-            if !governor_supervises {
-                if let Some(child) = spawn_daemon_if_needed() {
-                    let state = app.state::<DaemonState>();
-                    *state.child.lock().expect("daemon state mutex") = Some(child);
-                }
-            }
+            start_services(&app.state::<DaemonState>());
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -1170,6 +1188,21 @@ mod tests {
         assert!(!service_url_reachable("ftp://127.0.0.1:1"));
         let _ = fs::remove_file(&path);
         assert!(!governor_config_reachable(&path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_child_that_exited_has_ended() {
+        let child = Mutex::new(None);
+        assert!(!has_ended(&child));
+        *child.lock().unwrap() = Some(Command::new("sleep").arg("30").spawn().unwrap());
+        assert!(!has_ended(&child));
+        child.lock().unwrap().as_mut().unwrap().kill().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !has_ended(&child) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
