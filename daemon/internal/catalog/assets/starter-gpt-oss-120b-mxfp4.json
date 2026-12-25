@@ -5425,6 +5425,32 @@
     },
     "content_labels": [
       "general"
-    ]
+    ],
+    "tokenizer": {
+      "format": "hf-tokenizer-json-bpe/0",
+      "tokenizer_path": "tokenizer.json",
+      "template_path": "chat_template.jinja",
+      "template_hash": "sha256:a4c9919cbbd4acdd51ccffe22da049264b1b73e59055fa58811a99efbd7c8146",
+      "files": [
+        {
+          "path": "tokenizer.json",
+          "size": 27868174,
+          "sha256": "0614fe83cadab421296e664e1f48f4261fa8fef6e03e63bb75c20f38e37d07d3",
+          "sources": [
+            "https://huggingface.co/openai/gpt-oss-120b/resolve/b5c939de8f754692c1647ca79fbf85e8c1e70f8a/tokenizer.json",
+            "https://mirror.quiltmesh.com/m/0614fe83cadab421296e664e1f48f4261fa8fef6e03e63bb75c20f38e37d07d3"
+          ]
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 16738,
+          "sha256": "a4c9919cbbd4acdd51ccffe22da049264b1b73e59055fa58811a99efbd7c8146",
+          "sources": [
+            "https://huggingface.co/openai/gpt-oss-120b/resolve/b5c939de8f754692c1647ca79fbf85e8c1e70f8a/chat_template.jinja",
+            "https://mirror.quiltmesh.com/m/a4c9919cbbd4acdd51ccffe22da049264b1b73e59055fa58811a99efbd7c8146"
+          ]
+        }
+      ]
+    }
   }
 }

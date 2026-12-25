@@ -4648,6 +4648,41 @@
     },
     "content_labels": [
       "general"
-    ]
+    ],
+    "tokenizer": {
+      "format": "hf-tokenizer-json-bpe/0",
+      "tokenizer_path": "tokenizer.json",
+      "template_path": "chat_template.jinja",
+      "template_hash": "sha256:2357053fb253d995ef3ca6ca0b2967f0173f6df8a234ec989e9290201e517c70",
+      "files": [
+        {
+          "path": "tokenizer.json",
+          "size": 17077420,
+          "sha256": "2ba5b3330fd84d5376fcca797cfb3b42eee6241ce23e3271e6fb2a115a8751bd",
+          "sources": [
+            "https://huggingface.co/mistralai/Mistral-Small-4-119B-2603/resolve/7ecb947bde3885a67436a956c76681660eb32456/tokenizer.json",
+            "https://mirror.quiltmesh.com/m/2ba5b3330fd84d5376fcca797cfb3b42eee6241ce23e3271e6fb2a115a8751bd"
+          ]
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 22000,
+          "sha256": "98e7ddc8beb9776d8735be0e1d15ab8a903d279a0d0ccf917b494a81cde51ffb",
+          "sources": [
+            "https://huggingface.co/mistralai/Mistral-Small-4-119B-2603/resolve/7ecb947bde3885a67436a956c76681660eb32456/tokenizer_config.json",
+            "https://mirror.quiltmesh.com/m/98e7ddc8beb9776d8735be0e1d15ab8a903d279a0d0ccf917b494a81cde51ffb"
+          ]
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 18124,
+          "sha256": "e1ac482f1ae320e20974c60a8b09f7cd6477366f189ba81459789154961eb6cb",
+          "sources": [
+            "https://huggingface.co/mistralai/Mistral-Small-4-119B-2603/resolve/7ecb947bde3885a67436a956c76681660eb32456/chat_template.jinja",
+            "https://mirror.quiltmesh.com/m/e1ac482f1ae320e20974c60a8b09f7cd6477366f189ba81459789154961eb6cb"
+          ]
+        }
+      ]
+    }
   }
 }

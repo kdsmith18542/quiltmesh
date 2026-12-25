@@ -106,13 +106,16 @@ Signed manifest tokenizer assets (`tokenizer` field; format
 `hf-tokenizer-json-bpe/0`) pin hashed tokenizer.json/tokenizer_config.json
 files and the chat-template SHA-256. `qm-tile` can add them with
 `-tokenizer-json FILE -tokenizer-json-source URL -tokenizer-config FILE
--tokenizer-config-source URL`; the daemon caches verified assets under
+-tokenizer-config-source URL`. For a model with a separate template, add
+`-chat-template FILE.jinja -chat-template-source URL`; the config is then
+needed only if the template prints `bos_token` or `eos_token`. The daemon
+tries the project mirror first, then the listed sources, and caches verified assets under
 `<state-dir>/tokenizer-cache` (0700, files 0600, SHA-256/size checked) using
 the same HTTPS source allowlist as model files. The requester compiles the
 pinned chat template into a bounded interpreter (loops/conditionals, macros,
 namespace variables, slices, safe string methods/filters including `length`,
 `tojson`, `split`, `first`/`last`) and fails
-closed on unsupported constructs. The built-in Qwen3 preview manifests
+closed on unsupported constructs. The built-in manifests
 reference pinned Hugging Face tokenizer assets. Optional manifest `pipeline`
 descriptors are validated against manifest files/ops and drive the sequential
 multi-tensor stage requester. Optional per-stage fixed-shape `states` bindings

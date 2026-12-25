@@ -70,34 +70,69 @@ func readTokenizerAsset(path, label string, sources []string) (manifest.File, st
 	}, string(raw), nil
 }
 
-func buildTokenizerSpec(jsonPath, configPath string, jsonSources, configSources []string, allowNoTemplate bool) (*manifest.TokenizerSpec, error) {
-	tokFile, _, err := readTokenizerAsset(jsonPath, "tokenizer-json", jsonSources)
+// tokenizerAsset is a local file and the URLs it is published at.
+type tokenizerAsset struct {
+	path    string
+	sources []string
+}
+
+func (a tokenizerAsset) given() bool { return strings.TrimSpace(a.path) != "" || len(a.sources) > 0 }
+
+// buildTokenizerSpec pins tokenizer.json and where the chat template is: in
+// tokenizer_config.json, or in a .jinja file, which then needs the config only
+// for the tokens the template prints.
+func buildTokenizerSpec(tokenizer, config, template tokenizerAsset, allowNoTemplate bool) (*manifest.TokenizerSpec, error) {
+	tokFile, _, err := readTokenizerAsset(tokenizer.path, "tokenizer-json", tokenizer.sources)
 	if err != nil {
 		return nil, err
 	}
-	cfgFile, cfgRaw, err := readTokenizerAsset(configPath, "tokenizer-config", configSources)
-	if err != nil {
-		return nil, err
+	spec := &manifest.TokenizerSpec{
+		Format:        manifest.TokenizerFormatHFBPE,
+		TokenizerPath: tokFile.Path,
+		Files:         []manifest.File{tokFile},
 	}
 	var cfg struct {
 		ChatTemplate string `json:"chat_template"`
 	}
-	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
-		return nil, errors.New("tokenizer: invalid tokenizer_config.json")
+	if config.given() || !template.given() {
+		cfgFile, cfgRaw, err := readTokenizerAsset(config.path, "tokenizer-config", config.sources)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+			return nil, errors.New("tokenizer: invalid tokenizer_config.json")
+		}
+		spec.TemplatePath = cfgFile.Path
+		spec.Files = append(spec.Files, cfgFile)
+	}
+	if template.given() {
+		tplFile, tplRaw, err := readTokenizerAsset(template.path, "chat-template", template.sources)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasSuffix(tplFile.Path, ".jinja") {
+			return nil, errors.New("tokenizer: the -chat-template file name must end in .jinja")
+		}
+		if strings.Contains(tplRaw, "bos_token") || strings.Contains(tplRaw, "eos_token") {
+			if !config.given() {
+				return nil, errors.New("tokenizer: this chat template prints tokens named in -tokenizer-config")
+			}
+		}
+		cfg.ChatTemplate = tplRaw
+		spec.TemplatePath = tplFile.Path
+		spec.Files = append(spec.Files, tplFile)
 	}
 	chatTemplate := strings.TrimSpace(cfg.ChatTemplate)
 	if chatTemplate == "" && !allowNoTemplate {
 		return nil, errors.New("tokenizer: invalid tokenizer_config.json chat_template")
 	}
-	if tokFile.Path == cfgFile.Path {
-		return nil, errors.New("tokenizer: tokenizer.json and tokenizer_config.json need distinct file names")
-	}
-	spec := &manifest.TokenizerSpec{
-		Format:        manifest.TokenizerFormatHFBPE,
-		TokenizerPath: tokFile.Path,
-		TemplatePath:  cfgFile.Path,
-		TemplateHash:  manifest.TemplateHashForChatTemplate(chatTemplate),
-		Files:         []manifest.File{tokFile, cfgFile},
+	spec.TemplateHash = manifest.TemplateHashForChatTemplate(chatTemplate)
+	names := map[string]bool{}
+	for _, f := range spec.Files {
+		if names[f.Path] {
+			return nil, errors.New("tokenizer: the files need distinct names")
+		}
+		names[f.Path] = true
 	}
 	return spec, nil
 }
@@ -123,17 +158,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 	expertsGroupSize := fs.Int("experts-group-size", 0, "MoE expert tensors per experts/<i>/<g> tile group (0 = one tile per contiguous expert run)")
 	tokenizerJSON := fs.String("tokenizer-json", "", "optional HuggingFace tokenizer.json asset for Shared-mode requesters")
 	tokenizerConfig := fs.String("tokenizer-config", "", "optional HuggingFace tokenizer_config.json asset (chat template) for Shared-mode requesters")
+	chatTemplate := fs.String("chat-template", "", "optional .jinja chat template, for models that keep it outside tokenizer_config.json")
 	modelClass := fs.String("class", "", "model class: chat (default) or embedding")
 	pooling := fs.String("pooling", "", "embedding pooling: mean|cls|last|max (required for -class embedding)")
 	outputDim := fs.Uint("output-dim", 0, "embedding output dimension (required for -class embedding)")
 	maxSeqLen := fs.Uint("max-seq-len", 0, "embedding max sequence length (required for -class embedding)")
 	normalize := fs.Bool("normalize", false, "L2-normalize embedding vectors (signed manifest bit)")
-	var sources, labels, trackers, tokenizerJSONSources, tokenizerConfigSources stringList
+	var sources, labels, trackers, tokenizerJSONSources, tokenizerConfigSources, chatTemplateSources stringList
 	fs.Var(&sources, "source", "HTTPS source URL for the file (repeatable, required)")
 	fs.Var(&labels, "content-label", "content label (repeatable; default general)")
 	fs.Var(&trackers, "tracker", "tracker base URL hint (repeatable)")
 	fs.Var(&tokenizerJSONSources, "tokenizer-json-source", "HTTPS source URL for -tokenizer-json (repeatable)")
 	fs.Var(&tokenizerConfigSources, "tokenizer-config-source", "HTTPS source URL for -tokenizer-config (repeatable)")
+	fs.Var(&chatTemplateSources, "chat-template-source", "HTTPS source URL for -chat-template (repeatable)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -211,10 +248,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *expertsGroupSize > 0 {
 		opts.Experts = &manifest.ExpertSpec{GroupSize: *expertsGroupSize}
 	}
-	if strings.TrimSpace(*tokenizerJSON) != "" || strings.TrimSpace(*tokenizerConfig) != "" ||
-		len(tokenizerJSONSources) > 0 || len(tokenizerConfigSources) > 0 {
-		tok, err := buildTokenizerSpec(*tokenizerJSON, *tokenizerConfig, tokenizerJSONSources, tokenizerConfigSources,
-			opts.Class == manifest.ClassEmbedding)
+	tokAsset := tokenizerAsset{*tokenizerJSON, tokenizerJSONSources}
+	cfgAsset := tokenizerAsset{*tokenizerConfig, tokenizerConfigSources}
+	tplAsset := tokenizerAsset{*chatTemplate, chatTemplateSources}
+	if tokAsset.given() || cfgAsset.given() || tplAsset.given() {
+		tok, err := buildTokenizerSpec(tokAsset, cfgAsset, tplAsset, opts.Class == manifest.ClassEmbedding)
 		if err != nil {
 			return err
 		}

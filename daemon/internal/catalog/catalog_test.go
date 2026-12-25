@@ -84,10 +84,17 @@ func TestBuiltInCatalogueHasSignedTokenizerAssets(t *testing.T) {
 			}
 			continue
 		}
-		if tok == nil && strings.Contains(e.Trust, "starter") {
-			// Starter-line chat templates are not yet supported by the
-			// bounded requester tokenizer; they remain local-download-only
-			// until signed tokenizer assets are added.
+		if strings.Contains(e.Trust, "starter") {
+			if tok == nil || tok.TokenizerPath != "tokenizer.json" || tok.TemplatePath != "chat_template.jinja" ||
+				tok.TemplateHash == manifest.TemplateHashForChatTemplate("") {
+				t.Fatalf("%s tokenizer spec = %+v", e.ID, tok)
+			}
+			for _, f := range tok.Files {
+				if len(f.Sources) != 2 || !strings.HasPrefix(f.Sources[0], "https://huggingface.co/") ||
+					!strings.Contains(f.Sources[0], "/resolve/") || f.Sources[1] != "https://mirror.quiltmesh.com/m/"+f.SHA256 {
+					t.Fatalf("%s tokenizer file sources = %+v", e.ID, f.Sources)
+				}
+			}
 			continue
 		}
 		if tok == nil || tok.Format != manifest.TokenizerFormatHFBPE || len(tok.Files) != 2 ||

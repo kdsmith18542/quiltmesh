@@ -2338,6 +2338,32 @@
     },
     "content_labels": [
       "general"
-    ]
+    ],
+    "tokenizer": {
+      "format": "hf-tokenizer-json-bpe/0",
+      "tokenizer_path": "tokenizer.json",
+      "template_path": "chat_template.jinja",
+      "template_hash": "sha256:d63ad536c3c81880043e22ec7fd08db42b4d8fb7c89c7138bc562bfa25281375",
+      "files": [
+        {
+          "path": "tokenizer.json",
+          "size": 20217442,
+          "sha256": "19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d",
+          "sources": [
+            "https://huggingface.co/zai-org/GLM-4.7-Flash/resolve/7dd20894a642a0aa287e9827cb1a1f7f91386b67/tokenizer.json",
+            "https://mirror.quiltmesh.com/m/19e773648cb4e65de8660ea6365e10acca112d42a854923df93db4a6f333a82d"
+          ]
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 3120,
+          "sha256": "d63ad536c3c81880043e22ec7fd08db42b4d8fb7c89c7138bc562bfa25281375",
+          "sources": [
+            "https://huggingface.co/zai-org/GLM-4.7-Flash/resolve/7dd20894a642a0aa287e9827cb1a1f7f91386b67/chat_template.jinja",
+            "https://mirror.quiltmesh.com/m/d63ad536c3c81880043e22ec7fd08db42b4d8fb7c89c7138bc562bfa25281375"
+          ]
+        }
+      ]
+    }
   }
 }

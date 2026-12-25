@@ -2065,6 +2065,32 @@
     },
     "content_labels": [
       "general"
-    ]
+    ],
+    "tokenizer": {
+      "format": "hf-tokenizer-json-bpe/0",
+      "tokenizer_path": "tokenizer.json",
+      "template_path": "chat_template.jinja",
+      "template_hash": "sha256:41428e0c65e312c359df2495ef5284769a9520b15a693deda4c34a1538208faa",
+      "files": [
+        {
+          "path": "tokenizer.json",
+          "size": 17077367,
+          "sha256": "e5e7dc84d72e8f248321611c3d6dce23407b135f55f8caf5b26119798d12f85f",
+          "sources": [
+            "https://huggingface.co/nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning/resolve/e5e9932441de940c9a62185c870ea5bcd4cd24e2/tokenizer.json",
+            "https://mirror.quiltmesh.com/m/e5e7dc84d72e8f248321611c3d6dce23407b135f55f8caf5b26119798d12f85f"
+          ]
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 14277,
+          "sha256": "41428e0c65e312c359df2495ef5284769a9520b15a693deda4c34a1538208faa",
+          "sources": [
+            "https://huggingface.co/nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning/resolve/e5e9932441de940c9a62185c870ea5bcd4cd24e2/chat_template.jinja",
+            "https://mirror.quiltmesh.com/m/41428e0c65e312c359df2495ef5284769a9520b15a693deda4c34a1538208faa"
+          ]
+        }
+      ]
+    }
   }
 }
