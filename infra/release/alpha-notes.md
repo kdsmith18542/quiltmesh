@@ -7,10 +7,15 @@ problems. Expect rough edges.
 - **Quiltmesh can update itself.** It asks once whether to check for new
   versions, and you can change that in Settings. Nothing installs until you
   press Update, and it accepts only files signed by the project. This works on
-  Windows and Linux, starting with the version after this one: install this one
-  by hand. The app shows its version as 0.1.7.
-- **Clearer sharing messages.** The Share page now says why sharing is waiting,
-  for example because you are using the PC.
+  Windows and Linux. From alpha.6 or older, install this one by hand. The app
+  shows its version as 0.1.8.
+- **Choose when to share.** The Share page now offers "When idle" or "Always".
+  Your limits stay the same, and sharing still pauses on battery and on
+  metered connections.
+- **Clearer sharing messages.** The Share page says why sharing is waiting, for
+  example because you are using the PC.
+- **No more system error when closing on Linux with an NVIDIA card.** The
+  window also uses less memory there.
 
 ## What works
 
@@ -32,7 +37,7 @@ problems. Expect rough edges.
 - Running models together with other people is not available in this build.
   The share slider has no effect yet.
 - Sharing your downloaded models waits until the PC has been idle for 5
-  minutes.
+  minutes, unless you choose "Always".
 - Graphics-card support is new: tested on an NVIDIA GTX 1080 on Linux;
   Windows, AMD, Intel and Mac graphics are untested so far. Reports welcome.
 - Updating from inside the app is new and has had little testing. On a Mac,

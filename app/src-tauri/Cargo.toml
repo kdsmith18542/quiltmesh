@@ -1,6 +1,6 @@
 [package]
 name = "quiltmesh"
-version = "0.1.7"
+version = "0.1.8"
 license = "AGPL-3.0-or-later"
 description = "Quiltmesh desktop shell"
 authors = ["Quiltmesh contributors"]
