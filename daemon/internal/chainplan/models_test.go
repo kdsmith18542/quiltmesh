@@ -9,6 +9,14 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 )
 
+func TestGuesses(t *testing.T) {
+	for id, want := range map[string]bool{"qwen3-8b-q4km": true, "qwen4-35b-a3b-q4km": false, "other": true} {
+		if Guesses(id) != want {
+			t.Errorf("%s: want %v", id, want)
+		}
+	}
+}
+
 func TestEnabledModels(t *testing.T) {
 	ms, err := Models()
 	if err != nil || len(ms) != 2 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||

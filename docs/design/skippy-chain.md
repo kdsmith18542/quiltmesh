@@ -134,6 +134,9 @@ worker still runs only the signed slice within the governor's caps.
   near tie. With up to two guesses per pass, 53 of 200 Qwen3 8B replies
   changed at temperature 0 in a one-GPU test
   ([results](../../spikes/results/P7-chain-guessing.md#replies-that-guessing-changes)).
+- Guessing is off for Qwen4 35B-A3B. On GPUs, a pass that checks guesses took
+  it longer than one that does not, and no prompt gained from guessing. Its
+  messages are padded for one token.
 - A model's own next-token blocks, which Qwen4 has, are switched off. The
   first stage does not use their guesses, and running them took about 60 ms a
   pass on Qwen4 without guessing.

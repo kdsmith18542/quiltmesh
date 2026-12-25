@@ -104,8 +104,11 @@ func TestPassShapeKeepsEveryPassInOneBucket(t *testing.T) {
 	for _, c := range []struct {
 		width, bucket uint64
 		window        int
-	}{{1024, 4096, 1}, {1536, 16384, 3}, {2560, 32768, 3}, {4096, 32768, 3}, {5120, 32768, 3}, {8192, 65536, 3}, {16384, 65536, 1}, {0, 0, 1}, {1 << 40, 0, 1}} {
-		window, floor := passShape(c.width)
+		off           bool
+	}{{1024, 4096, 1, false}, {1536, 16384, 3, false}, {2560, 32768, 3, false}, {4096, 32768, 3, false},
+		{5120, 32768, 3, false}, {8192, 65536, 3, false}, {16384, 65536, 1, false}, {0, 0, 1, false}, {1 << 40, 0, 1, false},
+		{4096, 16384, 1, true}, {8192, 32768, 1, true}, {0, 0, 1, true}} {
+		window, floor := passShape(c.width, !c.off)
 		if window != c.window {
 			t.Errorf("width %d checks %d tokens a pass, want %d", c.width, window, c.window)
 		}

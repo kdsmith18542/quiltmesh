@@ -225,7 +225,7 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 	}
 	window, floor := 1, 0
 	if width, err := modelWidth(o.Model); err == nil {
-		window, floor = passShape(width)
+		window, floor = passShape(width, !o.NoGuess)
 	}
 	if j.Stage == j.Count-1 {
 		floor = 0 // it sends tokens, not activations

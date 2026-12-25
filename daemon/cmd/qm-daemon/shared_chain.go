@@ -151,6 +151,7 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 		Binary: binary, RuntimeDir: bundle, Selection: "cpu", Model: p.ModelPath, ModelID: p.ModelID,
 		ModelSHA256: p.Chain.sha256,
 		WorkDir:     filepath.Join(state, "chain"), PortBase: uint16(f.PortBase),
+		NoGuess: !chainplan.Guesses(p.ModelID),
 	}
 	if p.Resource == governor.ResourceGPU {
 		if tracker == nil {

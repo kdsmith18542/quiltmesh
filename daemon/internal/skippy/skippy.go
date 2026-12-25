@@ -46,6 +46,9 @@ type Options struct {
 	Threads     int
 	WorkDir     string // holds a private directory for each chain
 	PortBase    uint16
+	// NoGuess turns guessing off. Every donor of a model sets it alike, or
+	// their messages are padded to different sizes.
+	NoGuess bool
 
 	// confine replaces supervisor.ConfinedCommand in tests.
 	confine func(supervisor.Config) ([]string, error)
@@ -90,8 +93,8 @@ const (
 // pass on width values a token, and the size every message between stages is padded
 // as, whether or not it holds guesses, so the relay sees one size (06 #54).
 // The window is the largest that at most doubles what one token is padded to.
-// A window of 1 means no guessing.
-func passShape(width uint64) (window, floor int) {
+// A window of 1 means no guessing, which guess can ask for.
+func passShape(width uint64, guess bool) (window, floor int) {
 	if width == 0 || width > maxWidth {
 		return 1, 0
 	}
@@ -99,6 +102,9 @@ func passShape(width uint64) (window, floor int) {
 	one, err := sharedflow.PadWireBytes(uint64(frame(1)))
 	if err != nil {
 		return 1, 0
+	}
+	if !guess {
+		return 1, frame(1)
 	}
 	for window = maxWindow; window > 1; window-- {
 		if size, err := sharedflow.PadWireBytes(uint64(frame(window))); err == nil && size <= 2*one {

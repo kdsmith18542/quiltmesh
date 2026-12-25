@@ -58,6 +58,18 @@ type Shape struct {
 	// ExtraMemory is what a stage needs beyond OverheadBytes, for models whose
 	// working buffers do not fit in it.
 	ExtraMemory uint64
+	// NoGuess says that checking guessed tokens slows the model down.
+	NoGuess bool
+}
+
+// Guesses reports whether the first stage should guess tokens for a model.
+func Guesses(id string) bool {
+	for _, s := range enabled {
+		if s.id == id {
+			return !s.shape.NoGuess
+		}
+	}
+	return true
 }
 
 // tiedHead reports whether the head reuses the embedding. The head role always
@@ -69,9 +81,10 @@ func (m Model) tiedHead() bool {
 // maxOtherBytes bounds the other/ tiles a model may leave uncosted.
 const maxOtherBytes = 64 << 20
 
-// qwen4Shape also covers the working buffers of its residual streams.
+// qwen4Shape also covers the working buffers of its residual streams. On a
+// GPU, checking guesses took it longer than generating the tokens one by one.
 var qwen4Shape = Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
-	Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}, ExtraMemory: 256 << 20}
+	Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}, ExtraMemory: 256 << 20, NoGuess: true}
 
 // enabled lists the shared models in fill order.
 var enabled = []struct {
