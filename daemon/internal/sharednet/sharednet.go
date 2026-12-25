@@ -69,12 +69,17 @@ var (
 	ErrRelayRejected = errors.New("sharednet: relay rejected request")
 	// ErrRelayFull reports a relay that refused a new session because it is
 	// at its session limit. Callers treat it as busy, not as a failed donor.
-	ErrRelayFull    = errors.New("sharednet: relay session limit reached")
+	ErrRelayFull = errors.New("sharednet: relay session limit reached")
+	// ErrSessionInUse reports a session side another client has claimed.
+	ErrSessionInUse = errors.New("sharednet: relay session in use")
 	ErrPeerRejected = errors.New("sharednet: peer handshake rejected")
 	ErrNotRelayOnly = errors.New("sharednet: relay-only https path required")
 )
 
 func relayHTTPError(status int, body []byte) error {
+	if status == http.StatusConflict {
+		return fmt.Errorf("%w: %w: HTTP %d", ErrRelayRejected, ErrSessionInUse, status)
+	}
 	if status == http.StatusServiceUnavailable && strings.Contains(string(body), "relay session limit reached") {
 		return fmt.Errorf("%w: HTTP %d", ErrRelayFull, status)
 	}

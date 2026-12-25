@@ -22,7 +22,12 @@ import (
 
 // A donor between sessions is unlisted or busy for a moment. The request waits
 // for its next session, and never sends the text twice.
-func TestRequestEmbedSharedWaitsForABusyDonor(t *testing.T) {
+func TestRequestSharedWaitsForABusyDonor(t *testing.T) {
+	t.Run("embeddings", func(t *testing.T) { testWaitsForABusyDonor(t, false) })
+	t.Run("chat", func(t *testing.T) { testWaitsForABusyDonor(t, true) })
+}
+
+func testWaitsForABusyDonor(t *testing.T, chat bool) {
 	manifest := "man:" + strings.Repeat("a", 64)
 	templateHash := "sha256:" + strings.Repeat("b", 64)
 	for _, tc := range []struct {
@@ -71,6 +76,19 @@ func TestRequestEmbedSharedWaitsForABusyDonor(t *testing.T) {
 						return nil, sharedproto.ErrCodeBusy
 					}
 				}
+				if chat {
+					_, _ = sharednode.ServeWholeDonor(ctx, peer, sharednode.WholeDonor{
+						Manifest: manifest, TemplateHash: templateHash, DonorKey: key, Admit: cfg.Admit,
+						Execute: sharednode.TokenLogprobExecutorFunc(func(context.Context, string, []uint64, uint64) (sharednode.TokenLogprobOutput, error) {
+							runs.Add(1)
+							if step == "fail" {
+								return sharednode.TokenLogprobOutput{}, errors.New("engine failed")
+							}
+							return sharednode.TokenLogprobOutput{Tokens: []uint64{3, 4}}, nil
+						}),
+					})
+					return
+				}
 				_, _ = sharednode.ServeEmbedDonor(ctx, peer, cfg)
 			}
 			tr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -99,16 +117,30 @@ func TestRequestEmbedSharedWaitsForABusyDonor(t *testing.T) {
 
 			svc := testService(t)
 			svc.HTTP, svc.TrackerURLs = ts.Client(), []string{tr.URL}
-			resp, err := svc.RequestEmbedShared(context.Background(), EmbedRequest{
-				Manifest: manifest, TemplateHash: templateHash, Input: []uint64{1, 2},
-				MaxContext: 512, OutputDim: 2, DeadlineMs: 20000,
-			})
+			got := 0
+			if chat {
+				resp, cerr := svc.RequestShared(context.Background(), Request{
+					Manifest: manifest, TemplateHash: templateHash, PromptTokens: []uint64{1, 2},
+					MaxTokens: 8, MaxContext: 512, DeadlineMs: 20000,
+				})
+				if err = cerr; err == nil {
+					got = len(resp.OutputTokens)
+				}
+			} else {
+				resp, eerr := svc.RequestEmbedShared(context.Background(), EmbedRequest{
+					Manifest: manifest, TemplateHash: templateHash, Input: []uint64{1, 2},
+					MaxContext: 512, OutputDim: 2, DeadlineMs: 20000,
+				})
+				if err = eerr; err == nil {
+					got = len(resp.Vector)
+				}
+			}
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) || errors.Is(err, sharednode.ErrNotStarted) {
 					t.Fatalf("error = %v, want %v", err, tc.wantErr)
 				}
-			} else if err != nil || len(resp.Vector) != 2 || int(lookups.Load()) != len(tc.steps) {
-				t.Fatalf("resp=%+v err=%v lookups=%d", resp, err, lookups.Load())
+			} else if err != nil || got != 2 || int(lookups.Load()) != len(tc.steps) {
+				t.Fatalf("got %d values, err=%v lookups=%d", got, err, lookups.Load())
 			}
 			if runs.Load() > 1 {
 				t.Fatalf("the text was run %d times", runs.Load())

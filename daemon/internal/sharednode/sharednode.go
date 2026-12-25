@@ -207,7 +207,7 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 	}
 	if req.Queue != nil {
 		if err := waitInQueue(inCtx, link, req.Manifest, "model", requestID, req.SessionID, maxTokens, deadline, req.Queue); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
 		}
 	}
 	offer := &sharedproto.Message{
@@ -216,14 +216,17 @@ func RequestWhole(ctx context.Context, link Link, req WholeRequest) (*WholeRespo
 		Session: req.SessionID, RelayTicket: req.RelayTicket, Sampling: req.Sampling,
 	}
 	if err := link.SendMessage(inCtx, offer); err != nil {
-		return nil, fmt.Errorf("%w: send gen_offer: %v", ErrProtocol, err)
+		return nil, fmt.Errorf("%w: %w: send gen_offer: %v", ErrNotStarted, ErrProtocol, err)
 	}
 	got, err := link.RecvMessage(inCtx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: receive offer response: %v", ErrProtocol, err)
+		return nil, fmt.Errorf("%w: %w: receive offer response: %v", ErrNotStarted, ErrProtocol, err)
 	}
 	switch got.Type {
 	case sharedproto.TypeGenDecline:
+		if got.Reason == string(sharedproto.ErrCodeBusy) {
+			return nil, fmt.Errorf("%w: %w: %s", ErrNotStarted, ErrDeclined, got.Reason)
+		}
 		return nil, fmt.Errorf("%w: %s", ErrDeclined, got.Reason)
 	case sharedproto.TypeGenError:
 		return nil, fmt.Errorf("%w: %s", ErrProtocol, got.Code)

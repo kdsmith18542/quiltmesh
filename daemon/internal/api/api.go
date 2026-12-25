@@ -37,6 +37,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
@@ -1010,6 +1011,9 @@ func (s *Server) handleSharedChat(w http.ResponseWriter, r *http.Request) {
 
 func writeSharedRequestError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, sharednode.ErrNotStarted) &&
+		(errors.Is(err, sharednode.ErrDeclined) || errors.Is(err, sharednet.ErrSessionInUse) || errors.Is(err, sharednet.ErrRelayFull)):
+		writeError(w, http.StatusConflict, "shared donor is busy")
 	case errors.Is(err, sharedrequester.ErrDeadlineTooShort):
 		writeError(w, http.StatusBadRequest, "deadlineMs too short to stream output (minimum 8200)")
 	case errors.Is(err, sharedrequester.ErrInvalidRequest), errors.Is(err, sharedrequester.ErrNoRoute),

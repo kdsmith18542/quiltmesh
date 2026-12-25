@@ -339,7 +339,14 @@ func sharedFailureActivity(err error) (outcome, reason string) {
 // recorded in the optional activity log, never prompt/reply content.
 func (s *Service) RequestShared(ctx context.Context, req Request) (*Response, error) {
 	start := time.Now()
-	resp, err := s.requestShared(ctx, req, requestOptions{})
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// A donor serves one request at a time, so while it is busy or opening its
+	// next session the request is tried again for a short while.
+	resp, err := retryNotStarted(ctx, s, len(req.Routes) == 0, func() (*Response, error) {
+		return s.requestShared(ctx, req, requestOptions{})
+	})
 	if s != nil && s.Activity != nil {
 		event := activity.Event{Kind: "shared_request", DurationMs: time.Since(start).Milliseconds()}
 		if manifestRE.MatchString(req.Manifest) {
@@ -489,7 +496,7 @@ func (s *Service) requestShared(ctx context.Context, req Request, opts requestOp
 		if reqCtx.Err() != nil {
 			return nil, reqCtx.Err()
 		}
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", sharednode.ErrNotStarted, err)
 	}
 	defer peer.Close()
 	// The deadline bounds discovery, connecting and getting the input to the
