@@ -107,6 +107,7 @@ type Machine struct {
 	queuePos       uint64
 	queueETAMs     uint64
 	receiptMsgs    int
+	closeCrossed   bool // a chain_close came after chain_closed
 
 	chain    string
 	linked   bool
@@ -312,6 +313,13 @@ func (m *Machine) Handle(msg *sharedproto.Message) error {
 			return ErrAlreadyTerminal
 		}
 		m.receiptMsgs++
+		return nil
+	}
+	if msg.Type == sharedproto.TypeChainClose && m.linked && m.phase == PhaseCompleted &&
+		!m.closeCrossed && m.receiptMsgs == 0 {
+		// The requester may end the filler of a chain just as the donor says
+		// that it has closed.
+		m.closeCrossed = true
 		return nil
 	}
 	if m.terminal() {

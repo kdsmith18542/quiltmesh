@@ -2,6 +2,7 @@
 package chaintest
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -23,7 +24,8 @@ type Worker struct {
 	Stall bool
 	// Crash stops the worker when the first record reaches it.
 	Crash bool
-	// Pacer, when set, spaces what stage 0 sends.
+	// Pacer, when set, spaces what stage 0 sends. Like Skippy, stage 0 then
+	// ends a reply with a message that the next stage has to answer.
 	Pacer *chain.Pacer
 
 	first      bool
@@ -37,6 +39,9 @@ type Worker struct {
 	mu         sync.Mutex
 	out        net.Conn
 }
+
+// farewell ends a reply, and is also the answer to that.
+var farewell = bytes.Repeat([]byte{0xff}, 8)
 
 // New returns a listening worker that is closed with the test.
 func New(t testing.TB, first bool) *Worker {
@@ -77,6 +82,10 @@ func (w *Worker) take(conn net.Conn) {
 			w.back <- slices.Clone(buf)
 			continue
 		}
+		if bytes.Equal(buf, farewell) {
+			conn.Write(farewell)
+			continue
+		}
 		out, err := w.forward()
 		if err != nil {
 			return
@@ -102,8 +111,19 @@ func (w *Worker) forward() (net.Conn, error) {
 func (w *Worker) SendListener(string) net.Listener { return w.send }
 
 // SendFloor asks for no padding.
-func (w *Worker) SendFloor() int              { return 0 }
-func (w *Worker) SendWhole(b []byte) bool     { return w.Pacer != nil && len(b) == 8 }
+func (w *Worker) SendFloor() int { return 0 }
+func (w *Worker) SendWhole(b []byte) bool {
+	return w.Pacer != nil && len(b) == 8 && !bytes.Equal(b, farewell)
+}
+
+// Farewell answers the message that ends a reply.
+func (w *Worker) Farewell(b []byte) []byte {
+	if !bytes.Equal(b, farewell) {
+		return nil
+	}
+	return farewell
+}
+
 func (w *Worker) Pace() *chain.Pacer          { return w.Pacer }
 func (w *Worker) ReceiveAddr(string) string   { return w.recv.Addr().String() }
 func (w *Worker) Ready(context.Context) error { return nil }
@@ -141,7 +161,7 @@ func (w *Worker) echo(ctx context.Context, tokens []uint64, emit func([]uint64) 
 	}
 	lost := make(chan error, 1)
 	go func() {
-		_, err := out.Read(make([]byte, 1))
+		_, err := io.ReadFull(out, make([]byte, len(farewell)))
 		lost <- err
 	}()
 	for _, tok := range tokens {
@@ -159,7 +179,13 @@ func (w *Worker) echo(ctx context.Context, tokens []uint64, emit func([]uint64) 
 			return ctx.Err()
 		}
 	}
-	return nil
+	if w.Pacer == nil {
+		return nil
+	}
+	if _, err := out.Write(farewell); err != nil {
+		return err
+	}
+	return <-lost
 }
 
 func (w *Worker) Close() {

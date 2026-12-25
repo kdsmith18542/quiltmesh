@@ -284,11 +284,13 @@ const (
 	stageVersion      = 19 // of the message layout
 	stageHeader       = 80 // up to the optional sampling settings
 	kindDecode        = 2
+	kindStop          = 3
 	kindVerify        = 21
 	flagSampling      = 1 << 3
 	flagChatMetadata  = 1 << 5
 	flagTrace         = 1 << 20
 	traceContext      = 25
+	replyAck          = 1
 	replyToken        = 2
 	replyTokens       = 3
 	replyFixed        = 5*4 + 34*8 // all but the tokens
@@ -321,6 +323,18 @@ func wholeDecode(b []byte) bool {
 		at += traceContext
 	}
 	return ok && uint64(len(b)) >= uint64(at)+4*(tokens+positions)+activation
+}
+
+// stopAnswer returns what the next stage answers to b if that ends a reply, an
+// acknowledgement without statistics, and nil for any other message.
+func stopAnswer(b []byte) []byte {
+	if len(b) != stageHeader || binary.LittleEndian.Uint32(b) != kindStop ||
+		binary.LittleEndian.Uint32(b[4*5:]) != stageVersion {
+		return nil
+	}
+	answer := make([]byte, replyFixed)
+	binary.LittleEndian.PutUint32(answer, replyAck)
+	return answer
 }
 
 // skipSampling returns where the sampling settings that start at b[at] end, or

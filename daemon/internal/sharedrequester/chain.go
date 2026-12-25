@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,6 +60,10 @@ type ChainRequest struct {
 	StallTimeoutMs uint64
 	// OnTokens receives the reply as it is generated.
 	OnTokens func([]uint64)
+	// OnEnd is called when the reply is complete. The chain goes on with filler
+	// for a while, so that its length does not show, unless Finish is closed.
+	OnEnd  func(tokens []uint64, timing *ChainTiming)
+	Finish <-chan struct{}
 }
 
 // RequestChainShared builds a chain, runs the prompt on it and applies each
@@ -355,6 +360,18 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			onTokens(tokens)
 		}
 	}
+	onEnd := req.OnEnd
+	req.OnEnd = func(tokens []uint64, _ *ChainTiming) {
+		if onEnd == nil {
+			return
+		}
+		sofar := *timing
+		if !first.IsZero() {
+			sofar.FirstTokenMs, sofar.DecodeMs = first.Sub(mark).Milliseconds(), last.Sub(first).Milliseconds()
+			sofar.Pass = summarizePasses(passes)
+		}
+		onEnd(tokens, &sofar)
+	}
 	out, err := s.runChain(ctx, req, chainID, maxTokens, donors)
 	if err != nil {
 		return nil, err
@@ -442,6 +459,7 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 	last := time.Now()
 	progress := last.Add(firstTokenWait(stall, len(req.PromptTokens)))
 	giveUp := progress
+	ended := false
 	for {
 		rctx, cancel := context.WithDeadline(ctx, giveUp)
 		msg, err := first.peer.RecvMessage(rctx)
@@ -457,11 +475,28 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 		case msg.Type == sharedproto.TypeChainClosed:
 			first.closed = msg
 		case msg.Type == sharedproto.TypeStageOutput:
-			tokens, err := sharednode.ReplyFromChain(msg.Tensor, msg.Data)
-			if err != nil || uint64(len(out)+len(tokens)) > maxTokens {
+			tokens, end, err := sharednode.ReplyFromChain(msg.Tensor, msg.Data)
+			if err != nil || uint64(len(out)+len(tokens)) > maxTokens || ended && (!end || len(tokens) > 0) {
 				return nil, firstErr(fmt.Errorf("%w: bad output", ErrChainFailed))
 			}
+			if ended {
+				continue
+			}
 			now := time.Now()
+			if end {
+				// The rest is filler. Only the request's deadline bounds it.
+				ended, giveUp = true, now.Add(sharedproto.MaxDeadlineMs*time.Millisecond)
+				if len(tokens) > 0 {
+					out = append(out, tokens...)
+					if req.OnTokens != nil {
+						req.OnTokens(tokens)
+					}
+				}
+				req.OnEnd(slices.Clone(out), nil)
+				stopFinish := s.finishEarly(ctx, req.Finish, first, chainID)
+				defer stopFinish()
+				continue
+			}
 			if len(tokens) == 0 {
 				giveUp, last = progress.Add(min(now.Sub(last), stall)), now
 				continue
@@ -509,6 +544,26 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 		return nil, cause
 	}
 	return out, nil
+}
+
+// finishEarly asks the first donor to stop sending filler once finish is closed.
+// The function it returns ends the wait for that.
+func (s *Service) finishEarly(ctx context.Context, finish <-chan struct{}, first *chainDonorState, chainID string) func() {
+	waiting, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-finish:
+			// Fails harmlessly if the filler has just ended. Not cut off by the
+			// end of the wait: a message half sent would block the session.
+			_ = first.peer.SendMessage(ctx, &sharedproto.Message{
+				Type: sharedproto.TypeChainClose, Lease: first.lease, Chain: chainID,
+			})
+		case <-waiting.Done():
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 // cancelChain tells every donor that accepted to stop, even after ctx ended.

@@ -123,3 +123,22 @@ func TestChainFlowLeavesTimeToReportAFailedSetup(t *testing.T) {
 		}
 	}
 }
+
+// The requester may end the filler of a chain just as the donor closes it. The
+// receipt still follows.
+func TestChainFlowAcceptsOneCrossingClose(t *testing.T) {
+	now := time.Unix(1000, 0)
+	req, don := chainPair(t, &now)
+	apply(t, req, don, "offer", "accept", "link", "ready", "input", "out0", "closed", "close")
+	for _, m := range []*Machine{req, don} {
+		if err := m.Handle(chainMsgs()["close"]); !errors.Is(err, ErrAlreadyTerminal) {
+			t.Errorf("a second close: %v", err)
+		}
+		if err := m.Handle(&sharedproto.Message{Type: sharedproto.TypeReceipt, Data: []byte{1}}); err != nil {
+			t.Errorf("receipt: %v", err)
+		}
+		if err := m.Handle(chainMsgs()["out1"]); err == nil {
+			t.Error("output after the close")
+		}
+	}
+}

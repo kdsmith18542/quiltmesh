@@ -299,7 +299,7 @@ func TestPlannedChainAnswers(t *testing.T) {
 func TestPlannedChainAnswersOnABeat(t *testing.T) {
 	h := newPlannedHarness(t, 2, nil)
 	pace := &chain.Pacer{}
-	h.workers[0].Pacer = pace
+	h.workers[0].Pacer, h.workers[1].Pacer = pace, &chain.Pacer{}
 	now := time.Now().UTC()
 	tr := newPlannedTracker(t)
 	tr.responses = []tracker.ChainResponse{{
@@ -318,9 +318,16 @@ func TestPlannedChainAnswersOnABeat(t *testing.T) {
 	if !slices.Equal(resp.OutputTokens, prompt) {
 		t.Errorf("reply %v", resp.OutputTokens)
 	}
-	// The rehearsal's made-up tokens are neither counted nor in the reply.
-	if s := pace.Stats(); s.Beat == 0 || s.Sent != len(prompt) {
+	h.svc.tails.cut(context.Background())
+	// The rehearsal's made-up tokens are neither counted nor in the reply, and
+	// the filler was cut.
+	if s := pace.Stats(); s.Beat == 0 || s.Sent < len(prompt) || s.Sent >= 32 {
 		t.Errorf("%+v", s)
+	}
+	for i, done := range h.done {
+		if err := <-done; err != nil {
+			t.Errorf("donor %d: %v", i, err)
+		}
 	}
 }
 

@@ -99,6 +99,12 @@ func newChainTest(t *testing.T, count int) *chainTest {
 // run serves every donor and sends the request.
 func (c *chainTest) run() (*PipelineResponse, error) {
 	c.t.Helper()
+	return c.svc.RequestChainShared(c.serve(), c.req)
+}
+
+// serve starts every donor.
+func (c *chainTest) serve() context.Context {
+	c.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	c.t.Cleanup(cancel)
 	for _, d := range c.donors {
@@ -126,7 +132,7 @@ func (c *chainTest) run() (*PipelineResponse, error) {
 			})
 		}()
 	}
-	return c.svc.RequestChainShared(ctx, c.req)
+	return ctx
 }
 
 // stopped waits for every donor to return and checks its worker was closed.

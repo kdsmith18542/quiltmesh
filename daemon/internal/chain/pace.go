@@ -37,6 +37,11 @@ type Pacer struct {
 	took       []time.Duration // by the passes of a rehearsal
 	last       time.Time       // when the previous pass was due to start
 	sent, late int
+	// holds are how long this stage took over its last passes.
+	holds    []time.Duration
+	nextHold int
+	size     int           // of the last pass's message
+	slip     time.Duration // how late timers fire
 }
 
 // PaceStats counts one reply's passes and those that started late.

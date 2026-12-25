@@ -141,6 +141,7 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	s.tails.cut(ctx)
 	nowFn := s.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -205,9 +206,12 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 					req.OnTokens(tokens)
 				}
 			}
-			resp, err := s.RequestChainShared(ctx, chainReq)
+			leave := func() { s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket) }
+			resp, early, err := s.requestWithTail(ctx, chainReq, leave)
 			if err == nil {
-				s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
+				if !early {
+					leave()
+				}
 				markPlannedMaintainer(resp, ask.stages)
 				return resp, nil
 			}

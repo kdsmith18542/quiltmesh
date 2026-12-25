@@ -75,6 +75,9 @@ type ChainWorker interface {
 	// SendWhole reports whether what the worker sent so far is certainly a
 	// complete message, so that it can leave without waiting for more.
 	SendWhole(sent []byte) bool
+	// Farewell returns nil unless sent is the message with which stage 0 ends a
+	// reply. For that it returns the answer that a next stage gives.
+	Farewell(sent []byte) []byte
 	// ReceiveAddr is where the worker listens for what arrives on link.
 	ReceiveAddr(link string) string
 	// Ready returns once the stage has loaded.
@@ -132,6 +135,8 @@ type chainRecv struct {
 type chainControl struct {
 	Link
 	in chan chainRecv
+	// cut, if set, is closed when the requester wants no more filler.
+	cut chan struct{}
 }
 
 func (c *chainControl) read(ctx context.Context) {
@@ -149,11 +154,17 @@ func (c *chainControl) read(ctx context.Context) {
 }
 
 func (c *chainControl) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
-	select {
-	case r := <-c.in:
-		return r.msg, r.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		select {
+		case r := <-c.in:
+			if r.err == nil && r.msg.Type == sharedproto.TypeChainClose && c.cut != nil {
+				c.cut = nil // it crossed the end of the filler
+				continue
+			}
+			return r.msg, r.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -186,22 +197,27 @@ func (c *chainControl) during(ctx context.Context, broken <-chan error, work fun
 	done := make(chan error, 1)
 	go func() { done <- work(wctx) }()
 	var stop error
-	select {
-	case err := <-done:
-		return err
-	case r := <-c.in:
-		switch {
-		case r.err != nil:
-			stop = fmt.Errorf("%w: control session: %v", ErrProtocol, r.err)
-		case r.msg.Type == sharedproto.TypeStageCancel:
-			stop = errChainCancelled
-		default:
-			stop = fmt.Errorf("%w: unexpected %s", ErrProtocol, r.msg.Type)
+	for stop == nil {
+		select {
+		case err := <-done:
+			return err
+		case r := <-c.in:
+			switch {
+			case r.err != nil:
+				stop = fmt.Errorf("%w: control session: %v", ErrProtocol, r.err)
+			case r.msg.Type == sharedproto.TypeStageCancel:
+				stop = errChainCancelled
+			case r.msg.Type == sharedproto.TypeChainClose && c.cut != nil:
+				close(c.cut)
+				c.cut = nil
+			default:
+				stop = fmt.Errorf("%w: unexpected %s", ErrProtocol, r.msg.Type)
+			}
+		case err := <-broken:
+			stop = err
+		case <-ctx.Done():
+			stop = ctx.Err()
 		}
-	case err := <-broken:
-		stop = err
-	case <-ctx.Done():
-		stop = ctx.Err()
 	}
 	cancel()
 	<-done
@@ -342,6 +358,7 @@ type chainSession struct {
 	links   [2]*chainLinkEnd // send, receive
 	broken  chan error       // a failed link or a stopped worker
 	worker  ChainWorker
+	fill    *chain.Filler // nil if the worker keeps no pace
 	bridges sync.WaitGroup
 }
 
@@ -506,18 +523,17 @@ func (s *chainSession) bridge(ctx context.Context) {
 		}
 	}
 	ln, addr := s.worker.SendListener(send.name), s.worker.ReceiveAddr(receive.name)
-	var pace *chain.Pacer
-	if s.offer.StageIndex == 0 {
-		pace = s.worker.Pace()
+	if pace := s.worker.Pace(); pace != nil {
+		s.fill = chain.NewFiller(pace, s.offer.StageIndex == 0, s.worker.Farewell)
 	}
 	s.bridges.Add(2)
 	go func() {
 		defer s.bridges.Done()
-		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest, s.worker.SendFloor(), s.worker.SendWhole, pace))
+		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest, s.worker.SendFloor(), s.worker.SendWhole, s.fill))
 	}()
 	go func() {
 		defer s.bridges.Done()
-		report(chain.ServeReceive(ctx, addr, chainWorkerReady, receive.endpoint, receive.session, &receive.digest))
+		report(chain.ServeReceive(ctx, addr, chainWorkerReady, receive.endpoint, receive.session, &receive.digest, s.fill))
 	}()
 }
 
@@ -540,6 +556,7 @@ func (s *chainSession) watch(ctx context.Context) {
 
 // generate takes the prompt and streams the worker's tokens back.
 func (s *chainSession) generate(ctx context.Context) error {
+	began := time.Now()
 	msg, err := s.control.next(ctx, s.broken, sharedproto.TypeStageInput)
 	if err != nil {
 		return err
@@ -551,6 +568,8 @@ func (s *chainSession) generate(ctx context.Context) error {
 	if msg.Lease != s.lease || uint64(len(tokens)) > s.offer.ContextLen {
 		return fmt.Errorf("%w: prompt does not fit the offer", ErrProtocol)
 	}
+	cut := make(chan struct{})
+	s.control.cut = cut
 	return s.control.during(ctx, s.broken, func(wctx context.Context) error {
 		step, total := uint64(0), uint64(0)
 		send := func(spec sharedproto.TensorSpec, data []byte) error {
@@ -571,7 +590,24 @@ func (s *chainSession) generate(ctx context.Context) error {
 		}
 		var err error
 		if pace := s.worker.Pace(); pace != nil {
-			err = steadyReply(wctx, pace.Stats().Beat, run, func(slot []uint64) error { return send(chainSlot(slot)) })
+			s.fill.Begin()
+			beat := pace.Stats().Beat
+			stop, cancel := context.WithDeadline(wctx, began.Add(time.Duration(s.offer.DeadlineMs)*time.Millisecond-fillMargin))
+			defer cancel()
+			go func() {
+				select {
+				case <-cut:
+					cancel()
+				case <-stop.Done():
+				}
+			}()
+			startFill := func(slots int) (int, <-chan error) {
+				total := fillTotal(max(slots, pace.Stats().Sent), s.offer.MaxSteps)
+				filled := make(chan error, 1)
+				go func() { filled <- s.fill.Fill(wctx, total, stop.Done()) }()
+				return total, filled
+			}
+			err = steadyReply(wctx, beat, run, func(slot []uint64, ended bool) error { return send(chainSlot(slot, ended)) }, startFill, stop.Done())
 		} else {
 			err = run(wctx, func(out []uint64) error { return send(ChainTokens(out)) })
 		}

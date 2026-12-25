@@ -169,6 +169,8 @@ func (h *warmHandle) SendFloor() int { return h.w.SendFloor() }
 
 func (h *warmHandle) SendWhole(sent []byte) bool { return h.w.SendWhole(sent) }
 
+func (h *warmHandle) Farewell(sent []byte) []byte { return h.w.Farewell(sent) }
+
 func (h *warmHandle) Pace() *chain.Pacer { return h.w.Pace() }
 
 func (h *warmHandle) Rehearse(ctx context.Context, round, count int) error {

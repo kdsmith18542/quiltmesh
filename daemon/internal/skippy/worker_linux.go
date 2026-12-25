@@ -482,6 +482,8 @@ func (w *worker) SendWhole(sent []byte) bool {
 	return wholeDecode(sent)
 }
 
+func (w *worker) Farewell(sent []byte) []byte { return stopAnswer(sent) }
+
 func (w *worker) ReceiveAddr(string) string { return loopback(w.opts.PortBase, stagePort) }
 
 func (w *worker) Ready(ctx context.Context) error {

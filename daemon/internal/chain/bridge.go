@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -29,6 +30,8 @@ const (
 	recordOpen byte = iota + 1
 	recordData
 	recordClose // the sender of this record has no more data
+	recordFill  // a pass without content, for no connection
+	recordPad   // makes a frame as large as others; its data is dropped
 )
 
 const (
@@ -75,14 +78,15 @@ func (d *Digest) Sum() (string, uint64) {
 // the link, until ctx ends or the link breaks. It closes ln, and returns nil
 // when the peer closed the link. Every frame it sends is padded as at least
 // minFrame bytes. whole, which may be nil, reports whether what a worker wrote
-// so far is certainly a complete message. pace, which may be nil, says when each
-// message that whole recognises may leave.
-func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest, minFrame int, whole func([]byte) bool, pace *Pacer) error {
+// so far is certainly a complete message. fill, which may be nil, says when each
+// message that whole recognises may leave, and hides when the reply ends.
+func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest, minFrame int, whole func([]byte) bool, fill *Filler) error {
 	if !loopback(ln.Addr().String()) {
 		return ErrNotLoopback
 	}
 	m := startMux(ctx, c, s, minFrame)
 	defer m.stop()
+	fill.bind(m.writeFill)
 	defer context.AfterFunc(m.ctx, func() { ln.Close() })()
 	go func() {
 		for id := uint32(1); ; id++ {
@@ -95,25 +99,37 @@ func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *rel
 				conn.Close()
 				return
 			}
-			go m.copyOut(mc, d, whole, pace)
+			go m.copyOut(mc, d, whole, fill)
 		}
 	}()
 	return m.result(ctx, m.demux(func(kind byte, id uint32, data []byte) error {
+		if kind == recordData {
+			data = fill.drop(data)
+		}
 		return m.deliver(kind, id, data, nil)
 	}))
 }
 
 // ServeReceive connects to the local worker at addr for each connection the
 // peer opens. ready bounds how long each connect waits for the worker to
-// listen, which covers its model load.
-func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stagelink.Courier, s *relaywire.Session, d *Digest) error {
+// listen, which covers its model load. fill is the one given to ServeSend.
+func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stagelink.Courier, s *relaywire.Session, d *Digest, fill *Filler) error {
 	if !loopback(addr) {
 		return ErrNotLoopback
 	}
 	m := startMux(ctx, c, s, 0)
 	defer m.stop()
 	return m.result(ctx, m.demux(func(kind byte, id uint32, data []byte) error {
-		if kind != recordOpen {
+		switch kind {
+		case recordOpen:
+		case recordPad:
+			return nil
+		case recordFill:
+			return fill.pass(m.ctx)
+		case recordData:
+			fill.came()
+			fallthrough
+		default:
 			return m.deliver(kind, id, data, d)
 		}
 		conn, err := dialWorker(m.ctx, addr, ready)
@@ -125,7 +141,7 @@ func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stage
 			conn.Close()
 			return errRecord
 		}
-		go m.copyOut(mc, nil, nil, nil)
+		go m.copyOut(mc, nil, nil, fill)
 		return nil
 	}))
 }
@@ -279,12 +295,21 @@ func (m *mux) add(id uint32, conn net.Conn) *muxConn {
 // leaves in one frame, so that the relay sees neither how it was written nor
 // how much of it there is: whole says that one is complete, and without that a
 // pause ends it.
-func (m *mux) copyOut(mc *muxConn, d *Digest, whole func([]byte) bool, pace *Pacer) {
+func (m *mux) copyOut(mc *muxConn, d *Digest, whole func([]byte) bool, fill *Filler) {
 	buf := make([]byte, maxGather)
 	for {
 		n, err := gather(mc.conn, buf, whole)
 		if n > 0 {
-			if pace != nil && whole != nil && whole(buf[:n]) && pace.wait(m.ctx) != nil {
+			if whole != nil && whole(buf[:n]) {
+				if fill.leaves(m.ctx, n) != nil {
+					return
+				}
+			} else if whole != nil {
+				if answer := fill.ends(buf[:n]); answer != nil {
+					_, _ = mc.conn.Write(answer)
+				}
+			}
+			if fill.clear(m.ctx) != nil {
 				return
 			}
 			if d != nil {
@@ -295,6 +320,9 @@ func (m *mux) copyOut(mc *muxConn, d *Digest, whole func([]byte) bool, pace *Pac
 			}
 		}
 		if err != nil {
+			if fill.clear(m.ctx) != nil {
+				return
+			}
 			_ = m.write(recordClose, mc.id, nil)
 			m.finish(mc, true)
 			return
@@ -335,7 +363,24 @@ func gather(conn net.Conn, buf []byte, whole func([]byte) bool) (int, error) {
 
 // write sends data as records of at most recordMax bytes, all at once.
 func (m *mux) write(kind byte, id uint32, data []byte) error {
-	records := make([]byte, 0, len(data)+(len(data)/recordMax+1)*recordHeader)
+	return m.writeAll(records(nil, kind, id, data))
+}
+
+// writeFill sends a pass without content that takes as much room as a message
+// of size bytes.
+func (m *mux) writeFill(size int) error {
+	return m.writeAll(records(records(nil, recordFill, 0, nil), recordPad, 0, make([]byte, max(0, size-recordHeader))))
+}
+
+func (m *mux) writeAll(b []byte) error {
+	m.wmu.Lock()
+	defer m.wmu.Unlock()
+	_, err := m.app.Write(b)
+	return err
+}
+
+func records(records []byte, kind byte, id uint32, data []byte) []byte {
+	records = slices.Grow(records, len(data)+(len(data)/recordMax+1)*recordHeader)
 	for {
 		part := data[:min(len(data), recordMax)]
 		data = data[len(part):]
@@ -344,11 +389,7 @@ func (m *mux) write(kind byte, id uint32, data []byte) error {
 		records = binary.BigEndian.AppendUint32(records, uint32(len(part)))
 		records = append(records, part...)
 		if len(data) == 0 {
-			break
+			return records
 		}
 	}
-	m.wmu.Lock()
-	defer m.wmu.Unlock()
-	_, err := m.app.Write(records)
-	return err
 }

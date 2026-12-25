@@ -138,6 +138,8 @@ type Service struct {
 	// wait pauses for a duration or until ctx ends; nil uses a timer. Tests
 	// replace it to step a stubbed clock without sleeping.
 	wait func(ctx context.Context, d time.Duration) error
+
+	tails chainTails
 }
 
 // maintainerRoute reports whether a whole-model route may be used: only a

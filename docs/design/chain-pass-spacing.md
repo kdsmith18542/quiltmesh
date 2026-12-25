@@ -1,8 +1,8 @@
 # Even pass spacing on donor chains
 
 Status: partly built, 25 Dec 2026. Pass times are recorded, passes start on a
-beat, and the requester gets one message per beat (steps 1, 3 and 4 below).
-Fixed-width passes and length buckets are not built.
+beat, the requester gets one message per beat, and filler hides where a reply
+ends (steps 1, 3, 4 and 5 below). Fixed-width passes are not built.
 Covers the timing gap listed in [skippy-chain](skippy-chain.md) and required
 by [06 #54](../../06-decisions.md).
 
@@ -105,9 +105,9 @@ roughly how long they took. Too long, and every pass waits.
 - The requester's messages follow the same beat from the first token to the
   last. Each holds up to three tokens and says how many are real. A message
   without tokens does not count as progress, so a stalled reply still ends.
-- Length buckets are powers of two in slots, as for whole-model replies. The
-  requester has the full text before the filler starts, so the wait is not
-  the user's, but the donors stay busy for up to twice the reply's length.
+- Length buckets are powers of two, at least 32 and at most the longest reply
+  the request allows. Every link carries that many passes and the requester
+  gets that many messages.
 
 ## Order of work
 
@@ -129,10 +129,49 @@ roughly how long they took. Too long, and every pass waits.
    the beat, between a home PC and a server through the public relay (187 to
    202 ms). Part of it is a wait of up to one beat at the end of a reply, which
    counts for less in longer ones. The replies were the same.
-5. Add filler and length buckets.
+5. Add filler and length buckets. Built, see below.
 
 Each step works without the next. The number of passes is only bucketed after
 step 5.
+
+## Filler
+
+After the last pass, donor 0 keeps sending passes that hold nothing. They
+leave on the beat and are as large as real ones. Each later donor passes one on
+after as long as one of its own recent passes took. No donor computes anything
+for them, and Skippy does not see them.
+
+- Skippy's first stage ends a reply with a message that the next stage answers.
+  Donor 0's daemon answers it at once and sends it after the filler, so the
+  relay does not see it early.
+- The message with the last tokens says that the reply is complete. The app
+  shows it as finished then, and the requester's daemon completes the filler,
+  the closing and the receipts afterwards.
+- The requester's next request ends the filler early and waits up to 5 seconds
+  for the donors, which it may need again.
+- Filler stops 30 seconds before the request's time runs out.
+
+In five replies of 5 to 70 tokens on a three-stage chain on one PC, each link
+carried 32 or 128 passes besides the prompt and the closing, all the same size.
+Replies of 5, 20 and 31 tokens gave the same counts on a loaded chain. The
+median time between messages differed by at most 1 ms before and after the end of
+a reply. When the requester cut the filler of two more, the chain closed within
+0.1 s. All seven replies were the same as from a single Skippy. Runs between
+machines are still needed.
+
+What it does not hide:
+
+- A quick next message cuts the filler short. The relay then sees an upper
+  bound on that reply's length that is tighter than the bucket.
+- A cancelled or failed reply ends when it ends.
+- A reply limited by the request's longest length can end below a power of two.
+
+The donors stay reserved during the filler, for up to about the reply's own
+length, or 32 passes for a short one. They compute nothing, but cannot serve
+another chain.
+
+All sides need the same version: an older donor ends the chain when filler
+arrives, and an older requester refuses the message that marks the end.
 
 ## Acceptance
 
@@ -148,8 +187,8 @@ step 5.
 
 ## Open questions
 
-- **Whether donors should stay busy for filler.** Without it the number of
-  passes stays visible.
+- **How long donors should stay reserved for filler.** Smaller buckets free
+  them sooner and say more about the length.
 - **Prompt processing.** Prompt length still shows in the first messages and
   in the time to the first token. It needs its own change.
 
