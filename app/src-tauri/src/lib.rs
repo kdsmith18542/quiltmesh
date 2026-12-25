@@ -957,8 +957,24 @@ fn approve_governor_envelope(envelope: serde_json::Value) -> Result<serde_json::
     approve_governor_envelope_impl(&envelope, &cfg, &native_token, confirm_native_dialog)
 }
 
+/// With NVIDIA's driver, WebKitGTK's DMA-BUF renderer crashes while the window
+/// closes, and the desktop reports a system error. The other renderer does not.
+/// A value the user has set wins.
+#[cfg(target_os = "linux")]
+fn avoid_nvidia_webkit_crash() {
+    const SETTING: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+    if std::env::var_os(SETTING).is_none()
+        && std::path::Path::new("/proc/driver/nvidia/version").exists()
+    {
+        std::env::set_var(SETTING, "1");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything starts a thread that could read the environment.
+    #[cfg(target_os = "linux")]
+    avoid_nvidia_webkit_crash();
     let app = tauri::Builder::default()
         .manage(DaemonState::default())
         .invoke_handler(tauri::generate_handler![
