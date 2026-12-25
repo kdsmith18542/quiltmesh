@@ -2,21 +2,19 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.1
+## New since alpha.4
 
-- **Graphics card support.** Local chat now uses your graphics card when
-  it has one (NVIDIA, AMD or Intel through Vulkan on Windows and Linux,
-  Apple GPUs through Metal on Macs). Models that don't fit in its memory
-  run partly on the card and partly on the processor. If the card can't
-  be used, Quiltmesh falls back to the processor on its own.
-- Windows now finds the graphics card correctly; before, "This PC" said
-  "Not detected".
-- **Share & donate shows what is really happening**: which models are
-  being shared and when this PC was last listed for other people, or the
-  exact reason nothing is being shared yet.
-- Quiltmesh now keeps a small log file (`logs/daemon.log` in its settings
-  folder, normally `%APPDATA%\quiltmesh` on Windows) to help with bug
-  reports. It records no chat content.
+- **The app recovers by itself.** If its background service stops or crashes,
+  Quiltmesh starts it again and reconnects. It also starts cleanly after a
+  crash or power cut.
+- **The window no longer freezes** while Quiltmesh starts or while an approval
+  dialog is open.
+- **Free embeddings in Shared mode.** With Shared mode on, you can turn text
+  into embeddings on a project server without downloading the model. The server
+  can read the text you send, so don't use it for anything private. It is a
+  trial and may be offline at times.
+- Shared mode connections check who is answering before they send your text.
+- Shared chat is no longer offered for models that nobody can serve yet.
 
 ## What works
 
