@@ -10,7 +10,7 @@ import (
 )
 
 func TestGuesses(t *testing.T) {
-	for id, want := range map[string]bool{"qwen3-8b-q4km": true, "qwen4-35b-a3b-q4km": false, "other": true} {
+	for id, want := range map[string]bool{"qwen3-8b-q4km": true, "qwen4-35b-a3b-q4km": false, "glm-4.7-flash-q4km": true, "other": true} {
 		if Guesses(id) != want {
 			t.Errorf("%s: want %v", id, want)
 		}
@@ -19,8 +19,9 @@ func TestGuesses(t *testing.T) {
 
 func TestEnabledModels(t *testing.T) {
 	ms, err := Models()
-	if err != nil || len(ms) != 2 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
-		ms[1].ID != "qwen4-35b-a3b-q4km" || ms[1].Layers != 40 {
+	if err != nil || len(ms) != 3 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
+		ms[1].ID != "qwen4-35b-a3b-q4km" || ms[1].Layers != 40 ||
+		ms[2].ID != "glm-4.7-flash-q4km" || ms[2].Layers != 47 {
 		t.Fatalf("%v %v", ms, err)
 	}
 	m := ms[0]
@@ -251,6 +252,24 @@ func TestQwen4CostLeavesRoomAboveMeasuredMemory(t *testing.T) {
 	}{{0, 13, 7173}, {13, 27, 7250}, {27, 40, 7510}, {13, 19, 3423}} {
 		if got := m.RunCost(c.start, c.end) / mib; got < c.peak+200 {
 			t.Errorf("layers %d-%d: %d MiB planned, %d used", c.start, c.end, got, c.peak)
+		}
+	}
+}
+
+// The highest peak, of any stage in a three-stage chain, applies to all three.
+func TestGLMFlashCostLeavesRoomAboveMeasuredMemory(t *testing.T) {
+	e, ok := catalog.Get("glm-4.7-flash-q4km")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, glmFlashShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const peak = 6288 // MiB
+	for _, c := range [][2]int{{0, 16}, {16, 32}, {32, 47}} {
+		if got := m.RunCost(c[0], c[1]) / mib; got < peak+200 {
+			t.Errorf("layers %d-%d: %d MiB planned, %d used", c[0], c[1], got, peak)
 		}
 	}
 }

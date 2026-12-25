@@ -11,8 +11,7 @@ Stage chains take contiguous layers only, so expert-group splits (W10) have
 no design yet. GLM-4.7-Flash and Qwen4 35B A3B have both run through
 three-stage chains in the lab, from files placed by hand rather than slices the
 daemon downloaded. The starter catalog entries pin the tokenizer files a
-requester needs. Qwen4 35B A3B is on the Shared mode list; GLM-4.7-Flash is
-not. In a chain the
+requester needs, and both models are on the Shared mode list. In a chain the
 first donor receives token IDs; the requester kit (06 #57) is not built. The
 donor counts below assume ONNX runtime overhead and have not been
 re-measured on ggml.

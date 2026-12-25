@@ -218,7 +218,8 @@ func TestSharedChatTextAPIAndDiscovery(t *testing.T) {
 		slices.Sort(ready)
 		want := []string{"nomic-embed-text-v1.5-q4km"}
 		if enabled {
-			want = append(want, "qwen3-8b-q4km", "qwen4-35b-a3b-q4km")
+			want = append(want, "qwen3-8b-q4km", "qwen4-35b-a3b-q4km", "glm-4.7-flash-q4km")
+			slices.Sort(want)
 		}
 		if !slices.Equal(ready, want) {
 			t.Errorf("enabled %v: offered %v, want %v", enabled, ready, want)

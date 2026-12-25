@@ -3,6 +3,7 @@ import type { ApiHelpStatus } from './daemon';
 const MODEL_NAMES: Record<string, string> = {
   'qwen3-8b-q4km': 'Qwen3 8B',
   'qwen4-35b-a3b-q4km': 'Qwen4 35B A3B',
+  'glm-4.7-flash-q4km': 'GLM-4.7-Flash',
   'qwen3-0.6b-q8': 'Qwen3 0.6B',
   'nomic-embed-text-v1.5-q4km': 'nomic-embed-text v1.5',
 };

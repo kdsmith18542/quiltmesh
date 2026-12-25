@@ -86,6 +86,10 @@ const maxOtherBytes = 64 << 20
 var qwen4Shape = Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
 	Table: &Table{Tensor: "per_layer_token_embd.weight", Layer: 1}, ExtraMemory: 256 << 20, NoGuess: true}
 
+// glmFlashShape is for compressed attention: one set of 576 key and 512 value
+// numbers a token, which 544 averages.
+var glmFlashShape = Shape{KVHeads: 1, KVHeadDim: 544, ExtraMemory: 128 << 20}
+
 // enabled lists the shared models in fill order.
 var enabled = []struct {
 	id    string
@@ -93,6 +97,7 @@ var enabled = []struct {
 }{
 	{"qwen3-8b-q4km", Shape{KVHeads: 8, KVHeadDim: 128}},
 	{"qwen4-35b-a3b-q4km", qwen4Shape},
+	{"glm-4.7-flash-q4km", glmFlashShape},
 }
 
 // Models returns the enabled models in fill order.

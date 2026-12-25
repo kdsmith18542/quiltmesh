@@ -4,7 +4,7 @@ import type { ApiCapacity, ApiCapacityModel } from './daemon';
 
 // chainplan enables shared models in a fixed fill order, which the
 // tracker's capacity list follows.
-const PLANNED_MODEL_IDS = ['qwen3-8b-q4km', 'qwen4-35b-a3b-q4km'];
+const PLANNED_MODEL_IDS = ['qwen3-8b-q4km', 'qwen4-35b-a3b-q4km', 'glm-4.7-flash-q4km'];
 
 export interface AvailabilityView {
   ready: boolean;

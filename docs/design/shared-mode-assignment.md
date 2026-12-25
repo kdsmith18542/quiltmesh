@@ -37,7 +37,7 @@ downloaded and chats with it.
   workers stay loaded between replies.
 - Donor-to-donor slice downloads; slices come from the mirror and the
   manifest's sources.
-- Catalog chat models other than Qwen3 8B and Qwen4 35B A3B.
+- Catalog chat models other than Qwen3 8B, Qwen4 35B A3B and GLM-4.7-Flash.
 - Several replies at once on one donor.
 
 **Must not happen**
