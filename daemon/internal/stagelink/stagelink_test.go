@@ -267,3 +267,51 @@ func TestPumpRejectsFrameFarAhead(t *testing.T) {
 		t.Fatalf("Pump = %v, want ErrFrameWindow", err)
 	}
 }
+
+func TestPumpTellsThePeerWhenItsContextEnds(t *testing.T) {
+	as, bs := sessions(t)
+	ab, ba := &pipe{ch: make(chan []byte, 64)}, &pipe{ch: make(chan []byte, 64)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app, link := net.Pipe()
+	defer app.Close()
+	done := make(chan error, 1)
+	go func() { done <- Pump(ctx, link, end{out: ab, in: ba}, as, Options{}) }()
+	b := start(t, end{out: ba, in: ab}, bs, Options{})
+	cancel()
+	if err := wait(t, side{done: done}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled side: %v", err)
+	}
+	if err := wait(t, b); err != nil {
+		t.Errorf("peer side: %v", err)
+	}
+}
+
+// stuck is a relay that takes no frame until the call's context ends.
+type stuck struct{ end }
+
+func (stuck) Send(ctx context.Context, _ []byte) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestPumpLeavesAStuckRelayAfterTheFarewell(t *testing.T) {
+	as, _ := sessions(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app, link := net.Pipe()
+	defer app.Close()
+	done := make(chan error, 1)
+	go func() { done <- Pump(ctx, link, stuck{end{in: &pipe{ch: make(chan []byte, 64)}}}, as, Options{}) }()
+	if _, err := app.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	began := time.Now()
+	if err := wait(t, side{done: done}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled side: %v", err)
+	}
+	if took := time.Since(began); took > farewellWait+2*time.Second {
+		t.Errorf("ended after %v", took)
+	}
+}

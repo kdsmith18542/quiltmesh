@@ -125,3 +125,15 @@ func TestRequestWithTail(t *testing.T) {
 		}
 	}
 }
+
+func TestEndTailsAlsoEndsATailAddedLater(t *testing.T) {
+	s := &Service{}
+	s.EndTails(context.Background())
+	tail := &chainTail{finish: make(chan struct{}), done: make(chan struct{})}
+	s.tails.add(tail)
+	select {
+	case <-tail.finish:
+	default:
+		t.Error("a tail added after the end goes on")
+	}
+}

@@ -70,6 +70,7 @@ func TestWordPieceEncode(t *testing.T) {
 		"embed\u200b $":            {1, 3, 13, 2},
 		"embedx cafe":              {1, 0, 6, 2},
 		"embed\u0085ding\vs\tcafe": {1, 3, 4, 5, 6, 2},
+		"embed\fding\u00a0cafe":    {1, 3, 4, 6, 2},
 		strings.Repeat("s", 101):   {1, 0, 2},
 		"":                         {1, 2},
 	} {

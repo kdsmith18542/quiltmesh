@@ -1119,8 +1119,13 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		// Donors of a reply that is under way, or that only filler follows,
 		// must hear that this daemon is leaving.
 		endRequests()
-		sharedService.EndTails(shutdownCtx)
+		tails := make(chan struct{})
+		go func() {
+			defer close(tails)
+			sharedService.EndTails(shutdownCtx)
+		}()
 		_ = httpSrv.Shutdown(shutdownCtx)
+		<-tails
 	}()
 	if apiLn.pipe != "" {
 		log.Printf("qm-daemon %s ready on named pipe %s (state %s)", version, apiLn.pipe, stateDir)
@@ -1130,9 +1135,10 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	initialSettings := store.DonationFromEnvelope(initialEnv, st.Donation().Paused)
 	xfer.ApplyGovernorEnvelope(initialEnv, initialSettings)
 	err = httpSrv.Serve(ln)
+	stop()
+	<-closed // Serve returns as soon as the shutdown begins
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	<-closed // Serve returns as soon as the shutdown begins
 	return nil
 }

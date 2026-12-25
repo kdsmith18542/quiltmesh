@@ -15,8 +15,9 @@ const tailCutWait = 5 * time.Second
 // chainTails are the chains that go on with filler after their reply was
 // returned. The next request ends them, because it may need the same donors.
 type chainTails struct {
-	mu   sync.Mutex
-	open map[*chainTail]struct{}
+	mu     sync.Mutex
+	open   map[*chainTail]struct{}
+	closed bool // no filler from now on
 }
 
 type chainTail struct {
@@ -25,6 +26,8 @@ type chainTail struct {
 	done   chan struct{} // closed when the chain has ended
 }
 
+func (t *chainTail) end() { t.once.Do(func() { close(t.finish) }) }
+
 func (t *chainTails) add(tail *chainTail) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -32,6 +35,9 @@ func (t *chainTails) add(tail *chainTail) {
 		t.open = map[*chainTail]struct{}{}
 	}
 	t.open[tail] = struct{}{}
+	if t.closed {
+		tail.end()
+	}
 }
 
 func (t *chainTails) remove(tail *chainTail) {
@@ -52,7 +58,7 @@ func (t *chainTails) cut(ctx context.Context) {
 		return
 	}
 	for _, tail := range open {
-		tail.once.Do(func() { close(tail.finish) })
+		tail.end()
 	}
 	limit := time.After(tailCutWait)
 	for _, tail := range open {
@@ -66,10 +72,15 @@ func (t *chainTails) cut(ctx context.Context) {
 	}
 }
 
-// EndTails ends the filler of the replies already returned and waits a short
-// while for their donors. Call it before the process exits: a donor that hears
-// nothing stays held.
-func (s *Service) EndTails(ctx context.Context) { s.tails.cut(ctx) }
+// EndTails ends the filler of the replies already returned, and of any returned
+// later, and waits a short while for their donors. Call it before the process
+// exits: a donor that hears nothing stays held.
+func (s *Service) EndTails(ctx context.Context) {
+	s.tails.mu.Lock()
+	s.tails.closed = true
+	s.tails.mu.Unlock()
+	s.tails.cut(ctx)
+}
 
 // requestWithTail runs req and returns once the reply is complete. early reports
 // that the chain is still sending filler then. In that case ctx no longer ends

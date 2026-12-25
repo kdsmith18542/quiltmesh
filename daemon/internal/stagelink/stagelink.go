@@ -35,6 +35,7 @@ const maxPending = 256
 var ErrFrameWindow = errors.New("stagelink: frame outside the receive window")
 
 // Courier moves opaque frames to and from the peer. *sharednet.Endpoint is one.
+// Both calls must return soon after their context ends: Pump waits for them.
 type Courier interface {
 	Send(ctx context.Context, frame []byte) error
 	Recv(ctx context.Context) ([]byte, error)
@@ -90,6 +91,10 @@ func (o Options) withDefaults() Options {
 func Pump(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Session, o Options) error {
 	o = o.withDefaults()
 	linkCtx, cancel := context.WithCancel(ctx)
+	// Frames being posted when ctx ends still leave: the peer reads in order.
+	postCtx, stopPosts := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopPosts()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(farewellWait, stopPosts) })()
 	var (
 		once   sync.Once
 		result error
@@ -99,6 +104,8 @@ func Pump(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Sess
 		once.Do(func() {
 			if ctx.Err() != nil {
 				err = ctx.Err()
+			} else {
+				stopPosts() // the peer closed, was told, or cannot be reached
 			}
 			result = err
 			cancel()
@@ -108,16 +115,6 @@ func Pump(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Sess
 	if tc, ok := c.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-	// Frames being posted when ctx ends still leave: the peer reads in order.
-	postCtx, stopPosts := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopPosts()
-	defer context.AfterFunc(linkCtx, func() {
-		if ctx.Err() == nil {
-			stopPosts()
-			return
-		}
-		time.AfterFunc(farewellWait, stopPosts)
-	})()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
