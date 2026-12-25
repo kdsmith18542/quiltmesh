@@ -119,8 +119,8 @@ worker still runs only the signed slice within the governor's caps.
   model's width, times its parallel residual streams if it has them
   (`hyper_connection.count`), which each donor reads from its own model
   header. Prompt messages are larger and fall into larger buckets. Tokens go to the
-  requester as each pass finishes, in one message per pass, all of one size,
-  but without the cadence of 08 §5 ([chain-pass-spacing](chain-pass-spacing.md)).
+  requester in messages of one size, one per beat of the chain
+  ([chain-pass-spacing](chain-pass-spacing.md)).
 
 ## Several tokens per pass
 
@@ -144,9 +144,9 @@ worker still runs only the signed slice within the governor's caps.
   than twice the padding bucket of one token. Every pass uses the larger
   bucket, so message sizes do not show guessing (06 #54). For Qwen3 8B the
   bucket is 32 KiB.
-- Passes are not spaced evenly. The relay sees when each one happens and how
-  many there are, and a pass over three tokens takes slightly longer.
-  [chain-pass-spacing](chain-pass-spacing.md) proposes a fix.
+- Passes start on a beat ([chain-pass-spacing](chain-pass-spacing.md)). The
+  relay still sees how many there are and roughly how late a slow one is, and a
+  pass over three tokens takes longer.
 - An accepted guess is confirmed by a field in the next message rather than by
   a message of its own.
 

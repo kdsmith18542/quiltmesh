@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chain"
 )
 
 // Worker passes 8-byte token records along a chain: a later stage forwards
@@ -21,6 +23,8 @@ type Worker struct {
 	Stall bool
 	// Crash stops the worker when the first record reaches it.
 	Crash bool
+	// Pacer, when set, spaces what stage 0 sends.
+	Pacer *chain.Pacer
 
 	first      bool
 	send, recv net.Listener
@@ -99,17 +103,38 @@ func (w *Worker) SendListener(string) net.Listener { return w.send }
 
 // SendFloor asks for no padding.
 func (w *Worker) SendFloor() int              { return 0 }
-func (w *Worker) SendWhole([]byte) bool       { return false }
+func (w *Worker) SendWhole(b []byte) bool     { return w.Pacer != nil && len(b) == 8 }
+func (w *Worker) Pace() *chain.Pacer          { return w.Pacer }
 func (w *Worker) ReceiveAddr(string) string   { return w.recv.Addr().String() }
 func (w *Worker) Ready(context.Context) error { return nil }
 
 // Exited is closed once the worker has stopped.
 func (w *Worker) Exited() <-chan struct{} { return w.exited }
 
+// Rehearse sends count made-up tokens around the chain.
+func (w *Worker) Rehearse(ctx context.Context, round, count int) error {
+	tokens := make([]uint64, count)
+	for i := range tokens {
+		tokens[i] = uint64(round*count + i)
+	}
+	return w.echo(ctx, tokens, func([]uint64) error { return nil })
+}
+
 // Run echoes the prompt around the chain, one token at a time. Like Skippy, it
 // fails when the next stage closes the connection.
 func (w *Worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {
 	w.ran.Store(true)
+	if err := w.echo(ctx, tokens, emit); err != nil {
+		return err
+	}
+	if w.Stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (w *Worker) echo(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {
 	out, err := w.forward()
 	if err != nil {
 		return err
@@ -133,10 +158,6 @@ func (w *Worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) e
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-	}
-	if w.Stall {
-		<-ctx.Done()
-		return ctx.Err()
 	}
 	return nil
 }

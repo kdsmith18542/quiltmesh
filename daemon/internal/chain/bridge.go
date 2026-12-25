@@ -75,8 +75,9 @@ func (d *Digest) Sum() (string, uint64) {
 // the link, until ctx ends or the link breaks. It closes ln, and returns nil
 // when the peer closed the link. Every frame it sends is padded as at least
 // minFrame bytes. whole, which may be nil, reports whether what a worker wrote
-// so far is certainly a complete message.
-func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest, minFrame int, whole func([]byte) bool) error {
+// so far is certainly a complete message. pace, which may be nil, says when each
+// message that whole recognises may leave.
+func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *relaywire.Session, d *Digest, minFrame int, whole func([]byte) bool, pace *Pacer) error {
 	if !loopback(ln.Addr().String()) {
 		return ErrNotLoopback
 	}
@@ -94,7 +95,7 @@ func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *rel
 				conn.Close()
 				return
 			}
-			go m.copyOut(mc, d, whole)
+			go m.copyOut(mc, d, whole, pace)
 		}
 	}()
 	return m.result(ctx, m.demux(func(kind byte, id uint32, data []byte) error {
@@ -124,7 +125,7 @@ func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stage
 			conn.Close()
 			return errRecord
 		}
-		go m.copyOut(mc, nil, nil)
+		go m.copyOut(mc, nil, nil, nil)
 		return nil
 	}))
 }
@@ -278,11 +279,14 @@ func (m *mux) add(id uint32, conn net.Conn) *muxConn {
 // leaves in one frame, so that the relay sees neither how it was written nor
 // how much of it there is: whole says that one is complete, and without that a
 // pause ends it.
-func (m *mux) copyOut(mc *muxConn, d *Digest, whole func([]byte) bool) {
+func (m *mux) copyOut(mc *muxConn, d *Digest, whole func([]byte) bool, pace *Pacer) {
 	buf := make([]byte, maxGather)
 	for {
 		n, err := gather(mc.conn, buf, whole)
 		if n > 0 {
+			if pace != nil && whole != nil && whole(buf[:n]) && pace.wait(m.ctx) != nil {
+				return
+			}
 			if d != nil {
 				d.add(buf[:n])
 			}

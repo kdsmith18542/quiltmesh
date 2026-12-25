@@ -437,8 +437,10 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 		stall = defaultChainStall
 	}
 	var out []uint64
-	for wait := firstTokenWait(stall, len(req.PromptTokens)); ; wait = stall {
-		rctx, cancel := context.WithTimeout(ctx, wait)
+	// Slots without tokens do not show that the reply is still coming.
+	giveUp := time.Now().Add(firstTokenWait(stall, len(req.PromptTokens)))
+	for {
+		rctx, cancel := context.WithDeadline(ctx, giveUp)
 		msg, err := first.peer.RecvMessage(rctx)
 		stalled := rctx.Err() == context.DeadlineExceeded
 		cancel()
@@ -452,10 +454,14 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 		case msg.Type == sharedproto.TypeChainClosed:
 			first.closed = msg
 		case msg.Type == sharedproto.TypeStageOutput:
-			tokens, err := sharednode.TokensFromChain(msg.Tensor, msg.Data)
+			tokens, err := sharednode.ReplyFromChain(msg.Tensor, msg.Data)
 			if err != nil || uint64(len(out)+len(tokens)) > maxTokens {
 				return nil, firstErr(fmt.Errorf("%w: bad output", ErrChainFailed))
 			}
+			if len(tokens) == 0 {
+				continue
+			}
+			giveUp = time.Now().Add(stall)
 			out = append(out, tokens...)
 			if req.OnTokens != nil {
 				req.OnTokens(tokens)

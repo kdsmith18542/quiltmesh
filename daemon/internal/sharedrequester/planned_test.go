@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chain"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chain/chaintest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
@@ -292,6 +293,34 @@ func TestPlannedChainAnswers(t *testing.T) {
 	defer tr.mu.Unlock()
 	if !slices.Equal(tr.leaveCalls, []string{ticket}) {
 		t.Fatalf("leave calls = %v", tr.leaveCalls)
+	}
+}
+
+func TestPlannedChainAnswersOnABeat(t *testing.T) {
+	h := newPlannedHarness(t, 2, nil)
+	pace := &chain.Pacer{}
+	h.workers[0].Pacer = pace
+	now := time.Now().UTC()
+	tr := newPlannedTracker(t)
+	tr.responses = []tracker.ChainResponse{{
+		Stages: chainStages([]tracker.RouteAnnounceRequest{h.hint(0, 0, 4, now), h.hint(1, 4, 8, now)}, [][2]int{{0, 4}, {4, 8}}),
+		Ticket: "0123456789abcdef0123456789abcdef",
+	}}
+	h.svc.TrackerURLs = []string{tr.server.URL}
+	h.serve()
+	prompt := []uint64{11, 22, 33, 44, 55, 66}
+	resp, err := h.svc.RequestPlannedChain(context.Background(), PlannedRequest{
+		Model: h.model, TemplateHash: h.templateHash, PromptTokens: prompt, MaxTokens: 16, DeadlineMs: 30000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(resp.OutputTokens, prompt) {
+		t.Errorf("reply %v", resp.OutputTokens)
+	}
+	// The rehearsal's made-up tokens are neither counted nor in the reply.
+	if s := pace.Stats(); s.Beat == 0 || s.Sent != len(prompt) {
+		t.Errorf("%+v", s)
 	}
 }
 

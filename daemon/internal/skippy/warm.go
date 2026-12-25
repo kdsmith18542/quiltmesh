@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chain"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 )
 
@@ -167,6 +168,12 @@ func (h *warmHandle) SendListener(string) net.Listener {
 func (h *warmHandle) SendFloor() int { return h.w.SendFloor() }
 
 func (h *warmHandle) SendWhole(sent []byte) bool { return h.w.SendWhole(sent) }
+
+func (h *warmHandle) Pace() *chain.Pacer { return h.w.Pace() }
+
+func (h *warmHandle) Rehearse(ctx context.Context, round, count int) error {
+	return h.w.Rehearse(ctx, round, count)
+}
 
 func (h *warmHandle) ReceiveAddr(string) string { return h.w.ReceiveAddr("") }
 

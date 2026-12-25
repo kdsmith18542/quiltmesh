@@ -79,6 +79,12 @@ type ChainWorker interface {
 	ReceiveAddr(link string) string
 	// Ready returns once the stage has loaded.
 	Ready(ctx context.Context) error
+	// Pace holds the passes stage 0 starts to an even beat. It lives as long as
+	// the loaded stage. Nil leaves them as they come.
+	Pace() *chain.Pacer
+	// Rehearse generates count tokens from made-up ones and drops them, so
+	// that Pace can choose a beat before there is a conversation.
+	Rehearse(ctx context.Context, round, count int) error
 	// Run generates a reply to tokens. Only stage 0 is asked to.
 	Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error
 	// Exited is closed once the worker has stopped, on its own or by Close.
@@ -373,6 +379,11 @@ func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error
 		if err := s.worker.Ready(wctx); err != nil {
 			return fmt.Errorf("%w: load: %w", errChainWorker, err)
 		}
+		if s.offer.StageIndex == 0 {
+			if err := rehearse(wctx, s.worker); err != nil {
+				return fmt.Errorf("%w: rehearsal: %w", errChainWorker, err)
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -493,10 +504,14 @@ func (s *chainSession) bridge(ctx context.Context) {
 		}
 	}
 	ln, addr := s.worker.SendListener(send.name), s.worker.ReceiveAddr(receive.name)
+	var pace *chain.Pacer
+	if s.offer.StageIndex == 0 {
+		pace = s.worker.Pace()
+	}
 	s.bridges.Add(2)
 	go func() {
 		defer s.bridges.Done()
-		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest, s.worker.SendFloor(), s.worker.SendWhole))
+		report(chain.ServeSend(ctx, ln, send.endpoint, send.session, &send.digest, s.worker.SendFloor(), s.worker.SendWhole, pace))
 	}()
 	go func() {
 		defer s.bridges.Done()
@@ -536,18 +551,28 @@ func (s *chainSession) generate(ctx context.Context) error {
 	}
 	return s.control.during(ctx, s.broken, func(wctx context.Context) error {
 		step, total := uint64(0), uint64(0)
-		err := s.worker.Run(wctx, tokens, func(out []uint64) error {
-			if total += uint64(len(out)); len(out) == 0 || total > s.offer.MaxSteps {
-				return fmt.Errorf("%w: worker exceeded the offered tokens", ErrProtocol)
-			}
-			spec, data := ChainTokens(out)
+		send := func(spec sharedproto.TensorSpec, data []byte) error {
 			err := s.control.SendMessage(wctx, &sharedproto.Message{
 				Type: sharedproto.TypeStageOutput, Lease: s.lease, Step: step,
 				Tensor: spec, Data: data, SHA256: sharedproto.HashBytes(data),
 			})
 			step++
 			return err
-		})
+		}
+		run := func(ctx context.Context, emit func([]uint64) error) error {
+			return s.worker.Run(ctx, tokens, func(out []uint64) error {
+				if total += uint64(len(out)); len(out) == 0 || total > s.offer.MaxSteps {
+					return fmt.Errorf("%w: worker exceeded the offered tokens", ErrProtocol)
+				}
+				return emit(out)
+			})
+		}
+		var err error
+		if pace := s.worker.Pace(); pace != nil {
+			err = steadyReply(wctx, pace.Stats().Beat, run, func(slot []uint64) error { return send(chainSlot(slot)) })
+		} else {
+			err = run(wctx, func(out []uint64) error { return send(ChainTokens(out)) })
+		}
 		if err != nil {
 			return fmt.Errorf("%w: run: %w", errChainWorker, err)
 		}

@@ -1,6 +1,8 @@
 # Even pass spacing on donor chains
 
-Status: proposed, 24 Dec 2026. Only the recording of pass times is built.
+Status: partly built, 25 Dec 2026. Pass times are recorded, passes start on a
+beat, and the requester gets one message per beat (steps 1, 3 and 4 below).
+Fixed-width passes and length buckets are not built.
 Covers the timing gap listed in [skippy-chain](skippy-chain.md) and required
 by [06 #54](../../06-decisions.md).
 
@@ -12,7 +14,7 @@ there are. That says roughly how long the reply is and, because predictable
 text needs fewer passes, something about its kind. The goal is to leave the
 relay one coarse number per reply: a length bucket.
 
-## What the relay sees today
+## What the relay sees without spacing
 
 | Signal | On a chain | Hidden? |
 |---|---|---|
@@ -41,8 +43,8 @@ anyone watching a connection.
 
 ## Options
 
-**A. Beat at the first donor.** Donor 0 starts a pass only on a fixed beat. A
-pass that misses its slot waits for the next. Donor 0 sends the requester one
+**A. Beat at the first donor.** Donor 0 starts a pass one beat after the last
+one, or, if it is late, at the next sixteenth of a beat. Donor 0 sends the requester one
 message per slot, empty if no tokens are ready. After the reply ends, filler
 messages continue on every link to the next length bucket.
 
@@ -55,7 +57,7 @@ beat, as whole-model replies do. The links between donors stay as they are.
 
 | | A. Beat at donor 0 | B. Steady stream | C. Requester only |
 |---|---|---|---|
-| Hides pass start times | Yes, except missed slots | Yes | No |
+| Hides pass start times | Yes, except how late a slow pass is, to a sixteenth of a beat | Yes | No |
 | Hides time per pass | Mostly: later donors still pass messages on when ready | Yes | No |
 | Hides number of passes | To a length bucket | To a length bucket | No |
 | Added delay per pass | The gap between a typical pass and the beat | About half a beat on each link: 150 ms for three links at 100 ms, 75 ms at 50 ms | None between donors |
@@ -78,20 +80,29 @@ hide when passes happen or how many there are.
 **Fixed-width passes first, then option A.** Fixed width is the smaller change
 and removes the signal tied most closely to the text. Option A then removes
 the fine timing for little extra traffic, which matters on home connections.
-Together they do not hide everything B does: a slow pass that misses its slot
-is still visible.
+Together they do not hide everything B does: a slow pass is still visible.
 
 The limit is 10% more time per token for all steps together. If the full set
 costs more, each step's cost and what it hides are reported and the choice is
 made then.
 
-The beat is the main trade-off. Too short, and passes miss slots, each costing
-a whole extra beat. Too long, and every pass waits.
+The beat is the main trade-off. Too short, and most passes are late and show
+roughly how long they took. Too long, and every pass waits.
 
-- The beat is one of a few fixed values, for example 250, 350, 500, 700 and
-  1,000 ms.
-- Donor 0 picks it from passes with made-up tokens while the chain is being
-  set up, so it depends on the donors and links and never on the prompt.
+- A late pass does not wait for a whole beat. Doing so doubles the time of a
+  pass that is late by a moment, and took more than 80% more time per token in a
+  test.
+- The beat is one of a fixed list of values, each 2% above the one before. The
+  relay learns how fast the route is, which it sees anyway.
+- Donor 0 picks the median of 12 or more passes with made-up tokens, run when
+  its stage has loaded. It depends on the donors and links and never on the
+  prompt. The beat is kept while the stage stays loaded, so only the first
+  reply waits for this: about 12 passes, or 2 to 5 seconds.
+- Passes take longer as a conversation grows. They are then a few steps late,
+  and the beat stays as it is.
+- The requester's messages follow the same beat from the first token to the
+  last. Each holds up to three tokens and says how many are real. A message
+  without tokens does not count as progress, so a stalled reply still ends.
 - Length buckets are powers of two in slots, as for whole-model replies. The
   requester has the full text before the filler starts, so the wait is not
   the user's, but the donors stay busy for up to twice the reply's length.
@@ -100,13 +111,21 @@ a whole extra beat. Too long, and every pass waits.
 
 1. Record how pass times vary on a real chain: median, 90th and 95th
    percentile, and one token against three. The requester now keeps these for
-   each reply, on its own PC; runs across real donors are still needed. This
+   each reply, on its own PC. In four replies of 64 tokens between two hosts
+   through the public relay, without guesses, the median was 357 to 365 ms,
+   the 95th percentile 363 to 403 ms and the longest pass 392 to 423 ms. Runs
+   across home connections are still needed. This
    sets the beats and the true cost. If the 95th percentile is far above the median, A costs more than it
    appears to here and B should be compared again.
-2. Make every pass the same width.
+2. Make every pass the same width. Models that do not guess already do.
+   Until then, passes with and without guesses still differ in time.
 3. Send the requester one message per slot, with a field for how many tokens
-   are real.
-4. Start passes on the beat at donor 0.
+   are real. Built.
+4. Start passes on the beat at donor 0. Built. With 3, this added 8.0% per
+   token on GLM-4.7-Flash, in 33-token replies alternating with and without
+   the beat, between a home PC and a server through the public relay (187 to
+   202 ms). Part of it is a wait of up to one beat at the end of a reply, which
+   counts for less in longer ones. The replies were the same.
 5. Add filler and length buckets.
 
 Each step works without the next. The number of passes is only bucketed after
@@ -116,7 +135,7 @@ step 5.
 
 - Pass time does not differ between passes with and without guesses.
 - Over at least 100 replies, pass start times on the first link sit on the
-  beat, apart from counted misses.
+  beat, or on a sixteenth of it for passes counted as late.
 - The number of messages on every link is a bucket size.
 - With one beat, a short prompt and a long one, and plain and repetitive text,
   give the same spacing.

@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chain"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
@@ -36,6 +37,7 @@ const (
 )
 
 type worker struct {
+	pace   chain.Pacer
 	window int // tokens one pass may check
 	floor  int // least size of a message to the next stage
 	opts   Options
@@ -501,6 +503,22 @@ func (w *worker) alive() bool {
 }
 
 func (w *worker) pidValue() int { return int(w.pid.Load()) }
+
+// Pace is kept with the loaded stage, so only its first reply waits for a
+// rehearsal.
+func (w *worker) Pace() *chain.Pacer { return &w.pace }
+
+// Rehearse runs a short, fixed list of token IDs that every model has. No reply
+// or prompt state is kept between requests, so it leaves nothing behind.
+func (w *worker) Rehearse(ctx context.Context, round, count int) error {
+	tokens := make([]uint64, 8)
+	for i := range tokens {
+		tokens[i] = uint64(300 + 100*round + 7*i)
+	}
+	job := w.job
+	job.MaxTokens, job.TemperatureMilli, job.TopPMilli, job.TopK, job.Seed = uint64(count), 0, 0, 0, 1
+	return w.run(ctx, job, tokens, func([]uint64) error { return nil })
+}
 
 func (w *worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {
 	return w.run(ctx, w.job, tokens, emit)

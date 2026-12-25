@@ -1,0 +1,88 @@
+package sharednode
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestReplySlotsHaveOneSize(t *testing.T) {
+	size := -1
+	for _, want := range [][]uint64{nil, {0}, {5, 6}, {7, 8, 9}} {
+		spec, data := chainSlot(want)
+		if size >= 0 && len(data) != size {
+			t.Errorf("%v takes %d bytes, not %d", want, len(data), size)
+		}
+		size = len(data)
+		if got, err := ReplyFromChain(spec, data); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%v came back as %v, %v", want, got, err)
+		}
+	}
+	spec, data := ChainTokens([]uint64{1, 2, 3, 4, 5})
+	if got, err := ReplyFromChain(spec, data); err != nil || len(got) != 5 {
+		t.Errorf("plain tokens: %v, %v", got, err)
+	}
+	for _, bad := range [][]uint64{{4, 1, 2, 3}, {1, 2, 3, 0}, {1, 2}, {0, 0, 0, 0, 0}} {
+		spec, data := ChainTokens(bad)
+		spec.Name = slotName
+		if _, err := ReplyFromChain(spec, data); !errors.Is(err, ErrProtocol) {
+			t.Errorf("slot %v: %v", bad, err)
+		}
+	}
+}
+
+func TestSteadyReplyHidesUnevenTokens(t *testing.T) {
+	const beat = 20 * time.Millisecond
+	var (
+		at    []time.Time
+		sizes []int
+		got   []uint64
+	)
+	send := func(s []uint64) error {
+		at, sizes, got = append(at, time.Now()), append(sizes, len(s)), append(got, s...)
+		return nil
+	}
+	err := steadyReply(context.Background(), beat, func(_ context.Context, emit func([]uint64) error) error {
+		time.Sleep(3 * beat) // the prompt
+		_ = emit([]uint64{1})
+		_ = emit([]uint64{2, 3})
+		_ = emit([]uint64{4, 5, 6})
+		time.Sleep(4*beat + beat/2)
+		return emit([]uint64{7})
+	}, send)
+	if err != nil || !slices.Equal(got, []uint64{1, 2, 3, 4, 5, 6, 7}) {
+		t.Fatalf("%v %v", got, err)
+	}
+	if !slices.Equal(sizes, []int{1, 3, 2, 0, 0, 1}) {
+		t.Errorf("slots held %v", sizes)
+	}
+	for i := range at {
+		if off := at[i].Sub(at[0]) - time.Duration(i)*beat; off < -beat/2 || off > beat/2 {
+			t.Errorf("slot %d is %v off the beat", i, off)
+		}
+	}
+}
+
+func TestSteadyReplyEnds(t *testing.T) {
+	boom := errors.New("boom")
+	one := func(ctx context.Context, emit func([]uint64) error) error {
+		if err := emit([]uint64{1}); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err := steadyReply(context.Background(), time.Millisecond, one, func([]uint64) error { return boom }); !errors.Is(err, boom) {
+		t.Errorf("send failed: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := steadyReply(ctx, time.Millisecond, one, func([]uint64) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("cancelled: %v", err)
+	}
+	if err := steadyReply(context.Background(), time.Millisecond, func(context.Context, func([]uint64) error) error { return boom }, nil); !errors.Is(err, boom) {
+		t.Errorf("run failed: %v", err)
+	}
+}
