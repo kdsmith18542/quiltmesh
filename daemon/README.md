@@ -763,7 +763,8 @@ and stage hidden-state/logit audits asynchronously. Metadata-only
 prompts/token values/logprobs/tensors).
 
 Operator route labels use
-`-operator-roots FILE` (or `QUILTMESH_OPERATOR_ROOTS`) with optional `-operator-cert FILE`
+`-operator-roots FILE` (or `QUILTMESH_OPERATOR_ROOTS`; the daemon defaults to
+the project's built-in public keys) with optional `-operator-cert FILE`
 `QUILTMESH_OPERATOR_CERT`) and repeatable `-operator-revocation FILE`
 (`QUILTMESH_OPERATOR_REVOCATIONS`, comma-separated); `qm-tracker` accepts
 `-operator-roots`/`QUILTMESH_OPERATOR_ROOTS` and

@@ -128,7 +128,7 @@ func main() {
 	signedCatalog := flag.String("signed-catalog", os.Getenv("QUILTMESH_SIGNED_CATALOG"), "directory with signed tiler-list.json and manifests/*.json to add to the catalogue")
 	trustRoots := flag.String("trust-roots", os.Getenv("QUILTMESH_TRUST_ROOTS"), "JSON file pinning index keys for -signed-catalog")
 	transparencyRoots := flag.String("transparency-roots", os.Getenv("QUILTMESH_TRANSPARENCY_ROOTS"), "JSON file pinning transparency-log keys; requires a proof bundle next to each signed manifest")
-	operatorRoots := flag.String("operator-roots", os.Getenv("QUILTMESH_OPERATOR_ROOTS"), "JSON file pinning project/operator role-certificate roots")
+	operatorRoots := flag.String("operator-roots", os.Getenv("QUILTMESH_OPERATOR_ROOTS"), "JSON file pinning project/operator role-certificate roots (default: the project's built-in public keys)")
 	operatorCert := flag.String("operator-cert", os.Getenv("QUILTMESH_OPERATOR_CERT"), "optional operator node role-certificate DSSE envelope (requires -operator-roots)")
 	updateState := flag.String("update-state", os.Getenv("QUILTMESH_UPDATE_STATE"), "optional update verification state file (requires -update-keys)")
 	updateKeys := flag.String("update-keys", os.Getenv("QUILTMESH_UPDATE_KEYS"), "optional pinned update-keys JSON file (enables /api/update)")
@@ -568,7 +568,11 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		return errors.New("-operator-roots is required with -operator-cert/-operator-revocation")
 	}
 	var routeLabels api.RouteLabelSource
-	var operatorVerifier *rolecert.RouteVerifier
+	// Without a roots file, only the project's own servers are recognized.
+	operatorVerifier, err := rolecert.ProjectVerifier()
+	if err != nil {
+		return fmt.Errorf("built-in operator roots: %w", err)
+	}
 	if operatorRoots != "" {
 		verifier, err := rolecert.LoadRouteVerifier(operatorRoots, operatorCert, operatorRevocations)
 		if err != nil {
