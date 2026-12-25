@@ -880,7 +880,9 @@ the helper exits fail-closed. See `spikes/results/P3d.md`.
   deterministic greedy/temperature/top-k/top-p/seed sampling -> local
   detokenize), with per-stage receipts/credit and multi-stage metadata;
   optional `decodeSteps` (1–8) drives stateful multi-step pipeline decode
-  using descriptor `states`. Both paths return reply text plus
+  using descriptor `states`. A model's reasoning is returned apart from its
+  answer, as `thinking` beside `reply` and as `{"thinking":"..."}` events in a
+  stream. Both paths return reply text plus
   metadata-only receipt/stage fields and daemon-derived route labels, never
   logging/persisting prompt/reply/token content. Catalog entries with signed
   tokenizer assets report `sharedReady: true`

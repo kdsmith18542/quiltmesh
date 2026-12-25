@@ -1203,6 +1203,9 @@ describe('Quiltmesh app with daemon API', () => {
 
     stream.pushEvent({ connecting: true });
     expect(await screen.findByText('Connecting to donors…')).toBeTruthy();
+    stream.pushEvent({ thinking: 'A plan nobody asked to see' });
+    expect(await screen.findByText('Thinking…')).toBeTruthy();
+    expect(screen.queryByText(/A plan nobody asked to see/)).toBeNull();
 
     stream.pushEvent({ delta: 'Hello __QM_EMAIL' });
     stream.pushEvent({ delta: '_1__' });

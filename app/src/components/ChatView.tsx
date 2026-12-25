@@ -268,6 +268,8 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                           <span>{describeWaiting(message.waitingPosition)}</span>
                           <span className="shared-chat-wait-note"> · Retrying automatically while you wait.</span>
                         </>
+                      ) : message.thinking ? (
+                        'Thinking…'
                       ) : (
                         'Connecting to donors…'
                       )}

@@ -153,6 +153,15 @@ func (f *fakeSharedTokenizer) EncodeChat(_ context.Context, m manifest.Manifest,
 	return append([]uint64(nil), f.encodeTokens...), nil
 }
 
+func (f *fakeSharedTokenizer) DecodeReply(ctx context.Context, m manifest.Manifest, _, output []uint64) (tokenizer.Reply, error) {
+	text, err := f.Decode(ctx, m, output)
+	thinking, answer, ok := strings.Cut(text, "</think>")
+	if !ok {
+		return tokenizer.Reply{Text: text}, err
+	}
+	return tokenizer.Reply{Thinking: thinking, Text: answer}, err
+}
+
 func (f *fakeSharedTokenizer) Decode(_ context.Context, m manifest.Manifest, tokens []uint64) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

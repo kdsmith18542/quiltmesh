@@ -101,12 +101,12 @@ func (s *Server) handlePlannedChainChat(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusBadGateway, "shared relay request failed")
 		return
 	}
-	reply, err := s.sharedTokenizer.Decode(r.Context(), entry.Manifest, resp.OutputTokens)
+	reply, err := s.sharedTokenizer.DecodeReply(r.Context(), entry.Manifest, promptTokens, resp.OutputTokens)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "shared tokenizer failed")
 		return
 	}
-	out := sharedChatTextResponse{Reply: reply, Manifest: resp.Manifest, Stages: resp.Stages}
+	out := sharedChatTextResponse{Reply: reply.Text, Thinking: reply.Thinking, Manifest: resp.Manifest, Stages: resp.Stages}
 	if len(resp.Stages) > 0 {
 		first := resp.Stages[0]
 		last := resp.Stages[len(resp.Stages)-1]
@@ -191,7 +191,7 @@ func (s *Server) streamPlannedChainChat(w http.ResponseWriter, r *http.Request, 
 
 	var mu sync.Mutex
 	var allTokens []uint64
-	sentText := ""
+	sent := map[string]string{} // text sent so far, by event name
 	waitingPos := 0
 	connecting := false
 	var decodeErr error
@@ -199,27 +199,26 @@ func (s *Server) streamPlannedChainChat(w http.ResponseWriter, r *http.Request, 
 		if decodeErr != nil || len(allTokens) == 0 {
 			return
 		}
-		decoded, err := s.sharedTokenizer.Decode(ctx, entry.Manifest, allTokens)
+		decoded, err := s.sharedTokenizer.DecodeReply(ctx, entry.Manifest, promptTokens, allTokens)
 		if err != nil {
 			decodeErr = err
 			cancel()
 			return
 		}
-		if !strings.HasPrefix(decoded, sentText) {
-			return
+		for _, part := range []struct{ event, text string }{{"thinking", decoded.Thinking}, {"delta", decoded.Text}} {
+			delta, ok := strings.CutPrefix(part.text, sent[part.event])
+			// Hold back a trailing replacement character: it can be the first
+			// bytes of a character whose remaining bytes arrive with the next token.
+			delta = strings.TrimRight(delta, "\uFFFD")
+			if !ok || delta == "" {
+				continue
+			}
+			if !send(map[string]string{part.event: delta}) {
+				cancel()
+				return
+			}
+			sent[part.event] += delta
 		}
-		delta := strings.TrimPrefix(decoded, sentText)
-		// Hold back a trailing replacement character: it can be the first
-		// bytes of a character whose remaining bytes arrive with the next token.
-		delta = strings.TrimRight(delta, "\uFFFD")
-		if delta == "" {
-			return
-		}
-		if !send(map[string]string{"delta": delta}) {
-			cancel()
-			return
-		}
-		sentText += delta
 	}
 	onTokens := func(tokens []uint64) {
 		mu.Lock()

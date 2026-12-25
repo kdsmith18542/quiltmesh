@@ -64,6 +64,15 @@ func (f *plannedAPITokenizer) EncodeChat(context.Context, manifest.Manifest, []t
 	return append([]uint64(nil), f.prompt...), nil
 }
 
+func (f *plannedAPITokenizer) DecodeReply(ctx context.Context, m manifest.Manifest, _, output []uint64) (tokenizer.Reply, error) {
+	text, err := f.Decode(ctx, m, output)
+	thinking, answer, ok := strings.Cut(text, "</think>")
+	if !ok {
+		return tokenizer.Reply{Text: text}, err
+	}
+	return tokenizer.Reply{Thinking: thinking, Text: answer}, err
+}
+
 func (f *plannedAPITokenizer) Decode(_ context.Context, _ manifest.Manifest, tokens []uint64) (string, error) {
 	f.mu.Lock()
 	f.decodes = append(f.decodes, append([]uint64(nil), tokens...))
@@ -174,6 +183,41 @@ func TestSharedChatStreams(t *testing.T) {
 	}
 	if ps, _ := events[doneAt]["projectServers"].(bool); !ps {
 		t.Fatalf("done event = %v, want projectServers true", events[doneAt])
+	}
+}
+
+func TestSharedChatKeepsThinkingApart(t *testing.T) {
+	req := &plannedAPIRequester{}
+	req.fn = func(_ context.Context, r sharedrequester.PlannedRequest) (*sharedrequester.PipelineResponse, error) {
+		if r.OnTokens != nil {
+			r.OnTokens([]uint64{1})
+			r.OnTokens([]uint64{2})
+		}
+		return &sharedrequester.PipelineResponse{Manifest: r.Model.Manifest, OutputTokens: []uint64{1, 2, 3}}, nil
+	}
+	tok := &plannedAPITokenizer{prompt: []uint64{11}}
+	tok.decode = func(tokens []uint64) (string, error) {
+		return []string{"pl</think>", "plan</think>", "plan</think>answer"}[len(tokens)-1], nil
+	}
+	env := setupPlannedChat(t, req, tok)
+	ask := func(stream string) string {
+		return request(env.srv.Handler(), http.MethodPost, "/api/models/qwen3-8b-q4km/shared-chat",
+			`{"messages":[{"role":"user","content":"hi"}],"enableThinking":true,"stream":`+stream+`}`).Body.String()
+	}
+	got := map[string]string{}
+	for _, ev := range parseSSE(t, ask("true")) {
+		for _, name := range []string{"thinking", "delta"} {
+			if s, ok := ev[name].(string); ok {
+				got[name] += s
+			}
+		}
+	}
+	if got["thinking"] != "plan" || got["delta"] != "answer" {
+		t.Fatalf("stream = %v", got)
+	}
+	var whole struct{ Reply, Thinking string }
+	if err := json.Unmarshal([]byte(ask("false")), &whole); err != nil || whole.Reply != "answer" || whole.Thinking != "plan" {
+		t.Fatalf("reply = %+v, %v", whole, err)
 	}
 }
 

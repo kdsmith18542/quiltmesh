@@ -57,6 +57,8 @@ export interface ChatMessage {
   answeredByDraft?: string;
   /** Shared mode: this reply's place in the waiting line. */
   waitingPosition?: number;
+  /** The model is reasoning, or was when the reply ended. */
+  thinking?: boolean;
   /** Shared mode: waiting for the donor chain to load. */
   connecting?: boolean;
   /** Shared mode: the reply used project servers. */

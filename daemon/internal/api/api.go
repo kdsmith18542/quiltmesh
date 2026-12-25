@@ -208,7 +208,7 @@ type SharedRequester interface {
 type SharedTokenizer interface {
 	Encode(ctx context.Context, m manifest.Manifest, text string) ([]uint64, error)
 	EncodeChat(ctx context.Context, m manifest.Manifest, messages []tokenizer.ChatMessage, opts tokenizer.ChatOptions) ([]uint64, error)
-	Decode(ctx context.Context, m manifest.Manifest, tokens []uint64) (string, error)
+	DecodeReply(ctx context.Context, m manifest.Manifest, prompt, output []uint64) (tokenizer.Reply, error)
 }
 
 // UpdateController exposes threshold-signed update observation/installation
@@ -1055,6 +1055,7 @@ type sharedChatTextRequest struct {
 
 type sharedChatTextResponse struct {
 	Reply     string                                `json:"reply"`
+	Thinking  string                                `json:"thinking,omitempty"`
 	Manifest  string                                `json:"manifest"`
 	RequestID string                                `json:"requestId,omitempty"`
 	SessionID string                                `json:"sessionId,omitempty"`
@@ -1213,12 +1214,12 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadGateway, "shared relay request failed")
 			return
 		}
-		reply, err := s.sharedTokenizer.Decode(r.Context(), entry.Manifest, resp.OutputTokens)
+		reply, err := s.sharedTokenizer.DecodeReply(r.Context(), entry.Manifest, promptTokens, resp.OutputTokens)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "shared tokenizer failed")
 			return
 		}
-		out := sharedChatTextResponse{Reply: reply, Manifest: resp.Manifest, Stages: resp.Stages}
+		out := sharedChatTextResponse{Reply: reply.Text, Thinking: reply.Thinking, Manifest: resp.Manifest, Stages: resp.Stages}
 		if len(resp.Stages) > 0 {
 			first := resp.Stages[0]
 			last := resp.Stages[len(resp.Stages)-1]
@@ -1246,13 +1247,13 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "shared relay request failed")
 		return
 	}
-	reply, err := s.sharedTokenizer.Decode(r.Context(), entry.Manifest, resp.OutputTokens)
+	reply, err := s.sharedTokenizer.DecodeReply(r.Context(), entry.Manifest, promptTokens, resp.OutputTokens)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "shared tokenizer failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, sharedChatTextResponse{
-		Reply: reply, Manifest: resp.Manifest, RequestID: resp.RequestID,
+		Reply: reply.Text, Thinking: reply.Thinking, Manifest: resp.Manifest, RequestID: resp.RequestID,
 		SessionID: resp.SessionID, LeaseID: resp.LeaseID, DonorID: resp.DonorID,
 		ReceiptID: resp.ReceiptID, Receipt: resp.Receipt, Labels: resp.Labels,
 	})

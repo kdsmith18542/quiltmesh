@@ -401,6 +401,7 @@ export interface SharedChatHandlers {
   onLabels?: (labels: ApiTrustLabels) => void;
   onWaiting?: (position: number) => void;
   onConnecting?: () => void;
+  onThinking?: () => void;
   onDelta?: (delta: string) => void;
 }
 
@@ -694,6 +695,7 @@ export const daemonApi = {
           labels?: unknown;
           waiting?: { position?: unknown };
           connecting?: unknown;
+          thinking?: unknown;
           delta?: unknown;
           done?: unknown;
           projectServers?: unknown;
@@ -717,6 +719,10 @@ export const daemonApi = {
         }
         if (parsed.connecting === true) {
           handlers.onConnecting?.();
+          continue;
+        }
+        if (typeof parsed.thinking === 'string') {
+          handlers.onThinking?.();
           continue;
         }
         if (typeof parsed.delta === 'string') {

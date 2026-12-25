@@ -388,6 +388,10 @@ export default function App() {
     const appendDelta = (delta: string) => {
       updateAssistant((message) => ({ ...message, content: message.content + delta }));
     };
+    const emptyReply = (message: ChatMessage) =>
+      message.thinking
+        ? 'The model ran out of room while thinking, before it could answer. Try a shorter question.'
+        : 'The model returned an empty reply.';
     const finishCompleted = (content?: string, projectServers = false) => {
       updateAssistant((message) => ({
         ...message,
@@ -401,8 +405,8 @@ export default function App() {
         partial: false,
         retryable: false,
         content: content !== undefined
-          ? (content || 'The model returned an empty reply.')
-          : (message.content || 'The model returned an empty reply.'),
+          ? (content || emptyReply(message))
+          : (message.content || emptyReply(message)),
       }));
     };
     const finishAborted = () => {
@@ -460,9 +464,10 @@ export default function App() {
             if (position > 0) updateAssistant({ waitingPosition: position, connecting: false });
           },
           onConnecting: () => updateAssistant({ connecting: true, waitingPosition: undefined }),
+          onThinking: () => updateAssistant({ thinking: true, waitingPosition: undefined }),
           onDelta: (delta) => {
             rawReply += delta;
-            updateAssistant({ content: vault.restore(rawReply) });
+            updateAssistant({ content: vault.restore(rawReply), thinking: false });
           },
         })
         .then((result) => {
