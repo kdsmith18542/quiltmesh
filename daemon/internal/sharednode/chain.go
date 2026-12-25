@@ -32,6 +32,9 @@ const (
 	// chainReceiptWait bounds how long a finished donor holds its slot for a
 	// receipt.
 	chainReceiptWait = 30 * time.Second
+	// chainGoneWait bounds how long a donor whose neighbour left waits for the
+	// requester to end the reply.
+	chainGoneWait = 10 * time.Second
 )
 
 // ChainLinkNames returns the links stage sends and receives on in a chain of
@@ -433,11 +436,7 @@ func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error
 	}); err != nil {
 		return fmt.Errorf("%w: send chain_closed: %v", ErrProtocol, err)
 	}
-	wait := s.cfg.ReceiptWait
-	if wait <= 0 {
-		wait = chainReceiptWait
-	}
-	signing, cancelSigning := context.WithTimeout(leased, wait)
+	signing, cancelSigning := context.WithTimeout(leased, s.receiptWait())
 	defer cancelSigning()
 	donorID := identity.NodeID(s.cfg.DonorKey.Public().(ed25519.PublicKey))
 	_, err = donorReceiveAndCountersign(signing, s.control, s.cfg.DonorKey, func(r reciprocity.Receipt) error {
@@ -513,12 +512,26 @@ func (s *chainSession) open(ctx context.Context) error {
 	return first
 }
 
+func (s *chainSession) receiptWait() time.Duration {
+	if s.cfg.ReceiptWait > 0 {
+		return s.cfg.ReceiptWait
+	}
+	return chainReceiptWait
+}
+
 func (s *chainSession) bridge(ctx context.Context) {
 	send, receive := s.links[0], s.links[1]
 	report := func(err error) {
-		// A nil error is the neighbour closing the link; the control session
-		// says whether that was the end of the reply.
-		if err != nil && ctx.Err() == nil {
+		if err == nil {
+			// The neighbour closed the link. The requester ends the reply on the
+			// control session, unless it has gone too.
+			select {
+			case <-ctx.Done():
+			case <-time.After(min(s.receiptWait(), chainGoneWait)):
+			}
+			err = errors.New("the neighbour left and the requester did not end the reply")
+		}
+		if ctx.Err() == nil {
 			s.broken <- fmt.Errorf("%w: %w", errChainLink, err)
 		}
 	}

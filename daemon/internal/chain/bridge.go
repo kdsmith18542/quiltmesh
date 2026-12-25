@@ -181,6 +181,7 @@ type mux struct {
 	cancel context.CancelFunc
 	app    net.Conn
 	pumped chan error
+	ended  chan struct{} // closed when the link has said goodbye
 
 	wmu sync.Mutex // one record at a time
 
@@ -190,11 +191,12 @@ type mux struct {
 }
 
 func startMux(ctx context.Context, c stagelink.Courier, s *relaywire.Session, minFrame int) *mux {
-	m := &mux{pumped: make(chan error, 1), conns: map[uint32]*muxConn{}}
+	m := &mux{pumped: make(chan error, 1), ended: make(chan struct{}), conns: map[uint32]*muxConn{}}
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	app, link := net.Pipe()
 	m.app = app
 	go func() {
+		defer close(m.ended)
 		m.pumped <- stagelink.Pump(m.ctx, link, c, s, stagelink.Options{MinFrame: minFrame, Coalesce: -1})
 	}()
 	context.AfterFunc(m.ctx, func() { app.Close() })
@@ -209,8 +211,9 @@ func (m *mux) stop() {
 		mc.conn.Close()
 	}
 	m.mu.Unlock()
-	m.app.Close()
 	m.cancel()
+	m.app.Close()
+	<-m.ended
 }
 
 // result prefers the caller's cancellation, then the demux error, then how the

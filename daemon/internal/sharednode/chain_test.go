@@ -374,6 +374,22 @@ func TestChainDonorStopsWhenALinkBreaks(t *testing.T) {
 	}
 }
 
+func TestChainDonorsStopAfterTheRequesterVanishes(t *testing.T) {
+	r := newChainRig(t)
+	short := func(c *ChainDonor) { c.ReceiptWait = 200 * time.Millisecond }
+	nodes := []*chainNode{r.node(0, 3, short), r.node(1, 3, short), r.node(2, 3, short)}
+	r.build(nodes)
+	nodes[0].stop()
+	for _, n := range nodes {
+		if err := r.wait(n); err == nil {
+			t.Errorf("stage %d ended without an error", n.stage)
+		}
+		if !n.worker.Closed() {
+			t.Errorf("stage %d: worker left running", n.stage)
+		}
+	}
+}
+
 func testSplits(count uint64) []uint64 {
 	var out []uint64
 	for i := range count - 1 {

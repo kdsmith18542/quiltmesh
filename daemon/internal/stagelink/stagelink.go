@@ -23,6 +23,10 @@ const (
 	DefaultCoalesce = time.Millisecond
 )
 
+// farewellWait bounds how long an ended link still posts frames, so that the peer
+// learns of the end.
+const farewellWait = 2 * time.Second
+
 // maxPending bounds the frames held while waiting for an earlier one.
 const maxPending = 256
 
@@ -81,7 +85,8 @@ func (o Options) withDefaults() Options {
 
 // Pump copies bytes both ways between c and the peer until either side closes,
 // then closes c and sess. It returns nil when a side closed, ctx.Err() when
-// ctx ended first, and otherwise the error that broke the link.
+// ctx ended first, and otherwise the error that broke the link. When ctx ended,
+// the peer is told that this side closed.
 func Pump(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Session, o Options) error {
 	o = o.withDefaults()
 	linkCtx, cancel := context.WithCancel(ctx)
@@ -98,15 +103,30 @@ func Pump(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Sess
 			result = err
 			cancel()
 			c.Close()
-			sess.Close()
 		})
 	}
 	if tc, ok := c.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
-	go send(linkCtx, c, courier, sess, o, done)
+	// Frames being posted when ctx ends still leave: the peer reads in order.
+	postCtx, stopPosts := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopPosts()
+	defer context.AfterFunc(linkCtx, func() {
+		if ctx.Err() == nil {
+			stopPosts()
+			return
+		}
+		time.AfterFunc(farewellWait, stopPosts)
+	})()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		send(linkCtx, postCtx, c, courier, sess, o, done)
+	}()
 	receive(linkCtx, c, courier, sess, o, done)
 	done(nil)
+	<-sent
+	sess.Close()
 	return result
 }
 
@@ -114,7 +134,8 @@ func Pump(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Sess
 // seals everything queued (up to MaxFrame) into one frame and posts it. Bytes
 // that arrive while every sender is busy therefore leave together. Sealing
 // happens under the queue lock, so sequence numbers follow byte order.
-func send(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Session, o Options, done func(error)) {
+// Once ctx ends it posts only the frame that signals close, if postCtx allows.
+func send(ctx, postCtx context.Context, c net.Conn, courier Courier, sess *relaywire.Session, o Options, done func(error)) {
 	var (
 		mu      sync.Mutex
 		cond    = sync.NewCond(&mu)
@@ -164,7 +185,10 @@ func send(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Sess
 				for len(queued) == 0 && !eof {
 					cond.Wait()
 				}
-				if ctx.Err() != nil || (len(queued) == 0 && sentEOF) {
+				if ctx.Err() != nil {
+					queued = nil
+				}
+				if len(queued) == 0 && sentEOF || postCtx.Err() != nil {
 					mu.Unlock()
 					return
 				}
@@ -183,7 +207,7 @@ func send(ctx context.Context, c net.Conn, courier Courier, sess *relaywire.Sess
 					done(fmt.Errorf("stagelink: seal: %w", err))
 					return
 				}
-				if err := courier.Send(ctx, frame); err != nil {
+				if err := courier.Send(postCtx, frame); err != nil {
 					done(fmt.Errorf("stagelink: send: %w", err))
 					return
 				}

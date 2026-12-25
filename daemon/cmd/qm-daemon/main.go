@@ -1081,10 +1081,12 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	configPath := filepath.Join(stateDir, "daemon.json")
 	defer os.Remove(configPath)
 
+	requests, endRequests := context.WithCancel(context.Background())
+	defer endRequests()
 	httpSrv := &http.Server{
 		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return context.Background() },
+		BaseContext:       func(net.Listener) context.Context { return requests },
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -1108,10 +1110,16 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			stop()
 		}()
 	}
+	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		// Donors of a reply that is under way, or that only filler follows,
+		// must hear that this daemon is leaving.
+		endRequests()
+		sharedService.EndTails(shutdownCtx)
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 	if apiLn.pipe != "" {
@@ -1125,5 +1133,6 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-closed // Serve returns as soon as the shutdown begins
 	return nil
 }

@@ -113,7 +113,7 @@ func TestRequestWithTail(t *testing.T) {
 		t.Fatal("the chain ended with its reply")
 	case <-time.After(20 * time.Millisecond):
 	}
-	c.svc.tails.cut(context.Background())
+	c.svc.EndTails(context.Background())
 	select {
 	case <-left:
 	case <-time.After(time.Second):

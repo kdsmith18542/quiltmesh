@@ -66,6 +66,11 @@ func (t *chainTails) cut(ctx context.Context) {
 	}
 }
 
+// EndTails ends the filler of the replies already returned and waits a short
+// while for their donors. Call it before the process exits: a donor that hears
+// nothing stays held.
+func (s *Service) EndTails(ctx context.Context) { s.tails.cut(ctx) }
+
 // requestWithTail runs req and returns once the reply is complete. early reports
 // that the chain is still sending filler then. In that case ctx no longer ends
 // it, its receipts are applied when it closes, and leave is called after that.
