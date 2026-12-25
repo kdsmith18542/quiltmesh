@@ -103,7 +103,7 @@ func (s *Service) SeedStatus() SeedStatus {
 		} else {
 			st.Seeding++
 			if st.Reach != SeedReachPublic {
-				st.Reach = ticketReach(withExternalAddr(seed.ticket, s.sidecar.externalAddr()))
+				st.Reach = ticketReach(withExternalAddr(seed.ticket, s.sidecar.externalAddr()), s.sidecar != nil && s.sidecar.relayUp.Load())
 			}
 		}
 	}

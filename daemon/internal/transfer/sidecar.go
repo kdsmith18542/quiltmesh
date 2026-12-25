@@ -33,6 +33,7 @@ type sidecarEvent struct {
 	Peers     []json.RawMessage `json:"peers"`
 	Outboard  []byte            `json:"outboard"`
 	Addr      string            `json:"addr"`
+	Connected bool              `json:"connected"`
 }
 
 type sidecar struct {
@@ -57,6 +58,8 @@ type sidecar struct {
 	// behindNAT is set when the router opened a port but is itself behind
 	// another NAT, so its address is not public.
 	behindNAT atomic.Bool
+	// relayUp is set while the relay that introduces peers is connected.
+	relayUp atomic.Bool
 
 	writeMu sync.Mutex
 
@@ -211,6 +214,10 @@ func (s *sidecar) readLoop(out io.Reader, cmd *exec.Cmd, done chan struct{}) {
 			s.setExternal(ev.Addr)
 			continue
 		}
+		if ev.Ev == "relay" {
+			s.relayUp.Store(ev.Connected)
+			continue
+		}
 		s.subsMu.Lock()
 		ch := s.subs[ev.ID]
 		s.subsMu.Unlock()
@@ -224,6 +231,7 @@ func (s *sidecar) readLoop(out io.Reader, cmd *exec.Cmd, done chan struct{}) {
 	_ = cmd.Wait()
 	s.external.Store(nil)
 	s.behindNAT.Store(false)
+	s.relayUp.Store(false)
 	close(done)
 	s.startMu.Lock()
 	onExit := s.onExit

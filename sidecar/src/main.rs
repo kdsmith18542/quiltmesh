@@ -14,7 +14,8 @@
 //!   shutdown {id}                           -> ack {id}
 //!
 //! Sent unasked: upload/download {bytes}, and external_addr {addr} when the
-//! router opens a port for seeding (empty when it closes).
+//! router opens a port for seeding (empty when it closes), and
+//! relay {connected} when the relay connection used for seeding changes.
 //!
 //! Bulk bytes never cross IPC: the sidecar writes verified pieces straight
 //! into the sparse model file. Bulk bytes never go through relays: only

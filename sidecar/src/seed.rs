@@ -15,6 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use bao_tree::{BaoTree, BlockSize, ChunkNum, ChunkRanges, io::outboard::PostOrderMemOutboard};
+use iroh::Watcher;
 use iroh::{
     EndpointAddr, EndpointId,
     protocol::{AcceptError, ProtocolHandler, Router},
@@ -287,6 +288,21 @@ impl SeedService {
         }
         let ep = make_endpoint(bind, vec![ALPN.to_vec()]).await?;
         if !crate::configured_relays()?.is_empty() {
+            let mut status = ep.home_relay_status();
+            let events = self.events.clone();
+            tokio::spawn(async move {
+                let mut last = false;
+                loop {
+                    let connected = status.get().iter().any(|r| r.is_connected());
+                    if connected != last {
+                        last = connected;
+                        let _ = events.send(serde_json::json!({"ev": "relay", "connected": connected}));
+                    }
+                    if status.updated().await.is_err() {
+                        break;
+                    }
+                }
+            });
             let _ = tokio::time::timeout(Duration::from_secs(5), ep.online()).await;
         }
         let addr = ticket_addr(&ep, bind)?;

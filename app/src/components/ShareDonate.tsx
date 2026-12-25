@@ -83,13 +83,13 @@ function waitingReason(
   if (!settings.seeding || settings.paused) return null;
   if (power?.onBattery) {
     return power.known
-      ? 'Seeding is waiting: this PC is running on battery power.'
-      : "Seeding is waiting: this PC's power source can't be determined.";
+      ? 'Waiting: this PC is running on battery power.'
+      : "Waiting: this PC's power source can't be determined.";
   }
   if (settings.idleOnly && idle && !idle.idle) {
     return idle.known
-      ? 'Seeding waits until you have been idle for 5 minutes.'
-      : "Seeding is waiting: idle time can't be determined while idle-only is on.";
+      ? 'Waiting until you have been idle for 5 minutes.'
+      : "Waiting: can't tell if you are away. Choose Always to share anyway.";
   }
   return null;
 }
@@ -199,12 +199,8 @@ export function ShareDonate({
     <div className="page">
       <header className="page-head">
         <div>
-          <span className="eyebrow">Local inference / Shared mode</span>
           <h1>Local by default. Shared only if you choose.</h1>
-          <p className="page-lead">
-            Local inference is private and shares nothing unless you choose to share your downloads. Shared mode is an explicit opt-in for shared inference
-            and/or capped donation.
-          </p>
+          <p className="page-lead">Everything here is optional. Stop anytime.</p>
         </div>
         <div className={`sharing-state state-${!settings.sharedMode ? 'off' : settings.paused ? 'paused' : 'on'}`}>
           <span className="status-dot" />
@@ -229,30 +225,20 @@ export function ShareDonate({
         <section className="card notice-card" role="status">
           <div className="notice-icon"><Icon name="shield" size={20} /></div>
           <div>
-            <strong>
-              OS sandbox is {sandbox.mode === 'degraded' ? 'partially available' : 'unavailable'} on this PC.
-            </strong>
-            <p>
-              {sandbox.layers
-                .filter((layer) => layer.status !== 'enforced')
-                .map((layer) => `${layer.name}: ${layer.status}${layer.reason ? ` (${layer.reason})` : ''}`)
-                .join('; ')}.
-              {' '}Local inference still works, but kernel limits and isolation may be weaker than reported by a fully enforced sandbox.
-            </p>
+            <strong>Some extra protection is off on this PC.</strong>
+            <p>Quiltmesh still works, but it is less isolated from the rest of your PC.</p>
+            <details className="more">
+              <summary>More</summary>
+              <p className="fine-print">
+                {sandbox.layers
+                  .filter((layer) => layer.status !== 'enforced')
+                  .map((layer) => `${layer.name}: ${layer.status}${layer.reason ? ` (${layer.reason})` : ''}`)
+                  .join('; ')}
+              </p>
+            </details>
           </div>
         </section>
       )}
-
-      <section className="card notice-card">
-        <div className="notice-icon"><Icon name="shield" size={20} /></div>
-        <div>
-          <strong>Your files stay yours.</strong>
-          <p>
-            Quiltmesh stores only models you chose to download or explicitly opted to cache. There are no background
-            downloads for other people, and you can delete local models anytime in Library &amp; downloads.
-          </p>
-        </div>
-      </section>
 
       <section className="card">
         <div className="toggle-card">
@@ -260,19 +246,9 @@ export function ShareDonate({
             checked={settings.sharedMode}
             onChange={setSharedMode}
             label="Enable Shared mode"
-            description="Off: Local inference — private, no donation, and no peer-to-peer traffic unless you share your downloads below. On: opt in to Shared mode shared inference and/or contribution; ordinary donors can read prompts, answers and embedding inputs they compute, and you can lower every limit or leave anytime. Enabling Shared mode or raising limits opens a native confirmation dialog."
+            description="Other people's PCs can help run models. They can read the prompts, answers and embeddings they work on."
           />
         </div>
-        {settings.sharedMode && (
-          <p className="fine-print">
-            Shared mode warning: requests can be computed by other people's machines, which can read what they compute —
-            prompts, answers and embedding inputs alike. Embeddings are derived from the input and can reveal topic and
-            similarity, so treat them like the text they come from.
-            Local inference remains the private option. Turning Shared mode off stops all Shared work, seeds, listeners
-            and port mappings immediately. Enabling Shared mode, enabling seeding or raising a cap requires native
-            confirmation on this PC; lowering limits and leaving Shared mode do not.
-          </p>
-        )}
       </section>
 
       <div className="share-grid">
@@ -312,9 +288,9 @@ export function ShareDonate({
             </div>
             <p className="fine-print">
               {settings.idleOnly
-                ? 'Shares after 5 minutes without keyboard or mouse input, and stops when you come back.'
-                : 'Shares while you use the PC too, never more than the limits you set below.'}
-              {' '}Sharing always pauses on battery power and on metered connections when detected.
+                ? 'Starts after 5 minutes away, and stops when you come back.'
+                : 'Shares while you use the PC too.'}
+              {' '}Pauses on battery and metered connections.
             </p>
           </div>
 
@@ -324,7 +300,7 @@ export function ShareDonate({
                 checked={settings.seeding && !settings.paused}
                 onChange={(next) => update({ seeding: next, paused: false })}
                 label="Share models I downloaded"
-                description="Help other people download files you already chose to keep on this PC. Only these files, never other models. Works in Local inference too. The people downloading and the tracker can see your IP address and which models you share."
+                description="Others can download them from you. They and our servers can see your IP address and what you share."
               />
               {settings.seeding && !settings.paused && (
                 <div className="cap-control">
@@ -341,10 +317,6 @@ export function ShareDonate({
                     />
                     <span className="range-value">{settings.uploadCapPct}% max</span>
                   </div>
-                  <p className="fine-print">
-                    Hard ceiling is 10% of your upload connection. When enabled, completed downloads are shared from this PC by the local transfer sidecar. Only the models you
-                    chose to download are served; no other model is fetched for other users.
-                  </p>
                   <label htmlFor="download-cap">Download limit</label>
                   <div className="range-row">
                     <input
@@ -358,10 +330,7 @@ export function ShareDonate({
                     />
                     <span className="range-value">{settings.downCapPct}% max</span>
                   </div>
-                  <p className="fine-print">
-                    Caps peer-to-peer piece downloads at this percentage of your downlink connection. HTTPS fallback
-                    remains available, and Local mode is never rate-limited by donation caps.
-                  </p>
+                  <p className="fine-print">Percent of your internet speed.</p>
                   {seedView ? (
                     <div className={`seed-status seed-status-${seedView.tone}`} role="status">
                       <span className="status-dot" />
@@ -377,17 +346,6 @@ export function ShareDonate({
               )}
             </div>
 
-            <div className="toggle-card is-later">
-              <Toggle
-                checked={settings.sharedMode && settings.storageCache}
-                onChange={(next) => update({ storageCache: next })}
-                label="Store a small cache for others"
-                description="Shared mode: a separate opt-in for caching pieces of models you agree to hold. Never stores models without permission."
-                badge="Later phase"
-                disabled
-              />
-            </div>
-
             <div className={`toggle-card${settings.sharedMode ? '' : ' is-later'}`}>
               <div className={`toggle-row${settings.sharedMode ? '' : ' is-disabled'}`}>
                 <div className="toggle-copy">
@@ -396,7 +354,7 @@ export function ShareDonate({
                   </div>
                   <p className="toggle-description">
                     {settings.sharedMode
-                      ? 'Choose how much of your CPU time, GPU time, memory and graphics memory Shared mode may use. Your PC only ever holds pieces of a model. People whose requests run on your PC may be readable by you, and yours by them.'
+                      ? 'How much of your processor, graphics card and memory others may use.'
                       : 'Available in Shared mode.'}
                   </p>
                 </div>
@@ -423,7 +381,7 @@ export function ShareDonate({
                 <p className="fine-print">
                   {shareDraft === 0
                     ? 'Nothing is shared.'
-                    : `Up to ${shareDraft}% of CPU and GPU time, memory and graphics memory. Raising it asks you to confirm; lowering takes effect at once.`}
+                    : 'Raising this asks you to confirm.'}
                 </p>
               </div>
             </div>
@@ -432,15 +390,11 @@ export function ShareDonate({
 
         <div className="share-side">
           <section className="card">
-            <h2 className="card-title">Hard caps</h2>
-            <p className="muted-text small-text">
-              These are ceilings, not usage targets. You can lower them or pause sharing; nothing remote can raise them.
-            </p>
+            <h2 className="card-title">Most it can use</h2>
             <ul className="cap-list">
-              <li><span><Icon name="cpu" size={15} /> CPU</span><strong>≤ {envShare}% (your choice)</strong></li>
-              <li><span><Icon name="zap" size={15} /> GPU</span><strong>≤ {envShare}% (your choice)</strong></li>
-              <li><span><Icon name="drive" size={15} /> Disk cache</span><strong>≤ 10% · max 50 GB</strong></li>
-              <li><span><Icon name="wifi" size={15} /> Bandwidth</span><strong>≤ 10% up/down · 50 GiB/month upload</strong></li>
+              <li><span><Icon name="cpu" size={15} /> Processor</span><strong>{envShare}%</strong></li>
+              <li><span><Icon name="zap" size={15} /> Graphics card</span><strong>{envShare}%</strong></li>
+              <li><span><Icon name="wifi" size={15} /> Internet</span><strong>10%, 54 GB upload a month</strong></li>
               <li><span><Icon name="clock" size={15} /> Hours</span><strong>{settings.idleOnly ? 'When idle' : 'Always'}</strong></li>
             </ul>
           </section>
@@ -457,8 +411,8 @@ export function ShareDonate({
               </div>
               <div>
                 <div className="meter-head">
-                  <span>CPU duty</span>
-                  <span>{governor ? `${cpuUsedPct.toFixed(1)}% of window · cap ${cpuCapPct}%` : `cap ${cpuCapPct}%`}</span>
+                  <span>Processor</span>
+                  <span>{governor ? `${cpuUsedPct.toFixed(1)}% · limit ${cpuCapPct}%` : `limit ${cpuCapPct}%`}</span>
                 </div>
                 <div className="meter-track">
                   <span style={{ width: `${capRelativeWidth(cpuUsedPct, cpuCapPct)}%` }} />
@@ -466,13 +420,13 @@ export function ShareDonate({
               </div>
               <div>
                 <div className="meter-head">
-                  <span>GPU duty</span>
+                  <span>Graphics card</span>
                   <span>
                     {governor && !gpuUnavailable
-                      ? `${gpuUsedPct.toFixed(1)}% of window · cap ${gpuCapPct}%`
+                      ? `${gpuUsedPct.toFixed(1)}% · limit ${gpuCapPct}%`
                       : gpuUnavailable
-                        ? `cap ${gpuCapPct}% · unavailable`
-                        : `cap ${gpuCapPct}%`}
+                        ? `limit ${gpuCapPct}% · unavailable`
+                        : `limit ${gpuCapPct}%`}
                   </span>
                 </div>
                 <div className="meter-track">
@@ -482,10 +436,21 @@ export function ShareDonate({
               </div>
               <div>
                 <div className="meter-head">
+                  <span>Downloaded from others</span>
+                  <span>{formatBytes(downloadBytes)}</span>
+                </div>
+                <div className="meter-track"><span style={{ width: downloadBytes > 0 ? '100%' : '0%' }} /></div>
+              </div>
+            </div>
+            <details className="more">
+              <summary>More</summary>
+              <div className="meter-list">
+              <div>
+                <div className="meter-head">
                   <span>RAM</span>
                   <span>
                     {device && ramTotal > 0
-                      ? `${formatBytes(ramUsed)} used of ${formatBytes(ramTotal)}${ramCap ? ` · donation cap ${formatBytes(ramCap)}` : ''}`
+                      ? `${formatBytes(ramUsed)} used of ${formatBytes(ramTotal)}${ramCap ? ` · limit ${formatBytes(ramCap)}` : ''}`
                       : 'Unavailable'}
                   </span>
                 </div>
@@ -497,8 +462,8 @@ export function ShareDonate({
                   <span>
                     {device
                       ? diskTotal > 0
-                        ? `${formatBytes(diskFree)} free of ${formatBytes(diskTotal)}${diskCap ? ` · cache cap ${formatBytes(diskCap)}` : ''}${cache ? ` · cached ${formatBytes(cache.cacheBytes)}` : ''}`
-                        : `${formatBytes(diskFree)} free${diskCap ? ` · cache cap ${formatBytes(diskCap)}` : ''}${cache ? ` · cached ${formatBytes(cache.cacheBytes)}` : ''}`
+                        ? `${formatBytes(diskFree)} free of ${formatBytes(diskTotal)}${diskCap ? ` · limit ${formatBytes(diskCap)}` : ''}${cache ? ` · cached ${formatBytes(cache.cacheBytes)}` : ''}`
+                        : `${formatBytes(diskFree)} free${diskCap ? ` · limit ${formatBytes(diskCap)}` : ''}${cache ? ` · cached ${formatBytes(cache.cacheBytes)}` : ''}`
                       : 'Unavailable'}
                   </span>
                 </div>
@@ -506,14 +471,7 @@ export function ShareDonate({
               </div>
               <div>
                 <div className="meter-head">
-                  <span>Peer downloads · session</span>
-                  <span>{formatBytes(downloadBytes)}</span>
-                </div>
-                <div className="meter-track"><span style={{ width: downloadBytes > 0 ? '100%' : '0%' }} /></div>
-              </div>
-              <div>
-                <div className="meter-head">
-                  <span>Reciprocity · local ledger</span>
+                  <span>Credit with other PCs</span>
                   <span>
                     {reciprocity
                       ? `${reciprocity.peerCount} peer${reciprocity.peerCount === 1 ? '' : 's'} · ${formatBytes(reciprocity.totalBalance)} priority`
@@ -524,7 +482,7 @@ export function ShareDonate({
               </div>
               <div>
                 <div className="meter-head">
-                  <span>Portable receipts · earned</span>
+                  <span>Receipts for helping</span>
                   <span>
                     {portable
                       ? `${portable.receiptCount} collected · ${portableUnits} units`
@@ -536,9 +494,9 @@ export function ShareDonate({
                   <p className="fine-print">
                     {portable
                       ? portable.receiptCount > 0
-                        ? `Metadata-only receipts stored ${portable.persistent ? 'privately on this device' : 'in memory'}.${portable.issuerConfigured ? ' Redeem with the configured issuer for portable credit.' : ' No redemption issuer is configured.'}`
-                        : `No earned receipts collected yet.${portable.issuerConfigured ? ' Serve Shared work to earn portable credit.' : ' No redemption issuer is configured.'}`
-                      : 'Portable receipt wallet unavailable.'}
+                        ? `Stored ${portable.persistent ? 'privately on this device' : 'in memory'}.`
+                        : 'None yet.'
+                      : 'Unavailable.'}
                     {portable?.lastRedemption
                       ? ` Last redemption: ${portable.lastRedemption.receiptCount} receipt${portable.lastRedemption.receiptCount === 1 ? '' : 's'} · ${portable.lastRedemption.credited.toFixed(2)} credit${portable.lastRedemption.requesterLimited ? ' · requester cap reached' : ''}${portable.lastRedemption.capReached ? ' · daily cap reached' : ''}.`
                       : ''}
@@ -555,19 +513,8 @@ export function ShareDonate({
                   )}
                 </div>
               </div>
-            </div>
-            <p className="fine-print">
-              Upload shows the persisted monthly seeding total; peer downloads are session bytes fetched through the sidecar.
-              CPU/GPU duty, RAM, disk and VRAM meters come from local hardware/governor metadata, and Local inference is never
-              charged or killed. Activity entries are metadata only — no prompts, answers or tensors.
-            </p>
-          </section>
-
-          <section className="card">
-            <h2 className="card-title">Recent activity</h2>
-            <p className="muted-text small-text">
-              What the daemon did locally (metadata only).
-            </p>
+              </div>
+              <h3 className="more-title">Recent activity</h3>
             {recentActivity.length === 0 ? (
               <p className="fine-print">No activity recorded yet.</p>
             ) : (
@@ -581,6 +528,7 @@ export function ShareDonate({
                 ))}
               </ul>
             )}
+            </details>
           </section>
         </div>
       </div>

@@ -12,12 +12,12 @@ import (
 
 func TestTicketReachAndExternalAddr(t *testing.T) {
 	home := json.RawMessage(`{"id":"abc","addrs":[{"Ip":"127.0.0.1:4000"},{"Ip":"192.168.1.9:4000"},{"Ip":"[fe80::1]:4000"}]}`)
-	if got := ticketReach(home); got != SeedReachHome {
+	if got := ticketReach(home, true); got != SeedReachHome {
 		t.Fatalf("home ticket reach = %q", got)
 	}
 	ext := netip.MustParseAddrPort("8.8.4.4:5000")
 	out := withExternalAddr(home, &ext)
-	if ticketReach(out) != SeedReachPublic || !strings.Contains(string(out), `{"Ip":"8.8.4.4:5000"}`) || !strings.Contains(string(out), `"id":"abc"`) {
+	if ticketReach(out, false) != SeedReachPublic || !strings.Contains(string(out), `{"Ip":"8.8.4.4:5000"}`) || !strings.Contains(string(out), `"id":"abc"`) {
 		t.Fatalf("ticket with external address = %s", out)
 	}
 	if again := withExternalAddr(out, &ext); string(again) != string(out) {
@@ -33,7 +33,7 @@ func TestTicketReachAndExternalAddr(t *testing.T) {
 		`{"addrs":[]}`:                                   SeedReachHome,
 		`not json`:                                       "",
 	} {
-		if got := ticketReach(json.RawMessage(ticket)); got != want {
+		if got := ticketReach(json.RawMessage(ticket), true); got != want {
 			t.Errorf("reach of %s = %q, want %q", ticket, got, want)
 		}
 	}
@@ -81,6 +81,17 @@ func TestRouterPortIsAnnounced(t *testing.T) {
 	}
 	svc.sidecar.setExternal("")
 	waitSeedStatus(t, svc, func(s SeedStatus) bool { return s.Reach == SeedReachHome })
+}
+
+// A relay in the ticket counts only while it is connected.
+func TestTicketReachNeedsConnectedRelay(t *testing.T) {
+	ticket := json.RawMessage(`{"addrs":[{"Relay":"https://relay.example/"},{"Ip":"192.168.1.9:4000"}]}`)
+	if got := ticketReach(ticket, false); got != SeedReachHome {
+		t.Fatalf("reach with the relay down = %q", got)
+	}
+	if got := ticketReach(ticket, true); got != SeedReachPublic {
+		t.Fatalf("reach with the relay up = %q", got)
+	}
 }
 
 func TestSidecarReportsExternalAddr(t *testing.T) {

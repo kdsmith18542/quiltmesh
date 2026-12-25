@@ -52,8 +52,8 @@ func withExternalAddr(ticket json.RawMessage, external *netip.AddrPort) json.Raw
 }
 
 // ticketReach reports whether a ticket holds an address usable from the
-// internet: a public one, or a relay that helps two peers connect.
-func ticketReach(ticket json.RawMessage) string {
+// internet: a public one, or a connected relay that helps two peers connect.
+func ticketReach(ticket json.RawMessage, relayUp bool) string {
 	var t struct {
 		Addrs []map[string]string `json:"addrs"`
 	}
@@ -61,7 +61,7 @@ func ticketReach(ticket json.RawMessage) string {
 		return ""
 	}
 	for _, a := range t.Addrs {
-		if a["Relay"] != "" {
+		if relayUp && a["Relay"] != "" {
 			return SeedReachPublic
 		}
 		if ap, err := netip.ParseAddrPort(a["Ip"]); err == nil && publicAddr(ap.Addr()) {

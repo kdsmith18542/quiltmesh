@@ -723,8 +723,8 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
     fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
-    expect(await screen.findByText(/2\.5% of window · cap 10%/)).toBeTruthy();
-    expect(await screen.findByText(/1\.0% of window · cap 10%/)).toBeTruthy();
+    expect(await screen.findByText(/2\.5% · limit 10%/)).toBeTruthy();
+    expect(await screen.findByText(/1\.0% · limit 10%/)).toBeTruthy();
     expect(await screen.findByText(/1 limit kill/)).toBeTruthy();
     expect(await screen.findByText(/6\.00 GB used of 24\.00 GB/)).toBeTruthy();
     expect(await screen.findByText(/200\.00 GB free of 500\.00 GB/)).toBeTruthy();
@@ -754,7 +754,7 @@ describe('Quiltmesh app with daemon API', () => {
     await screen.findByText('Qwen3 0.6B');
     fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
     expect(await screen.findByText(/2 collected · 42 units/)).toBeTruthy();
-    expect(await screen.findByText(/stored privately on this device/)).toBeTruthy();
+    expect(await screen.findByText(/Stored privately on this device/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Redeem receipts' }));
     expect(await screen.findByText(/Portable receipts redeemed: 2 receipts, 42\.00 credit/)).toBeTruthy();
     expect(await screen.findByText(/0 collected · 0 units/)).toBeTruthy();
@@ -778,7 +778,7 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
     fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
-    expect(await screen.findByText(/OS sandbox is partially available/)).toBeTruthy();
+    expect(await screen.findByText(/Some extra protection is off on this PC/)).toBeTruthy();
     expect(await screen.findByText(/landlock: unavailable \(kernel without Landlock\)/)).toBeTruthy();
   });
 

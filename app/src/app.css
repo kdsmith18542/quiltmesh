@@ -1748,6 +1748,7 @@ h3 {
 }
 
 .share-grid {
+  margin-top: 18px;
   display: grid;
   grid-template-columns: 1.2fr 0.8fr;
   gap: 18px;
@@ -2871,4 +2872,23 @@ h3 {
 .used-memories ul {
   margin: 4px 0 0;
   padding-left: 18px;
+}
+
+.more {
+  margin-top: 10px;
+}
+
+.more > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.more > .meter-list {
+  margin-top: 12px;
+}
+
+.more-title {
+  margin: 16px 0 6px;
+  font-size: 13px;
 }
