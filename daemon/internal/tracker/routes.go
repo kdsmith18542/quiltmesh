@@ -456,7 +456,10 @@ func (t *Tracker) storeAnnounce(req RouteAnnounceRequest, sum [sha256.Size]byte,
 	if len(t.buckets) > 1024 {
 		t.pruneBucketsLocked(now)
 	}
-	if !t.allowAnnounceLocked(h.DonorID, now) {
+	// A project server lists a new session after every request it serves, so
+	// the limit would cap how many requests it can take.
+	projectServer := maintainer && h.Stage == WholeModelStage
+	if !projectServer && !t.allowAnnounceLocked(h.DonorID, now) {
 		return 0, tooMany("5", "route announce rate limit exceeded")
 	}
 	// The shared models are few, so chain donors of one need no room among the

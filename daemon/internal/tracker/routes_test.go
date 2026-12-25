@@ -324,6 +324,32 @@ func TestRouteAnnounceTrackerVerifiesPinnedOperatorCredentials(t *testing.T) {
 	if _, err := cli.AnnounceRoute(ctx, signed); err != nil {
 		t.Fatalf("announce route with pinned operator cert: %v", err)
 	}
+	// Only a certified whole-model route is free of the announce limit.
+	listed := func(stage string, times int) error {
+		h := hint
+		h.Stage = stage
+		proof, err := rolecert.SignPossession(key, RoutePossessionContext(h))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.OperatorPossession = base64.StdEncoding.EncodeToString(proof)
+		req, err := SignRouteAnnounce(h, key, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range times {
+			if _, err := cli.AnnounceRoute(ctx, req); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := listed(WholeModelStage, 30); err != nil {
+		t.Fatalf("certified whole-model route was limited: %v", err)
+	}
+	if err := listed("stage-0", 30); err == nil {
+		t.Fatal("other routes of a certified node are not limited")
+	}
 
 	otherKey := testKey(t)
 	otherPub := otherKey.Public().(ed25519.PublicKey)
