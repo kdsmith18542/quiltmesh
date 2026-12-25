@@ -1,7 +1,7 @@
 # P6 Shared mode assignment lab harness
 
 `p6_shared.py` runs the Shared mode assignment end-to-end lab on one Linux
-machine, with no donor configuration files: one tracker, one TLS relay, a
+machine, with no donor configuration files: one tracker, two TLS relays, a
 local HTTPS range mirror of the Qwen3 8B file, three automatic chain donors
 with different shares, one requester daemon with no model file, and a
 full-model `llama-server` for reference replies. Results:
@@ -68,5 +68,8 @@ rejected by Skippy's planner for `runtime-selection cpu`.
 6. Starts a first streaming chat, waits until the route is being used, and
    starts a second chat. Checks that the second reports a place in line and
    then answers.
-7. Abruptly kills a donor (preferring one holding a unique layer) and checks
+7. Stops the first of two relays and checks that all donors are listed on the
+   second and answer correctly, then starts it again and checks that they
+   return and answer.
+8. Abruptly kills a donor (preferring one holding a unique layer) and checks
    that tracker capacity reflects the loss within 60 seconds.

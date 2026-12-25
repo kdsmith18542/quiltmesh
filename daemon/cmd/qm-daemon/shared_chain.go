@@ -284,7 +284,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 		return &slicePrepareError{err}
 	}
 	plan.Chain.state.set(phaseReady)
-	peer, err := openSharedDonorPeer(sessionCtx, sharednet.PeerConfig{
+	peer, err := openSharedDonorPeer(sessionCtx, plan.Relays, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline, HTTP: httpClient,
 		IdentityKey: donorKey,

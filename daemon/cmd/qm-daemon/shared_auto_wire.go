@@ -27,7 +27,7 @@ import (
 // autoFlags turn on Shared inference with assigned layers.
 type autoFlags struct {
 	Enabled bool
-	Relay   string
+	Relays  []string // the preferred one first
 }
 
 // autoWiring is what the automatic donor takes from the daemon.
@@ -49,7 +49,7 @@ type autoWiring struct {
 }
 
 func newAutoDonor(auto autoFlags, chain chainFlags, w autoWiring) (*autoDonor, error) {
-	if auto.Relay == "" || len(w.trackers) == 0 || w.gov == nil {
+	if len(auto.Relays) == 0 || len(w.trackers) == 0 || w.gov == nil {
 		return nil, errors.New("-shared-relay, -tracker and the governor are needed")
 	}
 	models, err := chainplan.Models()
@@ -84,7 +84,8 @@ func newAutoDonor(auto autoFlags, chain chainFlags, w autoWiring) (*autoDonor, e
 			return nil, err
 		}
 		cfg := chainDonorSettings(run, m, resource)
-		cfg.RelayURL, cfg.RelayTicket, cfg.SessionID = auto.Relay, ticket, session
+		cfg.RelayURL, cfg.BackupRelayURLs = auto.Relays[0], auto.Relays[1:]
+		cfg.RelayTicket, cfg.SessionID = ticket, session
 		plan, err := buildSharedDonorPlan(cfg, w.entries, w.store, stageexec.Config{}, nil)
 		if err != nil {
 			return nil, err

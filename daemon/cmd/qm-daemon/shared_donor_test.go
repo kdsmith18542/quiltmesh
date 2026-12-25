@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -489,5 +490,22 @@ func TestRangeIsOnlyForChainDonors(t *testing.T) {
 		if _, err := f.load(t); err == nil {
 			t.Errorf("accepted %s on a gen donor", field)
 		}
+	}
+}
+
+func TestDonorConfigNamesBackupRelays(t *testing.T) {
+	f := newChainDonorFixture(t)
+	f.cfg["layer_start"], f.cfg["layer_end"] = 4, 12
+	f.cfg["backup_relay_urls"] = []string{"https://backup.example"}
+	plan, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{plan.RelayURL, "https://backup.example"}; !slices.Equal(plan.Relays.urls, want) {
+		t.Fatalf("relays = %v, want %v", plan.Relays.urls, want)
+	}
+	f.cfg["backup_relay_urls"] = []string{"http://backup.example"}
+	if _, err := f.load(t); err == nil {
+		t.Fatal("accepted a backup relay without TLS")
 	}
 }

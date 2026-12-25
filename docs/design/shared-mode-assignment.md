@@ -165,6 +165,23 @@ settings.
 6. If no tracker can plan, the daemon plans from the plain donor list with the
    same code, which lives in a shared package.
 
+### When a relay is down
+
+A donor has an ordered list of relays (`-shared-relay` more than once, or
+`backup_relay_urls` in a donor configuration file) and waits on one of them.
+
+- It uses the first one that answers, checked when it starts, after a failed
+  session and while it is on a backup.
+- A donor waiting on a relay that stops answering leaves it once the usual
+  repeats of a lost request have run out, about 12 seconds in all.
+- On a backup it checks the first relay every 15 seconds and returns after two
+  answers in a row, so that the donors of a chain gather on one relay again.
+  A session that has a requester is never moved.
+- The donor announces the relay it is on and requesters follow it, so they need
+  no list. A reply that is running when its relay stops is lost.
+- A donor that alone cannot reach the first relay waits on the backup, where it
+  is of use only with others.
+
 ### When everything is busy
 
 - If a model has full coverage but no free route, the tracker gives the
@@ -297,6 +314,8 @@ GPU cannot be used.
 - **End to end:** a tracker, a relay, three donors with no configuration files
   and one requester on one machine; the reply matches the full model on
   greedy sampling.
+- **Relay outage:** in the same setup with two relays, the first is stopped and
+  started again; the donors move and return, and replies stay right.
 - **By hand:** the same from the installed app, with a second PC asking.
 
 ## Order of work

@@ -269,11 +269,18 @@ type chainLoop struct {
 // before are trackers configured ahead of the working one.
 func startChainLoop(t *testing.T, plan *sharedDonorPlan, before ...string) *chainLoop {
 	t.Helper()
+	return startChainLoopOn(t, plan, func(relay string) donorRelays { return newDonorRelays(relay, nil) }, before...)
+}
+
+// relays names the donor's relays, given the URL of the loop's own.
+func startChainLoopOn(t *testing.T, plan *sharedDonorPlan, relays func(relay string) donorRelays, before ...string) *chainLoop {
+	t.Helper()
 	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 200 * time.Millisecond})
 	srv := httptest.NewTLSServer(relay.Handler())
 	t.Cleanup(func() { relay.Close(); srv.Close() })
 	l := &chainLoop{t: t, rt: newRouteTracker(t), relay: srv, plan: plan}
-	plan.RelayURL = srv.URL
+	plan.Relays = relays(srv.URL)
+	plan.RelayURL = plan.Relays.urls[0]
 	plan.MaxFirstQuantum, plan.FirstQuantum = 50*time.Millisecond, 2*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

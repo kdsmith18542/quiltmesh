@@ -140,7 +140,13 @@ func main() {
 	stageExecutor := flag.String("stage-executor", os.Getenv("QUILTMESH_STAGE_EXECUTOR"), "path to qm-stage-exec ONNX stage executor helper (default: QUILTMESH_STAGE_EXECUTOR or PATH; required when shared donor config has a stage)")
 	stageOnnxRuntime := flag.String("stage-onnxruntime", os.Getenv("QUILTMESH_ONNXRUNTIME"), "optional path to ONNX Runtime shared library loaded by qm-stage-exec")
 	sharedInference := flag.Bool("shared-inference", false, "in Shared mode, hold the model layers the tracker assigns (needs -tracker and -shared-relay)")
-	sharedRelay := flag.String("shared-relay", "", "relay URL for the assigned layers")
+	var sharedRelays []string
+	flag.Func("shared-relay", "relay URL for the assigned layers (repeatable; the later ones are used while the first does not answer)", func(v string) error {
+		if v = strings.TrimSpace(v); v != "" {
+			sharedRelays = append(sharedRelays, v)
+		}
+		return nil
+	})
 	skippyPath := flag.String("skippy", "", "path to the fork's skippy binary, for a chain donor")
 	skippyRuntime := flag.String("skippy-runtime", "", "skippy native runtime bundle directory")
 	chainPortBase := flag.Int("chain-port-base", 0, "first of three loopback ports a chain donor uses")
@@ -208,7 +214,7 @@ func main() {
 	if *localGPUFlag != "auto" && *localGPUFlag != "off" {
 		log.Fatalf("-local-gpu must be auto or off, got %q", *localGPUFlag)
 	}
-	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer, chainFlags{Skippy: *skippyPath, Runtime: *skippyRuntime, PortBase: *chainPortBase}, autoFlags{Enabled: *sharedInference, Relay: *sharedRelay}); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer, chainFlags{Skippy: *skippyPath, Runtime: *skippyRuntime, PortBase: *chainPortBase}, autoFlags{Enabled: *sharedInference, Relays: sharedRelays}); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -127,6 +127,9 @@ fn shared_args(enabled: bool, skippy_dir: Option<&Path>) -> Vec<String> {
         "-shared-inference".to_string(),
         "-shared-relay".to_string(),
         "https://relay1.quiltmesh.com".to_string(),
+        // Used while the first one does not answer.
+        "-shared-relay".to_string(),
+        "https://relay2.quiltmesh.com".to_string(),
     ];
     if let Some(dir) = skippy_dir {
         args.push("-skippy".to_string());
@@ -1151,6 +1154,7 @@ mod tests {
         };
         assert!(args.iter().any(|arg| arg == "-shared-inference"));
         assert!(has_pair("-shared-relay", "https://relay1.quiltmesh.com"));
+        assert!(has_pair("-shared-relay", "https://relay2.quiltmesh.com"));
         assert!(!args.iter().any(|arg| arg == "-skippy"));
         assert!(!args.iter().any(|arg| arg == "-skippy-runtime"));
     }

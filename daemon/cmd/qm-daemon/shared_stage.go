@@ -54,7 +54,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			}
 		}
 	}()
-	peer, err := openSharedDonorPeer(parentCtx, sharednet.PeerConfig{
+	peer, err := openSharedDonorPeer(parentCtx, plan.Relays, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModePipeline, HTTP: httpClient,
 		IdentityKey: donorKey,

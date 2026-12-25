@@ -47,6 +47,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -557,7 +558,7 @@ def start_daemon(procs, name, state_dir, gov_cfg, tracker_url, extra, env=None):
     return info
 
 
-def start_donor(procs, work, skippy_dir, tracker_url, relay_url, cert, mirror_url,
+def start_donor(procs, work, skippy_dir, tracker_url, relay_url, backup_url, cert, mirror_url,
                 index, share_pct, ram_cap, gpu_enabled, gpu_cap, used_ports):
     name = f"donor{index}"
     gov = start_governor(procs, work, name, make_envelope(share_pct, ram_cap, gpu_enabled, gpu_cap))
@@ -565,7 +566,8 @@ def start_donor(procs, work, skippy_dir, tracker_url, relay_url, cert, mirror_ur
     denv = dict(os.environ, QUILTMESH_METERED="0", SSL_CERT_FILE=cert)
     extra = [
         "-mirror", mirror_url,
-        "-shared-inference", "-shared-relay", relay_url, "-shared-ca-cert", cert,
+        "-shared-inference", "-shared-relay", relay_url, "-shared-relay", backup_url,
+        "-shared-ca-cert", cert,
         "-skippy", os.path.join(skippy_dir, "skippy"),
         "-skippy-runtime", os.path.join(skippy_dir, "runtime"),
         "-chain-port-base", str(base),
@@ -616,6 +618,13 @@ def capacity(tracker_url):
     if st != 200 or not isinstance(body, dict):
         return None
     return body
+
+
+def relays_in_use(tracker_url, manifest):
+    st, body = http_json("GET", tracker_url + "/v0/routes?man=" + urllib.parse.quote(manifest), timeout=10)
+    if st != 200 or not isinstance(body, dict):
+        return []
+    return sorted((r.get("hint") or r).get("relay_url") for r in body.get("routes") or [])
 
 
 def help_range(h):
@@ -839,13 +848,19 @@ def main():
         tracker_url = f"http://127.0.0.1:{tracker_port}"
         wait_for(lambda: http_json("GET", tracker_url + "/healthz", timeout=2)[0] == 200, 20, "tracker")
 
-        relay_port = free_port()
-        procs.start("relay", [
-            os.path.join(procs.bins, "qm-relay"), "-addr", f"127.0.0.1:{relay_port}",
-            "-tls-cert", cert, "-tls-key", key,
-        ])
-        wait_port(relay_port, 20, tls_ca=cert)
+        def start_relay(name, port):
+            proc = procs.start(name, [
+                os.path.join(procs.bins, "qm-relay"), "-addr", f"127.0.0.1:{port}",
+                "-tls-cert", cert, "-tls-key", key,
+            ])
+            wait_port(port, 20, tls_ca=cert)
+            return proc
+
+        relay_port, backup_port = free_port(), free_port()
+        relay_proc = start_relay("relay", relay_port)
+        start_relay("relay-backup", backup_port)
         relay_url = f"https://127.0.0.1:{relay_port}"
+        backup_url = f"https://127.0.0.1:{backup_port}"
 
         # Full-model greedy reference replies, then release the reference server.
         ref = start_reference(procs, llama, model_path)
@@ -885,7 +900,7 @@ def main():
         for i in range(3):
             gpu_on = bool(a.gpu and i == 0)
             donor = start_donor(procs, work, skippy_gpu_dir if gpu_on else skippy_dir,
-                                tracker_url, relay_url, cert, mirror.url,
+                                tracker_url, relay_url, backup_url, cert, mirror.url,
                                 i, shares[i], caps[i], gpu_on, caps[i] if gpu_on else 0, used_ports)
             donors.append(donor)
             log(f"started donor{i} share {shares[i]}% ram cap {caps[i] >> 20} MiB"
@@ -1050,6 +1065,35 @@ def main():
             cap = capacity(tracker_url) or {}
             m = model_capacity(cap) or {}
             return (cap.get("donors") or {}).get("helping") == 3 and m.get("covered") == LAYERS
+        try:
+            wait_for(all_helping_again, 60, "donors to settle back to helping", 1)
+        except RuntimeError:
+            pass
+
+        # Stop the first relay: donors must gather on the backup and serve there,
+        # then return once the first one is back.
+        manifest = (model_capacity(capacity(tracker_url)) or {}).get("manifest") or ""
+
+        def move_and_ask(url, limit):
+            began = time.monotonic()
+            wait_for(lambda: relays_in_use(tracker_url, manifest) == [url] * 3, limit,
+                     "donors to change relay", 0.5)
+            took = round(time.monotonic() - began, 1)
+            res = stream_shared_chat(requester, references[0]["prompt"])
+            return took, not res["error"] and res["reply"] == references[0]["reply"], res["error"]
+
+        for name, url, limit in (("relay_down_moves_to_backup", backup_url, 60),
+                                 ("relay_back_donors_return", relay_url, 90)):
+            if url == backup_url:
+                procs.stop_proc(relay_proc)
+            else:
+                start_relay("relay-again", relay_port)
+            try:
+                took, matched, err = move_and_ask(url, limit)
+                checks.add(name, matched, f"moved_s={took} reply_matches={matched} error={err}")
+            except RuntimeError as exc:
+                checks.add(name, False,
+                           f"{exc} relays={relays_in_use(tracker_url, manifest)}")
         try:
             wait_for(all_helping_again, 60, "donors to settle back to helping", 1)
         except RuntimeError:

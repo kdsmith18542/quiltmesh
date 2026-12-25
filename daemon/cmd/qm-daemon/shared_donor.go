@@ -46,28 +46,31 @@ var sha256HashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // sharedDonorFile is the strict operator configuration for one production
 // Shared-mode donor session over a sharednet HTTPS relay endpoint.
 type sharedDonorFile struct {
-	Schema               int    `json:"schema"`
-	RelayURL             string `json:"relay_url"`
-	RelayTicket          string `json:"relay_ticket"`
-	SessionID            string `json:"session_id"`
-	ModelID              string `json:"model_id"`
-	Manifest             string `json:"manifest,omitempty"`
-	TemplateHash         string `json:"template_hash"`
-	Resource             string `json:"resource,omitempty"`
-	MaxContextTokens     uint64 `json:"max_context_tokens"`
-	MaxBatchTokens       uint64 `json:"max_batch_tokens"`
-	MaxOutputTokens      uint64 `json:"max_output_tokens"`
-	MaxFirstQuantumMs    int64  `json:"max_first_quantum_ms"`
-	FirstQuantumMs       int64  `json:"first_quantum_ms"`
-	WaitDeadlineMs       int64  `json:"wait_deadline_ms,omitempty"`
-	WeightsBytes         uint64 `json:"weights_bytes,omitempty"`
-	KVLayers             uint64 `json:"kv_layers"`
-	KVHeads              uint64 `json:"kv_heads"`
-	KVHeadDim            uint64 `json:"kv_head_dim"`
-	KVDtype              string `json:"kv_dtype"`
-	ActivationPeakBytes  uint64 `json:"activation_peak_bytes,omitempty"`
-	RuntimeOverheadBytes uint64 `json:"runtime_overhead_bytes,omitempty"`
-	MaxBatchOutputTokens int    `json:"max_batch_output_tokens,omitempty"`
+	Schema   int    `json:"schema"`
+	RelayURL string `json:"relay_url"`
+	// BackupRelayURLs are used in this order while relay_url does not answer.
+	// The donor announces the relay it is on, so they need a tracker.
+	BackupRelayURLs      []string `json:"backup_relay_urls,omitempty"`
+	RelayTicket          string   `json:"relay_ticket"`
+	SessionID            string   `json:"session_id"`
+	ModelID              string   `json:"model_id"`
+	Manifest             string   `json:"manifest,omitempty"`
+	TemplateHash         string   `json:"template_hash"`
+	Resource             string   `json:"resource,omitempty"`
+	MaxContextTokens     uint64   `json:"max_context_tokens"`
+	MaxBatchTokens       uint64   `json:"max_batch_tokens"`
+	MaxOutputTokens      uint64   `json:"max_output_tokens"`
+	MaxFirstQuantumMs    int64    `json:"max_first_quantum_ms"`
+	FirstQuantumMs       int64    `json:"first_quantum_ms"`
+	WaitDeadlineMs       int64    `json:"wait_deadline_ms,omitempty"`
+	WeightsBytes         uint64   `json:"weights_bytes,omitempty"`
+	KVLayers             uint64   `json:"kv_layers"`
+	KVHeads              uint64   `json:"kv_heads"`
+	KVHeadDim            uint64   `json:"kv_head_dim"`
+	KVDtype              string   `json:"kv_dtype"`
+	ActivationPeakBytes  uint64   `json:"activation_peak_bytes,omitempty"`
+	RuntimeOverheadBytes uint64   `json:"runtime_overhead_bytes,omitempty"`
+	MaxBatchOutputTokens int      `json:"max_batch_output_tokens,omitempty"`
 	// Stage optionally runs one signed pipeline stage via the ONNX stage
 	// executor instead of the whole-model llama-server path.
 	Stage string `json:"stage,omitempty"`
@@ -99,7 +102,8 @@ type sharedDonorQueueFile struct {
 }
 
 type sharedDonorPlan struct {
-	RelayURL             string
+	RelayURL             string // the one of Relays in use
+	Relays               donorRelays
 	RelayTicket          string
 	SessionID            string
 	ModelID              string
@@ -244,10 +248,12 @@ func buildSharedDonorPlan(cfg sharedDonorFile, entries []catalog.Entry, st *stor
 	} else if !validStageID(cfg.Stage) || (cfg.TemplateHash != "" && !sha256HashRE.MatchString(cfg.TemplateHash)) {
 		return nil, errors.New("invalid shared donor stage config fields")
 	}
-	if _, err := sharednet.NewEndpoint(sharednet.EndpointConfig{
-		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID, Role: relaywire.RoleDonor,
-	}); err != nil {
-		return nil, fmt.Errorf("shared donor relay config: %w", err)
+	for _, relayURL := range append([]string{cfg.RelayURL}, cfg.BackupRelayURLs...) {
+		if _, err := sharednet.NewEndpoint(sharednet.EndpointConfig{
+			RelayURL: relayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID, Role: relaywire.RoleDonor,
+		}); err != nil {
+			return nil, fmt.Errorf("shared donor relay config: %w", err)
+		}
 	}
 	var entry *catalog.Entry
 	for i := range entries {
@@ -489,6 +495,7 @@ func buildSharedDonorPlan(cfg sharedDonorFile, entries []catalog.Entry, st *stor
 	}
 	return &sharedDonorPlan{
 		Chain:    chain,
+		Relays:   newDonorRelays(cfg.RelayURL, cfg.BackupRelayURLs),
 		RelayURL: cfg.RelayURL, RelayTicket: cfg.RelayTicket, SessionID: cfg.SessionID,
 		ModelID: cfg.ModelID, ModelPath: local.Path, Manifest: digest, TemplateHash: cfg.TemplateHash,
 		Resource: resource, MaxContextTokens: cfg.MaxContextTokens, MaxBatchTokens: cfg.MaxBatchTokens,
@@ -590,7 +597,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 	if manager == nil {
 		return errors.New("shared donor session misconfigured")
 	}
-	peer, err := openSharedDonorPeer(ctx, sharednet.PeerConfig{
+	peer, err := openSharedDonorPeer(ctx, plan.Relays, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: httpClient,
 		IdentityKey: donorKey,
@@ -690,7 +697,7 @@ func runSharedEmbedDonorSession(ctx context.Context, plan *sharedDonorPlan, mana
 	if manager == nil {
 		return errors.New("shared donor session misconfigured")
 	}
-	peer, err := openSharedDonorPeer(ctx, sharednet.PeerConfig{
+	peer, err := openSharedDonorPeer(ctx, plan.Relays, sharednet.PeerConfig{
 		RelayURL: plan.RelayURL, RelayTicket: plan.RelayTicket, SessionID: plan.SessionID,
 		Role: relaywire.RoleDonor, Mode: sharedflow.ModeWhole, HTTP: httpClient,
 		IdentityKey: donorKey,
@@ -807,7 +814,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 		}
 		outbox := newRouteOutbox(trackerURLs, httpClient)
 		defer outbox.wait()
-		first := true
+		first, failed := true, false
 		backoff := time.Second
 		sliceWait := sliceRetryFirst
 		for ctx.Err() == nil {
@@ -838,6 +845,16 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				// Preparing a slice changes the plan, so the next session starts
 				// from this one.
 				plan, current = &copyPlan, &copyPlan
+			}
+			// The relay is not checked before every session: a donor that just
+			// served should be listed again at once.
+			if trackerEnabled && len(plan.Relays.urls) > 1 && (first || failed || plan.RelayURL != plan.Relays.urls[0]) {
+				if u := plan.Relays.pick(ctx, httpClient); u != plan.RelayURL {
+					log.Printf("shared donor now uses the relay %s", u)
+					moved := *plan
+					moved.RelayURL = u
+					plan, current = &moved, &moved
+				}
 			}
 			first = false
 			if current.Chain != nil {
@@ -875,6 +892,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			}()
 			log.Printf("shared donor session starting for model %s", current.ModelID)
 			err := runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, portable, httpClient)
+			failed = err != nil && !errors.Is(err, errSharedDonorIdleSession)
 			activeAfter := sharedDonorActive(gov.Envelope(), current)
 			if activeAfter && trackerEnabled && err == nil && current.Chain != nil &&
 				current.Chain.state.get() == phaseServing {
@@ -1004,13 +1022,21 @@ var errSharedDonorIdleSession = errors.New("shared donor idle session refresh")
 // openSharedDonorPeer performs the relay introduce handshake, refreshing the
 // idle session before its introduce timestamp can go stale. Once the peer is
 // established the session itself is not time-limited by this handshake timer.
-func openSharedDonorPeer(ctx context.Context, cfg sharednet.PeerConfig) (*sharednet.Peer, error) {
+// A donor on a backup relay stops waiting once the preferred one is back.
+func openSharedDonorPeer(ctx context.Context, relays donorRelays, cfg sharednet.PeerConfig) (*sharednet.Peer, error) {
 	hsCtx, cancel := context.WithTimeout(ctx, sharedDonorIdleSessionTTL)
 	defer cancel()
+	var back atomic.Bool
+	go func() {
+		if relays.waitForFirst(hsCtx, cfg.HTTP, cfg.RelayURL) {
+			back.Store(true)
+			cancel()
+		}
+	}()
 	cfg.RelayClock = cfg.Now == nil
 	peer, err := sharednet.OpenPeer(hsCtx, cfg)
 	if err != nil {
-		if errors.Is(hsCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		if (back.Load() || errors.Is(hsCtx.Err(), context.DeadlineExceeded)) && ctx.Err() == nil {
 			return nil, errSharedDonorIdleSession
 		}
 		return nil, err
