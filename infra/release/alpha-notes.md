@@ -16,6 +16,9 @@ Alpha.7 and newer update to this version from inside the app on Windows and
 Linux. From alpha.6 or older, install it by hand. The app shows its version as
 0.1.10.
 
+If you use the AppImage, Quiltmesh may close after updating and not reopen. The
+update is installed: open it again yourself.
+
 ## What works
 
 - Browse the model catalogue and download a model. Downloads come from the
