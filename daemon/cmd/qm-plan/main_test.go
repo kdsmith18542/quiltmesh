@@ -34,6 +34,7 @@ func TestRunWritesConsumablePlanAndSummary(t *testing.T) {
 	err = run([]string{
 		"-profile-json", profilePath,
 		"-out", outPath,
+		"-model-id", "qwen3-8b-q4km",
 		"-context", "4096",
 		"-needed-role", "embed",
 	}, &stdout, &stderr)

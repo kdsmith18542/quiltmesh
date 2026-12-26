@@ -37,6 +37,7 @@ func loadCatalog(t *testing.T) []catalog.Entry {
 func TestCompileSelectsFittingModelDraftAndEmitsPlans(t *testing.T) {
 	entries := loadCatalog(t)
 	p, err := Compile(testProfile(8, 16, 8), entries, Request{
+		ModelID:       "qwen3-8b-q4km",
 		ContextTokens: 4096,
 		NeededRoles:   []string{"embed", "layer/0"},
 	})
@@ -138,9 +139,19 @@ func TestCompileRejectsNoFitBadContextAndQualityLoss(t *testing.T) {
 	}
 }
 
+func TestCompilePicksTheLargestModelThatFits(t *testing.T) {
+	p, err := Compile(testProfile(8, 16, 8), loadCatalog(t), Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ModelID != "qwen3.5-9b-q4km" || p.Estimate.Device != "gpu" || p.DraftModelID != "" {
+		t.Fatalf("plan = %+v", p)
+	}
+}
+
 func TestSummaryIsMetadataOnly(t *testing.T) {
 	entries := loadCatalog(t)
-	p, err := Compile(testProfile(8, 16, 8), entries, Request{})
+	p, err := Compile(testProfile(8, 16, 8), entries, Request{ModelID: "qwen3-8b-q4km"})
 	if err != nil {
 		t.Fatal(err)
 	}
