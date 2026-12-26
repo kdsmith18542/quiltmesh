@@ -25,7 +25,7 @@ func TestP10LlamaServerSocketAndKeyIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	const socket = "/tmp/private/llama.sock"
-	args := strings.Join(m.buildArgs(socket, "", "/models/m.gguf", false, m.offloadFor(true)), " ")
+	args := strings.Join(m.buildArgs(socket, "", "/models/m.gguf", false, m.offloadFor(true, false)), " ")
 	if !strings.Contains(args, "--host "+socket) || !strings.Contains(args, "--log-disable") {
 		t.Fatalf("private socket/log-disable args missing: %s", args)
 	}

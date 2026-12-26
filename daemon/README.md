@@ -34,6 +34,9 @@ Go daemon behind the Tauri UI.
   (`-local-gpu auto`): as many layers as fit, with a retry on the CPU if that
   fails; `-local-gpu off` keeps to the CPU. `-gpu` is a strict developer mode
   that needs the whole model on the GPU. Context is capped at 4096.
+  Automatic mode leaves 2 GB of graphics memory free when a model loads and
+  keeps the embedding model on the CPU. A Local model is unloaded after 10
+  minutes without a request.
 - Pipeline-stage donor boundary (`cmd/qm-stage-exec`, `internal/stageexec`,
   `internal/onnx`): validates a signed ONNX stage graph's ops, subgraph/
   function/training/sparse/embedded-data policy and external-weight

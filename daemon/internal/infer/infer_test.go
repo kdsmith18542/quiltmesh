@@ -50,16 +50,19 @@ func runFakeLlama() {
 		fmt.Fprintln(os.Stderr, "fake llama: missing LLAMA_API_KEY")
 		os.Exit(2)
 	}
-	ngl := ""
+	ngl, free := "", ""
 	for i, arg := range os.Args {
 		if arg == "-ngl" && i+1 < len(os.Args) {
 			ngl = os.Args[i+1]
+		}
+		if arg == "--fit-target" && i+1 < len(os.Args) {
+			free = " free=" + os.Args[i+1]
 		}
 	}
 	if out := os.Getenv("QM_FAKE_LLAMA_ARGS_OUT"); out != "" {
 		f, _ := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if f != nil {
-			fmt.Fprintf(f, "ngl=%s backend=%s\n", ngl, os.Getenv("GGML_BACKEND_PATH"))
+			fmt.Fprintf(f, "ngl=%s%s backend=%s\n", ngl, free, os.Getenv("GGML_BACKEND_PATH"))
 			f.Close()
 		}
 	}
@@ -297,7 +300,7 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false, m.offloadFor(true)), " ")
+	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false, m.offloadFor(true, false)), " ")
 	if !strings.Contains(args, "--host /tmp/sock") || !strings.Contains(args, "-c 4096") || !strings.Contains(args, "-ngl 0") || !strings.Contains(args, "--log-disable") {
 		t.Fatalf("unsafe or missing default args: %s", args)
 	}

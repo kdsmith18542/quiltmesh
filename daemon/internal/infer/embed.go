@@ -132,10 +132,11 @@ func (m *Manager) Embed(ctx context.Context, req EmbedRequest) (*EmbedResult, er
 	default:
 		return nil, fmt.Errorf("embed: unsupported pooling %q", req.Pooling)
 	}
-	proc, err := m.ensure(req.ModelID, req.ModelPath, true, true)
+	proc, release, err := m.useLocal(req.ModelID, req.ModelPath, true)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	vectors := make([][]float32, 0, len(req.Texts))
 	for _, text := range req.Texts {
 		if err := ctx.Err(); err != nil {

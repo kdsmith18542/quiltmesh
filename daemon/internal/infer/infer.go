@@ -58,6 +58,9 @@ type Config struct {
 	GPUAuto      bool
 	ExtraArgs    []string
 	StartTimeout time.Duration
+	// IdleUnload is how long a Local executor stays loaded after its last
+	// request. Defaults to 10 minutes.
+	IdleUnload time.Duration
 	// GPUVerify reports whether a process currently holds GPU compute
 	// resources. Used after startup when GPU is requested so a missing or
 	// broken accelerator runtime fails closed instead of silently running
@@ -157,6 +160,11 @@ type serverProc struct {
 	done      chan struct{}
 	waitErr   error
 	log       *tailBuffer
+	// users counts Local requests in progress and uses counts all of them, so
+	// the idle timer unloads only an executor unused since it was set. Both
+	// are guarded by Manager.mu.
+	users int
+	uses  uint64
 }
 
 type Manager struct {
@@ -181,11 +189,17 @@ const (
 	offloadAll                 // -ngl 99 and the GPU check (strict mode)
 )
 
-func (m *Manager) offloadFor(local bool) offload {
+// gpuFreeMiB is the graphics memory automatic offload leaves free when a model
+// loads, for the desktop and other programs.
+const gpuFreeMiB = 2048
+
+// offloadFor keeps the small embedding model on the CPU in automatic mode, so
+// it never shares the GPU with the chat model.
+func (m *Manager) offloadFor(local, embedding bool) offload {
 	switch {
 	case m.cfg.GPU:
 		return offloadAll
-	case local && m.cfg.GPUAuto && !m.gpuAutoFailed:
+	case local && !embedding && m.cfg.GPUAuto && !m.gpuAutoFailed:
 		return offloadAuto
 	}
 	return offloadNone
@@ -225,6 +239,9 @@ func New(cfg Config) (*Manager, error) {
 	}
 	if cfg.StartTimeout <= 0 {
 		cfg.StartTimeout = 45 * time.Second
+	}
+	if cfg.IdleUnload <= 0 {
+		cfg.IdleUnload = 10 * time.Minute
 	}
 	for _, arg := range cfg.ExtraArgs {
 		if sensitiveExecutorArg(arg) {
@@ -337,9 +354,9 @@ func (m *Manager) buildArgs(host, port, modelPath string, embedding bool, mode o
 		// accelerator did not actually take the model.
 		args = append(args, "-ngl", "99")
 	case offloadAuto:
-		// llama.cpp fits as many layers as the GPU holds, keeping a margin
+		// llama.cpp fits as many layers as the GPU holds, keeping the margin
 		// free (--fit, on by default).
-		args = append(args, "-ngl", "auto")
+		args = append(args, "-ngl", "auto", "--fit-target", strconv.Itoa(gpuFreeMiB))
 	default:
 		args = append(args, "-ngl", "0")
 	}
@@ -360,6 +377,45 @@ func (m *Manager) slot(local, embedding bool) **serverProc {
 func (m *Manager) ensure(modelID, modelPath string, local, embedding bool) (*serverProc, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.ensureLocked(modelID, modelPath, local, embedding)
+}
+
+// useLocal returns the Local executor for a model and keeps it loaded until
+// release is called. It is unloaded once it has been unused for IdleUnload.
+func (m *Manager) useLocal(modelID, modelPath string, embedding bool) (proc *serverProc, release func(), err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	proc, err = m.ensureLocked(modelID, modelPath, true, embedding)
+	if err != nil {
+		return nil, nil, err
+	}
+	proc.users++
+	proc.uses++
+	return proc, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		proc.users--
+		uses := proc.uses
+		if proc.users == 0 {
+			time.AfterFunc(m.cfg.IdleUnload, func() { m.unloadIdle(proc, uses) })
+		}
+	}, nil
+}
+
+func (m *Manager) unloadIdle(proc *serverProc, uses uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if proc.users > 0 || proc.uses != uses {
+		return
+	}
+	for _, slot := range []**serverProc{&m.active, &m.embed} {
+		if *slot == proc {
+			stopSlotLocked(slot)
+		}
+	}
+}
+
+func (m *Manager) ensureLocked(modelID, modelPath string, local, embedding bool) (*serverProc, error) {
 	slot := m.slot(local, embedding)
 	if *slot != nil {
 		select {
@@ -433,7 +489,7 @@ func (m *Manager) localExecutorClientLocked() (*localexec.Client, error) {
 }
 
 func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) (*serverProc, error) {
-	mode := m.offloadFor(local)
+	mode := m.offloadFor(local, embedding)
 	proc, err := m.startModeLocked(modelID, modelPath, local, embedding, mode)
 	if err != nil && mode == offloadAuto {
 		// A broken or sandbox-blocked GPU driver must not stop Local
@@ -652,10 +708,11 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 	if len(messages) == 0 {
 		return errors.New("no messages")
 	}
-	proc, err := m.ensure(modelID, modelPath, true, false)
+	proc, release, err := m.useLocal(modelID, modelPath, false)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return m.streamChatWithLogprobs(ctx, proc, messages, localReplyTokens, false, onThinking, onDelta, nil, false, nil)
 }
 
@@ -1129,7 +1186,7 @@ func (m *Manager) llamaRPC(ctx context.Context, proc *serverProc, path string, p
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := proc.client.Do(req)
 	if err != nil {
-		m.invalidate(proc)
+		m.invalidate(ctx, proc)
 		return errors.New("shared execution: executor request failed")
 	}
 	defer resp.Body.Close()
@@ -1192,7 +1249,7 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := proc.client.Do(req)
 	if err != nil {
-		m.invalidate(proc)
+		m.invalidate(ctx, proc)
 		return fmt.Errorf("executor request failed: %w", err)
 	}
 	defer resp.Body.Close()
@@ -1279,18 +1336,24 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 		}
 	}
 	if err := sc.Err(); err != nil {
-		m.invalidate(proc)
+		m.invalidate(ctx, proc)
 		return err
 	}
 	return nil
 }
 
-func (m *Manager) invalidate(p *serverProc) {
+// invalidate stops an executor whose request failed, so the next request
+// starts a new one. A Local executor stays loaded when the request was only
+// cancelled.
+func (m *Manager) invalidate(ctx context.Context, p *serverProc) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if ctx.Err() != nil && p != m.shared {
+		return
+	}
 	for _, slot := range []**serverProc{&m.active, &m.embed, &m.shared} {
 		if *slot == p {
-			cleanupSlotLocked(slot)
+			stopSlotLocked(slot)
 			return
 		}
 	}
