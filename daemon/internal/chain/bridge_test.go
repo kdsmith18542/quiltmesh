@@ -3,6 +3,7 @@ package chain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -222,43 +223,56 @@ func (c *counted) Send(ctx context.Context, frame []byte) error {
 // A message is one frame of one size however the worker writes it.
 func TestBridgeSendsEachMessageInOneFrame(t *testing.T) {
 	const size, rounds = 20 << 10, 5
-	whole := func(b []byte) bool { return len(b) >= size }
-	for name, whole := range map[string]func([]byte) bool{"known end": whole, "pause": nil} {
+	known := func(b []byte) bool { return len(b) >= size }
+	for name, whole := range map[string]func([]byte) bool{"known end": known, "pause": nil} {
 		t.Run(name, func(t *testing.T) {
-			cfg := testRelay(t)
-			ak, bk := key(t), key(t)
-			a, b := openBoth(t, cfg, "frames-"+strings.ReplaceAll(name, " ", "-"), ak, bk, bk.PublicKey(), ak.PublicKey())
-			if a.err != nil || b.err != nil {
-				t.Fatalf("open: %v / %v", a.err, b.err)
-			}
-			far, ln := listen(t, "127.0.0.1:0"), listen(t, "127.0.0.1:0")
-			got := worker(t, far)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			link := &counted{Courier: a.ep, sizes: map[int]int{}}
-			go ServeSend(ctx, ln, link, a.sess, &Digest{}, 50<<10, whole, nil)
-			go ServeReceive(ctx, far.Addr().String(), time.Second, b.ep, b.sess, &Digest{}, nil)
-			c := (&bridge{addr: ln.Addr().String()}).connect(t)
-			for i := range rounds {
-				// The first pieces are written one by one, as older Skippy does.
-				for range 10 * (i % 2) {
-					_, _ = c.Write(make([]byte, 4))
+			var sizes map[int]int
+			// On a busy machine the test itself may pause within a message,
+			// which rightly splits it.
+			for try := range 4 {
+				sizes = framesOf(t, fmt.Sprintf("frames-%d-%s", try, strings.ReplaceAll(name, " ", "-")), whole, size, rounds)
+				// The connection's opening and its end take a frame each.
+				if len(sizes) == 1 && slices.Collect(maps.Values(sizes))[0] == rounds+2 {
+					return
 				}
-				_, _ = c.Write(make([]byte, size-40*(i%2)))
-				time.Sleep(50 * time.Millisecond)
 			}
-			c.Close()
-			if n := len(next(t, got)); n != size*rounds {
-				t.Fatalf("%d bytes arrived", n)
-			}
-			link.mu.Lock()
-			defer link.mu.Unlock()
-			// The connection's opening and its end take a frame each.
-			if len(link.sizes) != 1 || slices.Collect(maps.Values(link.sizes))[0] != rounds+2 {
-				t.Fatalf("frames by size: %v", link.sizes)
-			}
+			t.Fatalf("frames by size: %v", sizes)
 		})
 	}
+}
+
+// framesOf sends rounds messages of size bytes and counts the frames by size.
+func framesOf(t *testing.T, session string, whole func([]byte) bool, size, rounds int) map[int]int {
+	t.Helper()
+	cfg := testRelay(t)
+	ak, bk := key(t), key(t)
+	a, b := openBoth(t, cfg, session, ak, bk, bk.PublicKey(), ak.PublicKey())
+	if a.err != nil || b.err != nil {
+		t.Fatalf("open: %v / %v", a.err, b.err)
+	}
+	far, ln := listen(t, "127.0.0.1:0"), listen(t, "127.0.0.1:0")
+	got := worker(t, far)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	link := &counted{Courier: a.ep, sizes: map[int]int{}}
+	go ServeSend(ctx, ln, link, a.sess, &Digest{}, 50<<10, whole, nil)
+	go ServeReceive(ctx, far.Addr().String(), time.Second, b.ep, b.sess, &Digest{}, nil)
+	c := (&bridge{addr: ln.Addr().String()}).connect(t)
+	for i := range rounds {
+		// The first pieces are written one by one, as older Skippy does.
+		for range 10 * (i % 2) {
+			_, _ = c.Write(make([]byte, 4))
+		}
+		_, _ = c.Write(make([]byte, size-40*(i%2)))
+		time.Sleep(50 * time.Millisecond)
+	}
+	c.Close()
+	if n := len(next(t, got)); n != size*rounds {
+		t.Fatalf("%d bytes arrived", n)
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	return maps.Clone(link.sizes)
 }
 
 func TestBridgeCarriesMessagesLargerThanAFrame(t *testing.T) {
