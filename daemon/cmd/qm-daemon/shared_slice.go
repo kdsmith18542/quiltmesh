@@ -89,11 +89,20 @@ func usableLocalModel(st *store.Store, id string) (string, bool) {
 	return local.Path, true
 }
 
-// prepareSlice makes the slice hold the held range's tiles, verified, and sets
+// prepareSlice prepares the held range and then the draft, if the plan has one.
+// Calls for one plan must not overlap.
+func (p *sharedDonorPlan) prepareSlice(ctx context.Context, deps sliceDeps) error {
+	if err := p.prepareRange(ctx, deps); err != nil {
+		return err
+	}
+	return p.prepareDraft(ctx, deps)
+}
+
+// prepareRange makes the slice hold the held range's tiles, verified, and sets
 // the range's weights. A plan that cannot use a slice is left alone. While the
 // full model is usable the plan serves that and the slice is deleted; once it
-// is not, the plan goes back to the slice. Calls for one plan must not overlap.
-func (p *sharedDonorPlan) prepareSlice(ctx context.Context, deps sliceDeps) error {
+// is not, the plan goes back to the slice.
+func (p *sharedDonorPlan) prepareRange(ctx context.Context, deps sliceDeps) error {
 	if p.Chain == nil || p.Chain.Slice == "" && p.Chain.slicePath == "" {
 		return nil
 	}
@@ -102,7 +111,7 @@ func (p *sharedDonorPlan) prepareSlice(ctx context.Context, deps sliceDeps) erro
 	}
 	if path, ok := deps.localModel(p.ModelID); ok {
 		p.ModelPath, p.Chain.options.Model, p.Chain.Slice = path, path, ""
-		p.Chain.selection, p.Chain.checked = nil, nil
+		p.Chain.selection, p.Chain.checked = nil, tileFile{}
 		return os.RemoveAll(p.Chain.sliceDir)
 	}
 	if p.Chain.Slice == "" {
@@ -112,6 +121,12 @@ func (p *sharedDonorPlan) prepareSlice(ctx context.Context, deps sliceDeps) erro
 	if deps.fetch == nil || deps.verify == nil || deps.tensors == nil || deps.gov == nil || deps.guards == nil || deps.disk == nil {
 		return errors.New("slice preparation misconfigured")
 	}
+	return whileSliceAllowed(ctx, deps, func(ctx context.Context) error { return p.fillSlice(ctx, deps) })
+}
+
+// whileSliceAllowed runs fetch until it ends or downloading for Shared mode is
+// no longer allowed.
+func whileSliceAllowed(ctx context.Context, deps sliceDeps, fetch func(context.Context) error) error {
 	if err := sliceAllowed(deps.gov, deps.guards); err != nil {
 		return err
 	}
@@ -135,7 +150,7 @@ func (p *sharedDonorPlan) prepareSlice(ctx context.Context, deps sliceDeps) erro
 			}
 		}
 	}()
-	err := p.fillSlice(ctx, deps)
+	err := fetch(ctx)
 	if cause := context.Cause(ctx); err != nil && errors.Is(cause, errSlicePaused) {
 		return cause
 	}
@@ -184,20 +199,15 @@ func (p *sharedDonorPlan) fillSlice(ctx context.Context, deps sliceDeps) error {
 	tiles := c.selection.tiles
 
 	missing := missingBytes(c.Slice, tiles)
-	used, err := slicesSize(filepath.Dir(c.sliceDir))
-	if err != nil {
+	if err := checkSliceLimit(deps, filepath.Dir(c.sliceDir), missing,
+		fmt.Sprintf("layers %d to %d need", c.HeldStart, c.HeldEnd)); err != nil {
 		return err
-	}
-	if limit := deps.gov.Envelope().Resources.Disk.MaxBytes; missing > 0 && (used > limit || missing > limit-used) {
-		const mib = 1 << 20
-		return fmt.Errorf("not enough disk space in your Shared mode limit: layers %d to %d need %d MiB more, and model slices already use %d MiB of %d MiB",
-			c.HeldStart, c.HeldEnd, (missing+mib-1)/mib, used/mib, limit/mib)
 	}
 	if missing > 0 {
 		log.Printf("shared donor: downloading %d MiB for layers %d to %d of %s", (missing+(1<<20)-1)>>20, c.HeldStart, c.HeldEnd, p.ModelID)
 	}
 
-	if err := p.fetchVerified(ctx, deps, tiles); err != nil {
+	if err := p.Chain.checked.fetchVerified(ctx, deps, tiles); err != nil {
 		return err
 	}
 	c.RangeWeights = c.selection.weights
@@ -207,12 +217,12 @@ func (p *sharedDonorPlan) fillSlice(ctx context.Context, deps sliceDeps) error {
 // selectSlice fetches the header and asks the planner what the range needs.
 func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error {
 	c := p.Chain
-	c.selection, c.checked = nil, nil
+	c.selection, c.checked = nil, tileFile{modelID: p.ModelID, path: c.Slice, dir: c.sliceDir}
 	header, err := slice.HeaderTile(c.tiles)
 	if err != nil {
 		return err
 	}
-	if err := p.fetchVerified(ctx, deps, []manifest.Tile{header}); err != nil {
+	if err := p.Chain.checked.fetchVerified(ctx, deps, []manifest.Tile{header}); err != nil {
 		return err
 	}
 	model, err := parseSliceHeader(c.Slice)
@@ -251,8 +261,8 @@ func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error
 			if err := os.RemoveAll(c.sliceDir); err != nil {
 				return err
 			}
-			c.checked = nil
-			if err := p.fetchVerified(ctx, deps, []manifest.Tile{header}); err != nil {
+			c.checked.hashed = nil
+			if err := p.Chain.checked.fetchVerified(ctx, deps, []manifest.Tile{header}); err != nil {
 				return err
 			}
 			break
@@ -267,37 +277,46 @@ func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error
 	return nil
 }
 
+// tileFile is a file holding tiles of a model, and which of them are verified.
+type tileFile struct {
+	modelID, path string
+	dir           string // holds the file and everything kept beside it
+	// hashed has the offsets of the tiles hashed since the last fetch, and info
+	// is the file as it was when they were.
+	hashed map[uint64]bool
+	info   fs.FileInfo
+}
+
 // fetchVerified fetches the tiles and hashes those not yet checked. A tile that
 // fails is fetched once more.
 //
 // A tile stays checked, across joins, until something is fetched or the slice
 // file's identity, size or modification time changes: rehashing on every join
 // would be work outside the donor's share, as idle sessions rotate.
-func (p *sharedDonorPlan) fetchVerified(ctx context.Context, deps sliceDeps, tiles []manifest.Tile) error {
-	c := p.Chain
+func (f *tileFile) fetchVerified(ctx context.Context, deps sliceDeps, tiles []manifest.Tile) error {
 	for range 2 {
-		missing := missingBytes(c.Slice, tiles)
-		if err := p.checkFreeSpace(deps, missing); err != nil {
+		missing := missingBytes(f.path, tiles)
+		if err := checkFreeSpace(deps, f.dir, missing); err != nil {
 			return err
 		}
-		if err := deps.fetch(ctx, p.ModelID, c.Slice, tiles); err != nil {
+		if err := deps.fetch(ctx, f.modelID, f.path, tiles); err != nil {
 			return err
 		}
 		// Taken before hashing, so that a write during it is noticed later.
-		info, err := os.Stat(c.Slice)
+		info, err := os.Stat(f.path)
 		if err != nil {
 			return err
 		}
-		if missing > 0 || !unchanged(c.checkedFile, info) {
-			c.checked = nil
+		if missing > 0 || !unchanged(f.info, info) {
+			f.hashed = nil
 		}
-		c.checkedFile = info
+		f.info = info
 		bad := 0
 		for _, t := range tiles {
-			if c.checked[t.Offset] {
+			if f.hashed[t.Offset] {
 				continue
 			}
-			failed, err := deps.verify(ctx, c.Slice, []manifest.Tile{t})
+			failed, err := deps.verify(ctx, f.path, []manifest.Tile{t})
 			if err != nil {
 				return err
 			}
@@ -305,10 +324,10 @@ func (p *sharedDonorPlan) fetchVerified(ctx context.Context, deps sliceDeps, til
 				bad++
 				continue
 			}
-			if c.checked == nil {
-				c.checked = map[uint64]bool{}
+			if f.hashed == nil {
+				f.hashed = map[uint64]bool{}
 			}
-			c.checked[t.Offset] = true
+			f.hashed[t.Offset] = true
 		}
 		if bad == 0 {
 			return nil
@@ -336,12 +355,11 @@ func missingBytes(path string, tiles []manifest.Tile) uint64 {
 
 // checkFreeSpace refuses a download that would leave less of the disk free
 // than the envelope keeps, the floor the donor cache also holds to.
-func (p *sharedDonorPlan) checkFreeSpace(deps sliceDeps, missing uint64) error {
+func checkFreeSpace(deps sliceDeps, dir string, missing uint64) error {
 	if missing == 0 {
 		return nil
 	}
-	// The slice's directory is made by the first fetch.
-	dir := p.Chain.sliceDir
+	// The directory is made by the first fetch.
 	for {
 		if _, err := os.Stat(dir); err == nil || filepath.Dir(dir) == dir {
 			break
@@ -362,10 +380,10 @@ func (p *sharedDonorPlan) checkFreeSpace(deps sliceDeps, missing uint64) error {
 		(missing+mib-1)/mib, free/mib, pct, (floor+mib-1)/mib)
 }
 
-// pruneSlices removes the slice directories beside current, left by earlier
-// manifests or models: nothing else deletes them, and they count against the
+// pruneSlices removes the slice directories beside current but not in keep, left
+// by earlier manifests or models: nothing else deletes them, and they count against the
 // disk limit. Only real directories inside the slices directory are removed.
-func pruneSlices(current string) {
+func pruneSlices(current string, keep ...string) {
 	root := filepath.Dir(current)
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
 		return
@@ -376,7 +394,7 @@ func pruneSlices(current string) {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() && e.Name() != filepath.Base(current) {
+		if e.IsDir() && e.Name() != filepath.Base(current) && !slices.Contains(keep, filepath.Join(root, e.Name())) {
 			if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
 				log.Printf("shared donor: old model slice not removed: %v", err)
 			}

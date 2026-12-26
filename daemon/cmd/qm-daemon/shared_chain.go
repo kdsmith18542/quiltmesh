@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -36,6 +35,10 @@ type chainFlags struct {
 	Skippy   string // the fork's skippy binary
 	Runtime  string // its native runtime bundle
 	PortBase int    // first of the skippy.Ports loopback ports
+	// Draft lets a chain's first donor guess with a small model. It needs a
+	// Skippy with commit 60fb721f: before it, the time between passes shows how
+	// many guesses were right.
+	Draft bool
 }
 
 // chainPlan is what a chain donor adds to its plan.
@@ -66,14 +69,14 @@ type chainPlan struct {
 	// sliceDir holds the slice and everything kept beside it.
 	sliceDir string
 	deps     sliceDeps
-	// selection, checked and checkedFile carry a slice's preparation from one
-	// join to the next: what the range needs, the offsets of the tiles hashed
-	// since the last fetch, and the file as it was when they were.
-	selection   *sliceSelection
-	checked     map[uint64]bool
-	checkedFile fs.FileInfo
-	options     skippy.Options
-	tracker     processMeter
+	// selection and checked carry a slice's preparation from one join to the
+	// next: what the range needs and which tiles are verified.
+	selection *sliceSelection
+	checked   tileFile
+	// draft is the small model to guess with, nil if there is none.
+	draft   *donorDraft
+	options skippy.Options
+	tracker processMeter
 	// state and stamps are shared by the donor's sessions.
 	state  donorState
 	stamps routeStamps
@@ -145,7 +148,16 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 			return err
 		}
 	}
-	pruneSlices(p.Chain.sliceDir)
+	var keep []string
+	if f.Draft {
+		if err := p.Chain.setupDraft(p.ModelID, filepath.Dir(p.Chain.sliceDir)); err != nil {
+			return err
+		}
+		if d := p.Chain.draft; d != nil {
+			keep = append(keep, d.tiles.dir)
+		}
+	}
+	pruneSlices(p.Chain.sliceDir, keep...)
 	p.Chain.stamps.path = filepath.Join(state, routeStampFile)
 	o := skippy.Options{
 		Binary: binary, RuntimeDir: bundle, Selection: "cpu", Model: p.ModelPath, ModelID: p.ModelID,
@@ -297,6 +309,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	lease := &chainLease{gov: gov, cancel: cancelSession, guards: guards}
 	defer lease.release()
 	started := false
+	draft := "" // the guessing model this session's chain may use
 	err = sharednode.ServeChainDonor(sessionCtx, peer, sharednode.ChainDonor{
 		Manifest: plan.Manifest, LayerCount: plan.KV.Layers, DonorKey: donorKey,
 		RelayURL: plan.RelayURL, HTTP: httpClient, OfferWait: plan.Chain.offerWait,
@@ -311,7 +324,10 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			req, code := plan.chainRequest(granted.ID, offer)
 			if code == "" {
 				limits := plan.specFor(granted.ID, 1).Limits
-				if d := gov.Admit(req, limits, guards(), time.Now()); !d.Admitted {
+				var ok bool
+				if draft, ok = plan.Chain.admitWithDraft(offer, req, func(r governor.AdmissionRequest) bool {
+					return gov.Admit(r, limits, guards(), time.Now()).Admitted
+				}); !ok {
 					code = sharedproto.ErrCodeCap
 				} else if ok, _ := gov.CanStartQuantum(granted.ID, req.Resource, guards(), time.Now(), req.FirstQuantum); !ok {
 					code = sharedproto.ErrCodeBusy
@@ -331,6 +347,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 		},
 		Start: func(runCtx context.Context, offer *sharedproto.Message) (sharednode.ChainWorker, error) {
 			o := plan.Chain.options
+			o.Draft = draft
 			o.Threads = gov.Envelope().CPUWorkerThreads(hardware.EffectiveCPUs())
 			job := skippy.Job{
 				Chain: stageRunID(offer), Stage: int(offer.StageIndex), Count: int(offer.StageCount),

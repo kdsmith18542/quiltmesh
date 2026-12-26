@@ -246,6 +246,42 @@ func TestFirstStageGuessesWithinTheWindow(t *testing.T) {
 	}
 }
 
+// Only a first stage that guesses may use the small model, or read its file.
+func TestOnlyTheFirstStageGuessesWithADraft(t *testing.T) {
+	for _, c := range []struct {
+		stage, window int
+		want          bool
+	}{{0, 3, true}, {0, 1, false}, {1, 3, false}} {
+		var seen []supervisor.Config
+		opts := testOptions(t, &seen)
+		opts.Draft, opts.Threads = "/models/draft.gguf", 2
+		w := &worker{opts: opts, job: testJob(c.stage), dir: t.TempDir(), window: c.window}
+		if _, err := w.prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		serve := seen[len(seen)-1]
+		if got := slices.Contains(serve.ExtraROFiles, opts.Draft); got != c.want {
+			t.Errorf("stage %d, window %d: may read the draft = %v", c.stage, c.window, got)
+		}
+		if !c.want {
+			if slices.Contains(serve.Command, "--draft-model-path") {
+				t.Errorf("stage %d, window %d: %v", c.stage, c.window, serve.Command)
+			}
+			continue
+		}
+		for flag, want := range map[string]string{"--draft-model-path": opts.Draft, "--speculative-window": "3", "--draft-threads": "2"} {
+			if i := slices.Index(serve.Command, flag); i < 0 || serve.Command[i+1] != want {
+				t.Errorf("%s is not %s: %v", flag, want, serve.Command)
+			}
+		}
+		for _, flag := range []string{"--verify-fill", "--adaptive-speculative-window=false"} {
+			if !slices.Contains(serve.Command, flag) {
+				t.Errorf("no %s: %v", flag, serve.Command)
+			}
+		}
+	}
+}
+
 func TestWarmPoolReusesLoadedWorker(t *testing.T) {
 	var seen []supervisor.Config
 	opts := testOptions(t, &seen)

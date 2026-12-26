@@ -164,8 +164,14 @@ func (a *autoDonor) step(ctx context.Context) {
 	}
 	mem := allowance / autoMemoryStep * autoMemoryStep
 	// A run that no longer fits stops at once, with or without a tracker.
-	if r := a.running; r != nil && r.model.RunCost(int(r.run.LayerStart), int(r.run.LayerEnd)) > allowance {
-		a.stop()
+	if r := a.running; r != nil {
+		cost, draft := r.model.RunCost(int(r.run.LayerStart), int(r.run.LayerEnd)), r.plan.Chain.draftMemory()
+		if cost+draft > allowance {
+			a.stop()
+			if draft > 0 {
+				a.askAt = time.Time{} // it may still fit without the draft
+			}
+		}
 	}
 	if a.askAt.IsZero() || !now.Before(a.askAt) || mem != a.askedMem || resource != a.askedRes {
 		a.ask(ctx, now, mem, allowance, resource)
@@ -315,6 +321,11 @@ func (a *autoDonor) publish(now time.Time, state, reason string) {
 		start, end := int(r.run.LayerStart), int(r.run.LayerEnd)
 		s.Model, s.LayerStart, s.LayerEnd = r.model.ID, start, end
 		s.Bytes = r.model.RunDisk(start, end)
+		var draft uint64
+		if r.plan.Chain.draftMemory() > 0 {
+			draft = r.plan.Chain.draft.Disk
+			s.Bytes += draft
+		}
 		phase := r.plan.Chain.state.get()
 		s.State = "fetching"
 		if phase == phaseReady || phase == phaseServing {
@@ -325,6 +336,11 @@ func (a *autoDonor) publish(now time.Time, state, reason string) {
 			s.FetchedBytes = s.Bytes
 		} else if r.plan.Chain.sliceDir != "" {
 			used, err := slicesSize(r.plan.Chain.sliceDir)
+			if err == nil && draft > 0 {
+				var more uint64
+				more, err = slicesSize(r.plan.Chain.draft.tiles.dir)
+				used += more
+			}
 			if err == nil {
 				s.FetchedBytes = min(used, s.Bytes)
 			}

@@ -94,6 +94,13 @@ func newAutoDonor(auto autoFlags, chain chainFlags, w autoWiring) (*autoDonor, e
 			return nil, err
 		}
 		plan.Chain.setTable(m)
+		// The draft only takes memory the layers leave.
+		if room, ok := a.allowance(w.gov.Envelope(), resource); !ok ||
+			m.RunCost(int(run.LayerStart), int(run.LayerEnd))+plan.Chain.draftMemory() > room {
+			if err := plan.Chain.dropDraft(); err != nil {
+				return nil, err
+			}
+		}
 		plan.Chain.deps = sliceDeps{
 			fetch:      w.dl.FetchSliceTiles,
 			tensors:    skippy.ResidentTensors,

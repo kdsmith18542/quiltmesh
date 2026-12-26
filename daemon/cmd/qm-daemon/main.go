@@ -150,6 +150,7 @@ func main() {
 	skippyPath := flag.String("skippy", "", "path to the fork's skippy binary, for a chain donor")
 	skippyRuntime := flag.String("skippy-runtime", "", "skippy native runtime bundle directory")
 	chainPortBase := flag.Int("chain-port-base", 0, "first of three loopback ports a chain donor uses")
+	chainDraft := flag.Bool("chain-draft", false, "experimental: guess with a small model on a chain's first donor (needs a Skippy with commit 60fb721f)")
 	sharedRequestQueue := flag.Bool("shared-request-queue", os.Getenv("QUILTMESH_SHARED_REQUEST_QUEUE") == "1", "requester joins donor queue before Shared offers (for queue/rate-limited donors)")
 	sharedSpotChecks := flag.Bool("shared-spot-checks", os.Getenv("QUILTMESH_SHARED_SPOT_CHECKS") != "0", "requester schedules and replays metadata-only spot checks for completed whole-model leases with top-k logprobs")
 	sharedPriorityIssuers := flag.String("shared-priority-issuers", os.Getenv("QUILTMESH_PRIORITY_ISSUERS"), "optional strict JSON file pinning blind-token issuer public keys for donor queue priority proofs")
@@ -214,7 +215,7 @@ func main() {
 	if *localGPUFlag != "auto" && *localGPUFlag != "off" {
 		log.Fatalf("-local-gpu must be auto or off, got %q", *localGPUFlag)
 	}
-	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer, chainFlags{Skippy: *skippyPath, Runtime: *skippyRuntime, PortBase: *chainPortBase}, autoFlags{Enabled: *sharedInference, Relays: sharedRelays}); err != nil {
+	if err := run(*stateDir, *addr, *apiPipe, *llamaPath, *sidecarPath, *signedCatalog, *trustRoots, *uplinkMbit, *downlinkMbit, *contextSize, *gpu, *watchStdin, extraOrigins, trackerURLs, relayURLs, *p2pPort, *assumeIdle, *requestsURL, *governorConfig, *tilePlanPath, *operatorRoots, *operatorCert, operatorRevocations, *transparencyRoots, *updateState, *updateKeys, *auditorKeys, *denylistState, *activityRetention, *sharedDonorConfig, *sharedCAFile, *relayConfig, *stageExecutor, *stageOnnxRuntime, *sharedRequestQueue, *sharedSpotChecks, *sharedPriorityIssuers, *portableIssuer, chainFlags{Skippy: *skippyPath, Runtime: *skippyRuntime, PortBase: *chainPortBase, Draft: *chainDraft}, autoFlags{Enabled: *sharedInference, Relays: sharedRelays}); err != nil {
 		log.Fatal(err)
 	}
 }

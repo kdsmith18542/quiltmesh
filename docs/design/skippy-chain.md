@@ -125,8 +125,13 @@ worker still runs only the signed slice within the governor's caps.
 ## Several tokens per pass
 
 - The first stage guesses up to two tokens from text already in the
-  conversation (prompt lookup). It uses no second model, and no other donor
-  sees more text.
+  conversation (prompt lookup). No other donor sees more text.
+- With `-chain-draft`, off by default, the first stage of a Qwen3 8B chain
+  guesses with Qwen3 0.6B instead, which it holds whole. It does so only where
+  the donor's share has room for that model beside its layers, and falls back
+  to prompt lookup otherwise. The flag needs a Skippy that steps the draft back
+  after a rejected guess (`60fb721f`): without that, the time between passes
+  shows how many guesses were right.
 - The last stage samples its own token at every position and a guess is kept
   only where the two are equal, so no guess is accepted that the model did
   not pick itself (06 #53). A reply can still differ from one without

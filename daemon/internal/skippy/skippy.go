@@ -49,6 +49,9 @@ type Options struct {
 	// NoGuess turns guessing off. Every donor of a model sets it alike, or
 	// their messages are padded to different sizes.
 	NoGuess bool
+	// Draft is a small model the first stage guesses with, empty to guess from
+	// the conversation. It changes no message, so donors need not agree on it.
+	Draft string
 
 	// confine replaces supervisor.ConfinedCommand in tests.
 	confine func(supervisor.Config) ([]string, error)
@@ -256,7 +259,7 @@ func localize(configs [][]byte, j Job, base uint16) ([]byte, []byte, error) {
 		return nil, nil, errPlan
 	}
 	own["bind_addr"] = loopback(base, stagePort)
-	// The first stage guesses from the conversation only. A model's own
+	// The first stage guesses from the conversation or with Draft. A model's own
 	// next-token blocks would run after every pass and their guesses be dropped.
 	own["native_mtp_enabled"] = false
 	for _, side := range []string{"upstream", "downstream"} {

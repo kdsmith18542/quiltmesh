@@ -133,7 +133,7 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 		"skippy": true, "skippy-runtime": true, "chain-port-base": true,
 	}
 	boolFlags := map[string]bool{
-		"gpu": true, "shared-inference": true, "watch-stdin": true, "assume-idle": true, "version": true,
+		"gpu": true, "shared-inference": true, "chain-draft": true, "watch-stdin": true, "assume-idle": true, "version": true,
 	}
 	for i := 0; i < len(args); i++ {
 		tok := args[i]

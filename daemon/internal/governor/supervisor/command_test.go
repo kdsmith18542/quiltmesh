@@ -182,7 +182,7 @@ func sortPorts(p []uint16) {
 // needs its ports and may run its files.
 func TestBuildConfigOpensChainDonorPaths(t *testing.T) {
 	command := []string{"/bin/sh", "-state-dir", t.TempDir(), "-addr", "127.0.0.1:18765",
-		"-skippy", "/opt/skippy/bin/skippy", "-skippy-runtime=/opt/skippy/runtimes", "-chain-port-base", "7300"}
+		"-skippy", "/opt/skippy/bin/skippy", "-skippy-runtime=/opt/skippy/runtimes", "-chain-draft", "-chain-port-base", "7300"}
 	cfg, err := BuildConfig(command, nil, LaunchOptions{})
 	if err != nil {
 		t.Fatal(err)

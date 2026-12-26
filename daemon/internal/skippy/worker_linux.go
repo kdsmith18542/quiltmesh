@@ -241,6 +241,11 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 	return w, nil
 }
 
+// drafts reports whether this stage guesses with the small model.
+func (w *worker) drafts() bool {
+	return w.opts.Draft != "" && w.job.Stage == 0 && w.window > 1
+}
+
 // command wraps skippy arguments in the sandbox and a clean environment.
 func (w *worker) command(ctx context.Context, args []string, bind, connect []uint16) (*exec.Cmd, error) {
 	cfg := supervisor.Config{
@@ -266,6 +271,9 @@ func (w *worker) command(ctx context.Context, args []string, bind, connect []uin
 			// less than a long prompt can take. The requester watches for a
 			// reply that stops, so allow as long as a lease lasts.
 			"SKIPPY_STAGE_REPLY_TIMEOUT_SECS=600"},
+	}
+	if w.drafts() {
+		cfg.ExtraROFiles = append(cfg.ExtraROFiles, w.opts.Draft)
 	}
 	if len(bind) > 0 {
 		cfg.BindPort, cfg.ExtraBindPorts = bind[0], bind[1:]
@@ -432,6 +440,11 @@ func (w *worker) prepare(ctx context.Context) (*exec.Cmd, error) {
 				// A pass over three tokens takes longer than one, and would
 				// show how predictable the text is.
 				"--verify-fill")
+			if w.drafts() {
+				// Always as many guesses, so that the time they take is the same.
+				args = append(args, "--draft-model-path", w.opts.Draft, "--speculative-window", n,
+					"--adaptive-speculative-window=false", "--draft-threads", threads)
+			}
 		}
 		bind = append(bind, w.opts.PortBase+apiPort)
 	} else {
