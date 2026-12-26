@@ -141,6 +141,7 @@ type Service struct {
 	wait func(ctx context.Context, d time.Duration) error
 
 	tails chainTails
+	avoid avoidList
 }
 
 // maintainerRoute reports whether a whole-model route may be used: only a

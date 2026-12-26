@@ -67,7 +67,7 @@ A per-hop timing breakdown has not been recorded; S0 below adds it.
 | S5 | **Per-session admission.** Admit and lease once per session; debit per step against the open lease; stat-check slice files per session | Cuts governor calls from five per hop to one debit |
 | S6 | **f16 hidden states on the wire** | Halves activation bytes per hop |
 | S7 | **Several tokens per pass** (prompt-lookup drafting, later a small draft with the same tokenizer); rejected positions are overwritten in the KV state | Divides hops per accepted token |
-| S8 | **Latency-aware routes.** Route hints already carry `rtt_ms`; order routes so neighbouring slices sit near the same relay | Shorter relay legs |
+| S8 | **Latency-aware routes.** Built for chains, see [below](#choosing-faster-routes) | Shorter relay legs |
 | S9 | **Chunked prefill sized to the duty burst** | Long prompts do not stall on the 250 ms burst |
 | S10 | **Batch across requesters at each donor** | More tokens per second per donor (throughput, not single-user latency) |
 | S11 | **Donor-resident state.** Each donor keeps its layers' KV for the session in memory; the requester stops carrying it ([design-gaps](design-gaps.md#a2-where-conversation-state-lives) A2) | Removes state transfer that grows with context on every token |
@@ -76,6 +76,35 @@ Rough target after S1–S5, not measured: about 30–60 ms per hop (one donor
 round trip to the relay plus a few milliseconds of compute for a GLM
 layer). A 10–46-hop route is then roughly 0.5–3 s per token, and S7 brings
 it toward 1 token/s or better.
+
+## Choosing faster routes
+
+For chains, the tracker and a requester that plans for itself pick the route
+whose pass over all layers should take the least time
+(`chainplan.Fastest`). Not yet measured on real donors.
+
+- **Round trip.** A donor times small requests to its relay while idle, every
+  10 minutes, and states the shortest in the signed hint's `rtt_ms`, rounded up
+  to 20, 40, 80, 160, 320 or 640 ms. It keeps its step until a measurement is
+  clearly outside it, because a changed route makes every donor on it load its
+  layers again. All stages of a chain share one relay, so no round trips
+  between donors are needed.
+- **Compute.** Only the capability class is used: CPU or GPU, with fixed times
+  per layer.
+- **Unknown round trip.** Counted as 160 ms, so leaving it out gains nothing. If
+  no donor states one, the old order applies: fewest stages, then fewest
+  maintainers, then donor ID.
+- **Maintainers** never count as closer than 160 ms, so they still fill gaps
+  only.
+- **False claims.** The requester times each donor's answer to its offer. A donor
+  that takes more than twice its stated round trip plus 50 ms, after twice the
+  requester's own round trip is taken off, is left out for an hour. One that
+  failed is left out for 10 minutes. The list has at most 8 donors, stays in the
+  requester's memory, and gives way when there is no other route. The tracker
+  sees those IDs in `exclude`; it keeps no donor history (06 #56). A false GPU
+  claim is not detected.
+- **Older versions** work with this: the hint field was already signed and
+  checked.
 
 ## The floor: hops × hop time
 

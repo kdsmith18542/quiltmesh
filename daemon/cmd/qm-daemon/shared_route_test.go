@@ -728,3 +728,36 @@ func TestHungTrackerDoesNotDelayTheOthers(t *testing.T) {
 		}
 	}
 }
+
+// A chain donor states its round trip to the relay in steps.
+func TestChainDonorStatesItsRoundTrip(t *testing.T) {
+	relay := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		time.Sleep(50 * time.Millisecond)
+	}))
+	t.Cleanup(relay.Close)
+	rt := newRouteTracker(t)
+	plan := listedChainPlan()
+	plan.RelayURL = relay.URL
+	plan.Chain.state.set(phaseReady)
+	a := chainAnnouncer(t, rt, plan, newTestClock(time.Now()))
+	a.httpClient = relay.Client()
+	a.refresh = 20 * time.Millisecond
+	a.now = time.Now
+	a.start(t)
+	waitUntil(t, "the round trip is stated", func() bool {
+		got, err := rt.cli.Routes(context.Background(), plan.Manifest, "")
+		return err == nil && len(got.Routes) == 1 && got.Routes[0].Hint.RTTMs == 80
+	})
+}
+
+func TestDonorKeepsItsStatedRoundTrip(t *testing.T) {
+	var s donorState
+	for _, c := range []struct {
+		measured time.Duration
+		want     uint64
+	}{{0, 0}, {35 * time.Millisecond, 40}, {45 * time.Millisecond, 40}, {0, 40}, {90 * time.Millisecond, 160}} {
+		if got := s.relayRTT(c.measured); got != c.want {
+			t.Fatalf("after %v: %d, want %d", c.measured, got, c.want)
+		}
+	}
+}

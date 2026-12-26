@@ -251,6 +251,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			return donorErr(fmt.Errorf("%w: %w", ErrChainFailed, err))
 		}
 		d.peer = peer
+		offered := time.Now()
 		if err := peer.SendMessage(ctx, &sharedproto.Message{
 			Type: sharedproto.TypeStageOffer, Man: req.Manifest, Stage: sharednode.ChainStage, Req: requestID,
 			MaxSteps: maxTokens, DeadlineMs: deadline, InputSpecDigest: digest, OutputSpecDigest: digest,
@@ -268,6 +269,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 		if err != nil {
 			return donorErr(err)
 		}
+		s.checkAnswer(d.route, time.Since(offered), now())
 		d.lease, d.keys = accept.Lease, map[string]sharedproto.ChainKey{}
 		send, receive := sharednode.ChainLinkNames(uint64(i), count)
 		for _, k := range accept.LinkKeys {
