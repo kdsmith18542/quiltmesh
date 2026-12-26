@@ -38,8 +38,10 @@ Go daemon behind the Tauri UI.
   keeps the embedding model on the CPU. A Local model is unloaded after 10
   minutes without a request.
   A Local reply has up to 2048 tokens, at most 1024 of them for the model's
-  thoughts. Replies use the sampling settings the model's maker advises
-  (`sampling` in the catalog entry); a model without them gets temperature 0.3.
+  thoughts. A conversation that would not leave room for the reply is sent
+  without its oldest messages. Replies use the sampling settings the model's
+  maker advises (`sampling` in the catalog entry); a model without them gets
+  temperature 0.3.
 - Pipeline-stage donor boundary (`cmd/qm-stage-exec`, `internal/stageexec`,
   `internal/onnx`): validates a signed ONNX stage graph's ops, subgraph/
   function/training/sparse/embedded-data policy and external-weight

@@ -712,6 +712,80 @@ const (
 	localThinkingEnd    = "\n\nThat is enough thinking. I will give the answer now.\n"
 )
 
+// ErrMessageTooLong means the newest message alone does not fit the context.
+var ErrMessageTooLong = errors.New("this message is too long for the model")
+
+const (
+	// messageOverheadTokens covers the role markers a chat template adds.
+	messageOverheadTokens = 16
+	// minReplyTokens is the least room worth starting a reply with.
+	minReplyTokens = 256
+)
+
+// fitMessages leaves out the oldest messages of a conversation that would not
+// leave room for a reply. System messages at the start and the newest message
+// always stay.
+func (m *Manager) fitMessages(ctx context.Context, proc *serverProc, messages []Message) ([]Message, error) {
+	contextSize := m.cfg.ContextSize
+	budget := max(contextSize-localReplyTokens, contextSize/2)
+	// A token covers at least one byte, so a short conversation always fits.
+	size := 0
+	for _, msg := range messages {
+		size += len(msg.Content) + messageOverheadTokens
+	}
+	if size <= budget {
+		return messages, nil
+	}
+	count := func(msg Message) (int, error) {
+		var out struct {
+			Tokens []json.RawMessage `json:"tokens"`
+		}
+		if err := m.llamaRPC(ctx, proc, "/tokenize", map[string]any{"content": msg.Content}, &out); err != nil {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			return 0, errors.New("could not measure the conversation")
+		}
+		return len(out.Tokens) + messageOverheadTokens, nil
+	}
+	last := len(messages) - 1
+	system := 0
+	for system < last && messages[system].Role == "system" {
+		system++
+	}
+	used, err := count(messages[last])
+	if err != nil {
+		return nil, err
+	}
+	for _, msg := range messages[:system] {
+		n, err := count(msg)
+		if err != nil {
+			return nil, err
+		}
+		used += n
+	}
+	if used > contextSize-min(minReplyTokens, contextSize/4) {
+		return nil, ErrMessageTooLong
+	}
+	start := last
+	for start > system {
+		n, err := count(messages[start-1])
+		if err != nil {
+			return nil, err
+		}
+		if used+n > budget {
+			break
+		}
+		used += n
+		start--
+	}
+	// Some chat templates refuse a conversation that starts with a reply.
+	for start > system && start < last && messages[start].Role == "assistant" {
+		start++
+	}
+	return append(messages[:system:system], messages[start:]...), nil
+}
+
 // Chat streams one Local inference completion from llama-server. onDelta
 // receives content fragments as they arrive. onThinking, when set, is called
 // once if the model writes hidden thoughts first; their text is not passed
@@ -726,6 +800,10 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 		return err
 	}
 	defer release()
+	messages, err = m.fitMessages(ctx, proc, messages)
+	if err != nil {
+		return err
+	}
 	return m.streamChatWithLogprobs(ctx, proc, messages, sampling, localReplyTokens, false, onThinking, onDelta, nil, false, nil)
 }
 
