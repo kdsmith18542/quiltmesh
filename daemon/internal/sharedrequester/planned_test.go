@@ -45,6 +45,9 @@ type plannedHarness struct {
 	stops        []context.CancelFunc
 	done         []chan error
 	failStart    map[int]bool
+	// onInput, if set, is called when the prompt reaches donor 0.
+	onInput     func()
+	receiptWait time.Duration
 }
 
 func newPlannedHarness(t *testing.T, count int, wrap func(http.Handler) http.Handler, first ...int) *plannedHarness {
@@ -117,9 +120,13 @@ func (h *plannedHarness) serve() {
 				return
 			}
 			defer peer.Close()
-			done <- sharednode.ServeChainDonor(dctx, peer, sharednode.ChainDonor{
+			var link sharednode.Link = peer
+			if idx == 0 && h.onInput != nil {
+				link = atInput{link, h.onInput}
+			}
+			done <- sharednode.ServeChainDonor(dctx, link, sharednode.ChainDonor{
 				Manifest: h.model.Manifest, LayerCount: uint64(h.model.Layers), DonorKey: h.keys[idx],
-				RelayURL: h.relayURL, HTTP: h.client, LinkWait: 20 * time.Millisecond, ReceiptWait: time.Second,
+				RelayURL: h.relayURL, HTTP: h.client, LinkWait: 20 * time.Millisecond, ReceiptWait: max(h.receiptWait, time.Second),
 				Start: func(context.Context, *sharedproto.Message) (sharednode.ChainWorker, error) {
 					if h.failStart[idx] {
 						return nil, errors.New("setup failed")
@@ -457,6 +464,75 @@ func TestPlannedChainRetriesOnceBeforeText(t *testing.T) {
 	h.cancel()
 	if !h.workers[2].Closed() || !h.workers[3].Closed() {
 		t.Fatal("second-plan workers were not closed")
+	}
+}
+
+// When the last stage stops passing tokens on, the retry leaves out the whole
+// chain. With too few other donors it leaves out only the first one.
+func TestPlannedChainRetriesWithoutADoubtfulChain(t *testing.T) {
+	const ticket = "44444444444444444444444444444444"
+	for _, c := range []struct {
+		name   string
+		narrow tracker.ChainResponse // the answer when the whole chain is left out
+	}{
+		{name: "spare chain"},
+		{"no route", tracker.ChainResponse{Reason: "no_route", Needed: 1}},
+		{"waiting line", tracker.ChainResponse{Ticket: ticket, Position: 1, RetrySeconds: 5}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newPlannedHarness(t, 4, nil, 0, 2)
+			h.model.Layers = 8
+			h.model.LayerBytes = make([]uint64, 8)
+			now := time.Now().UTC()
+			route := func(first, last int) tracker.ChainResponse {
+				return tracker.ChainResponse{
+					Stages: chainStages([]tracker.RouteAnnounceRequest{h.hint(first, 0, 4, now), h.hint(last, 4, 8, now)}, [][2]int{{0, 4}, {4, 8}}),
+					Ticket: ticket,
+				}
+			}
+			id := func(i int) string { return identity.NodeID(h.keys[i].Public().(ed25519.PublicKey)) }
+			h.receiptWait = 10 * time.Second // as long as the real one
+			h.onInput = func() { h.workers[1].Drop.Store(true) }
+			tr := newPlannedTracker(t)
+			tr.chainFn = func(call plannedChainCall, n int) (int, tracker.ChainResponse) {
+				switch {
+				case n == 1:
+					return http.StatusOK, route(0, 1)
+				case n == 2 && c.name != "spare chain":
+					return http.StatusOK, c.narrow
+				}
+				return http.StatusOK, route(2, 3)
+			}
+			h.svc.TrackerURLs = []string{tr.server.URL}
+			h.serve()
+			waited := false
+			resp, err := h.svc.RequestPlannedChain(context.Background(), PlannedRequest{
+				Model: h.model, TemplateHash: h.templateHash, PromptTokens: []uint64{7, 8},
+				MaxTokens: 8, DeadlineMs: 10000, OnWait: func(int) { waited = true },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(resp.OutputTokens, []uint64{7, 8}) || waited {
+				t.Fatalf("tokens = %v, waited = %v", resp.OutputTokens, waited)
+			}
+			want := [][]string{nil, {id(0), id(1)}}
+			if c.name != "spare chain" {
+				want = append(want, []string{id(0)})
+			}
+			tr.mu.Lock()
+			calls := append([]plannedChainCall(nil), tr.chainCalls...)
+			tr.mu.Unlock()
+			if len(calls) != len(want) {
+				t.Fatalf("chain calls = %+v", calls)
+			}
+			for i, call := range calls {
+				if !slices.Equal(call.Exclude, want[i]) {
+					t.Errorf("call %d left out %v, want %v", i+1, call.Exclude, want[i])
+				}
+			}
+			h.cancel()
+		})
 	}
 }
 

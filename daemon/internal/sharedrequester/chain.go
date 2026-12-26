@@ -145,9 +145,39 @@ func (d *chainDonorState) recv(ctx context.Context, want sharedproto.Type) (*sha
 	case sharedproto.TypeStageDecline:
 		return nil, fmt.Errorf("%w: %s", sharednode.ErrDeclined, msg.Reason)
 	case sharedproto.TypeStageError:
-		return nil, fmt.Errorf("%w: donor reported %s", ErrChainFailed, msg.Code)
+		return nil, &reportedError{msg.Code}
 	}
 	return nil, fmt.Errorf("%w: got %s, want %s", ErrChainFailed, msg.Type, want)
+}
+
+// reportedError is a failure that a donor reported.
+type reportedError struct{ code sharedproto.ErrorCode }
+
+func (e *reportedError) Error() string {
+	return fmt.Sprintf("%v: donor reported %s", ErrChainFailed, e.code)
+}
+func (e *reportedError) Unwrap() error { return ErrChainFailed }
+
+// donorFailed names d, the donor on whose session a failure showed, and the
+// others too when the cause may lie with one of them. Tokens pass through every
+// stage before they are back at the first, so its reply, and its rehearsal while
+// it loads, also fail or stall when a later stage does. A lost link has two ends.
+func donorFailed(donors []*chainDonorState, d *chainDonorState, err error) error {
+	failed := &DonorError{DonorID: d.route.DonorID, Err: err}
+	var code sharedproto.ErrorCode
+	var reported *reportedError
+	if errors.As(err, &reported) {
+		code = reported.code
+	}
+	if code == sharedproto.ErrCodeLinkLost ||
+		d == donors[0] && (code == sharedproto.ErrCodeStageFailed || errors.Is(err, ErrTimeout)) {
+		for _, o := range donors {
+			if o != d {
+				failed.Others = append(failed.Others, o.route.DonorID)
+			}
+		}
+	}
+	return failed
 }
 
 // each runs f for every donor at once and returns the first failure, after
@@ -334,7 +364,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			if ctx.Err() == nil && rctx.Err() == context.DeadlineExceeded {
 				err = fmt.Errorf("%w: the stage did not load", ErrTimeout)
 			}
-			return &DonorError{DonorID: d.route.DonorID, Err: err}
+			return donorFailed(donors, d, err)
 		}
 		timing.StageSetupMs[i] = time.Since(mark).Milliseconds()
 		return nil
@@ -428,7 +458,7 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 			defer readers.Done()
 			msg, err := d.recv(ctx, sharedproto.TypeChainClosed)
 			if err != nil {
-				fail(&DonorError{DonorID: d.route.DonorID, Err: err})
+				fail(donorFailed(donors, d, err))
 				return
 			}
 			d.closed = msg
@@ -442,7 +472,7 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 	}
 
 	first := donors[0]
-	firstErr := func(err error) error { return &DonorError{DonorID: first.route.DonorID, Err: err} }
+	firstErr := func(err error) error { return donorFailed(donors, first, err) }
 	spec, data := sharednode.ChainTokens(req.PromptTokens)
 	if err := first.peer.SendMessage(ctx, &sharedproto.Message{
 		Type: sharedproto.TypeStageInput, Lease: first.lease, Tensor: spec, Data: data, SHA256: sharedproto.HashBytes(data),
@@ -509,9 +539,9 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 			}
 			continue
 		case msg.Type == sharedproto.TypeStageError:
-			// The first stage also fails when a later one stops. If that is
-			// why, the later donor says so within moments, and it is the one
-			// a retry must leave out.
+			// The first stage also fails when a later one stops. A later donor
+			// whose worker exited says so within moments, and then it is the
+			// one a retry must leave out.
 			if msg.Code == sharedproto.ErrCodeStageFailed {
 				select {
 				case <-ctx.Done():
@@ -519,7 +549,7 @@ func (s *Service) runChain(ctx context.Context, req ChainRequest, chainID string
 				case <-time.After(chainStepGrace):
 				}
 			}
-			return nil, firstErr(fmt.Errorf("%w: donor reported %s", ErrChainFailed, msg.Code))
+			return nil, firstErr(&reportedError{msg.Code})
 		default:
 			return nil, firstErr(fmt.Errorf("%w: unexpected %s", ErrChainFailed, msg.Type))
 		}
