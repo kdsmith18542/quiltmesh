@@ -461,6 +461,9 @@ func TestPlannedChainRetriesOnceBeforeText(t *testing.T) {
 	if calls[1].Ticket != firstTicket || !slices.Contains(calls[1].Exclude, failedID) {
 		t.Fatalf("retry call = %+v, want ticket %q excluding %s", calls[1], firstTicket, failedID)
 	}
+	if got := h.svc.avoid.list(time.Now()); !slices.Equal(got, []string{failedID}) {
+		t.Fatalf("later requests avoid %v, want only %s", got, failedID)
+	}
 	h.cancel()
 	if !h.workers[2].Closed() || !h.workers[3].Closed() {
 		t.Fatal("second-plan workers were not closed")
@@ -515,6 +518,9 @@ func TestPlannedChainRetriesWithoutADoubtfulChain(t *testing.T) {
 			}
 			if !slices.Equal(resp.OutputTokens, []uint64{7, 8}) || waited {
 				t.Fatalf("tokens = %v, waited = %v", resp.OutputTokens, waited)
+			}
+			if got := h.svc.avoid.list(time.Now()); len(got) != 0 {
+				t.Errorf("later requests avoid %v, though none is known to have failed", got)
 			}
 			want := [][]string{nil, {id(0), id(1)}}
 			if c.name != "spare chain" {

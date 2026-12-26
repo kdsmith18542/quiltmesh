@@ -232,14 +232,15 @@ func (t *Tracker) chainDonors() []chainDonor {
 }
 
 func (d chainDonor) planned() chainplan.Donor {
-	return chainplan.Donor{ID: d.id, RelayURL: d.relayURL, Start: d.run.Start, End: d.run.End, Maintainer: d.maintainer}
+	return chainplan.Donor{ID: d.id, RelayURL: d.relayURL, Start: d.run.Start, End: d.run.End, Maintainer: d.maintainer,
+		RTTMs: d.rttMs, Caps: d.caps}
 }
 
 // free reports whether the donor can be offered now.
 func (d chainDonor) free() bool { return d.state == donorHelping && !d.held }
 
-// planInLine plans a route over the free donors after setting one aside for
-// each ticket ahead that they can serve. Addresses get no route beyond
+// planInLine plans the fastest route over the free donors after setting one
+// aside for each ticket ahead that they can serve. Addresses get no route beyond
 // maxAddressHolds, and none is set aside for that. It returns nil when none
 // remains.
 func planInLine(layers int, donors []chainDonor, turn chainTurn, exclude []string) []chainplan.Stage {
@@ -254,13 +255,13 @@ func planInLine(layers int, donors []chainDonor, turn chainTurn, exclude []strin
 		}
 	}
 	// next is the best route over all of free.
-	next, ok := chainplan.Route(layers, free)
+	next, ok := chainplan.Fastest(layers, free)
 	without := func(exclude []string) []chainplan.Stage {
 		left := withoutDonors(free, exclude)
 		if len(left) == len(free) {
 			return next
 		}
-		stages, _ := chainplan.Route(layers, left)
+		stages, _ := chainplan.Fastest(layers, left)
 		return stages
 	}
 	for _, tk := range turn.ahead {
@@ -273,7 +274,7 @@ func planInLine(layers int, donors []chainDonor, turn chainTurn, exclude []strin
 		if stages := without(tk.exclude); stages != nil {
 			holds[tk.addr]++
 			free = withoutDonors(free, stageDonors(stages))
-			next, ok = chainplan.Route(layers, free)
+			next, ok = chainplan.Fastest(layers, free)
 		}
 	}
 	if !ok || holds[turn.addr] >= maxAddressHolds {

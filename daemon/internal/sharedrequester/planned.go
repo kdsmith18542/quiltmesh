@@ -155,6 +155,7 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 	var exclude, doubtful []string
 	var ticket, ticketURL string
 	retried := false
+	avoid := s.avoid.list(start)
 	for {
 		if err := ctx.Err(); err != nil {
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
@@ -164,14 +165,19 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
 			return nil, ErrSharedFull
 		}
-		ask, err := s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, slices.Concat(exclude, doubtful), nowFn().UTC())
+		ask, err := s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, slices.Concat(exclude, doubtful, avoid), nowFn().UTC())
 		if err != nil {
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
 			return nil, err
 		}
 		ticket, ticketURL = ask.ticket, ask.trackerURL
-		if len(doubtful) > 0 && len(ask.stages) == 0 {
-			doubtful = nil // a doubtful donor is better than none
+		if len(avoid)+len(doubtful) > 0 && len(ask.stages) == 0 {
+			// A doubtful donor is better than none. Those from before this
+			// request come back first.
+			if len(avoid) == 0 {
+				doubtful = nil
+			}
+			avoid = nil
 			continue
 		}
 		switch {
@@ -241,13 +247,18 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 				}
 				continue
 			}
+			var donorErr *DonorError
+			failed := errors.As(err, &donorErr) && donorErr.DonorID != ""
+			// A failure that may be another donor's says nothing about this one.
+			if failed && len(donorErr.Others) == 0 && !errors.Is(err, sharednode.ErrDeclined) {
+				s.avoid.add(donorErr.DonorID, nowFn(), avoidFailedDonor)
+			}
 			if sawToken {
 				s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
 				partial := &PipelineResponse{Manifest: req.Model.Manifest, OutputTokens: append([]uint64(nil), streamed...)}
 				return partial, fmt.Errorf("%w: %w", ErrPartialReply, err)
 			}
-			var donorErr *DonorError
-			if !retried && errors.As(err, &donorErr) && donorErr.DonorID != "" {
+			if !retried && failed {
 				retried = true
 				if !slices.Contains(exclude, donorErr.DonorID) {
 					exclude = append(exclude, donorErr.DonorID)
@@ -493,7 +504,7 @@ func (s *Service) verifiedMaintainerHint(h tracker.RouteHint, now time.Time) *ro
 }
 
 // localPlannedRoute plans from the signed chain hints the trackers list,
-// using the same chainplan.Route as the tracker. It returns ErrNoRoute with
+// using the same chainplan.Fastest as the tracker. It returns ErrNoRoute with
 // the number of donors still needed when no full route exists.
 func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, exclude []string, now time.Time) ([]plannedHop, int, error) {
 	if len(s.TrackerURLs) == 0 {
@@ -568,9 +579,10 @@ func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, excl
 		h := c.ann.Hint
 		donors = append(donors, chainplan.Donor{
 			ID: h.DonorID, RelayURL: h.RelayURL, Start: c.start, End: c.end, Maintainer: c.maintainer != nil,
+			RTTMs: h.RTTMs, Caps: h.CapsClass,
 		})
 	}
-	stages, ok := chainplan.Route(m.Layers, donors)
+	stages, ok := chainplan.Fastest(m.Layers, donors)
 	if !ok {
 		covered := make([]chainplan.Coverage, 0, len(candidates))
 		for _, c := range candidates {

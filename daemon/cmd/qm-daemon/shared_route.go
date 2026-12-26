@@ -18,9 +18,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
@@ -67,6 +69,7 @@ type donorState struct {
 	phase    donorPhase
 	seen     time.Time
 	lookedUp time.Time
+	rttMs    uint64 // round trip to the relay last stated, 0 for none
 }
 
 func (s *donorState) set(p donorPhase) {
@@ -91,6 +94,17 @@ func (s *donorState) lookupDue(now time.Time) bool {
 	}
 	s.lookedUp = now
 	return true
+}
+
+// relayRTT returns the round trip to the relay to state, given the last one
+// measured, or 0 when none was.
+func (s *donorState) relayRTT(measured time.Duration) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if measured > 0 {
+		s.rttMs = chainplan.KeepRTTStep(s.rttMs, float64(measured)/float64(time.Millisecond))
+	}
+	return s.rttMs
 }
 
 func (s *donorState) setSeen(at time.Time) {
@@ -494,6 +508,9 @@ func (a *sharedRouteAnnouncer) run(ctx context.Context) {
 		out = newRouteOutbox(a.trackerURLs, a.httpClient)
 		defer out.wait()
 	}
+	if a.chain() != nil {
+		sharednet.RelayRTT(a.httpClient, a.plan.RelayURL) // ready for the first listing
+	}
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	// known is what trackers were last sent: nothing or a plain withdrawal
@@ -528,6 +545,10 @@ func (a *sharedRouteAnnouncer) run(ctx context.Context) {
 		switch phase {
 		case phaseReady:
 			if lastAnnounce.IsZero() || elapsed(lastAnnounce, now, refresh) {
+				if c := a.chain(); c != nil {
+					// Measured only while idle: a reply would slow it down.
+					hint.RTTMs = c.state.relayRTT(sharednet.RelayRTT(a.httpClient, hint.RelayURL))
+				}
 				a.announce(out, hint, now)
 				known = phaseReady
 				lastAnnounce = now

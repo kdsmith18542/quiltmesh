@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1019,4 +1020,32 @@ func TestChainListingsAreCapped(t *testing.T) {
 		c.wantStatus("/v0/routes/announce", c.signAnnounce(key, c.maintainerHint(signer, key, uint32(i), 18)), want)
 	}
 	c.relist(keys) // renewing needs no room
+}
+
+func TestChainPrefersNearDonors(t *testing.T) {
+	c := newLineTest(t)
+	list := func(rtt uint64, start, end uint32) string {
+		key := testKey(t)
+		h := c.hint(start, end)
+		h.RTTMs = rtt
+		if err := c.announce(key, h); err != nil {
+			t.Fatal(err)
+		}
+		return nodeID(key)
+	}
+	// Whatever the donor IDs, the far pair comes second.
+	far := []string{list(160, 0, 18), list(160, 18, 36)}
+	near := []string{list(20, 0, 18), list(20, 18, 36)}
+	first := c.askRoute("10.0.0.1", "")
+	if got := stageIDs(first); !slices.Equal(got, near) {
+		t.Fatalf("first route = %v, want %v", got, near)
+	}
+	if got := stageIDs(c.askRoute("10.0.0.2", "")); !slices.Equal(got, far) {
+		t.Fatalf("second route = %v, want %v", got, far)
+	}
+	// A donor the requester leaves out is not used for its speed.
+	c.leave(first.Ticket)
+	if got := c.ask("10.0.0.3", "", near[0]); len(got.Stages) != 0 {
+		t.Fatalf("got %v", stageIDs(got))
+	}
 }

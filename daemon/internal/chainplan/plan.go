@@ -218,6 +218,10 @@ type Donor struct {
 	ID, RelayURL string
 	Start, End   int
 	Maintainer   bool
+	// RTTMs is the donor's stated round trip to the relay in milliseconds, 0 if
+	// it states none, and Caps its capability class. Only Fastest uses them.
+	RTTMs uint64
+	Caps  string
 }
 
 func (d Donor) cost() int {
@@ -256,10 +260,9 @@ func comparePlans(a, b *plan) int {
 	return cmp.Compare(a.relay, b.relay)
 }
 
-// Route plans a chain of 2 to MaxStages distinct donors on one relay that runs
-// all the layers, preferring fewer stages and then fewer maintainers. A donor
-// listed more than once on a relay counts with its widest range only.
-func Route(layers int, donors []Donor) ([]Stage, bool) {
+// usableDonors returns the donors with a valid range, each once per relay with
+// its widest one, sorted by relay and ID.
+func usableDonors(layers int, donors []Donor) []Donor {
 	usable := make([]Donor, 0, len(donors))
 	for _, d := range donors {
 		if d.Start >= 0 && d.End <= layers && d.Start < d.End {
@@ -273,11 +276,27 @@ func Route(layers int, donors []Donor) ([]Stage, bool) {
 			cmp.Compare(b.End-b.Start, a.End-a.Start),
 			cmp.Compare(a.Start, b.Start),
 			cmp.Compare(a.cost(), b.cost()),
+			cmp.Compare(b.RTTMs, a.RTTMs),
+			cmp.Compare(a.Caps, b.Caps),
 		)
 	})
-	usable = slices.CompactFunc(usable, func(a, b Donor) bool { return a.RelayURL == b.RelayURL && a.ID == b.ID })
+	return slices.CompactFunc(usable, func(a, b Donor) bool { return a.RelayURL == b.RelayURL && a.ID == b.ID })
+}
 
-	var best plan
+// Route plans a chain of 2 to MaxStages distinct donors on one relay that runs
+// all the layers, preferring fewer stages and then fewer maintainers. A donor
+// listed more than once on a relay counts with its widest range only.
+func Route(layers int, donors []Donor) ([]Stage, bool) {
+	best := route(layers, usableDonors(layers, donors))
+	if best.n == 0 {
+		return nil, false
+	}
+	return slices.Clone(best.stages[:best.n]), true
+}
+
+// route is Route for what usableDonors returned, with n 0 for no route. It
+// reorders the donors of each relay.
+func route(layers int, usable []Donor) (best plan) {
 	var search chainSearch
 	for len(usable) > 0 {
 		relay := usable[0].RelayURL
@@ -309,10 +328,7 @@ func Route(layers int, donors []Donor) ([]Stage, bool) {
 			best = p
 		}
 	}
-	if best.n == 0 {
-		return nil, false
-	}
-	return slices.Clone(best.stages[:best.n]), true
+	return best
 }
 
 // fewestStages is the length of the shortest chain of group's ranges, donors
