@@ -46,6 +46,9 @@ type chainTest struct {
 	client *http.Client
 	donors []*chainTestDonor
 	req    ChainRequest
+	// receiptWait, if longer than a second, is each donor's wait for a receipt
+	// and for the end of a reply whose neighbour left.
+	receiptWait time.Duration
 	// silent is a relay session whose requests are never answered.
 	silent atomic.Value
 	hung   atomic.Int64
@@ -127,7 +130,7 @@ func (c *chainTest) serve() context.Context {
 			}
 			d.done <- sharednode.ServeChainDonor(dctx, link, sharednode.ChainDonor{
 				Manifest: c.req.Manifest, LayerCount: c.req.LayerCount, DonorKey: d.linkKey,
-				RelayURL: c.url, HTTP: c.client, LinkWait: 20 * time.Millisecond, ReceiptWait: time.Second,
+				RelayURL: c.url, HTTP: c.client, LinkWait: 20 * time.Millisecond, ReceiptWait: max(c.receiptWait, time.Second),
 				Start: func(context.Context, *sharedproto.Message) (sharednode.ChainWorker, error) { return d.worker, nil },
 			})
 		}()
@@ -285,6 +288,87 @@ func TestRequestChainBlamesTheDonorThatCrashed(t *testing.T) {
 		}
 		c.stopped()
 	}
+}
+
+// atInput calls do when the prompt reaches the donor.
+type atInput struct {
+	sharednode.Link
+	do func()
+}
+
+func (a atInput) RecvMessage(ctx context.Context) (*sharedproto.Message, error) {
+	msg, err := a.Link.RecvMessage(ctx)
+	if err == nil && msg.Type == sharedproto.TypeStageInput {
+		a.do()
+	}
+	return msg, err
+}
+
+// A later stage that stops passing tokens on shows only on the first donor's
+// session, so the failure names every donor.
+func TestRequestChainNamesEveryDonorWhenALaterStageStops(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		freeze, loaded bool
+		want           error
+	}{
+		{"drops while loading", false, false, ErrChainFailed},
+		{"drops before the reply", false, true, ErrChainFailed},
+		{"freezes while loading", true, false, ErrTimeout},
+		{"freezes before the reply", true, true, ErrTimeout},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ct := newChainTest(t, 2)
+			ct.receiptWait = 10 * time.Second
+			fault := func() { ct.donors[1].worker.Drop.Store(true) }
+			if c.freeze {
+				ct.svc.chainSetup = 3 * time.Second
+				ct.req.StallTimeoutMs = 300
+				fault = func() { ct.donors[1].worker.Freeze.Store(true) }
+			}
+			if c.loaded {
+				ct.donors[0].link = func(l sharednode.Link) sharednode.Link { return atInput{l, fault} }
+			} else {
+				fault()
+			}
+			_, err := ct.run()
+			var failed *DonorError
+			if !errors.As(err, &failed) || !errors.Is(err, c.want) {
+				t.Fatalf("err = %v, want %v", err, c.want)
+			}
+			if failed.DonorID != ct.donors[0].route.DonorID || !slices.Equal(failed.Others, []string{ct.donors[1].route.DonorID}) {
+				t.Errorf("named %s and %v: %v", failed.DonorID, failed.Others, err)
+			}
+			ct.stopped()
+		})
+	}
+}
+
+// mute never says why its donor stopped.
+type mute struct{ sharednode.Link }
+
+func (m mute) SendMessage(ctx context.Context, msg *sharedproto.Message) error {
+	if msg.Type == sharedproto.TypeStageError {
+		return nil
+	}
+	return m.Link.SendMessage(ctx, msg)
+}
+
+// When a donor goes offline, a neighbour may be the one to report the link.
+func TestRequestChainNamesEveryDonorWhenALinkIsLost(t *testing.T) {
+	c := newChainTest(t, 3)
+	c.donors[0].worker.Stall = true
+	c.donors[1].link = func(l sharednode.Link) sharednode.Link { return mute{l} }
+	c.req.OnTokens = func([]uint64) { c.donors[1].stop() }
+	_, err := c.run()
+	var failed *DonorError
+	if !errors.As(err, &failed) {
+		t.Fatalf("err = %v", err)
+	}
+	if gone := c.donors[1].route.DonorID; failed.DonorID != gone && !slices.Contains(failed.Others, gone) {
+		t.Errorf("the donor that left is not named: %v", err)
+	}
+	c.stopped()
 }
 
 func TestFirstTokenWaitGrowsWithThePrompt(t *testing.T) {

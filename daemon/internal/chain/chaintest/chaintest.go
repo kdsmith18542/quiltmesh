@@ -24,6 +24,9 @@ type Worker struct {
 	Stall bool
 	// Crash stops the worker when the first record reaches it.
 	Crash bool
+	// Drop closes the connection a record arrives on, and Freeze keeps the
+	// record. Neither stops the worker.
+	Drop, Freeze atomic.Bool
 	// Pacer, when set, spaces what stage 0 sends. Like Skippy, stage 0 then
 	// ends a reply with a message that the next stage has to answer.
 	Pacer *chain.Pacer
@@ -77,6 +80,18 @@ func (w *Worker) take(conn net.Conn) {
 		if w.Crash {
 			w.exit()
 			return
+		}
+		if w.Drop.Load() {
+			w.mu.Lock()
+			if w.out != nil {
+				w.out.Close()
+			}
+			w.mu.Unlock()
+			conn.Close()
+			return
+		}
+		if w.Freeze.Load() {
+			continue
 		}
 		if w.first {
 			w.back <- slices.Clone(buf)
