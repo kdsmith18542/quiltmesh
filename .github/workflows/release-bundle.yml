@@ -43,7 +43,7 @@ jobs:
         if: inputs.label == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libvulkan1
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libvulkan1 libgomp1
       - name: Build daemon, governor and transfer sidecar
         run: |
           TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
@@ -72,6 +72,12 @@ jobs:
           else
             touch app/src-tauri/skippy-vulkan/.keep
           fi
+      - name: Add the OpenMP library
+        if: inputs.label == 'linux'
+        run: |
+          shopt -s nullglob
+          infra/release/add-libgomp.sh app/src-tauri/llama \
+            app/src-tauri/skippy/runtime/lib app/src-tauri/skippy-vulkan/runtime/lib*
       - name: Install frontend deps
         working-directory: app
         run: npm ci

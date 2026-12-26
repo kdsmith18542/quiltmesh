@@ -33,3 +33,6 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 cp "$WORK/$NAME/skippy" "$WORK/$NAME/"LICEN* "$OUT/"
 cp -a "${runtimes[0]}" "$OUT/runtime"
 echo "Skippy $TAG ($VARIANT) installed in $OUT"
+if ! ldconfig -p 2>/dev/null | grep 'libgomp\.so\.1 ' >/dev/null; then
+  echo "Skippy also needs libgomp.so.1; on Ubuntu or Debian, install libgomp1" >&2
+fi
