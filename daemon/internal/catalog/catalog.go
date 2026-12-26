@@ -17,19 +17,22 @@ import (
 var assetFS embed.FS
 
 type Entry struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Family      string            `json:"family"`
-	Variant     string            `json:"variant"`
-	Description string            `json:"description"`
-	VRAMGb      float64           `json:"vramGb"`
-	RAMGb       float64           `json:"ramGb"`
-	Context     string            `json:"context"`
-	License     string            `json:"license"`
-	Source      string            `json:"source"`
-	Trust       string            `json:"trust"`
-	Tags        []string          `json:"tags"`
-	Manifest    manifest.Manifest `json:"manifest"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Family      string   `json:"family"`
+	Variant     string   `json:"variant"`
+	Description string   `json:"description"`
+	VRAMGb      float64  `json:"vramGb"`
+	RAMGb       float64  `json:"ramGb"`
+	Context     string   `json:"context"`
+	License     string   `json:"license"`
+	Source      string   `json:"source"`
+	Trust       string   `json:"trust"`
+	Tags        []string `json:"tags"`
+	// Retired models are no longer offered. They stay in the catalogue so that
+	// people who have the files can still use and delete them.
+	Retired  bool              `json:"retired,omitempty"`
+	Manifest manifest.Manifest `json:"manifest"`
 }
 
 var (

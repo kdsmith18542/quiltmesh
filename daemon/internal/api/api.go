@@ -57,6 +57,7 @@ type Downloader interface {
 	Pause(id string) (download.Job, error)
 	Cancel(id string) error
 	RemoveLocal(id string) error
+	HasFiles(id string) bool
 	Job(id string) (download.Job, bool)
 	Jobs() []download.Job
 }
@@ -1863,7 +1864,11 @@ func (s *Server) handleSharedReport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	views := make([]ModelView, 0, len(s.catalog))
 	for _, e := range s.catalog {
-		views = append(views, s.modelView(e))
+		v := s.modelView(e)
+		if e.Retired && !v.Downloaded && v.Job == nil && (s.downloads == nil || !s.downloads.HasFiles(e.ID)) {
+			continue
+		}
+		views = append(views, v)
 	}
 	writeJSON(w, http.StatusOK, views)
 }

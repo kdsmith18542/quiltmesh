@@ -454,6 +454,16 @@ func (m *Manager) Cancel(id string) error {
 }
 
 // RemoveLocal cancels any download and deletes the local model files.
+// HasFiles reports whether any of the model's files are on disk, finished or
+// not. Unlike Job, it also sees a download left over from an earlier run.
+func (m *Manager) HasFiles(id string) bool {
+	if _, ok := m.entry(id); !ok {
+		return false
+	}
+	files, err := os.ReadDir(filepath.Join(m.modelsDir, id))
+	return err == nil && len(files) > 0
+}
+
 func (m *Manager) RemoveLocal(id string) error {
 	if m.p2p != nil {
 		m.p2p.ModelRemoved(id)

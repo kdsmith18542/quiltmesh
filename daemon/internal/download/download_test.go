@@ -317,8 +317,14 @@ func TestDownloadRecordsMetadataActivity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !mgr.HasFiles(entry.ID) || mgr.HasFiles("missing") {
+		t.Fatal("HasFiles does not match the files on disk")
+	}
 	if err := mgr.RemoveLocal(entry.ID); err != nil {
 		t.Fatal(err)
+	}
+	if mgr.HasFiles(entry.ID) {
+		t.Fatal("HasFiles after removal")
 	}
 	if events := actLog.List(1); len(events) != 1 || events[0].Outcome != "removed" || events[0].Manifest != digest {
 		t.Fatalf("remove activity = %+v", events)

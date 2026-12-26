@@ -108,3 +108,19 @@ func TestBuiltInCatalogueHasSignedTokenizerAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestRetiredModels(t *testing.T) {
+	entries, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		if e.Retired {
+			got = append(got, e.ID)
+		}
+	}
+	if want := "gpt-oss-120b-mxfp4 mistral-small-4-119b-q4km"; strings.Join(got, " ") != want {
+		t.Fatalf("retired = %v, want %s", got, want)
+	}
+}

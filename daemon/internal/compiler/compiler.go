@@ -296,6 +296,9 @@ func Compile(profile hardware.Profile, entries []catalog.Entry, req Request) (Pl
 		if req.ModelID != "" && !entryMatches(e, req.ModelID) {
 			continue
 		}
+		if req.ModelID == "" && e.Retired {
+			continue
+		}
 		if c, ok := makeCandidate(profile, e, req, true); ok {
 			candidates = append(candidates, c)
 		}

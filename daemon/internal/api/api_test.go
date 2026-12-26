@@ -26,11 +26,14 @@ import (
 )
 
 type fakeDownloads struct {
-	mu   sync.Mutex
-	jobs map[string]download.Job
+	mu    sync.Mutex
+	jobs  map[string]download.Job
+	files map[string]bool
 }
 
-func newFakeDownloads() *fakeDownloads { return &fakeDownloads{jobs: map[string]download.Job{}} }
+func newFakeDownloads() *fakeDownloads {
+	return &fakeDownloads{jobs: map[string]download.Job{}, files: map[string]bool{}}
+}
 
 func (f *fakeDownloads) Start(id string) (download.Job, error) {
 	f.mu.Lock()
@@ -60,6 +63,8 @@ func (f *fakeDownloads) RemoveLocal(id string) error {
 	_ = f.Cancel(id)
 	return nil
 }
+func (f *fakeDownloads) HasFiles(id string) bool { return f.files[id] }
+
 func (f *fakeDownloads) Job(id string) (download.Job, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -242,7 +247,7 @@ func TestCatalogAndDownloads(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &views); err != nil {
 		t.Fatal(err)
 	}
-	if len(views) != 11 || views[0].SizeBytes == 0 || views[0].Downloaded {
+	if len(views) != 9 || views[0].SizeBytes == 0 || views[0].Downloaded {
 		t.Fatalf("catalog views = %+v", views)
 	}
 	w = request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/download", "")
@@ -1086,5 +1091,34 @@ func TestWildcardLoopbackHostForPipeBridge(t *testing.T) {
 		if w.Code != http.StatusMisdirectedRequest {
 			t.Fatalf("bad host %q status = %d, want 421", host, w.Code)
 		}
+	}
+}
+
+func TestRetiredModelIsListedOnlyWithFiles(t *testing.T) {
+	env := setup(t)
+	const id = "mistral-small-4-119b-q4km"
+	listed := func(id string) bool {
+		t.Helper()
+		var views []ModelView
+		w := request(env.srv.Handler(), http.MethodGet, "/api/catalog", "")
+		if err := json.Unmarshal(w.Body.Bytes(), &views); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range views {
+			if v.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if listed(id) || listed("gpt-oss-120b-mxfp4") {
+		t.Fatal("a retired model without files is listed")
+	}
+	if !listed("gpt-oss-20b-mxfp4") {
+		t.Fatal("a current model is missing")
+	}
+	env.dl.files[id] = true
+	if !listed(id) {
+		t.Fatal("a retired model with files is not listed, so it cannot be deleted")
 	}
 }
