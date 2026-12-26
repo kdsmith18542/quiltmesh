@@ -99,3 +99,45 @@ func TestDonorThatUnderstatesItsRoundTripIsAvoided(t *testing.T) {
 		t.Fatalf("calls = %+v", tr.chainCalls)
 	}
 }
+
+// A retry leaves out the chain that failed and the donors avoided before. When
+// that leaves no route, the ones avoided before come back first.
+func TestRetryTakesBackAvoidedDonorsBeforeAFailedChain(t *testing.T) {
+	const ticket = "44444444444444444444444444444444"
+	h := newPlannedHarness(t, 4, nil, 0, 2)
+	h.model.Layers = 8
+	h.model.LayerBytes = make([]uint64, 8)
+	now := time.Now().UTC()
+	route := func(first, last int) tracker.ChainResponse {
+		return tracker.ChainResponse{
+			Stages: chainStages([]tracker.RouteAnnounceRequest{h.hint(first, 0, 4, now), h.hint(last, 4, 8, now)}, [][2]int{{0, 4}, {4, 8}}),
+			Ticket: ticket,
+		}
+	}
+	id := func(i int) string { return identity.NodeID(h.keys[i].Public().(ed25519.PublicKey)) }
+	h.svc.avoid.add(id(3), now, time.Minute)
+	h.receiptWait = 10 * time.Second
+	h.onInput = func() { h.workers[1].Drop.Store(true) }
+	tr := newPlannedTracker(t)
+	tr.responses = []tracker.ChainResponse{route(0, 1), {Reason: "full"}, route(2, 3)}
+	h.svc.TrackerURLs = []string{tr.server.URL}
+	h.serve()
+	resp, err := h.svc.RequestPlannedChain(context.Background(), PlannedRequest{
+		Model: h.model, TemplateHash: h.templateHash, PromptTokens: []uint64{7, 8}, MaxTokens: 8, DeadlineMs: 10000,
+	})
+	if err != nil || !slices.Equal(resp.OutputTokens, []uint64{7, 8}) {
+		t.Fatalf("%+v, %v", resp, err)
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	want := [][]string{{id(3)}, {id(0), id(1), id(3)}, {id(0), id(1)}}
+	if len(tr.chainCalls) != len(want) {
+		t.Fatalf("calls = %+v", tr.chainCalls)
+	}
+	for i, call := range tr.chainCalls {
+		if !slices.Equal(call.Exclude, want[i]) {
+			t.Errorf("call %d left out %v, want %v", i+1, call.Exclude, want[i])
+		}
+	}
+	h.cancel()
+}

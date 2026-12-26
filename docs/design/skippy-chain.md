@@ -96,7 +96,9 @@ worker still runs only the signed slice within the governor's caps.
   worker and closes all its links.
 - Any stage failure ends the chain. Before any text arrives the requester
   retries once, excluding the failed donors; the new donors recompute the
-  reply from the start. After text has arrived the partial reply stays and the
+  reply from the start. When the failure does not show which donor caused it,
+  such as a reply that stalls, the retry excludes the whole chain if enough
+  other donors are free, and otherwise only the donor that reported it. After text has arrived the partial reply stays and the
   app offers "Try again". This replaces the per-stage rebuild of 06 #51 for
   chains.
 - A link session lasts an hour; a longer conversation starts a new chain.

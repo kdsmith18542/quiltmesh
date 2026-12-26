@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	// maxAvoided leaves room for failed donors in a tracker's limit of 16.
+	// maxAvoided leaves room in a tracker's limit of 16 for the donors of a
+	// chain that failed, at most 8.
 	maxAvoided       = 8
 	avoidSlowDonor   = time.Hour
 	avoidFailedDonor = 10 * time.Minute

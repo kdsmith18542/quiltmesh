@@ -99,7 +99,8 @@ whose pass over all layers should take the least time
 - **False claims.** The requester times each donor's answer to its offer. A donor
   that takes more than twice its stated round trip plus 50 ms, after twice the
   requester's own round trip is taken off, is left out for an hour. One that
-  failed is left out for 10 minutes. The list has at most 8 donors, stays in the
+  failed is left out for 10 minutes, but not when another donor of the chain may
+  have caused the failure. The list has at most 8 donors, stays in the
   requester's memory, and gives way when there is no other route. The tracker
   sees those IDs in `exclude`; it keeps no donor history (06 #56). A false GPU
   claim is not detected.

@@ -51,7 +51,10 @@ func (e *NoRouteError) Unwrap() error { return ErrNoRoute }
 // planned request can retry without that donor before any text arrives.
 type DonorError struct {
 	DonorID string
-	Err     error
+	// Others are the chain's other donors when the failure does not show
+	// which of them caused it.
+	Others []string
+	Err    error
 }
 
 func (e *DonorError) Error() string {
@@ -132,7 +135,9 @@ func (s *Service) validatePlanned(req PlannedRequest) (maxTokens, deadlineMs uin
 // every signed announcement and stage range, and runs the existing chain
 // request. It joins the waiting line when everything is busy, treats a full
 // relay as busy, and retries once without a donor that fails before text
-// arrives. Without a planner endpoint it plans from the plain donor list.
+// arrives. When any donor of the chain may have caused the failure, the retry
+// leaves out all of them if enough others are free. Without a planner endpoint
+// it plans from the plain donor list.
 func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (*PipelineResponse, error) {
 	maxTokens, deadlineMs, err := s.validatePlanned(req)
 	if err != nil {
@@ -147,7 +152,7 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 		nowFn = time.Now
 	}
 	start := nowFn()
-	var exclude []string
+	var exclude, doubtful []string
 	var ticket, ticketURL string
 	retried := false
 	avoid := s.avoid.list(start)
@@ -160,14 +165,19 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
 			return nil, ErrSharedFull
 		}
-		ask, err := s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, slices.Concat(exclude, avoid), nowFn().UTC())
+		ask, err := s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, slices.Concat(exclude, doubtful, avoid), nowFn().UTC())
 		if err != nil {
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
 			return nil, err
 		}
 		ticket, ticketURL = ask.ticket, ask.trackerURL
-		if len(avoid) > 0 && len(ask.stages) == 0 && ask.reason != "full" {
-			avoid = nil // a doubtful donor is better than none
+		if len(avoid)+len(doubtful) > 0 && len(ask.stages) == 0 {
+			// A doubtful donor is better than none. Those from before this
+			// request come back first.
+			if len(avoid) == 0 {
+				doubtful = nil
+			}
+			avoid = nil
 			continue
 		}
 		switch {
@@ -239,7 +249,8 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			}
 			var donorErr *DonorError
 			failed := errors.As(err, &donorErr) && donorErr.DonorID != ""
-			if failed && !errors.Is(err, sharednode.ErrDeclined) {
+			// A failure that may be another donor's says nothing about this one.
+			if failed && len(donorErr.Others) == 0 && !errors.Is(err, sharednode.ErrDeclined) {
 				s.avoid.add(donorErr.DonorID, nowFn(), avoidFailedDonor)
 			}
 			if sawToken {
@@ -252,6 +263,7 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 				if !slices.Contains(exclude, donorErr.DonorID) {
 					exclude = append(exclude, donorErr.DonorID)
 				}
+				doubtful = donorErr.Others
 				// Keep the ticket: asking again with it releases its hold and
 				// plans without the failed donor (tracker allows two grants).
 				continue
