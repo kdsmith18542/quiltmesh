@@ -68,10 +68,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Hosted macOS runners are often unavailable, so ordinary pushes skip
-        # macOS; pull requests, the weekly run and manual runs include it.
-        # Intel ones start more often, and these tests do not need Apple silicon.
-        os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest"]' || '["windows-latest","macos-26-intel"]') }}
+        # Hosted Apple silicon runners are often unavailable. Ordinary pushes
+        # skip macOS, pull requests use Intel, and the weekly and manual runs
+        # use Apple silicon, which also runs the real ONNX stage.
+        os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest"]' || github.event_name == 'pull_request' && '["windows-latest","macos-26-intel"]' || '["windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -88,8 +88,9 @@ jobs:
       - run: go test -p 8 -count=1 -v ./internal/governor/supervisor
       - name: Stage broker and confined stage executor
         run: go test -p 8 -count=1 -v ./internal/stagebroker ./internal/stageexec
+      # Homebrew has no prebuilt ONNX Runtime for Intel Macs.
       - name: ONNX Runtime for the confined real-stage test (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: |
           brew install onnxruntime
           echo "QUILTMESH_TEST_ONNXRUNTIME=$(brew --prefix)/lib/libonnxruntime.dylib" >> "$GITHUB_ENV"
@@ -106,6 +107,7 @@ jobs:
           "QUILTMESH_TEST_ONNXRUNTIME=$(Join-Path $env:RUNNER_TEMP 'onnxruntime-win-x64-1.31.1\lib\onnxruntime.dll')" >> $env:GITHUB_ENV
           gcc --version
       - name: Real ONNX stage inside the stage sandbox
+        if: runner.os != 'macOS' || runner.arch == 'ARM64'
         env:
           CGO_ENABLED: "1"
         run: go test -p 8 -count=1 -v ./cmd/qm-stage-exec -run 'TestConfinedStageRealOnnxRuntime'
