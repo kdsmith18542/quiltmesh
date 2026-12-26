@@ -2,18 +2,19 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.8
+## New since alpha.9
 
-- **Sharing reaches people outside your home.** Many internet providers block
-  incoming connections. A project server now introduces the two computers so
-  they can connect directly. Model files never pass through it. Some
-  connections will still not work.
-- **An honest status.** If only your home network can reach you, the Share page
-  says so.
-- **A shorter Share page.** Less text, with details under "More".
+- **Two new models.** Qwen3.5 9B suits ordinary PCs. Muse Glimmer 1.5 30B is
+  for large graphics cards and is slow without one. Both think before they
+  answer, so a reply can take a while.
+- **Steadier downloads.** When a download stalls or crawls, Quiltmesh compares
+  its sources and a new connection, and moves to a clearly faster one.
+- **Two models retired.** Mistral Small 4 and gpt-oss 120B are no longer
+  offered. If you have already downloaded one, you can keep using it.
 
-Alpha.8 updates to this version from inside the app on Windows and Linux. From
-alpha.6 or older, install it by hand. The app shows its version as 0.1.9.
+Alpha.7 and newer update to this version from inside the app on Windows and
+Linux. From alpha.6 or older, install it by hand. The app shows its version as
+0.1.10.
 
 ## What works
 
