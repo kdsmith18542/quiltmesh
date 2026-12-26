@@ -74,7 +74,8 @@ it are not valid for that export). Keep exported weights outside the repo.
 
 ## Validate with the real executor
 
-Build the helper (`cgo`) and the reference oracle, then run the gated tests:
+Build the helper (`cgo`) and the reference oracle, then run the gated tests with
+ONNX Runtime 1.31 or newer:
 
 ```bash
 (cd daemon && CGO_ENABLED=1 go build -o /tmp/qm-stage-exec ./cmd/qm-stage-exec)

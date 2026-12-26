@@ -97,12 +97,12 @@ jobs:
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "ort.zip"
-          Invoke-WebRequest -Uri https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-win-x64-1.22.0.zip -OutFile $zip
-          # Pinned from the first CI download of the v1.22.0 release asset.
+          Invoke-WebRequest -Uri https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-win-x64-1.31.1.zip -OutFile $zip
+          # The digest GitHub lists for the v1.31.1 release asset.
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
-          if ($hash -ne "174C616EFC0271194488642A72F1A514E01487DA4DFE84C49296D66E40EBE0DA") { throw "onnxruntime zip hash mismatch: $hash" }
+          if ($hash -ne "5869E26BB25314375F2D5EF1877E3EA06B1543D6C710E6E4A1EC2F7177AB4B2C") { throw "onnxruntime zip hash mismatch: $hash" }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
-          "QUILTMESH_TEST_ONNXRUNTIME=$(Join-Path $env:RUNNER_TEMP 'onnxruntime-win-x64-1.22.0\lib\onnxruntime.dll')" >> $env:GITHUB_ENV
+          "QUILTMESH_TEST_ONNXRUNTIME=$(Join-Path $env:RUNNER_TEMP 'onnxruntime-win-x64-1.31.1\lib\onnxruntime.dll')" >> $env:GITHUB_ENV
           gcc --version
       - name: Real ONNX stage inside the stage sandbox
         env:

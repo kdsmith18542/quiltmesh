@@ -10,7 +10,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/pierrec/lz4/v4 v4.2.0
-	github.com/yalue/onnxruntime_go v1.21.0
+	github.com/yalue/onnxruntime_go v1.38.0
 	golang.org/x/text v0.45.0
 	lukechampine.com/blake3 v1.5.3
 )
