@@ -160,7 +160,8 @@ settings.
    relay.
 4. It runs the existing chain request and streams the reply to the app.
 5. If a donor fails before any text arrives, the daemon retries once, leaving
-   out the donors that failed. After text has arrived, the partial reply stays
+   out the donors that failed, or the whole chain when it is unclear which
+   donor failed and enough others are free. After text has arrived, the partial reply stays
    and the app offers "Try again".
 6. If no tracker can plan, the daemon plans from the plain donor list with the
    same code, which lives in a shared package.
