@@ -371,6 +371,24 @@ func TestClientRoundTripAndFailClosed(t *testing.T) {
 	}
 }
 
+func TestClientWaitsForAnUpdateToBeApplied(t *testing.T) {
+	srv, ts, _ := newTestGovernorServer(t, time.Second)
+	srv.SetEnvelopeObserver(func(governor.Envelope) { time.Sleep(500 * time.Millisecond) })
+	client, err := NewClient(ClientConfig{URL: ts.URL, Token: "api-secret",
+		HTTPClient: &http.Client{Timeout: 200 * time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	env, err := client.UpdateNative(sharedEnvelope(), "native-secret")
+	if err != nil || !env.SharedMode || !client.Envelope().SharedMode {
+		t.Fatalf("native update = %+v, %v", env, err)
+	}
+	if env, err = client.UpdateUI(governor.DefaultEnvelope()); err != nil || env.SharedMode {
+		t.Fatalf("UI update = %+v, %v", env, err)
+	}
+}
+
 func TestConfigFilePermissionsAndContent(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "gov")
 	path, err := WriteConfigFile(dir, "http://127.0.0.1:12345", "api-secret", "test")

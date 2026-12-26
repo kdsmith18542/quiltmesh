@@ -16,6 +16,11 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
+// updateTimeout is how long an envelope update may take. The watchdog saves it,
+// then applies the new limits to the running daemon before it answers, which
+// may take systemd up to 5 seconds. It stays below the app's 10 seconds.
+const updateTimeout = 8 * time.Second
+
 // ClientConfig configures the daemon-side watchdog IPC client.
 type ClientConfig struct {
 	URL   string
@@ -38,6 +43,7 @@ type Client struct {
 	baseURL string
 	token   string
 	http    *http.Client
+	updates *http.Client
 	now     func() time.Time
 	mirror  *governor.Governor
 }
@@ -87,7 +93,11 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 2 * time.Second}
 	}
-	c := &Client{baseURL: base, token: cfg.Token, http: hc, now: now}
+	updates := *hc
+	if updates.Timeout > 0 && updates.Timeout < updateTimeout {
+		updates.Timeout = updateTimeout
+	}
+	c := &Client{baseURL: base, token: cfg.Token, http: hc, updates: &updates, now: now}
 	env, err := c.fetchEnvelopeRaw()
 	if err != nil {
 		return nil, err
@@ -101,6 +111,10 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 }
 
 func (c *Client) request(method, path string, body any, headers map[string]string) (int, []byte, error) {
+	return c.requestWith(c.http, method, path, body, headers)
+}
+
+func (c *Client) requestWith(hc *http.Client, method, path string, body any, headers map[string]string) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -120,7 +134,7 @@ func (c *Client) request(method, path string, body any, headers map[string]strin
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%w: %v", governor.ErrGovernorUnavailable, err)
 	}
@@ -180,7 +194,7 @@ func (c *Client) FetchEnvelope() (governor.Envelope, error) {
 // Shared work/raising caps returns an error wrapping
 // governor.ErrNativeApprovalRequired and persists nothing.
 func (c *Client) UpdateUI(next governor.Envelope) (governor.Envelope, error) {
-	status, raw, err := c.request(http.MethodPut, "/v1/envelope", next, nil)
+	status, raw, err := c.requestWith(c.updates, http.MethodPut, "/v1/envelope", next, nil)
 	if err != nil {
 		return governor.Envelope{}, err
 	}
@@ -213,7 +227,7 @@ func (c *Client) UpdateNative(next governor.Envelope, approvalHeader string) (go
 	if approvalHeader != "" {
 		headers["X-QM-Native-Approval"] = approvalHeader
 	}
-	status, raw, err := c.request(http.MethodPut, "/v1/envelope/native", next, headers)
+	status, raw, err := c.requestWith(c.updates, http.MethodPut, "/v1/envelope/native", next, headers)
 	if err != nil {
 		return governor.Envelope{}, err
 	}
