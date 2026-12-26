@@ -1007,6 +1007,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
             stop_services(app_handle);
+            update::reopen_appimage();
         }
     });
 }

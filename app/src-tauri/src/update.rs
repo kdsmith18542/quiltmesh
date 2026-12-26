@@ -2,6 +2,9 @@
 //! installed until the user presses Update. A download is installed only if it
 //! is signed with the update key for the version it is announced as.
 
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Serialize;
 use tauri::utils::{config::BundleType, platform::bundle_type};
 use tauri::AppHandle;
@@ -81,9 +84,34 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|err| err.to_string())?;
-    // Raises RunEvent::Exit, which stops the services first.
-    app.request_restart();
+    // Both raise RunEvent::Exit, which stops the services first.
+    if std::env::var_os("APPIMAGE").is_some() {
+        REOPEN.store(true, Ordering::SeqCst);
+        app.exit(0);
+    } else {
+        app.request_restart();
+    }
     Ok(())
+}
+
+/// Set when an updated AppImage is to be opened once this one has exited.
+static REOPEN: AtomicBool = AtomicBool::new(false);
+
+/// Opens the updated AppImage if one is waiting. Tauri's own restart would hand
+/// it this version's library path, with which system programs may not start.
+pub(crate) fn reopen_appimage() {
+    if !REOPEN.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let Some(path) = std::env::var_os("APPIMAGE") else {
+        return;
+    };
+    if let Err(err) = crate::service_command(Path::new(&path))
+        .args(std::env::args_os().skip(1))
+        .spawn()
+    {
+        eprintln!("could not reopen Quiltmesh: {err}");
+    }
 }
 
 #[cfg(test)]
