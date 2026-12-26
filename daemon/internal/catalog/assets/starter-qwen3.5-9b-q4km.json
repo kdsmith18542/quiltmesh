@@ -1,0 +1,400 @@
+{
+  "id": "qwen3.5-9b-q4km",
+  "name": "Qwen3.5 9B",
+  "family": "Qwen3.5",
+  "variant": "Q4_K_M",
+  "description": "Qwen's Apache-2.0 9B model for ordinary PCs. Good at writing, questions and code; it thinks before it answers.",
+  "vramGb": 7.0,
+  "ramGb": 8.5,
+  "context": "256K tokens max",
+  "license": "Apache-2.0",
+  "source": "unsloth GGUF of Qwen/Qwen3.5-9B · pinned commit 3885219b",
+  "trust": "Built-in starter catalog · maintainer approved",
+  "tags": [
+    "Starter",
+    "General",
+    "Reasoning"
+  ],
+  "manifest": {
+    "schema": 0,
+    "tiler": "qm-tile/0.3.0",
+    "model": {
+      "id": "Qwen/Qwen3.5-9B",
+      "family": "Qwen3.5",
+      "arch": "qwen35",
+      "params": 9653104368,
+      "context_max": 262144
+    },
+    "variant": {
+      "format": "gguf",
+      "name": "Q4_K_M",
+      "quality": {
+        "suite": "qm-eval-0",
+        "score": 0,
+        "ref_score": 0
+      }
+    },
+    "files": [
+      {
+        "path": "Qwen3.5-9B-Q4_K_M.gguf",
+        "size": 5680522464,
+        "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        "sources": [
+          "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+          "https://mirror.quiltmesh.com/m/03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+        ]
+      }
+    ],
+    "tiles": [
+      {
+        "role": "header",
+        "file": 0,
+        "offset": 0,
+        "length": 10968288,
+        "id": "tile:a2edbe88e779d21c442e9a276913c7db338ce09b27adb3508e4dcb78fa9863a2"
+      },
+      {
+        "role": "head/p0",
+        "file": 0,
+        "offset": 10968288,
+        "length": 134217728,
+        "id": "tile:f2933536e75fedd8812483d6539af75d9b4fb860d8a7b6fa4e050d3d4b80fce7"
+      },
+      {
+        "role": "head/p1",
+        "file": 0,
+        "offset": 145186016,
+        "length": 134217728,
+        "id": "tile:00526440302649bf79bc7736514b6d83e2559f501b6843bad341c05a676e803f"
+      },
+      {
+        "role": "head/p2",
+        "file": 0,
+        "offset": 279403744,
+        "length": 134217728,
+        "id": "tile:35bf4b96f32187f06b05c9a0d55d674faf75ebbfadaa573728eb808c0be6defb"
+      },
+      {
+        "role": "head/p3",
+        "file": 0,
+        "offset": 413621472,
+        "length": 134217728,
+        "id": "tile:ca4569d972521d2423ade0b7fdee2f8825e71da38ecef505bfb84563a3bb9ed9"
+      },
+      {
+        "role": "head/p4",
+        "file": 0,
+        "offset": 547839200,
+        "length": 134217728,
+        "id": "tile:5050c0aa17b800a0bbee2396692ba41514332a19022cd9e1de1e9fc2787e9f16"
+      },
+      {
+        "role": "head/p5",
+        "file": 0,
+        "offset": 682056928,
+        "length": 134217728,
+        "id": "tile:653e46c3455477463fa66a4e563e8489de1c35b63f95c4249a48ad23c14f0c0f"
+      },
+      {
+        "role": "head/p6",
+        "file": 0,
+        "offset": 816274656,
+        "length": 29065216,
+        "id": "tile:3453194f6fb8733fd1ff57360e7d66d88a9a821e1b6ce63e74f925ac75986fd1"
+      },
+      {
+        "role": "embed/p0",
+        "file": 0,
+        "offset": 845339872,
+        "length": 134217728,
+        "id": "tile:e311b6b31743b13580f416a918ecdd1d4f0b66b165226af27572f4fefddd6924"
+      },
+      {
+        "role": "embed/p1",
+        "file": 0,
+        "offset": 979557600,
+        "length": 134217728,
+        "id": "tile:1408c6bd198325b889c631cac3f6769ed6718a5ea79595425d99a226851aa718"
+      },
+      {
+        "role": "embed/p2",
+        "file": 0,
+        "offset": 1113775328,
+        "length": 134217728,
+        "id": "tile:2cc730c36b2eba192379032a3ca6fcce6b70e36c8160c4e8952c6caed6feafed"
+      },
+      {
+        "role": "embed/p3",
+        "file": 0,
+        "offset": 1247993056,
+        "length": 134217728,
+        "id": "tile:a37792d77a66f76f19ca9cd519e1abc7d2a096caa64be2f04dcd26798497bdb5"
+      },
+      {
+        "role": "embed/p4",
+        "file": 0,
+        "offset": 1382210784,
+        "length": 35258368,
+        "id": "tile:ad63652048e16f90e0deab901875ed44d743f7e523ad4ed3d30377d99debcee3"
+      },
+      {
+        "role": "layer/0",
+        "file": 0,
+        "offset": 1417469152,
+        "length": 142394112,
+        "id": "tile:a4bdaaceb9ce18c0584e46407c665d2b2a4595dc4e74d7c9060618b3025ca534"
+      },
+      {
+        "role": "layer/1",
+        "file": 0,
+        "offset": 1559863264,
+        "length": 142394112,
+        "id": "tile:b5929621b098ac15989e77a1bf7ced4421a5792d4069eb0692633e2c10d69a87"
+      },
+      {
+        "role": "layer/2",
+        "file": 0,
+        "offset": 1702257376,
+        "length": 142394112,
+        "id": "tile:f84359dada195e195c54c30918352eb86529fdcc2ed43b781c053caf298faf9f"
+      },
+      {
+        "role": "layer/3",
+        "file": 0,
+        "offset": 1844651488,
+        "length": 132057088,
+        "id": "tile:0facc525c35b70c187cc0a7501a2c165916a4a1d355cb4853ccb204ef26f2a4d"
+      },
+      {
+        "role": "layer/4",
+        "file": 0,
+        "offset": 1976708576,
+        "length": 129417984,
+        "id": "tile:875b462de40a17c872f97df885ba573f12c7dc60ed42c1d26ee028d977ee623e"
+      },
+      {
+        "role": "layer/5",
+        "file": 0,
+        "offset": 2106126560,
+        "length": 129417984,
+        "id": "tile:8229c6473928add5e87918d4b1015da43501631d9e7e591ed110db7dbdef47cd"
+      },
+      {
+        "role": "layer/6",
+        "file": 0,
+        "offset": 2235544544,
+        "length": 142394112,
+        "id": "tile:2a7be5c8c74d50b6dc7dcd0a1b2c75eead156e9e83a117630b4d2812c83b8843"
+      },
+      {
+        "role": "layer/7",
+        "file": 0,
+        "offset": 2377938656,
+        "length": 119080960,
+        "id": "tile:5678e7b090f19887a03fe282b2f17d1dd1d0f72743c2a5d5974c82e27497ddba"
+      },
+      {
+        "role": "layer/8",
+        "file": 0,
+        "offset": 2497019616,
+        "length": 129417984,
+        "id": "tile:ab6b6fc0084d5f65795b35e49bff6e693b563b9e50ffdcae1b411186af5ec68e"
+      },
+      {
+        "role": "layer/9",
+        "file": 0,
+        "offset": 2626437600,
+        "length": 142394112,
+        "id": "tile:e6743de2e8d87cda2e84c1a1feadaaafda88aaca538961711cc6e693875bde2e"
+      },
+      {
+        "role": "layer/10",
+        "file": 0,
+        "offset": 2768831712,
+        "length": 129417984,
+        "id": "tile:20b4b96abef6b6d207b1944f08184055f805139d46607db025e8dec2bc074ecd"
+      },
+      {
+        "role": "layer/11",
+        "file": 0,
+        "offset": 2898249696,
+        "length": 119080960,
+        "id": "tile:b4b88631f0a05ab634324a6e466ccc2a0a5497bad0a1a6a37d2f46e8627cce81"
+      },
+      {
+        "role": "layer/12",
+        "file": 0,
+        "offset": 3017330656,
+        "length": 142394112,
+        "id": "tile:a89806d7b323ce5ca17cc8af9588cde4a9683b66a54a58837e144ae90690b9f1"
+      },
+      {
+        "role": "layer/13",
+        "file": 0,
+        "offset": 3159724768,
+        "length": 129417984,
+        "id": "tile:8bb17803ebc7c0ae249781efa869201eccc702116689f4121a92d9935d608c7c"
+      },
+      {
+        "role": "layer/14",
+        "file": 0,
+        "offset": 3289142752,
+        "length": 129417984,
+        "id": "tile:2ed85bf30868e51d31d99385d0564bfb1ee38ccfed456372a92802fbf1f78afb"
+      },
+      {
+        "role": "layer/15",
+        "file": 0,
+        "offset": 3418560736,
+        "length": 132057088,
+        "id": "tile:98aae2e0df80e02ece803ad0a83a0080e9a8aca1ca1e3589332eeaf1931a5f1a"
+      },
+      {
+        "role": "layer/16",
+        "file": 0,
+        "offset": 3550617824,
+        "length": 129417984,
+        "id": "tile:5f9fd8bd2f2e20b40c0d239795dd01ff92ada24bcacc60e1931842df4f7b6c3e"
+      },
+      {
+        "role": "layer/17",
+        "file": 0,
+        "offset": 3680035808,
+        "length": 129417984,
+        "id": "tile:70f1c47ec8b661382f019caf25d46359c8e7b6f5f26eeee82df515e20e0e09d1"
+      },
+      {
+        "role": "layer/18",
+        "file": 0,
+        "offset": 3809453792,
+        "length": 142394112,
+        "id": "tile:ec1c095c315a0848e0fc61976d91cf8f5f4c60bb9524fa48eb88bd71a4bfc76b"
+      },
+      {
+        "role": "layer/19",
+        "file": 0,
+        "offset": 3951847904,
+        "length": 117999616,
+        "id": "tile:0f9215352bc68b19224873c0ae05e6e205781b09405166f64be9144b9024bab7"
+      },
+      {
+        "role": "layer/20",
+        "file": 0,
+        "offset": 4069847520,
+        "length": 129417984,
+        "id": "tile:d37207080b859f72c880a9008a4613f82ed1e3221612e641bc0bb69e71aedbfd"
+      },
+      {
+        "role": "layer/21",
+        "file": 0,
+        "offset": 4199265504,
+        "length": 142394112,
+        "id": "tile:1649a36077ce6c87bac73e25b245ee24f7c231c70bf17db705a86a7ea304d747"
+      },
+      {
+        "role": "layer/22",
+        "file": 0,
+        "offset": 4341659616,
+        "length": 129417984,
+        "id": "tile:f5363d3ba91895d75a08558f613b4bb25b7c3ddc8898744746102a391cb054d8"
+      },
+      {
+        "role": "layer/23",
+        "file": 0,
+        "offset": 4471077600,
+        "length": 117999616,
+        "id": "tile:2257f016ef2bdca08081a5922fc060b25e2ea46c915bc6944bf6f95dccd5befb"
+      },
+      {
+        "role": "layer/24",
+        "file": 0,
+        "offset": 4589077216,
+        "length": 142394112,
+        "id": "tile:4e0fc3e86c744f2f2bc726ccb54511267bd7382bdc08e2ed58e3a8390ffe6ef2"
+      },
+      {
+        "role": "layer/25",
+        "file": 0,
+        "offset": 4731471328,
+        "length": 129417984,
+        "id": "tile:e8ac02495069502546355d66f9bb014c54f3ddb018f0e5ccdba50ab67ef71793"
+      },
+      {
+        "role": "layer/26",
+        "file": 0,
+        "offset": 4860889312,
+        "length": 129417984,
+        "id": "tile:1de2af111a626335a526c299a696df4a46ddc1b4fe056b42db38a7b6a9446c48"
+      },
+      {
+        "role": "layer/27",
+        "file": 0,
+        "offset": 4990307296,
+        "length": 132057088,
+        "id": "tile:9b39fb24673f45dc45266ca9a0295eccc217b6b123d2557566b5b3ac44f978e6"
+      },
+      {
+        "role": "layer/28",
+        "file": 0,
+        "offset": 5122364384,
+        "length": 142394112,
+        "id": "tile:446f22f729e9d521e6186bc5baa560882fa1022e91f23c608cff9abf1c6361a4"
+      },
+      {
+        "role": "layer/29",
+        "file": 0,
+        "offset": 5264758496,
+        "length": 142394112,
+        "id": "tile:506f0ef5c9dc9fc2c22baa8cd9b29ce2eeb565bf4630ff7b3d2e680ab715645f"
+      },
+      {
+        "role": "layer/30",
+        "file": 0,
+        "offset": 5407152608,
+        "length": 142394112,
+        "id": "tile:b5e27ec42ec604a9ee719da19fe357aa696d01148b0ae484b8da7620cafd0cbb"
+      },
+      {
+        "role": "layer/31",
+        "file": 0,
+        "offset": 5549546720,
+        "length": 130975744,
+        "id": "tile:87c212aec3e5bfecb31254559c9e06ca1620c59ca928876439c23d7d2361d117"
+      }
+    ],
+    "experts": null,
+    "license": {
+      "spdx": "Apache-2.0",
+      "redistribute": true
+    },
+    "content_labels": [
+      "general"
+    ],
+    "tokenizer": {
+      "format": "hf-tokenizer-json-bpe/0",
+      "tokenizer_path": "tokenizer.json",
+      "template_path": "chat_template.jinja",
+      "template_hash": "sha256:a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+      "files": [
+        {
+          "path": "tokenizer.json",
+          "size": 12807982,
+          "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+          "sources": [
+            "https://huggingface.co/Qwen/Qwen3.5-9B/resolve/c202236235762e1c871ad0ccb60c8ee5ba337b9a/tokenizer.json",
+            "https://mirror.quiltmesh.com/m/5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42"
+          ]
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 7756,
+          "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+          "sources": [
+            "https://huggingface.co/Qwen/Qwen3.5-9B/resolve/c202236235762e1c871ad0ccb60c8ee5ba337b9a/chat_template.jinja",
+            "https://mirror.quiltmesh.com/m/a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -6,10 +6,11 @@ Go daemon behind the Tauri UI.
 
 - Loads real, validated built-in manifests from pinned Hugging Face URLs:
   the original preview models (Qwen3 0.6B Q8_0, Qwen3 8B Q4_K_M and
-  nomic-embed-text v1.5 Q4_K_M) and the maintainer-approved starter-line
-  MoE lineup (Gemma 4 26B A4B QAT Q4_0, GLM-4.7-Flash Q4_K_M, Nemotron 3
-  Nano Omni 30B A3B Q4_K_M, Qwen4 35B A3B Q4_K_M, gpt-oss 20B MXFP4 and
-  Nemotron 3.5 Super VL 120B A12B Q4_0). gpt-oss 120B and Mistral Small 4
+  nomic-embed-text v1.5 Q4_K_M) and the maintainer-approved starter
+  lineup (Qwen3.5 9B Q4_K_M, Muse Glimmer 1.5 30B QAT Q4_K, Gemma 4 26B A4B
+  QAT Q4_0, GLM-4.7-Flash Q4_K_M, Nemotron 3 Nano Omni 30B A3B Q4_K_M,
+  Qwen4 35B A3B Q4_K_M, gpt-oss 20B MXFP4 and Nemotron 3.5 Super VL 120B
+  A12B Q4_0). gpt-oss 120B and Mistral Small 4
   are retired: they are listed only where their files are already on disk.
 - Downloads each file **first from the project mirror**
   (`https://mirror.quiltmesh.com/m/<sha256>`; `-mirror URL` or
