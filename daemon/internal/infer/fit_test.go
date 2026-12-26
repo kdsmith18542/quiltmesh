@@ -44,6 +44,17 @@ func TestLongConversationDropsTheOldestMessages(t *testing.T) {
 			t.Errorf("%s: kept %q, want %q", c.name, names(got), c.want)
 		}
 	}
+	for size, want := range map[int]int{100: 0, 400: 1} {
+		calls := 0
+		notices := Notices{Shortened: func() error { calls++; return nil }}
+		in := []Message{msg("user", "a", size), msg("assistant", "b", 100), msg("user", "c", 100)}
+		if err := m.Chat(context.Background(), "m1", fakeModel(t), in, nil, notices, func(string) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if calls != want {
+			t.Errorf("first message of %d tokens: Shortened called %d times, want %d", size, calls, want)
+		}
+	}
 	if _, err := m.fitMessages(context.Background(), proc, []Message{msg("user", "a", 900)}); !errors.Is(err, ErrMessageTooLong) {
 		t.Errorf("err = %v, want ErrMessageTooLong", err)
 	}

@@ -53,7 +53,7 @@ func TestStoppedReplyKeepsOneExecutor(t *testing.T) {
 	first := m.activeForTest()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err := m.Chat(ctx, "m1", model, []Message{{Role: "user", Content: "hi"}}, nil, nil, func(string) error { cancel(); return nil })
+	err := m.Chat(ctx, "m1", model, []Message{{Role: "user", Content: "hi"}}, nil, Notices{}, func(string) error { cancel(); return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want canceled", err)
 	}

@@ -667,6 +667,7 @@ export const daemonApi = {
     onLabels?: (labels: ApiTrustLabels) => void,
     onAnsweredBy?: (answeredBy: ApiAnsweredBy) => void,
     onThinking?: () => void,
+    onShortened?: () => void,
   ): Promise<void> => {
     // A Local reply changes nothing on the daemon, so it can be asked for again.
     const res = await apiFetchRepeatable(`/api/models/${encodeURIComponent(id)}/chat`, {
@@ -690,7 +691,7 @@ export const daemonApi = {
           const payload = line.slice(5).trim();
           if (!payload) continue;
           if (payload === '[DONE]') return;
-          let parsed: { delta?: string; thinking?: boolean; error?: string; labels?: ApiTrustLabels; answeredBy?: ApiAnsweredBy };
+          let parsed: { delta?: string; thinking?: boolean; shortened?: boolean; error?: string; labels?: ApiTrustLabels; answeredBy?: ApiAnsweredBy };
           try {
             parsed = JSON.parse(payload) as typeof parsed;
           } catch {
@@ -715,6 +716,10 @@ export const daemonApi = {
             typeof parsed.labels.verification.spotCheck === 'string'
           ) {
             onLabels?.(parsed.labels);
+            continue;
+          }
+          if (parsed.shortened) {
+            onShortened?.();
             continue;
           }
           if (parsed.thinking) {

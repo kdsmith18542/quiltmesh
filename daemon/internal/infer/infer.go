@@ -786,12 +786,20 @@ func (m *Manager) fitMessages(ctx context.Context, proc *serverProc, messages []
 	return append(messages[:system:system], messages[start:]...), nil
 }
 
+// Notices are optional callbacks about a Local reply, each called at most once.
+type Notices struct {
+	// Thinking reports that the model writes hidden thoughts first. Their text
+	// is not passed on.
+	Thinking func() error
+	// Shortened reports that the oldest messages were left out.
+	Shortened func() error
+}
+
 // Chat streams one Local inference completion from llama-server. onDelta
-// receives content fragments as they arrive. onThinking, when set, is called
-// once if the model writes hidden thoughts first; their text is not passed
-// on. A nil sampling uses the default. Local inference is never gated
-// by donation caps/leases (11 §1); Shared donor execution uses ChatShared.
-func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages []Message, sampling *catalog.Sampling, onThinking func() error, onDelta func(string) error) error {
+// receives content fragments as they arrive. A nil sampling uses the default.
+// Local inference is never gated by donation caps/leases (11 §1); Shared donor
+// execution uses ChatShared.
+func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages []Message, sampling *catalog.Sampling, notices Notices, onDelta func(string) error) error {
 	if len(messages) == 0 {
 		return errors.New("no messages")
 	}
@@ -800,11 +808,16 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 		return err
 	}
 	defer release()
-	messages, err = m.fitMessages(ctx, proc, messages)
+	fitted, err := m.fitMessages(ctx, proc, messages)
 	if err != nil {
 		return err
 	}
-	return m.streamChatWithLogprobs(ctx, proc, messages, sampling, localReplyTokens, false, onThinking, onDelta, nil, false, nil)
+	if len(fitted) < len(messages) && notices.Shortened != nil {
+		if err := notices.Shortened(); err != nil {
+			return err
+		}
+	}
+	return m.streamChatWithLogprobs(ctx, proc, fitted, sampling, localReplyTokens, false, notices.Thinking, onDelta, nil, false, nil)
 }
 
 func (m *Manager) recordActivity(e activity.Event) {

@@ -378,7 +378,7 @@ func TestChatStreamsOverPrivateSocket(t *testing.T) {
 	}
 	defer m.Close()
 	var got strings.Builder
-	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "QM-CANARY-PROMPT-never-logged"}}, nil, nil, func(delta string) error {
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "QM-CANARY-PROMPT-never-logged"}}, nil, Notices{}, func(delta string) error {
 		got.WriteString(delta)
 		return nil
 	})
@@ -429,7 +429,7 @@ func TestChatErrorDoesNotEchoPromptContent(t *testing.T) {
 	defer m.Close()
 	canary := "QM-CANARY-PROMPT-TRIGGER-4f8a2c"
 	err = m.Chat(context.Background(), "m-error", modelPath,
-		[]Message{{Role: "user", Content: canary + " QM_TRIGGER_ERROR"}}, nil, nil, func(string) error { return nil })
+		[]Message{{Role: "user", Content: canary + " QM_TRIGGER_ERROR"}}, nil, Notices{}, func(string) error { return nil })
 	if err == nil {
 		t.Fatal("expected executor error")
 	}
@@ -459,7 +459,7 @@ func TestGPURequestedButNotOnGPUFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, nil, func(string) error { return nil })
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, Notices{}, func(string) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "silent CPU fallback") {
 		t.Fatalf("expected fail-closed GPU error, got %v", err)
 	}
@@ -487,7 +487,7 @@ func TestGPURequestedAndOnGPUPasses(t *testing.T) {
 	}
 	defer m.Close()
 	var got strings.Builder
-	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, nil, func(delta string) error {
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, Notices{}, func(delta string) error {
 		got.WriteString(delta)
 		return nil
 	})
@@ -514,13 +514,13 @@ func TestLocalChatReportsThinkingOnceWithoutItsText(t *testing.T) {
 	defer m.Close()
 	calls := 0
 	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil,
-		func() error { calls++; return nil },
+		Notices{Thinking: func() error { calls++; return nil }},
 		func(delta string) error { return fmt.Errorf("thoughts passed on as text: %q", delta) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 {
-		t.Fatalf("onThinking called %d times, want 1", calls)
+		t.Fatalf("Thinking called %d times, want 1", calls)
 	}
 }
 
@@ -550,7 +550,7 @@ func TestChatUsesTheModelsSampling(t *testing.T) {
 		{&catalog.Sampling{Temperature: 1, TopP: 1, ThinkingStart: "<a>", ThinkingEnd: "<b>"}, "1 1 0 0 0 1024 <a> <b>"},
 	} {
 		var got strings.Builder
-		if err := m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, c.sampling, nil, func(d string) error {
+		if err := m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, c.sampling, Notices{}, func(d string) error {
 			got.WriteString(d)
 			return nil
 		}); err != nil {

@@ -63,7 +63,7 @@ type Downloader interface {
 }
 
 type Executor interface {
-	Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, onThinking func() error, onDelta func(string) error) error
+	Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, notices infer.Notices, onDelta func(string) error) error
 	Embed(ctx context.Context, req infer.EmbedRequest) (*infer.EmbedResult, error)
 }
 
@@ -2177,6 +2177,13 @@ func (s *Server) handleGovernorNativePut(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, updated)
 }
 
+// Limits of one Local chat request. The executor leaves out what does not fit
+// the model's context.
+const (
+	maxChatMessages = 1000
+	maxChatBytes    = 768 << 10
+)
+
 type chatRequest struct {
 	Messages []infer.Message `json:"messages"`
 }
@@ -2300,8 +2307,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad chat JSON")
 		return
 	}
-	if len(req.Messages) == 0 || len(req.Messages) > 100 {
-		writeError(w, http.StatusBadRequest, "messages must be 1..100")
+	if len(req.Messages) == 0 || len(req.Messages) > maxChatMessages {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("messages must be 1..%d", maxChatMessages))
 		return
 	}
 	total := 0
@@ -2318,7 +2325,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		total += len(m.Content)
 	}
-	if total > 256<<10 {
+	if total > maxChatBytes {
 		writeError(w, http.StatusBadRequest, "messages too large")
 		return
 	}
@@ -2362,8 +2369,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}}); err != nil {
 		return
 	}
-	thinking := func() error { return send(map[string]bool{"thinking": true}) }
-	err := s.executor.Chat(r.Context(), answerID, local.Path, req.Messages, s.entries[answerID].Sampling, thinking, func(delta string) error {
+	notices := infer.Notices{
+		Thinking:  func() error { return send(map[string]bool{"thinking": true}) },
+		Shortened: func() error { return send(map[string]bool{"shortened": true}) },
+	}
+	err := s.executor.Chat(r.Context(), answerID, local.Path, req.Messages, s.entries[answerID].Sampling, notices, func(delta string) error {
 		return send(map[string]string{"delta": delta})
 	})
 	if err != nil {

@@ -553,6 +553,7 @@ export default function App() {
             updateAssistant({ answeredByDraft: answeredBy.name || answeredBy.modelId });
           },
           () => updateAssistant({ thinking: true }),
+          () => updateAssistant({ shortened: true }),
         ),
       )
       .then(() => finishCompleted())

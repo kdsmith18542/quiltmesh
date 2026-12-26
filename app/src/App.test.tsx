@@ -113,8 +113,9 @@ function jsonResponse(data: unknown, status = 200): Response {
   } as Response;
 }
 
-function sseResponse(deltas: string[], labels?: unknown, answeredBy?: unknown): Response {
+function sseResponse(deltas: string[], labels?: unknown, answeredBy?: unknown, shortened = false): Response {
   const events: string[] = [];
+  if (shortened) events.push('data: {"shortened":true}\n\n');
   if (labels) events.push(`data: ${JSON.stringify({ labels })}\n\n`);
   if (answeredBy) events.push(`data: ${JSON.stringify({ answeredBy })}\n\n`);
   for (const delta of deltas) events.push(`data: ${JSON.stringify({ delta })}\n\n`);
@@ -1071,6 +1072,33 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
     await screen.findByText('sensitive reply');
     expect(storageDump()).not.toContain(secretCanary);
+  });
+
+  it('says when the oldest messages of a long chat were left out', async () => {
+    models[0].downloaded = true;
+    let replies = 0;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-0.6b-q8/chat')) {
+        replies += 1;
+        return sseResponse([`reply ${replies}`], undefined, undefined, replies === 2);
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /^Chat$/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
+    const note = 'Long chat: the oldest messages were left out.';
+    for (const turn of [1, 2]) {
+      fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: `question ${turn}` } });
+      fireEvent.click(await screen.findByRole('button', { name: /^Send$/ }));
+      await screen.findByText(`reply ${turn}`);
+      expect(screen.queryAllByText(note)).toHaveLength(turn - 1);
+    }
   });
 
   it('exports a conversation only after an explicit user action and warning', async () => {

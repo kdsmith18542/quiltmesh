@@ -338,6 +338,9 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                       Try again
                     </button>
                   )}
+                  {message.role === 'assistant' && message.shortened && !message.error && (
+                    <span className="answered-by">Long chat: the oldest messages were left out.</span>
+                  )}
                   {message.role === 'assistant' && message.answeredByDraft && (
                     <span className="answered-by">Answered by {message.answeredByDraft} (smaller draft model)</span>
                   )}

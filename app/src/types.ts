@@ -56,6 +56,8 @@ export interface ChatMessage {
   /** Local chats: the saved memories that went with this message. */
   memories?: string[];
   streaming?: boolean;
+  /** Local chats: the oldest messages did not fit the model and were left out. */
+  shortened?: boolean;
   /** Set when a smaller draft model answered instead of the chosen model. */
   answeredByDraft?: string;
   /** Shared mode: this reply's place in the waiting line. */

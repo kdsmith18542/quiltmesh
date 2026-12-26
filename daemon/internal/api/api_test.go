@@ -102,7 +102,7 @@ func (f *fakeExecutor) Embed(ctx context.Context, req infer.EmbedRequest) (*infe
 	return &infer.EmbedResult{Dim: 3, Pooling: req.Pooling, Vectors: [][]float32{{1, 2, 3}, {4, 5, 6}}}, nil
 }
 
-func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, onThinking func() error, onDelta func(string) error) error {
+func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, notices infer.Notices, onDelta func(string) error) error {
 	f.mu.Lock()
 	f.sampling = sampling
 	f.calls++
@@ -113,7 +113,10 @@ func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, mess
 	if err != nil {
 		return err
 	}
-	if err := onThinking(); err != nil {
+	if err := notices.Shortened(); err != nil {
+		return err
+	}
+	if err := notices.Thinking(); err != nil {
 		return err
 	}
 	if err := onDelta("Hello "); err != nil {
@@ -683,11 +686,22 @@ func TestChatStreaming(t *testing.T) {
 		t.Fatalf("content type = %q", ct)
 	}
 	out := w.Body.String()
-	if !strings.Contains(out, `{"thinking":true}`) || !strings.Contains(out, `{"delta":"Hello "}`) || !strings.Contains(out, `{"delta":"world"}`) || !strings.HasSuffix(out, "data: [DONE]\n\n") {
+	if !strings.Contains(out, `{"shortened":true}`) || !strings.Contains(out, `{"thinking":true}`) || !strings.Contains(out, `{"delta":"Hello "}`) || !strings.Contains(out, `{"delta":"world"}`) || !strings.HasSuffix(out, "data: [DONE]\n\n") {
 		t.Fatalf("SSE body = %q", out)
 	}
 	if env.ex.calls != 1 || env.ex.path != modelFile || len(env.ex.messages) != 1 {
 		t.Fatalf("executor call = %+v", env.ex)
+	}
+
+	// The executor shortens long chats, so they are not refused here.
+	turns := func(n int) string {
+		return `{"messages":[` + strings.TrimSuffix(strings.Repeat(`{"role":"user","content":"hi"},`, n), ",") + `]}`
+	}
+	if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", turns(maxChatMessages)); w.Code != http.StatusOK {
+		t.Fatalf("long chat = %d %s", w.Code, w.Body)
+	}
+	if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", turns(maxChatMessages+1)); w.Code != http.StatusBadRequest {
+		t.Fatalf("too many messages = %d %s", w.Code, w.Body)
 	}
 
 	// Not downloaded -> 409
