@@ -154,7 +154,7 @@ fn default_piece_kib() -> u64 {
     256
 }
 fn default_discover_ms() -> u64 {
-    800
+    1500
 }
 
 pub fn check_direct_path(conn: &Connection) -> bool {
