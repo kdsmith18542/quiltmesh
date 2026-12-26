@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,19 +18,22 @@ const (
 	// A connection slower than slowRate over slowWindow makes the download
 	// compare its sources.
 	slowWindow = 20 * time.Second
-	slowRate   = 256 << 10 // bytes a second
-	// compareEvery is the least time between two comparisons for one file.
-	compareEvery = 2 * time.Minute
+	slowRate   = 512 << 10 // bytes a second
+	// compareEvery is the least time between two comparisons for one file. It
+	// doubles each time nothing better is found, up to compareRarely.
+	compareEvery  = 2 * time.Minute
+	compareRarely = 32 * time.Minute
 	// A comparison reads this much from each source, for at most compareTime.
 	compareBytes = 4 << 20
 	compareTime  = 5 * time.Second
-	// Another source has to be this much faster to be worth the change.
+	// Another source or a new connection has to be this much faster than the
+	// one in use, and than all workers together, to be worth the change.
 	fasterBy = 1.5
 )
 
 var (
 	errQuiet = errors.New("the connection went quiet")
-	errSlow  = errors.New("another source is faster")
+	errSlow  = errors.New("the download has moved to a faster connection")
 )
 
 // sources lists where to fetch the file, the one in use first.
@@ -42,9 +47,31 @@ func (r *runState) sources(m *Manager) []string {
 	return all
 }
 
+// client returns the client that ranges are fetched with. Its number changes
+// when the download moves to a new connection.
+func (m *Manager) client() (*http.Client, int) {
+	m.clientMu.Lock()
+	defer m.clientMu.Unlock()
+	return m.downloadHTTP, m.clientNum
+}
+
+// newConnection returns a client that shares no connection with the current
+// one, or nil if the transport cannot be copied. Over HTTP/2 all workers share
+// one connection to a host, so without this a slow one is used to the end.
+func (m *Manager) newConnection() *http.Client {
+	cur, _ := m.client()
+	tr, ok := cur.Transport.(*http.Transport)
+	if !ok {
+		return nil
+	}
+	c := *cur
+	c.Transport = tr.Clone()
+	return &c
+}
+
 // getRange requests bytes start to end, both included. Reading the body fails
 // when nothing arrives for a while, or when the connection is slow and the
-// download has moved to a faster source. The caller resolves the URL again and
+// download has moved to a faster source or connection. The caller resolves the URL again and
 // retries after any failure.
 func (m *Manager) getRange(ctx context.Context, rs *runState, url string, start, end uint64) (*http.Response, error) {
 	reqCtx, cancel := context.WithCancel(ctx)
@@ -54,19 +81,21 @@ func (m *Manager) getRange(ctx context.Context, rs *runState, url string, start,
 		return nil, err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-	resp, err := m.downloadHTTP.Do(req)
+	client, num := m.client()
+	resp, err := client.Do(req)
 	if err != nil {
 		cancel()
-		m.changeSource(ctx, rs, url)
+		m.changeSource(ctx, rs, url, num)
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		m.changeSource(ctx, rs, url)
+		m.changeSource(ctx, rs, url, num)
 	}
 	resp.Body = &watchedBody{
 		ReadCloser: resp.Body, cancel: cancel, quiet: m.quietLimit, window: m.slowWindow, since: time.Now(),
+		total:  &rs.received,
 		capped: func() bool { return m.rateLimit != nil && m.rateLimit() > 0 },
-		change: func() bool { return m.changeSource(ctx, rs, url) },
+		change: func() bool { return m.changeSource(ctx, rs, url, num) },
 	}
 	return resp, nil
 }
@@ -78,6 +107,7 @@ type watchedBody struct {
 	quiet, window time.Duration
 	since         time.Time // start of the window
 	got           int64     // bytes in the window
+	total         *atomic.Int64
 	capped        func() bool
 	change        func() bool // reports whether the download has moved
 }
@@ -85,6 +115,7 @@ type watchedBody struct {
 func (b *watchedBody) Read(p []byte) (int, error) {
 	timer := time.AfterFunc(b.quiet, b.cancel)
 	n, err := b.ReadCloser.Read(p)
+	b.total.Add(int64(n))
 	if !timer.Stop() && err != nil {
 		b.change()
 		return n, errQuiet
@@ -109,51 +140,99 @@ func (b *watchedBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// changeSource compares the sources of a file after trouble with url, and moves
-// the download to another one if that is clearly faster. It reports whether the
-// download no longer uses url. The second source is contacted only here, so an
+// changeSource compares the sources of a file, and a new connection to the one
+// in use, after trouble with url on connection num. It moves the download if
+// one of them is clearly faster and reports whether the download no longer uses
+// that url and connection. The second source is contacted only here, so an
 // ordinary download stays with the first.
-func (m *Manager) changeSource(ctx context.Context, rs *runState, url string) bool {
+func (m *Manager) changeSource(ctx context.Context, rs *runState, url string, num int) bool {
 	rs.resolveMu.Lock()
 	defer rs.resolveMu.Unlock()
 	if ctx.Err() != nil {
 		return false
 	}
-	if cur, ok := rs.validURL(m.now()); ok && cur != url {
+	if _, now := m.client(); now != num {
 		return true // another worker has moved it
 	}
-	sources := rs.sources(m)
-	if len(sources) < 2 || !rs.comparedAt.IsZero() && time.Since(rs.comparedAt) < compareEvery {
+	if cur, ok := rs.validURL(m.now()); ok && cur != url {
+		return true
+	}
+	wait := max(compareEvery, rs.compareWait)
+	if !rs.comparedAt.IsZero() && time.Since(rs.comparedAt) < wait {
 		return false
 	}
 	defer func() { rs.comparedAt = time.Now() }()
 	size := rs.entry.Manifest.Files[rs.fileIdx].Size
-	used := m.speed(ctx, url, size)
-	best, bestURL, bestSource := used*fasterBy, "", ""
-	for _, source := range sources[1:] {
-		tctx, cancel := context.WithTimeout(ctx, compareTime)
-		u, err := m.resolve(tctx, []string{source})
-		cancel()
-		if err != nil {
-			continue
-		}
-		if s := m.speed(ctx, u, size); s > best {
-			best, bestURL, bestSource = s, u, source
+	client, _ := m.client()
+	type choice struct {
+		client      *http.Client
+		url, source string
+		speed       float64
+	}
+	choices := []*choice{{client: client, url: url}}
+	fresh := m.newConnection()
+	if fresh != nil {
+		choices = append(choices, &choice{client: fresh, url: url})
+	}
+	for _, source := range rs.sources(m)[1:] {
+		choices = append(choices, &choice{client: client, source: source})
+	}
+	// All are measured at once, so that on a busy line each gets the same share.
+	before, start := rs.received.Load(), time.Now()
+	var wg sync.WaitGroup
+	for _, c := range choices {
+		wg.Go(func() {
+			if c.url == "" {
+				tctx, cancel := context.WithTimeout(ctx, compareTime)
+				defer cancel()
+				u, err := m.resolve(tctx, []string{c.source})
+				if err != nil {
+					return
+				}
+				c.url = u
+			}
+			c.speed = m.speed(ctx, c.client, c.url, size)
+		})
+	}
+	wg.Wait()
+	used := choices[0].speed
+	least := used
+	if used > 0 {
+		// What the other workers received meanwhile counts for staying.
+		least = max(used, float64(rs.received.Load()-before)/time.Since(start).Seconds())
+	}
+	least *= fasterBy
+	var best *choice
+	for _, c := range choices[1:] {
+		if c.speed > least {
+			best, least = c, c.speed
 		}
 	}
-	if bestURL == "" {
+	if fresh != nil && (best == nil || best.client != fresh) {
+		fresh.CloseIdleConnections()
+	}
+	if best == nil {
+		rs.compareWait = min(2*wait, compareRarely)
 		return false
 	}
-	rs.setURL(bestURL, m.now())
+	rs.compareWait = 0
+	if best.client != client {
+		m.clientMu.Lock()
+		m.downloadHTTP = best.client
+		m.clientNum++
+		m.clientMu.Unlock()
+		return true
+	}
+	rs.setURL(best.url, m.now())
 	rs.cdnMu.Lock()
-	rs.source = bestSource
+	rs.source = best.source
 	rs.cdnMu.Unlock()
 	return true
 }
 
 // speed reads the start of the file and returns bytes a second, or 0 if the
 // source gives none.
-func (m *Manager) speed(ctx context.Context, url string, size uint64) float64 {
+func (m *Manager) speed(ctx context.Context, client *http.Client, url string, size uint64) float64 {
 	ctx, cancel := context.WithTimeout(ctx, compareTime)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -162,7 +241,7 @@ func (m *Manager) speed(ctx context.Context, url string, size uint64) float64 {
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", min(size, compareBytes)-1))
 	start := time.Now()
-	resp, err := m.downloadHTTP.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0
 	}

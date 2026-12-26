@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,13 +204,14 @@ func TestFetchSliceTriesTheNextSource(t *testing.T) {
 }
 
 func TestFetchSliceLeavesAQuietSource(t *testing.T) {
-	quiet, source := 0, &rangeServer{}
+	var quiet atomic.Int64
+	source := &rangeServer{}
 	f := newSliceFixture(t, func(data []byte) http.Handler {
 		source.data = data
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/m/") {
 				if r.URL.Path = "/file"; r.Method == http.MethodGet {
-					quiet++
+					quiet.Add(1)
 					w.WriteHeader(http.StatusPartialContent)
 					w.(http.Flusher).Flush()
 					<-r.Context().Done()
@@ -224,9 +226,10 @@ func TestFetchSliceLeavesAQuietSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSlice(t, f, f.tiles...)
-	// One try and one measurement; the tiles that follow stay with the other.
-	if quiet != 2 {
-		t.Errorf("the quiet mirror was asked %d times", quiet)
+	// One try and two measurements, the second on a new connection; the tiles
+	// that follow stay with the other source.
+	if n := quiet.Load(); n != 3 {
+		t.Errorf("the quiet mirror was asked %d times", n)
 	}
 }
 

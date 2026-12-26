@@ -120,7 +120,9 @@ type Manager struct {
 	p2p          P2P
 	now          func() time.Time
 	resolveHTTP  *http.Client
+	clientMu     sync.Mutex // guards downloadHTTP and clientNum
 	downloadHTTP *http.Client
+	clientNum    int
 	activity     *activity.Log
 	rateLimit    func() uint64
 	wait         func(context.Context, time.Duration) error
@@ -864,7 +866,9 @@ type runState struct {
 	cdnResolvedAt time.Time
 	source        string // the source in use, if not the first
 	resolveMu     sync.Mutex
-	comparedAt    time.Time // guarded by resolveMu
+	comparedAt    time.Time     // guarded by resolveMu
+	compareWait   time.Duration // guarded by resolveMu
+	received      atomic.Int64  // bytes read from HTTPS, wasted ones included
 	entry         catalog.Entry
 	modelID       string
 	modelDir      string

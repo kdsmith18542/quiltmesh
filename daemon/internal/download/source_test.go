@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,5 +111,91 @@ func TestDownloadLeavesASourceThatFails(t *testing.T) {
 	})
 	if job.Status != StatusDone || second == 0 {
 		t.Fatalf("job %+v, second source asked %d times", job, second)
+	}
+}
+
+// oneSource downloads a file over HTTP/2 from a single source that answers
+// ranges through serve, and returns how often the download changed connection.
+func oneSource(t *testing.T, serve func(w http.ResponseWriter, r *http.Request, next http.Handler)) (Job, int) {
+	t.Helper()
+	data := make([]byte, 360000)
+	for i := range data {
+		data[i] = byte(i * (i >> 8))
+	}
+	files := &rangeServer{data: data}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			serve(w, r, files)
+			return
+		}
+		files.ServeHTTP(w, r)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	entry := makeEntry(t, "one", data, []int{len(data) / 2, len(data) - len(data)/2}, srv.URL+"/file")
+	m, err := New(Config{Entries: []catalog.Entry{entry}, Store: mustStore(t), ModelsDir: t.TempDir(),
+		Transport: srv.Client().Transport, AllowHost: func(string) bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.quietLimit, m.slowWindow = 5*time.Second, 100*time.Millisecond
+	if _, err := m.Start("one"); err != nil {
+		t.Fatal(err)
+	}
+	job := waitJob(t, m, "one")
+	_, changes := m.client()
+	return job, changes
+}
+
+func TestDownloadLeavesAStuckConnection(t *testing.T) {
+	var mu sync.Mutex
+	stuck := ""
+	job, changes := oneSource(t, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		mu.Lock()
+		if stuck == "" {
+			stuck = r.RemoteAddr
+		}
+		slow := stuck == r.RemoteAddr
+		mu.Unlock()
+		if !slow {
+			next.ServeHTTP(w, r)
+			return
+		}
+		pieces(w, r, next, func() { time.Sleep(50 * time.Millisecond) })
+	})
+	if job.Status != StatusDone || changes != 1 {
+		t.Fatalf("job %+v after %d changes of connection, want 1", job, changes)
+	}
+}
+
+func TestDownloadKeepsItsConnectionOnASlowLine(t *testing.T) {
+	var line sync.Mutex
+	job, changes := oneSource(t, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		pieces(w, r, next, func() {
+			line.Lock()
+			time.Sleep(3 * time.Millisecond)
+			line.Unlock()
+		})
+	})
+	if job.Status != StatusDone || changes != 0 {
+		t.Fatalf("job %+v after %d changes of connection, want 0", job, changes)
+	}
+}
+
+// pieces serves the range 1000 bytes at a time, calling wait before each.
+func pieces(w http.ResponseWriter, r *http.Request, next http.Handler, wait func()) {
+	rec := httptest.NewRecorder()
+	next.ServeHTTP(rec, r)
+	for k, v := range rec.Header() {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(rec.Code)
+	for body := rec.Body.Bytes(); len(body) > 0 && r.Context().Err() == nil; {
+		wait()
+		n := min(len(body), 1000)
+		_, _ = w.Write(body[:n])
+		w.(http.Flusher).Flush()
+		body = body[n:]
 	}
 }
