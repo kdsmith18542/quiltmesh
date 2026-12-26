@@ -553,6 +553,10 @@ func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bo
 		done:      make(chan struct{}),
 		log:       logBuf,
 	}
+	args := m.buildArgs(hostArg, portArg, modelPath, embedding, mode)
+	if local && !embedding {
+		args = append(args, "--reasoning-budget", strconv.Itoa(localThinkingTokens), "--reasoning-budget-message", localThinkingEnd)
+	}
 	useBroker := local && m.cfg.LocalExecutorEndpoint != ""
 	if useBroker {
 		client, err := m.localExecutorClientLocked()
@@ -560,7 +564,7 @@ func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bo
 			_ = os.RemoveAll(socketDir)
 			return nil, err
 		}
-		pid, err := client.SpawnWith(llamaPath, m.buildArgs(hostArg, portArg, modelPath, embedding, mode), key,
+		pid, err := client.SpawnWith(llamaPath, args, key,
 			localexec.SpawnOptions{GPU: mode != offloadNone})
 		if err != nil {
 			_ = os.RemoveAll(socketDir)
@@ -575,7 +579,7 @@ func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bo
 			close(proc.done)
 		}()
 	} else {
-		cmd := exec.Command(llamaPath, m.buildArgs(hostArg, portArg, modelPath, embedding, mode)...)
+		cmd := exec.Command(llamaPath, args...)
 		cmd.Env = append(localexec.WithGPUBackend(os.Environ(), llamaPath, mode != offloadNone), "LLAMA_API_KEY="+key)
 		cmd.Stdout = logBuf
 		cmd.Stderr = logBuf
@@ -699,6 +703,14 @@ func (p *serverProc) stop() {
 // toward it, so it leaves room for the answer after them. It is half of the
 // largest context.
 const localReplyTokens = 2048
+
+// localThinkingTokens caps the thoughts of one Local reply, so at least half
+// of localReplyTokens is left for the answer. llama-server then ends the
+// thoughts with localThinkingEnd.
+const (
+	localThinkingTokens = localReplyTokens / 2
+	localThinkingEnd    = "\n\nThat is enough thinking. I will give the answer now.\n"
+)
 
 // Chat streams one Local inference completion from llama-server. onDelta
 // receives content fragments as they arrive. onThinking, when set, is called
@@ -1237,6 +1249,12 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 		payload["top_k"] = sampling.TopK
 		payload["min_p"] = sampling.MinP
 		payload["presence_penalty"] = sampling.PresencePenalty
+		if sampling.ThinkingStart != "" {
+			payload["reasoning_budget_tokens"] = localThinkingTokens
+			payload["reasoning_budget_start_tag"] = sampling.ThinkingStart
+			payload["reasoning_budget_end_tag"] = sampling.ThinkingEnd
+			payload["reasoning_budget_message"] = localThinkingEnd
+		}
 	}
 	if rawText {
 		payload["reasoning_format"] = "none"

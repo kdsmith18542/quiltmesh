@@ -68,7 +68,7 @@ func TestGPUAutoOffloadsLocalWithBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := readArgsLog(t, argsLog)
-	if len(lines) != 1 || lines[0] != "ngl=auto free=2048 backend="+backend {
+	if len(lines) != 1 || lines[0] != "ngl=auto free=2048 think=1024 backend="+backend {
 		t.Fatalf("executor launches = %q", lines)
 	}
 	if got := m.GPUStatus(); got != "auto" {
@@ -102,7 +102,7 @@ func TestGPUAutoFallsBackToCPUOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := readArgsLog(t, argsLog)
-	want := []string{"ngl=auto free=2048 backend=" + backend, "ngl=0 backend=", "ngl=0 backend="}
+	want := []string{"ngl=auto free=2048 think=1024 backend=" + backend, "ngl=0 think=1024 backend=", "ngl=0 think=1024 backend="}
 	if strings.Join(lines, "|") != strings.Join(want, "|") {
 		t.Fatalf("executor launches = %q, want %q", lines, want)
 	}
@@ -125,7 +125,7 @@ func TestGPUOffNeverLoadsBackend(t *testing.T) {
 	if err := chatOnce(t, m, fakeModel(t)); err != nil {
 		t.Fatal(err)
 	}
-	if lines := readArgsLog(t, argsLog); len(lines) != 1 || lines[0] != "ngl=0 backend=" {
+	if lines := readArgsLog(t, argsLog); len(lines) != 1 || lines[0] != "ngl=0 think=1024 backend=" {
 		t.Fatalf("executor launches = %q", lines)
 	}
 	if got := m.GPUStatus(); got != "off" {

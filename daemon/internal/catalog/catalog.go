@@ -45,6 +45,10 @@ type Sampling struct {
 	TopK            int     `json:"topK"`
 	MinP            float64 `json:"minP"`
 	PresencePenalty float64 `json:"presencePenalty,omitempty"`
+	// ThinkingStart and ThinkingEnd mark the model's thoughts, for a model
+	// whose format llama-server's thinking cap does not recognise.
+	ThinkingStart string `json:"thinkingStart,omitempty"`
+	ThinkingEnd   string `json:"thinkingEnd,omitempty"`
 }
 
 var (

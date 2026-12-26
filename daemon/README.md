@@ -37,8 +37,9 @@ Go daemon behind the Tauri UI.
   Automatic mode leaves 2 GB of graphics memory free when a model loads and
   keeps the embedding model on the CPU. A Local model is unloaded after 10
   minutes without a request.
-  Replies use the sampling settings the model's maker advises (`sampling` in
-  the catalog entry); a model without them gets temperature 0.3.
+  A Local reply has up to 2048 tokens, at most 1024 of them for the model's
+  thoughts. Replies use the sampling settings the model's maker advises
+  (`sampling` in the catalog entry); a model without them gets temperature 0.3.
 - Pipeline-stage donor boundary (`cmd/qm-stage-exec`, `internal/stageexec`,
   `internal/onnx`): validates a signed ONNX stage graph's ops, subgraph/
   function/training/sparse/embedded-data policy and external-weight

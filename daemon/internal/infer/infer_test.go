@@ -59,6 +59,9 @@ func runFakeLlama() {
 		if arg == "--fit-target" && i+1 < len(os.Args) {
 			free = " free=" + os.Args[i+1]
 		}
+		if arg == "--reasoning-budget" && i+1 < len(os.Args) {
+			free += " think=" + os.Args[i+1]
+		}
 	}
 	if out := os.Getenv("QM_FAKE_LLAMA_ARGS_OUT"); out != "" {
 		f, _ := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -174,6 +177,9 @@ func runFakeLlama() {
 			TopK            *float64  `json:"top_k"`
 			MinP            *float64  `json:"min_p"`
 			PresencePenalty *float64  `json:"presence_penalty"`
+			ThinkingTokens  uint64    `json:"reasoning_budget_tokens"`
+			ThinkingStart   string    `json:"reasoning_budget_start_tag"`
+			ThinkingEnd     string    `json:"reasoning_budget_end_tag"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream || len(req.Messages) == 0 {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -226,6 +232,9 @@ func runFakeLlama() {
 				} else {
 					pieces = append(pieces, fmt.Sprintf("%g ", *v))
 				}
+			}
+			if req.ThinkingStart != "" {
+				pieces = append(pieces, fmt.Sprintf("%d %s %s", req.ThinkingTokens, req.ThinkingStart, req.ThinkingEnd))
 			}
 		}
 		if raw := os.Getenv("QM_FAKE_LLAMA_PREFILL_MS"); raw != "" {
@@ -538,6 +547,7 @@ func TestChatUsesTheModelsSampling(t *testing.T) {
 		// Zeros are sent: they turn off filters that llama-server has on.
 		{&catalog.Sampling{Temperature: 1, TopP: 1}, "1 1 0 0 0 "},
 		{&catalog.Sampling{Temperature: 0.6, TopP: 0.95, TopK: 20, MinP: 0.01, PresencePenalty: 1.5}, "0.6 0.95 20 0.01 1.5 "},
+		{&catalog.Sampling{Temperature: 1, TopP: 1, ThinkingStart: "<a>", ThinkingEnd: "<b>"}, "1 1 0 0 0 1024 <a> <b>"},
 	} {
 		var got strings.Builder
 		if err := m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, c.sampling, nil, func(d string) error {

@@ -19,7 +19,9 @@
     "temperature": 1.0,
     "topP": 0.95,
     "topK": 64,
-    "minP": 0
+    "minP": 0,
+    "thinkingStart": " to=self<|message|>",
+    "thinkingEnd": "<|eom|>"
   },
   "manifest": {
     "schema": 0,
