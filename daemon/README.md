@@ -752,7 +752,8 @@ downlink for the separate 10% peer-fetch/HTTPS-fallback download cap).
 Pipeline stage donor flags: `-stage-executor FILE` (or
 `QUILTMESH_STAGE_EXECUTOR`, default `qm-stage-exec` on `PATH`) and
 `-stage-onnxruntime FILE` (or `QUILTMESH_ONNXRUNTIME`, optionally pinning the
-ONNX Runtime shared library loaded by the helper). Queue requester flag:
+ONNX Runtime shared library loaded by the helper, 1.31 or newer). Queue
+requester flag:
 `-shared-request-queue` (or `QUILTMESH_SHARED_REQUEST_QUEUE=1`) joins the
 selected donor's bounded queue before sending a whole/stage offer. Blind-token
 queue priority flag: `-shared-priority-issuers FILE` (or
