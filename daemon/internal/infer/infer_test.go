@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"net"
 	"net/http"
@@ -168,6 +169,11 @@ func runFakeLlama() {
 			TopLogprobs     int       `json:"top_logprobs"`
 			ReasoningFormat string    `json:"reasoning_format"`
 			MaxTokens       uint64    `json:"max_tokens"`
+			Temperature     *float64  `json:"temperature"`
+			TopP            *float64  `json:"top_p"`
+			TopK            *float64  `json:"top_k"`
+			MinP            *float64  `json:"min_p"`
+			PresencePenalty *float64  `json:"presence_penalty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.Stream || len(req.Messages) == 0 {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -211,6 +217,16 @@ func runFakeLlama() {
 		}
 		if reasoning {
 			pieces = []string{"<think>", "plan", "</think>"}
+		}
+		if os.Getenv("QM_FAKE_LLAMA_SHOW_SAMPLING") != "" {
+			pieces = nil
+			for _, v := range []*float64{req.Temperature, req.TopP, req.TopK, req.MinP, req.PresencePenalty} {
+				if v == nil {
+					pieces = append(pieces, "- ")
+				} else {
+					pieces = append(pieces, fmt.Sprintf("%g ", *v))
+				}
+			}
 		}
 		if raw := os.Getenv("QM_FAKE_LLAMA_PREFILL_MS"); raw != "" {
 			if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
@@ -353,7 +369,7 @@ func TestChatStreamsOverPrivateSocket(t *testing.T) {
 	}
 	defer m.Close()
 	var got strings.Builder
-	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "QM-CANARY-PROMPT-never-logged"}}, nil, func(delta string) error {
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "QM-CANARY-PROMPT-never-logged"}}, nil, nil, func(delta string) error {
 		got.WriteString(delta)
 		return nil
 	})
@@ -404,7 +420,7 @@ func TestChatErrorDoesNotEchoPromptContent(t *testing.T) {
 	defer m.Close()
 	canary := "QM-CANARY-PROMPT-TRIGGER-4f8a2c"
 	err = m.Chat(context.Background(), "m-error", modelPath,
-		[]Message{{Role: "user", Content: canary + " QM_TRIGGER_ERROR"}}, nil, func(string) error { return nil })
+		[]Message{{Role: "user", Content: canary + " QM_TRIGGER_ERROR"}}, nil, nil, func(string) error { return nil })
 	if err == nil {
 		t.Fatal("expected executor error")
 	}
@@ -434,7 +450,7 @@ func TestGPURequestedButNotOnGPUFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, func(string) error { return nil })
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, nil, func(string) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "silent CPU fallback") {
 		t.Fatalf("expected fail-closed GPU error, got %v", err)
 	}
@@ -462,7 +478,7 @@ func TestGPURequestedAndOnGPUPasses(t *testing.T) {
 	}
 	defer m.Close()
 	var got strings.Builder
-	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, func(delta string) error {
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil, nil, func(delta string) error {
 		got.WriteString(delta)
 		return nil
 	})
@@ -488,7 +504,7 @@ func TestLocalChatReportsThinkingOnceWithoutItsText(t *testing.T) {
 	}
 	defer m.Close()
 	calls := 0
-	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}},
+	err = m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, nil,
 		func() error { calls++; return nil },
 		func(delta string) error { return fmt.Errorf("thoughts passed on as text: %q", delta) })
 	if err != nil {
@@ -496,5 +512,42 @@ func TestLocalChatReportsThinkingOnceWithoutItsText(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("onThinking called %d times, want 1", calls)
+	}
+}
+
+func TestChatUsesTheModelsSampling(t *testing.T) {
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc/self/exe on this platform")
+	}
+	t.Setenv("QM_FAKE_LLAMA", "1")
+	t.Setenv("QM_FAKE_LLAMA_SHOW_SAMPLING", "1")
+	modelPath := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(modelPath, []byte("fake model bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Config{StateDir: t.TempDir(), LlamaServerPath: os.Args[0], ContextSize: 1024, StartTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	for _, c := range []struct {
+		sampling *catalog.Sampling
+		want     string
+	}{
+		{nil, "0.3 - - - - "},
+		// Zeros are sent: they turn off filters that llama-server has on.
+		{&catalog.Sampling{Temperature: 1, TopP: 1}, "1 1 0 0 0 "},
+		{&catalog.Sampling{Temperature: 0.6, TopP: 0.95, TopK: 20, MinP: 0.01, PresencePenalty: 1.5}, "0.6 0.95 20 0.01 1.5 "},
+	} {
+		var got strings.Builder
+		if err := m.Chat(context.Background(), "m1", modelPath, []Message{{Role: "user", Content: "hi"}}, c.sampling, nil, func(d string) error {
+			got.WriteString(d)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got.String() != c.want {
+			t.Errorf("sampling = %q, want %q", got.String(), c.want)
+		}
 	}
 }

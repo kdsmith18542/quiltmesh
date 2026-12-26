@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
@@ -126,6 +127,9 @@ func TestProgressiveDraftFirstLifecycle(t *testing.T) {
 	}
 	if env.ex.path != draftPath {
 		t.Fatalf("executor ran %q, want draft %q", env.ex.path, draftPath)
+	}
+	if draft, _ := catalog.Get(draftID); draft.Sampling == nil || env.ex.sampling != draft.Sampling {
+		t.Fatalf("sampling = %+v, want the draft's %+v", env.ex.sampling, draft.Sampling)
 	}
 
 	// Full model lands: the plan clears and chat switches without user action.

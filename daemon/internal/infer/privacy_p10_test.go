@@ -51,7 +51,7 @@ func TestP10LlamaServerSocketAndKeyIsolation(t *testing.T) {
 	}
 	defer m.Close()
 	var reply strings.Builder
-	if err := m.Chat(context.Background(), "p10", modelPath, []Message{{Role: "user", Content: "P10 hello"}}, nil, func(d string) error {
+	if err := m.Chat(context.Background(), "p10", modelPath, []Message{{Role: "user", Content: "P10 hello"}}, nil, nil, func(d string) error {
 		reply.WriteString(d)
 		return nil
 	}); err != nil {

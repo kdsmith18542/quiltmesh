@@ -31,8 +31,20 @@ type Entry struct {
 	Tags        []string `json:"tags"`
 	// Retired models are no longer offered. They stay in the catalogue so that
 	// people who have the files can still use and delete them.
-	Retired  bool              `json:"retired,omitempty"`
+	Retired bool `json:"retired,omitempty"`
+	// Sampling is what the model's maker advises for Local chat, nil if unknown.
+	Sampling *Sampling         `json:"sampling,omitempty"`
 	Manifest manifest.Manifest `json:"manifest"`
+}
+
+// Sampling is how the next token is chosen. All fields are used as they are: a
+// TopK or MinP of 0 and a TopP of 1 turn that filter off.
+type Sampling struct {
+	Temperature     float64 `json:"temperature"`
+	TopP            float64 `json:"topP"`
+	TopK            int     `json:"topK"`
+	MinP            float64 `json:"minP"`
+	PresencePenalty float64 `json:"presencePenalty,omitempty"`
 }
 
 var (

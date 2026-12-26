@@ -63,7 +63,7 @@ type Downloader interface {
 }
 
 type Executor interface {
-	Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, onThinking func() error, onDelta func(string) error) error
+	Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, onThinking func() error, onDelta func(string) error) error
 	Embed(ctx context.Context, req infer.EmbedRequest) (*infer.EmbedResult, error)
 }
 
@@ -2363,7 +2363,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	thinking := func() error { return send(map[string]bool{"thinking": true}) }
-	err := s.executor.Chat(r.Context(), answerID, local.Path, req.Messages, thinking, func(delta string) error {
+	err := s.executor.Chat(r.Context(), answerID, local.Path, req.Messages, s.entries[answerID].Sampling, thinking, func(delta string) error {
 		return send(map[string]string{"delta": delta})
 	})
 	if err != nil {

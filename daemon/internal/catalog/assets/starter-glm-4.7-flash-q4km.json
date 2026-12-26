@@ -15,6 +15,12 @@
     "MoE",
     "Reasoning"
   ],
+  "sampling": {
+    "temperature": 1.0,
+    "topP": 0.95,
+    "topK": 0,
+    "minP": 0.01
+  },
   "manifest": {
     "schema": 0,
     "tiler": "qm-tile/0.3.0",

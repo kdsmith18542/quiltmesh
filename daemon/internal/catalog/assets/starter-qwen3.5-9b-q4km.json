@@ -15,6 +15,13 @@
     "General",
     "Reasoning"
   ],
+  "sampling": {
+    "temperature": 1.0,
+    "topP": 0.95,
+    "topK": 20,
+    "minP": 0,
+    "presencePenalty": 1.5
+  },
   "manifest": {
     "schema": 0,
     "tiler": "qm-tile/0.3.0",

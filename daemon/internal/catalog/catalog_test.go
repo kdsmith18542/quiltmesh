@@ -125,3 +125,23 @@ func TestRetiredModels(t *testing.T) {
 		t.Fatalf("retired = %v, want %s", got, want)
 	}
 }
+
+func TestOfferedChatModelsHaveSampling(t *testing.T) {
+	entries, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		s := e.Sampling
+		if s == nil {
+			if !e.Retired && e.Manifest.Model.Class != manifest.ClassEmbedding {
+				t.Errorf("%s has no sampling", e.ID)
+			}
+			continue
+		}
+		if s.Temperature <= 0 || s.Temperature > 2 || s.TopP <= 0 || s.TopP > 1 || s.TopK < 0 ||
+			s.MinP < 0 || s.MinP >= 1 || s.PresencePenalty < 0 || s.PresencePenalty > 2 {
+			t.Errorf("%s: sampling = %+v", e.ID, *s)
+		}
+	}
+}

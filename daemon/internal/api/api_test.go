@@ -87,6 +87,7 @@ type fakeExecutor struct {
 	messages []infer.Message
 	path     string
 	err      error
+	sampling *catalog.Sampling
 }
 
 func (f *fakeExecutor) Embed(ctx context.Context, req infer.EmbedRequest) (*infer.EmbedResult, error) {
@@ -101,8 +102,9 @@ func (f *fakeExecutor) Embed(ctx context.Context, req infer.EmbedRequest) (*infe
 	return &infer.EmbedResult{Dim: 3, Pooling: req.Pooling, Vectors: [][]float32{{1, 2, 3}, {4, 5, 6}}}, nil
 }
 
-func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, onThinking func() error, onDelta func(string) error) error {
+func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, onThinking func() error, onDelta func(string) error) error {
 	f.mu.Lock()
+	f.sampling = sampling
 	f.calls++
 	f.messages = append([]infer.Message(nil), messages...)
 	f.path = modelPath

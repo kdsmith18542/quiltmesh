@@ -16,6 +16,12 @@
     "Reasoning"
   ],
   "retired": true,
+  "sampling": {
+    "temperature": 1.0,
+    "topP": 1.0,
+    "topK": 0,
+    "minP": 0
+  },
   "manifest": {
     "schema": 0,
     "tiler": "qm-tile/0.3.0",

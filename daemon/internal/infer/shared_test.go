@@ -161,7 +161,7 @@ func TestChatSharedFailsClosedWithoutGovernorOrGuards(t *testing.T) {
 	}
 	defer m2.Close()
 	var got strings.Builder
-	if err := m2.Chat(context.Background(), "m-local", modelPath, msgs, nil, func(d string) error {
+	if err := m2.Chat(context.Background(), "m-local", modelPath, msgs, nil, nil, func(d string) error {
 		got.WriteString(d)
 		return nil
 	}); err != nil {
@@ -468,7 +468,7 @@ func TestChatSharedStaysInCappedScopeAndNeverUsesLocalExecutorBroker(t *testing.
 	}
 	// Local Chat with a configured but unavailable broker fails closed rather
 	// than silently falling back to a capped direct process.
-	if err := f.manager.Chat(context.Background(), "m", f.modelPath, msgs, nil, func(string) error { return nil }); err == nil || !strings.Contains(err.Error(), "local executor helper unavailable") {
+	if err := f.manager.Chat(context.Background(), "m", f.modelPath, msgs, nil, nil, func(string) error { return nil }); err == nil || !strings.Contains(err.Error(), "local executor helper unavailable") {
 		t.Fatalf("local Chat with unavailable broker err = %v", err)
 	}
 	time.Sleep(10 * time.Millisecond)
