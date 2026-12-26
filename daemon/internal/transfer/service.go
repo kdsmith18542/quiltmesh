@@ -1430,6 +1430,11 @@ func mergePeerTickets(seen map[string]bool, peers *[]json.RawMessage, extra []js
 	}
 }
 
+// lanDiscoverMs is how long to look for peers on the local network. A seeder
+// answers the same question at most once a second, so a look must outlast that
+// and the question asked again after a second.
+const lanDiscoverMs = 1500
+
 // DiscoverPeers queries configured trackers, exchanges up to 20 known peer
 // tickets through the sidecar, and falls back to LAN mDNS when neither finds
 // a peer.
@@ -1476,7 +1481,7 @@ func (s *Service) DiscoverPeers(ctx context.Context, manDigest string) []json.Ra
 	}
 	if len(peers) == 0 && s.sidecar != nil {
 		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		lan, err := s.sidecar.Discover(lctx, manDigest, 700)
+		lan, err := s.sidecar.Discover(lctx, manDigest, lanDiscoverMs)
 		cancel()
 		if err != nil {
 			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
