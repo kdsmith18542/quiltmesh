@@ -130,7 +130,11 @@ fn skippy_binary_name() -> &'static str {
     }
 }
 
-fn shared_args(enabled: bool, skippy_dir: Option<&Path>) -> Vec<String> {
+fn shared_args(
+    enabled: bool,
+    skippy_dir: Option<&Path>,
+    skippy_gpu_dir: Option<&Path>,
+) -> Vec<String> {
     if !enabled {
         return Vec::new();
     }
@@ -149,6 +153,10 @@ fn shared_args(enabled: bool, skippy_dir: Option<&Path>) -> Vec<String> {
         args.push(dir.join("runtime").to_string_lossy().into_owned());
         args.push("-chain-port-base".to_string());
         args.push("7300".to_string());
+    }
+    if let Some(dir) = skippy_gpu_dir {
+        args.push("-skippy-gpu-runtime".to_string());
+        args.push(dir.join("runtime").to_string_lossy().into_owned());
     }
     args
 }
@@ -175,7 +183,14 @@ fn daemon_args() -> Vec<String> {
     let skippy_dir = std::env::var_os("QUILTMESH_SKIPPY_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    args.extend(shared_args(shared_inference_enabled(), skippy_dir.as_deref()));
+    let skippy_gpu_dir = std::env::var_os("QUILTMESH_SKIPPY_GPU_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    args.extend(shared_args(
+        shared_inference_enabled(),
+        skippy_dir.as_deref(),
+        skippy_gpu_dir.as_deref(),
+    ));
     args
 }
 
@@ -230,19 +245,31 @@ fn use_bundled_llama_server(app: &tauri::App) {
     }
 }
 
+fn env_unset(name: &str) -> bool {
+    !std::env::var_os(name).is_some_and(|v| !v.is_empty())
+}
+
 /// Linux and Windows release bundles ship the pinned Skippy install (binary
-/// and runtime) under `<resources>/skippy/`. Point the daemon at it unless
-/// the user chose one through QUILTMESH_SKIPPY_DIR.
+/// and CPU runtime) under `<resources>/skippy/`, and the Vulkan runtime under
+/// `<resources>/skippy-vulkan/`. Point the daemon at them unless the user
+/// chose directories through QUILTMESH_SKIPPY_DIR / QUILTMESH_SKIPPY_GPU_DIR.
 fn use_bundled_skippy(app: &tauri::App) {
-    if std::env::var_os("QUILTMESH_SKIPPY_DIR").is_some_and(|v| !v.is_empty()) {
-        return;
-    }
     let Ok(dir) = app.path().resource_dir() else {
         return;
     };
     let skippy = dir.join("skippy");
-    if skippy.join(skippy_binary_name()).is_file() && skippy.join("runtime").is_dir() {
-        std::env::set_var("QUILTMESH_SKIPPY_DIR", skippy);
+    if env_unset("QUILTMESH_SKIPPY_DIR")
+        && skippy.join(skippy_binary_name()).is_file()
+        && skippy.join("runtime").is_dir()
+    {
+        std::env::set_var("QUILTMESH_SKIPPY_DIR", &skippy);
+    }
+    let vulkan = dir.join("skippy-vulkan");
+    if env_unset("QUILTMESH_SKIPPY_GPU_DIR")
+        && vulkan.join(skippy_binary_name()).is_file()
+        && vulkan.join("runtime").is_dir()
+    {
+        std::env::set_var("QUILTMESH_SKIPPY_GPU_DIR", vulkan);
     }
 }
 
@@ -1204,13 +1231,18 @@ mod tests {
 
     #[test]
     fn shared_args_are_empty_when_disabled() {
-        assert!(shared_args(false, None).is_empty());
-        assert!(shared_args(false, Some(Path::new("/opt/quiltmesh/skippy"))).is_empty());
+        assert!(shared_args(false, None, None).is_empty());
+        assert!(shared_args(
+            false,
+            Some(Path::new("/opt/quiltmesh/skippy")),
+            Some(Path::new("/opt/quiltmesh/skippy-vulkan"))
+        )
+        .is_empty());
     }
 
     #[test]
     fn shared_args_add_relay_without_skippy() {
-        let args = shared_args(true, None);
+        let args = shared_args(true, None, None);
         let has_pair = |flag: &str, value: &str| {
             args.windows(2)
                 .any(|pair| pair[0] == flag && pair[1] == value)
@@ -1225,7 +1257,7 @@ mod tests {
     #[test]
     fn shared_args_add_bundled_skippy_paths() {
         let dir = Path::new("/opt/quiltmesh/skippy");
-        let args = shared_args(true, Some(dir));
+        let args = shared_args(true, Some(dir), None);
         let has_pair = |flag: &str, value: &str| {
             args.windows(2)
                 .any(|pair| pair[0] == flag && pair[1] == value)
@@ -1241,6 +1273,24 @@ mod tests {
             &dir.join("runtime").to_string_lossy()
         ));
         assert!(has_pair("-chain-port-base", "7300"));
+        assert!(!args.iter().any(|arg| arg == "-skippy-gpu-runtime"));
+    }
+
+    #[test]
+    fn shared_args_add_bundled_gpu_runtime() {
+        let dir = Path::new("/opt/quiltmesh/skippy");
+        let gpu = Path::new("/opt/quiltmesh/skippy-vulkan");
+        let args = shared_args(true, Some(dir), Some(gpu));
+        assert!(args.windows(2).any(|pair| {
+            pair[0] == "-skippy" && pair[1] == dir.join("skippy").to_string_lossy()
+        }));
+        assert!(args.windows(2).any(|pair| {
+            pair[0] == "-skippy-runtime" && pair[1] == dir.join("runtime").to_string_lossy()
+        }));
+        assert!(args.windows(2).any(|pair| {
+            pair[0] == "-skippy-gpu-runtime"
+                && pair[1] == gpu.join("runtime").to_string_lossy()
+        }));
     }
 
     #[test]

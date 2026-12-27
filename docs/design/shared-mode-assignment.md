@@ -293,7 +293,8 @@ Asking does not require donating: a share of 0 is allowed.
 Linux and Windows installers gain the pinned Skippy binary and its CPU and
 Vulkan runtime, checked by hash. The app passes them and the tracker address to the
 daemon. The governor opens the donor sandbox only while Shared mode is on. GPU
-donation uses Vulkan, and falls back to asking for a CPU assignment when the
+donation uses Vulkan, chosen from the bundled `skippy-vulkan/runtime` through
+`-skippy-gpu-runtime`, and falls back to asking for a CPU assignment when the
 GPU cannot be used.
 
 ## Constraints

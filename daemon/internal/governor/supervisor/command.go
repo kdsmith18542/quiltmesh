@@ -98,7 +98,7 @@ type parsedDaemonArgs struct {
 	stageRuntime   string
 	gpu            bool
 
-	skippy, skippyRuntime, chainPortBase string
+	skippy, skippyRuntime, skippyGPURuntime, chainPortBase string
 }
 
 func envMap(env []string) map[string]string {
@@ -134,7 +134,7 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 		"allow-origin": true, "native-approval-token-file": true,
 		"sandbox-cpu-pct": true, "sandbox-memory-mib": true, "sandbox-tasks": true,
 		"stage-executor": true, "stage-onnxruntime": true,
-		"skippy": true, "skippy-runtime": true, "chain-port-base": true,
+		"skippy": true, "skippy-runtime": true, "skippy-gpu-runtime": true, "chain-port-base": true,
 	}
 	boolFlags := map[string]bool{
 		"gpu": true, "shared-inference": true, "chain-draft": true, "watch-stdin": true, "assume-idle": true, "version": true,
@@ -197,6 +197,8 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 			p.skippy = val
 		case "skippy-runtime":
 			p.skippyRuntime = val
+		case "skippy-gpu-runtime":
+			p.skippyGPURuntime = val
 		case "chain-port-base":
 			p.chainPortBase = val
 		case "signed-catalog":
@@ -487,6 +489,9 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 	}
 	if parsed.skippyRuntime != "" {
 		chainDirs = append(chainDirs, parsed.skippyRuntime)
+	}
+	if parsed.skippyGPURuntime != "" {
+		chainDirs = append(chainDirs, parsed.skippyGPURuntime)
 	}
 	for _, d := range chainDirs {
 		if abs, err := filepath.Abs(d); err == nil {

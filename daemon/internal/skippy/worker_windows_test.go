@@ -34,6 +34,25 @@ type windowsWorkerResult struct {
 	Started int    `json:"started"`
 }
 
+func windowsTestSelection() string {
+	if s := os.Getenv("QM_TEST_SKIPPY_SELECTION"); s != "" {
+		return s
+	}
+	return "cpu"
+}
+
+func windowsTestOptions() Options {
+	o := Options{
+		Binary: os.Getenv("QM_TEST_SKIPPY_BIN"), RuntimeDir: os.Getenv("QM_TEST_SKIPPY_RUNTIME"),
+		Selection: windowsTestSelection(), Model: filepath.Join(os.Getenv("QM_TEST_STATE"), "model.gguf"),
+		ModelID: "qwen3-0.6b",
+	}
+	if o.Selection == "vulkan" {
+		o.GPU, o.GPULayers = true, -1
+	}
+	return o
+}
+
 func runWindowsFakeChainDaemon() int {
 	state := os.Getenv("QM_TEST_STATE")
 	resultPath := filepath.Join(state, "worker-result.json")
@@ -42,11 +61,8 @@ func runWindowsFakeChainDaemon() int {
 		_ = os.WriteFile(resultPath, raw, 0o600)
 	}
 	res := windowsWorkerResult{}
-	opts := Options{
-		Binary: os.Getenv("QM_TEST_SKIPPY_BIN"), RuntimeDir: os.Getenv("QM_TEST_SKIPPY_RUNTIME"),
-		Selection: "cpu", Model: filepath.Join(state, "model.gguf"), ModelID: "qwen3-0.6b",
-		WorkDir: filepath.Join(state, "chain"), PortBase: 47300,
-	}
+	opts := windowsTestOptions()
+	opts.WorkDir, opts.PortBase = filepath.Join(state, "chain"), 47300
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	names, err := ResidentTensors(ctx, opts, 28, 0, 14)
@@ -114,10 +130,7 @@ func runWindowsChainDaemon() int {
 		}
 	}()
 	progress("start")
-	opts := Options{
-		Binary: os.Getenv("QM_TEST_SKIPPY_BIN"), RuntimeDir: os.Getenv("QM_TEST_SKIPPY_RUNTIME"),
-		Selection: "cpu", Model: filepath.Join(state, "model.gguf"), ModelID: "qwen3-0.6b",
-	}
+	opts := windowsTestOptions()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 

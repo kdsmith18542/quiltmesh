@@ -54,9 +54,11 @@ Go daemon behind the Tauri UI.
   config fields `layer_start` and `layer_end` (`mode: "chain"` only; layers
   from `layer_start` up to but not including `layer_end`, never the whole
   model) name the layers a donor holds, and offers outside them are refused.
-  Without the full model, a Linux donor of a single-file GGUF model downloads
-  only the tiles the range needs into `slices/` in the state directory and
-  verifies them before joining the relay. Slices count against the Shared
+  Without the full model, a Linux or Windows donor of a single-file GGUF model
+  downloads only the tiles the range needs into `slices/` in the state
+  directory and verifies them before joining the relay. `-skippy-gpu-runtime`
+  names the Vulkan runtime bundle for GPU assignments while
+  `-skippy-runtime` is the CPU bundle. Slices count against the Shared
   mode disk limit, keep the disk's free-space floor, and are never listed,
   used for Local chat or seeded. A slice is deleted once the full model is
   downloaded, and fetched again if that model is deleted; slices of other
