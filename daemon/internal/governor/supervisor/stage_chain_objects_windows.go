@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/winpipe"
 	"golang.org/x/sys/windows"
 )
 
@@ -132,7 +133,9 @@ func ensureObjectACE(open objectOpener, baseAccess uint32, pkg *windows.SID, rig
 		return ensureKernelObjectACE(h, pkg, rights)
 	}
 	// Without WRITE_DAC, accept objects that already let AppContainers in.
-	h, readStatus := open(baseAccess | windows.READ_CONTROL)
+	// Only READ_CONTROL is requested: the MountPointManager device grants an
+	// ordinary user execute but not file-read rights.
+	h, readStatus := open(windows.READ_CONTROL)
 	if readStatus != 0 {
 		return fmt.Errorf("open status %#x", status)
 	}
@@ -204,4 +207,17 @@ func ensureKernelObjectACE(h windows.Handle, pkg *windows.SID, rights string) er
 		return fmt.Errorf("NtSetSecurityObject: status %#x", uint32(status))
 	}
 	return nil
+}
+
+// EnsureChainStageObjectNamespace grants the daemon package SID the object
+// namespace access Chain stages need. It is called by the elevated helper the
+// desktop app starts on Windows 10 the first time Shared mode is enabled; on
+// Windows 11 the objects normally already allow AppContainers and it is a
+// no-op.
+func EnsureChainStageObjectNamespace() error {
+	pkg, err := winpipe.ContainerSID(winpipe.DaemonContainerName)
+	if err != nil {
+		return err
+	}
+	return grantChainStageObjectNamespaceAccess(pkg)
 }

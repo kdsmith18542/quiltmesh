@@ -9,3 +9,6 @@ import "github.com/kdsmith18542/quiltmesh/daemon/internal/stagebroker"
 func chainStageLauncher() func(stagebroker.ChainSpec) (stagebroker.Helper, error) {
 	return nil
 }
+
+// EnsureChainStageObjectNamespace is only needed on Windows.
+func EnsureChainStageObjectNamespace() error { return nil }

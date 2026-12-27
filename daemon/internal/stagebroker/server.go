@@ -2,6 +2,7 @@ package stagebroker
 
 import (
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -301,6 +302,8 @@ func (s *server) handleSpawn(req *wireMsg) {
 		reason := "launch failed"
 		if errors.Is(err, errPolicy) {
 			reason = "rejected: path outside broker policy"
+		} else {
+			log.Printf("stage broker %s launch failed: %v", req.Kind, err)
 		}
 		resp.Error = reason
 		_ = s.t.send(resp, nil)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -183,6 +184,11 @@ func newWindowsJob(cfg Config) (windows.Handle, windows.Handle, chan struct{}, e
 			// A Go process that hits the job memory limit can hang instead of
 			// exiting (S5); kill the whole job as soon as Windows reports it.
 			if msg == jobMsgJobMemoryLimit || msg == jobMsgProcessMemoryLimit {
+				var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+				_ = windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+					uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil)
+				log.Printf("supervisor: job memory limit event %d (limit=%d peak=%d peakProcess=%d), stopping the job",
+					msg, info.JobMemoryLimit, info.PeakJobMemoryUsed, info.PeakProcessMemoryUsed)
 				_ = windows.TerminateJobObject(job, 3)
 			}
 		}
@@ -306,6 +312,12 @@ func prepareWindowsAppContainer(cfg Config) (command []string, env []string, sid
 	}
 	if err := grantWindowsContainerPaths(cfg, sid); err != nil {
 		return nil, nil, nil, err
+	}
+	// The daemon calls user32 (GetLastInputInfo for idle guards) and so do
+	// AppContainer helpers; user32 fails its DllMain without a read ACE for
+	// the package SID on the window station and desktop.
+	if err := grantChainStageDesktopAccess(sid, nil); err != nil {
+		return nil, nil, nil, fmt.Errorf("grant daemon window station/desktop: %w", err)
 	}
 	pipeName, err := randomPipeName()
 	if err != nil {

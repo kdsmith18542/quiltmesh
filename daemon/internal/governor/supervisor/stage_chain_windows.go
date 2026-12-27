@@ -145,7 +145,12 @@ func startChainStage(spec stagebroker.ChainSpec) (stagebroker.Helper, error) {
 	}
 	_ = stdinR.Close()
 	_ = stdoutW.Close()
-	if spec.ParentJob != 0 {
+	// The planner is a short-lived, read-only process that builds the model
+	// graph and peaks well above a small donor share (about 1.6 GiB for
+	// Qwen3 8B). Assigning it to the daemon's capped job kills the whole
+	// daemon as soon as planning starts, so only serving stages stay under
+	// the donation job limits.
+	if spec.ParentJob != 0 && !isChainPlanner(spec.Args) {
 		if err := assignChainStageJob(spec.ParentJob, cmd.Process.Pid); err != nil {
 			_ = cmd.Process.Kill()
 			_, _ = cmd.Process.Wait()
@@ -166,6 +171,15 @@ func startChainStage(spec stagebroker.ChainSpec) (stagebroker.Helper, error) {
 		close(h.done)
 	}()
 	return h, nil
+}
+
+func isChainPlanner(args []string) bool {
+	for _, arg := range args {
+		if arg == "plan-split" {
+			return true
+		}
+	}
+	return false
 }
 
 func newChainStageToken(users *windows.SID) (windows.Token, error) {
@@ -305,8 +319,8 @@ func allowChainStageProcessDup(token windows.Token, users *windows.SID) error {
 }
 
 func grantChainStageDesktopAccess(pkg, users *windows.SID) error {
-	if pkg == nil || users == nil {
-		return fmt.Errorf("missing package or Users SID")
+	if pkg == nil {
+		return fmt.Errorf("missing package SID")
 	}
 	ws, _, errno := procGetProcessWindowStation.Call()
 	if ws == 0 {

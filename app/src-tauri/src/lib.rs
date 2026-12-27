@@ -967,20 +967,67 @@ fn put_governor_native(
     parse_daemon_http_response(&raw)
 }
 
-fn approve_governor_envelope_impl<F>(
+fn approve_governor_envelope_impl<F, P>(
     envelope: &serde_json::Value,
     cfg: &DaemonConfig,
     native_token: &str,
     confirm: F,
+    prepare: P,
 ) -> Result<serde_json::Value, String>
 where
     F: FnOnce(&str) -> Result<bool, String>,
+    P: FnOnce() -> Result<(), String>,
 {
     let summary = governor_confirmation_text(envelope)?;
     if !confirm(&summary)? {
         return Err("native approval cancelled".to_string());
     }
+    prepare()?;
     put_governor_native(cfg, native_token, envelope)
+}
+
+/// On Windows 10 a chain stage's Skippy runtime needs the daemon package SID
+/// allowed on the object namespace for path canonicalization. Check with an
+/// unelevated helper, and only if that fails ask for elevation once (UAC).
+#[cfg(windows)]
+fn prepare_stage_objects(envelope: &serde_json::Value) -> Result<(), String> {
+    if envelope.get("sharedMode").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let helper = governor_binary().ok_or_else(|| "cannot locate qm-governor".to_string())?;
+    let mut check = service_command(&helper);
+    check.arg("prepare-stage-objects");
+    hide_child_console(&mut check);
+    if check
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return Ok(());
+    }
+    let script = "$p = Start-Process -FilePath $env:QM_PREPARE_HELPER -ArgumentList 'prepare-stage-objects' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode";
+    let mut elevate = service_command(Path::new("powershell.exe"));
+    elevate.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    elevate.env("QM_PREPARE_HELPER", &helper);
+    hide_child_console(&mut elevate);
+    let status = elevate
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("cannot prepare the chain sandbox: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Shared mode needs one-time permission to prepare the Windows 10 chain sandbox".to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn prepare_stage_objects(_envelope: &serde_json::Value) -> Result<(), String> {
+    Ok(())
 }
 
 /// Native-governor approval command. The webview cannot read the 0600 token
@@ -999,7 +1046,9 @@ fn approve_governor_envelope(envelope: serde_json::Value) -> Result<serde_json::
     let cfg = read_daemon_config()?;
     let token_path = native_token_path()?;
     let native_token = read_native_token(&token_path)?;
-    approve_governor_envelope_impl(&envelope, &cfg, &native_token, confirm_native_dialog)
+    approve_governor_envelope_impl(&envelope, &cfg, &native_token, confirm_native_dialog, || {
+        prepare_stage_objects(&envelope)
+    })
 }
 
 /// With NVIDIA's driver, WebKitGTK's DMA-BUF renderer crashes while the window
@@ -1177,11 +1226,22 @@ mod tests {
         };
         let env = sample_envelope();
         let mut shown = String::new();
-        let out = approve_governor_envelope_impl(&env, &cfg, "native-secret", |text| {
-            shown = text.to_string();
-            Ok(true)
-        })
+        let mut prepared = false;
+        let out = approve_governor_envelope_impl(
+            &env,
+            &cfg,
+            "native-secret",
+            |text| {
+                shown = text.to_string();
+                Ok(true)
+            },
+            || {
+                prepared = true;
+                Ok(())
+            },
+        )
         .unwrap();
+        assert!(prepared);
         assert_eq!(out["approved"], true);
         assert!(shown.contains("Shared mode: ON"));
         let req = handle.join().unwrap();
@@ -1203,14 +1263,22 @@ mod tests {
             token: "local-secret".to_string(),
             ..Default::default()
         };
-        let err = approve_governor_envelope_impl(&sample_envelope(), &cfg, "native-secret", |_| {
-            Ok(false)
-        })
+        let err = approve_governor_envelope_impl(
+            &sample_envelope(),
+            &cfg,
+            "native-secret",
+            |_| Ok(false),
+            || Ok(()),
+        )
         .unwrap_err();
         assert!(err.contains("cancelled"));
-        let err = approve_governor_envelope_impl(&sample_envelope(), &cfg, "native-secret", |_| {
-            Err("dialog unavailable".to_string())
-        })
+        let err = approve_governor_envelope_impl(
+            &sample_envelope(),
+            &cfg,
+            "native-secret",
+            |_| Err("dialog unavailable".to_string()),
+            || Ok(()),
+        )
         .unwrap_err();
         assert!(err.contains("dialog unavailable"));
     }
