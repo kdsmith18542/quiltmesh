@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -58,6 +61,24 @@ type streamErrorEvent struct {
 	Needed int    `json:"needed,omitempty"`
 }
 
+// advisedSampling is what the model's maker advises, with a new seed for every
+// reply. Min-p and a presence penalty are left out: chain requests have no
+// field for them. Without advice the most likely token is always taken.
+func advisedSampling(advised *catalog.Sampling) *sharedrequester.Sampling {
+	if advised == nil {
+		return &sharedrequester.Sampling{}
+	}
+	var seed [4]byte
+	_, _ = rand.Read(seed[:]) // never fails
+	return &sharedrequester.Sampling{
+		TemperatureMilli: uint64(math.Round(advised.Temperature * 1000)),
+		TopPMilli:        uint64(math.Round(advised.TopP * 1000)),
+		TopK:             uint64(max(0, advised.TopK)),
+		// Skippy takes seeds of 32 bits, and 0 is no seed.
+		Seed: uint64(max(1, binary.LittleEndian.Uint32(seed[:]))),
+	}
+}
+
 // handlePlannedChainChat serves a chat on a Shared-mode chain model. Without
 // stream it answers with the existing JSON shape; with stream it sends SSE
 // events for labels, waiting positions, connecting, deltas and completion.
@@ -80,6 +101,9 @@ func (s *Server) handlePlannedChainChat(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusBadRequest, "deadlineMs too large for Shared mode")
 		return
 	}
+	if req.Sampling == nil {
+		req.Sampling = advisedSampling(entry.Sampling)
+	}
 	if req.Sampling.TemperatureMilli > 10000 || req.Sampling.TopPMilli > 1000 || req.Sampling.TopK > 10000 {
 		writeError(w, http.StatusBadRequest, "invalid sampling")
 		return
@@ -91,7 +115,7 @@ func (s *Server) handlePlannedChainChat(w http.ResponseWriter, r *http.Request, 
 	resp, err := s.sharedRequester.RequestPlannedChain(r.Context(), sharedrequester.PlannedRequest{
 		Model: model, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
 		PromptTokens: promptTokens, MaxTokens: maxTokens, DeadlineMs: deadlineMs,
-		Sampling: req.Sampling,
+		Sampling: *req.Sampling,
 	})
 	if err != nil {
 		writePlannedChainError(w, err)
@@ -256,7 +280,7 @@ func (s *Server) streamPlannedChainChat(w http.ResponseWriter, r *http.Request, 
 	resp, err := s.sharedRequester.RequestPlannedChain(ctx, sharedrequester.PlannedRequest{
 		Model: model, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
 		PromptTokens: promptTokens, MaxTokens: maxTokens, DeadlineMs: deadlineMs,
-		Sampling: req.Sampling, OnTokens: onTokens, OnWait: onWait, OnConnect: onConnect,
+		Sampling: *req.Sampling, OnTokens: onTokens, OnWait: onWait, OnConnect: onConnect,
 	})
 	mu.Lock()
 	if err == nil && resp != nil && len(resp.OutputTokens) > len(allTokens) {

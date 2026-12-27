@@ -548,16 +548,7 @@ func (w *worker) run(ctx context.Context, job Job, tokens []uint64, emit func([]
 	if job.Stage != 0 {
 		return errors.New("skippy: only stage 0 generates")
 	}
-	req := map[string]any{"model": w.opts.ModelID, "prompt": tokens, "max_tokens": job.MaxTokens,
-		"temperature": float64(job.TemperatureMilli) / 1000, "seed": job.Seed,
-		"stream": true, "return_token_ids": true}
-	if job.TopPMilli > 0 {
-		req["top_p"] = float64(job.TopPMilli) / 1000
-	}
-	if job.TopK > 0 {
-		req["top_k"] = job.TopK
-	}
-	body, err := json.Marshal(req)
+	body, err := json.Marshal(completionRequest(w.opts.ModelID, job, tokens))
 	if err != nil {
 		return err
 	}

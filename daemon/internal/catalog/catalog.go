@@ -32,7 +32,7 @@ type Entry struct {
 	// Retired models are no longer offered. They stay in the catalogue so that
 	// people who have the files can still use and delete them.
 	Retired bool `json:"retired,omitempty"`
-	// Sampling is what the model's maker advises for Local chat, nil if unknown.
+	// Sampling is what the model's maker advises, nil if unknown.
 	Sampling *Sampling         `json:"sampling,omitempty"`
 	Manifest manifest.Manifest `json:"manifest"`
 }

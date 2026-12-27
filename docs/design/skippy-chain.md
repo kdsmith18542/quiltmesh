@@ -159,6 +159,14 @@ worker still runs only the signed slice within the governor's caps.
 - An accepted guess is confirmed by a field in the next message rather than by
   a message of its own.
 
+## Choosing tokens
+
+A Shared chat uses the sampling its catalogue entry advises, with a new random
+seed for every reply. A chain request carries temperature, top-p, top-k and the
+seed. Min-p and a presence penalty have no field: the first stage turns min-p
+off, and no chain model needs a presence penalty. A caller that sends its own
+`sampling` keeps it, and an empty one always takes the most likely token.
+
 ## Activation format
 
 Stages send activations as bf16, two bytes a value instead of four. The

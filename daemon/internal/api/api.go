@@ -1066,15 +1066,16 @@ func writeSharedEmbedError(w http.ResponseWriter, err error) {
 }
 
 type sharedChatTextRequest struct {
-	Messages       []infer.Message          `json:"messages"`
-	MaxTokens      uint64                   `json:"maxTokens,omitempty"`
-	MaxContext     uint64                   `json:"maxContext,omitempty"`
-	DeadlineMs     uint64                   `json:"deadlineMs,omitempty"`
-	Sampling       sharedrequester.Sampling `json:"sampling,omitempty"`
-	EnableThinking *bool                    `json:"enableThinking,omitempty"`
-	Routes         []warmroute.RouteEntry   `json:"routes,omitempty"`
-	DecodeSteps    uint64                   `json:"decodeSteps,omitempty"`
-	Stream         bool                     `json:"stream,omitempty"`
+	Messages   []infer.Message `json:"messages"`
+	MaxTokens  uint64          `json:"maxTokens,omitempty"`
+	MaxContext uint64          `json:"maxContext,omitempty"`
+	DeadlineMs uint64          `json:"deadlineMs,omitempty"`
+	// Sampling is nil when the caller leaves the choice to the model's entry.
+	Sampling       *sharedrequester.Sampling `json:"sampling,omitempty"`
+	EnableThinking *bool                     `json:"enableThinking,omitempty"`
+	Routes         []warmroute.RouteEntry    `json:"routes,omitempty"`
+	DecodeSteps    uint64                    `json:"decodeSteps,omitempty"`
+	Stream         bool                      `json:"stream,omitempty"`
 }
 
 type sharedChatTextResponse struct {
@@ -1213,6 +1214,10 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 		s.handlePlannedChainChat(w, r, entry, planned, req, promptTokens, maxTokens, maxContext, deadlineMs, manifestSigned)
 		return
 	}
+	var sampling sharedrequester.Sampling
+	if req.Sampling != nil {
+		sampling = *req.Sampling
+	}
 	if entry.Manifest.Pipeline != nil {
 		sizes := make(map[string]uint64, len(entry.Manifest.Files))
 		for _, f := range entry.Manifest.Files {
@@ -1228,7 +1233,7 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 			PromptTokens: promptTokens, Descriptor: entry.Manifest.Pipeline,
 			MaxContext: maxContext, DeadlineMs: deadlineMs, Routes: req.Routes,
 			StageMemory: stageMemory, ManifestSigned: manifestSigned, DecodeSteps: req.DecodeSteps,
-			Sampling: req.Sampling,
+			Sampling: sampling,
 		})
 		if err != nil {
 			writeSharedRequestError(w, err)
@@ -1260,7 +1265,7 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.sharedRequester.RequestShared(r.Context(), sharedrequester.Request{
 		Manifest: manifestDigest, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
 		PromptTokens: promptTokens, MaxTokens: maxTokens, MaxContext: maxContext,
-		DeadlineMs: deadlineMs, Sampling: req.Sampling,
+		DeadlineMs: deadlineMs, Sampling: sampling,
 		ManifestSigned: manifestSigned,
 	})
 	if err != nil {

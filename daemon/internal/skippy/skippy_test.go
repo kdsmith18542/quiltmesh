@@ -216,6 +216,26 @@ func TestGatherPassesStops(t *testing.T) {
 	}
 }
 
+func TestCompletionRequestNamesEveryFilter(t *testing.T) {
+	for _, c := range []struct {
+		job  Job
+		topP float64
+	}{
+		{Job{TemperatureMilli: 600, TopPMilli: 950, TopK: 20, Seed: 7}, 0.95},
+		{Job{TemperatureMilli: 1000}, 1},
+		{Job{}, 1},
+	} {
+		got := completionRequest("m", c.job, []uint64{1})
+		want := map[string]any{"temperature": float64(c.job.TemperatureMilli) / 1000,
+			"top_p": c.topP, "top_k": c.job.TopK, "min_p": 0, "seed": c.job.Seed}
+		for field, v := range want {
+			if got[field] != v {
+				t.Errorf("%+v: %s = %v, want %v", c.job, field, got[field], v)
+			}
+		}
+	}
+}
+
 func TestWholeDecode(t *testing.T) {
 	// message builds one as Skippy writes it: header, sampling, tokens, activation.
 	message := func(kind, flags uint32, tokens, activation int) []byte {

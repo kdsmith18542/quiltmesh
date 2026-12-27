@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -183,6 +184,41 @@ func TestSharedChatStreams(t *testing.T) {
 	}
 	if ps, _ := events[doneAt]["projectServers"].(bool); !ps {
 		t.Fatalf("done event = %v, want projectServers true", events[doneAt])
+	}
+}
+
+func TestSharedChatUsesTheAdvisedSampling(t *testing.T) {
+	req := &plannedAPIRequester{}
+	env := setupPlannedChat(t, req, &plannedAPITokenizer{prompt: []uint64{11, 22}})
+	for _, body := range []string{
+		`{"messages":[{"role":"user","content":"hi"}],"stream":true}`,
+		`{"messages":[{"role":"user","content":"hi"}]}`,
+		`{"messages":[{"role":"user","content":"hi"}],"sampling":{}}`,
+		`{"messages":[{"role":"user","content":"hi"}],"sampling":{"temperatureMilli":300,"seed":7}}`,
+	} {
+		w := request(env.srv.Handler(), http.MethodPost, "/api/models/qwen3-8b-q4km/shared-chat", body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d body=%s", body, w.Code, w.Body)
+		}
+	}
+	got := make([]sharedrequester.Sampling, len(req.reqs))
+	for i, r := range req.reqs {
+		got[i] = r.Sampling
+	}
+	first, second := got[0], got[1]
+	if first.Seed == 0 || first.Seed > math.MaxUint32 || first.Seed == second.Seed {
+		t.Errorf("seeds = %d, %d, want two different ones of 32 bits", first.Seed, second.Seed)
+	}
+	first.Seed, second.Seed = 0, 0
+	advised := sharedrequester.Sampling{TemperatureMilli: 600, TopPMilli: 950, TopK: 20}
+	if first != advised || second != advised {
+		t.Errorf("sampling = %+v, %+v, want %+v", first, second, advised)
+	}
+	if want := (sharedrequester.Sampling{}); got[2] != want {
+		t.Errorf("empty sampling = %+v, want %+v", got[2], want)
+	}
+	if want := (sharedrequester.Sampling{TemperatureMilli: 300, Seed: 7}); got[3] != want {
+		t.Errorf("chosen sampling = %+v, want %+v", got[3], want)
 	}
 }
 

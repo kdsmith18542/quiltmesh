@@ -72,6 +72,20 @@ type Job struct {
 	Started func(pid int) (func(), error)
 }
 
+// completionRequest is what stage 0 asks Skippy for. Every filter is named,
+// because Skippy has its own values for those left out. Jobs carry no min-p, so
+// it is off. A top-p of 0 means none was set.
+func completionRequest(model string, job Job, tokens []uint64) map[string]any {
+	topP := 1.0
+	if job.TopPMilli > 0 {
+		topP = float64(job.TopPMilli) / 1000
+	}
+	return map[string]any{"model": model, "prompt": tokens, "max_tokens": job.MaxTokens,
+		"temperature": float64(job.TemperatureMilli) / 1000, "seed": job.Seed,
+		"top_p": topP, "top_k": job.TopK, "min_p": 0,
+		"stream": true, "return_token_ids": true}
+}
+
 const (
 	// maxWindow is the most tokens one pass checks: the current one and what
 	// stage 0 guessed after it from text already in the conversation.
