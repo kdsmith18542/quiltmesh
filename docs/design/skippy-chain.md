@@ -128,12 +128,14 @@ worker still runs only the signed slice within the governor's caps.
 
 - The first stage guesses up to two tokens from text already in the
   conversation (prompt lookup). No other donor sees more text.
-- With `-chain-draft`, off by default, the first stage of a Qwen3 8B chain
+- With `-chain-draft`, on by default, the first stage of a Qwen3 8B chain
   guesses with Qwen3 0.6B instead, which it holds whole. It does so only where
   the donor's share has room for that model beside its layers, and falls back
   to prompt lookup otherwise. The flag needs a Skippy that steps the draft back
   after a rejected guess (`60fb721f`): without that, the time between passes
-  shows how many guesses were right.
+  shows how many guesses were right. On two real GPU donors it cut decode time
+  by 1.3 to 2.2 times with the same greedy replies; `-chain-draft=false` turns
+  it off.
 - The last stage samples its own token at every position and a guess is kept
   only where the two are equal, so no guess is accepted that the model did
   not pick itself (06 #53). A reply can still differ from one without
@@ -266,8 +268,7 @@ reply.
 
 - The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
   first and last stages to work on hidden states instead of tokens.
-- Hedging (06 #55), longer guesses, and guesses from a small model
-  (`-chain-draft`) switched on by default (06 #53).
+- Hedging (06 #55) and longer guesses.
 - 8-bit activations. They would halve link traffic again and need an
   evaluation of the replies they change.
 - Keeping a chain's links, leases and KV state warm between replies beyond

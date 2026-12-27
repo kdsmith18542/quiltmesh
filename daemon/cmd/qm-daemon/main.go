@@ -150,7 +150,7 @@ func main() {
 	skippyPath := flag.String("skippy", "", "path to the fork's skippy binary, for a chain donor")
 	skippyRuntime := flag.String("skippy-runtime", "", "skippy native runtime bundle directory")
 	chainPortBase := flag.Int("chain-port-base", 0, "first of three loopback ports a chain donor uses")
-	chainDraft := flag.Bool("chain-draft", false, "experimental: guess with a small model on a chain's first donor (needs a Skippy with commit 60fb721f)")
+	chainDraft := flag.Bool("chain-draft", true, "guess with a small model on a chain's first donor (default on; -chain-draft=false turns it off)")
 	sharedRequestQueue := flag.Bool("shared-request-queue", os.Getenv("QUILTMESH_SHARED_REQUEST_QUEUE") == "1", "requester joins donor queue before Shared offers (for queue/rate-limited donors)")
 	sharedSpotChecks := flag.Bool("shared-spot-checks", os.Getenv("QUILTMESH_SHARED_SPOT_CHECKS") != "0", "requester schedules and replays metadata-only spot checks for completed whole-model leases with top-k logprobs")
 	sharedPriorityIssuers := flag.String("shared-priority-issuers", os.Getenv("QUILTMESH_PRIORITY_ISSUERS"), "optional strict JSON file pinning blind-token issuer public keys for donor queue priority proofs")
