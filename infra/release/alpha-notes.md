@@ -2,22 +2,24 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.9
+## New since alpha.10
 
-- **Two new models.** Qwen3.5 9B suits ordinary PCs. Muse Glimmer 1.5 30B is
-  for large graphics cards and is slow without one. Both think before they
-  answer, so a reply can take a while.
-- **Steadier downloads.** When a download stalls or crawls, Quiltmesh compares
-  its sources and a new connection, and moves to a clearly faster one.
-- **Two models retired.** Mistral Small 4 and gpt-oss 120B are no longer
-  offered. If you have already downloaded one, you can keep using it.
+- **AppImage updates reopen again.** If you installed alpha.9 or alpha.10,
+  updating from inside the app now starts the new version properly.
+- **Replies use each model's recommended settings.** Local chats follow the
+  sampling advice in the model catalogue, and thinking replies leave room for
+  the answer instead of spending the whole limit on reasoning.
+- **Long chats say what was left out.** When a conversation no longer fits,
+  Quiltmesh keeps the newest messages and tells you that older ones were left
+  out.
+- **Graphics memory is freed between chats.** Local chat leaves more room on
+  the card, unloads a model after 10 idle minutes, and runs search on the CPU.
+- **Works on minimal Ubuntu installs.** The Linux packages now include the
+  OpenMP library that the inference engine needs.
 
 Alpha.7 and newer update to this version from inside the app on Windows and
 Linux. From alpha.6 or older, install it by hand. The app shows its version as
-0.1.10.
-
-If you use the AppImage, Quiltmesh may close after updating and not reopen. The
-update is installed: open it again yourself.
+0.1.11.
 
 ## What works
 
