@@ -49,6 +49,31 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 cp "$WORK/$NAME/$BIN" "$WORK/$NAME/"LICEN* "$OUT/"
 mkdir -p "$OUT/runtime"
 cp -a "${runtimes[0]}." "$OUT/runtime/"
+if [ "$PLATFORM" = windows ]; then
+  # Skippy and its llama.cpp DLLs link dynamically against the Visual C++
+  # runtime, which a clean Windows install lacks. Put the redistributable
+  # DLLs next to skippy.exe (the loader searches its own directory first).
+  vc_dirs=()
+  shopt -s nullglob
+  vc_dirs+=("/c/Program Files/Microsoft Visual Studio/2022/"*"/VC/Redist/MSVC/"*"/x64/Microsoft.VC143.CRT")
+  vc_dirs+=("/c/Program Files/Microsoft Visual Studio/2022/"*"/VC/Redist/MSVC/"*"/x64/Microsoft.VC143.OpenMP")
+  vc_dirs+=("/c/Windows/System32")
+  shopt -u nullglob
+  for dll in vcruntime140.dll vcruntime140_1.dll msvcp140.dll vcomp140.dll; do
+    src=""
+    for d in "${vc_dirs[@]}"; do
+      if [ -f "$d/$dll" ]; then
+        src="$d/$dll"
+        break
+      fi
+    done
+    [ -n "$src" ] || { echo "missing Visual C++ runtime DLL $dll" >&2; exit 1; }
+    cp "$src" "$OUT/$dll"
+    if [ -d "$OUT/runtime/lib" ]; then
+      cp "$src" "$OUT/runtime/lib/$dll"
+    fi
+  done
+fi
 echo "Skippy $TAG ($VARIANT, $PLATFORM) installed in $OUT"
 if [ "$PLATFORM" = linux ] && ! ldconfig -p 2>/dev/null | grep 'libgomp\.so\.1 ' >/dev/null; then
   echo "Skippy also needs libgomp.so.1; on Ubuntu or Debian, install libgomp1" >&2
