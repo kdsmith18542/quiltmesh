@@ -168,6 +168,10 @@ seed for every reply. A chain request carries temperature, top-p, top-k and the
 seed. Min-p and a presence penalty have no field: the first stage turns min-p
 off, and no chain model needs a presence penalty. A caller that sends its own
 `sampling` keeps it, and an empty one always takes the most likely token.
+Checked on real donors (27 Dec 2026, RTX 1080 Vulkan + CPU server): advised
+sampling gave valid replies, one explicit seed gave the same text with draft
+guessing on and off (decode 1.06 s against 2.19-2.32 s), and another seed
+changed it.
 
 ## Activation format
 
