@@ -22,7 +22,7 @@ the changes listed here, chains stand as follows:
 | S3, B5 | Activations pass donor to donor through the relay and the last donor returns to the first |
 | S4 | Not built as a single stream; links keep several frames in flight over HTTP/2 |
 | S6 | Built with bf16 rather than f16 ([results](../../spikes/results/P7-chain-guessing.md)) |
-| S7 | Built for prompt lookup, up to three tokens per pass; guesses from a small model are built and off by default ([results](../../spikes/results/P7-chain-guessing.md)) |
+| S7 | Built for prompt lookup, up to three tokens per pass, and for Qwen3 8B chains with Qwen3 0.6B draft guessing on by default ([results](../../spikes/results/P7-chain-guessing.md), [chain design](skippy-chain.md#several-tokens-per-pass)) |
 | S11 | Each donor keeps its layers' KV for one reply |
 | C1, C2 | First form built: tracker capacity (coverage, free route, waiting, needed; no tokens/s estimate) and automatic layer assignment; P6 lab ran three automatic donors to completion (CPU, one machine) |
 
@@ -66,7 +66,7 @@ A per-hop timing breakdown has not been recorded; S0 below adds it.
 | S4 | **Streaming relay transport.** A long-lived bidirectional stream (HTTP/2 or WebSocket over the same TLS) instead of a request per frame | Removes per-frame request overhead and re-poll gaps |
 | S5 | **Per-session admission.** Admit and lease once per session; debit per step against the open lease; stat-check slice files per session | Cuts governor calls from five per hop to one debit |
 | S6 | **f16 hidden states on the wire** | Halves activation bytes per hop |
-| S7 | **Several tokens per pass** (prompt-lookup drafting, later a small draft with the same tokenizer); rejected positions are overwritten in the KV state | Divides hops per accepted token |
+| S7 | **Several tokens per pass** (prompt-lookup drafting and a small draft with the same tokenizer); rejected positions are overwritten in the KV state | Divides hops per accepted token |
 | S8 | **Latency-aware routes.** Built for chains, see [below](#choosing-faster-routes) | Shorter relay legs |
 | S9 | **Chunked prefill sized to the duty burst** | Long prompts do not stall on the 250 ms burst |
 | S10 | **Batch across requesters at each donor** | More tokens per second per donor (throughput, not single-user latency) |
@@ -264,10 +264,14 @@ waited in line and then answered, and a killed donor left capacity in 45 s
 ordinary volunteer chain stages and maintainer fallback stages served chats
 through the public relay, including a requester on another network. A GPU
 follow-up passed the same P6 checks on one Linux host with one Vulkan donor
-and two CPU donors (GPU maximum 35 °C); cross-host GPU stages have since run through
-the public relay ([P7](../../spikes/results/P7-chain-guessing.md)) and MoE
-models in the lab ([moe-pipeline](moe-pipeline.md)); the same through the whole
-app, and contexts over 4,096 tokens, remain open.
+and two CPU donors (GPU maximum 35 °C); cross-host GPU stages have since run
+through the public relay ([P7](../../spikes/results/P7-chain-guessing.md)) and
+MoE models in the lab ([moe-pipeline](moe-pipeline.md)). A Qwen3 8B chain also
+ran through the daemon's Shared chat path with two rented GPUs on different
+hosts, automatic slices, a test tracker and the public relay; draft guessing
+matched text with it off and cut decode time 1.3–2.2 times. MoE models
+through the whole app,
+and contexts over 4,096 tokens, remain open.
 
 Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has ordinary and
 maintainer chain route hints, and the development rollout has shown full

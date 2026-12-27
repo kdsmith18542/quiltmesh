@@ -1,8 +1,9 @@
 # Slice downloads for chain donors
 
-Status: built, tested in the P6 lab and live development rollout
-([P6](../../spikes/results/P6.md), 23 Dec 2026). Implements the "slices only"
-rule of [06 #45](../../06-decisions.md) for the donor chain in
+Status: built, tested in the P6 lab
+([P6](../../spikes/results/P6.md), 23 Dec 2026), the live development rollout
+and a cross-host GPU test (27 Dec 2026). Implements the "slices only" rule of
+[06 #45](../../06-decisions.md) for the donor chain in
 [skippy-chain](skippy-chain.md).
 
 ## Intent
@@ -53,6 +54,10 @@ chain matched the full model, taking 18.7–20.6 s to first text and about
 killed donor with unique layers left capacity in 45 s. Slices came from an
 HTTPS range mirror with tile verification.
 
+**Cross-host GPU test (27 Dec 2026):** two rented GPUs on different hosts
+(RTX 3090 and RTX 5060 Ti) downloaded and served two automatic Qwen3 8B
+slices through the daemon's Shared chat path and the public relay.
+
 Earlier spike: Qwen3 0.6B Q8_0, three stages (layers 0–8, 8–20, 20–28), the
 fork's Vulkan release bundle running Skippy directly, on the CPU and on one
 GPU:
@@ -82,10 +87,9 @@ Still not verified:
   next-token prediction blocks: whether the worker reads tensors of those
   blocks that the planner does not name. The MoE chains run so far
   did not use slices downloaded by the daemon.
-- Models split across several GGUF files, MoE expert groups, and cross-host
-  or NAT chains.
-- Cross-host GPU/Vulkan chains, Windows or macOS donors, and long contexts or
-  speed targets.
+- Models split across several GGUF files, MoE expert groups, and wider
+  home-network or NAT chains.
+- Windows or macOS donors, and long contexts or speed targets.
 - Failure paths over real connections (retries, source changes and
   re-verification after a damaged or changing slice).
 

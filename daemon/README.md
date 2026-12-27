@@ -303,11 +303,11 @@ Go daemon behind the Tauri UI.
   tracker waiting line are tested on loopback and in the lab and were
   exercised in the live development rollout, including a requester on a
   separate network and ordinary/maintainer chain stages. Public builds keep
-  Shared inference off. Public issuer deployment, multi-instance issuer
-  state, wider home-network packet captures, cross-host GPU chains through
-  the daemon (the stages alone pass, P7), GPU
-  ONNX pipelines at real model scale, MoE expert routing and the
-  private-network runtime remain open.
+  Shared inference off. A cross-host Qwen3 8B chain has since run through the
+  daemon's Shared chat path with two rented GPUs, automatic slices and draft
+  guessing on by default. Public issuer deployment, multi-instance issuer
+  state, wider home-network packet captures, GPU ONNX pipelines at real model
+  scale, MoE expert routing and the private-network runtime remain open.
 - **Operations:** hosted signed project-index deployment, production key
   custody, update installer keys and the final request-board moderation
   policy remain pending. The preview request board and admin console run

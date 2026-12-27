@@ -148,7 +148,10 @@ GPU chains, Windows/macOS donors, long context, MoE models or the speed
 targets. Three GPUs on separate hosts have since run a chain through the public
 relay ([P7](spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay)),
 and two MoE models have run as chains in the lab
-([moe-pipeline](docs/design/moe-pipeline.md)).
+([moe-pipeline](docs/design/moe-pipeline.md)). A Qwen3 8B chain has also run
+through the daemon's Shared chat path on two rented GPUs with automatic
+slices, a test tracker and the public relay; draft guessing cut decode time
+1.3–2.2 times there.
 
 Earlier lab results: real
 Qwen3 0.6B in 9 ONNX stages

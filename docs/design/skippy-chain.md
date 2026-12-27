@@ -256,6 +256,15 @@ received a greedy Qwen3 8B reply through the public relay from two ordinary
 volunteer stages (ordinary-donor labels, `projectServers` false), and
 maintainer fallback stages also served replies with project-server labels.
 
+Cross-host GPU test (27 Dec 2026): two rented consumer GPUs on different
+hosts (RTX 3090 and RTX 5060 Ti) ran Qwen3 8B split into two automatic sparse
+slices through the daemon's Shared chat path, a test tracker and the public
+relay with Skippy `-13` (Vulkan). Both donors reached helping with coverage
+36/36. With `-chain-draft` on and off, five greedy replies matched exactly;
+draft guessing cut decode time 1.3–2.2 times, at 1.9–2.8 tokens per pass
+against 1.0–1.1. Cold setup with the draft took 27 s; warm setup was under
+1.1 s.
+
 ## Decided during building
 
 Message fields are in [SPEC](../../SPEC.md) §6 and §10 and
@@ -272,6 +281,4 @@ reply.
 - 8-bit activations. They would halve link traffic again and need an
   evaluation of the replies they change.
 - Keeping a chain's links, leases and KV state warm between replies beyond
-  the loaded stage workers, and cross-host GPU chains through the whole app
-  (the stages alone are measured in
-  [P7](../../spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay)).
+  the loaded stage workers.

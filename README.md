@@ -66,10 +66,13 @@ Pre-release. Working today:
 
 Still open:
 
-- Cross-host GPU chains, prompts near the 4,096-token limit and MoE models
-  have run in the lab ([P7](spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay),
-  [moe-pipeline](docs/design/moe-pipeline.md)), but not yet through the whole
-  app; longer contexts and wider real-home donor/network tests.
+- Prompts near the 4,096-token limit and MoE models have run in the lab
+  ([P7](spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay),
+  [moe-pipeline](docs/design/moe-pipeline.md)), not yet through the whole app.
+  Cross-host GPU chains have run through the daemon's Shared chat path on two
+  rented GPUs with a test tracker and the public relay, including automatic
+  slices and draft guessing; longer contexts and wider real-home
+  donor/network tests remain.
 - Windows and macOS donor stage chains.
 - Signed installers and production signing-key custody.
 - Public transparency log deployment.
@@ -97,9 +100,10 @@ Full instructions: [app/README.md](app/README.md) (desktop app) and
 
 `https://mirror.quiltmesh.com`, `https://tracker.quiltmesh.com`,
 `https://tracker2.quiltmesh.com`, `https://requests.quiltmesh.com`,
-`https://catalog.quiltmesh.com`, `https://updates.quiltmesh.com`,
-`https://relay1.quiltmesh.com` and `https://relay2.quiltmesh.com`. A project
-seed node serves the built-in preview models.
+`https://catalog.quiltmesh.com`, `https://relay1.quiltmesh.com` and
+`https://relay2.quiltmesh.com`; the app checks for updates at
+`https://quiltmesh.com/updates.json`. A project seed node serves the built-in
+preview models.
 
 ## Documentation
 
