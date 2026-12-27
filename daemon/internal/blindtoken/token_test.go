@@ -91,7 +91,7 @@ func TestBlindTokenIssueRedeemCapsAndUnlinkability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issue token 2: %v", err)
 	}
-	if bytes.Equal(proof1, proof2) || tok1.Nonce == tok2.Nonce || tok1.Signature[0] == tok2.Signature[0] {
+	if bytes.Equal(proof1, proof2) || tok1.Nonce == tok2.Nonce || bytes.Equal(tok1.Signature, tok2.Signature) {
 		t.Fatal("issued tokens are not randomized/distinct")
 	}
 	// Per-device cap is enforced; another device still has its own quota.
