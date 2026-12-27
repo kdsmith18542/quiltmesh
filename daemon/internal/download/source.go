@@ -85,17 +85,17 @@ func (m *Manager) getRange(ctx context.Context, rs *runState, url string, start,
 	resp, err := client.Do(req)
 	if err != nil {
 		cancel()
-		m.changeSource(ctx, rs, url, num)
+		m.changeSource(ctx, rs, url, num, start, end)
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		m.changeSource(ctx, rs, url, num)
+		m.changeSource(ctx, rs, url, num, start, end)
 	}
 	resp.Body = &watchedBody{
 		ReadCloser: resp.Body, cancel: cancel, quiet: m.quietLimit, window: m.slowWindow, since: time.Now(),
 		total:  &rs.received,
 		capped: func() bool { return m.rateLimit != nil && m.rateLimit() > 0 },
-		change: func() bool { return m.changeSource(ctx, rs, url, num) },
+		change: func() bool { return m.changeSource(ctx, rs, url, num, start, end) },
 	}
 	return resp, nil
 }
@@ -145,7 +145,7 @@ func (b *watchedBody) Close() error {
 // one of them is clearly faster and reports whether the download no longer uses
 // that url and connection. The second source is contacted only here, so an
 // ordinary download stays with the first.
-func (m *Manager) changeSource(ctx context.Context, rs *runState, url string, num int) bool {
+func (m *Manager) changeSource(ctx context.Context, rs *runState, url string, num int, start, end uint64) bool {
 	rs.resolveMu.Lock()
 	defer rs.resolveMu.Unlock()
 	if ctx.Err() != nil {
@@ -162,7 +162,6 @@ func (m *Manager) changeSource(ctx context.Context, rs *runState, url string, nu
 		return false
 	}
 	defer func() { rs.comparedAt = time.Now() }()
-	size := rs.entry.Manifest.Files[rs.fileIdx].Size
 	client, _ := m.client()
 	type choice struct {
 		client      *http.Client
@@ -178,7 +177,7 @@ func (m *Manager) changeSource(ctx context.Context, rs *runState, url string, nu
 		choices = append(choices, &choice{client: client, source: source})
 	}
 	// All are measured at once, so that on a busy line each gets the same share.
-	before, start := rs.received.Load(), time.Now()
+	before, started := rs.received.Load(), time.Now()
 	var wg sync.WaitGroup
 	for _, c := range choices {
 		wg.Go(func() {
@@ -191,7 +190,7 @@ func (m *Manager) changeSource(ctx context.Context, rs *runState, url string, nu
 				}
 				c.url = u
 			}
-			c.speed = m.speed(ctx, c.client, c.url, size)
+			c.speed = m.speed(ctx, c.client, c.url, start, end)
 		})
 	}
 	wg.Wait()
@@ -199,7 +198,7 @@ func (m *Manager) changeSource(ctx context.Context, rs *runState, url string, nu
 	least := used
 	if used > 0 {
 		// What the other workers received meanwhile counts for staying.
-		least = max(used, float64(rs.received.Load()-before)/time.Since(start).Seconds())
+		least = max(used, float64(rs.received.Load()-before)/time.Since(started).Seconds())
 	}
 	least *= fasterBy
 	var best *choice
@@ -230,17 +229,19 @@ func (m *Manager) changeSource(ctx context.Context, rs *runState, url string, nu
 	return true
 }
 
-// speed reads the start of the file and returns bytes a second, or 0 if the
-// source gives none.
-func (m *Manager) speed(ctx context.Context, client *http.Client, url string, size uint64) float64 {
+// speed reads the start of the range being fetched and returns bytes a second,
+// or 0 if the source gives none. Measuring the range itself, not the start of
+// the file, keeps a cached header from making a slow source look fast.
+func (m *Manager) speed(ctx context.Context, client *http.Client, url string, start, end uint64) float64 {
 	ctx, cancel := context.WithTimeout(ctx, compareTime)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil || size == 0 {
+	if err != nil || end < start {
 		return 0
 	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", min(size, compareBytes)-1))
-	start := time.Now()
+	last := start + min(end-start+1, uint64(compareBytes)) - 1
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, last))
+	began := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0
@@ -250,5 +251,5 @@ func (m *Manager) speed(ctx context.Context, client *http.Client, url string, si
 		return 0
 	}
 	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, compareBytes))
-	return float64(n) / time.Since(start).Seconds()
+	return float64(n) / time.Since(began).Seconds()
 }

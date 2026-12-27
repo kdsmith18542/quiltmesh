@@ -1,6 +1,8 @@
 package download
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,25 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 )
+
+func TestSpeedMeasuresTheRangeBeingFetched(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Range")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("some bytes"))
+	}))
+	t.Cleanup(srv.Close)
+	m := &Manager{}
+	start, end := uint64(5000), uint64(5000+compareBytes+1000)
+	if speed := m.speed(context.Background(), srv.Client(), srv.URL+"/file", start, end); speed <= 0 {
+		t.Fatalf("speed = %v, want positive", speed)
+	}
+	want := fmt.Sprintf("bytes=%d-%d", start, start+compareBytes-1)
+	if got != want {
+		t.Fatalf("range = %q, want %q", got, want)
+	}
+}
 
 // twoSources downloads a file whose first source answers ranges through first.
 func twoSources(t *testing.T, limit uint64, first func(w http.ResponseWriter, r *http.Request, next http.Handler)) (job Job, second int64) {
