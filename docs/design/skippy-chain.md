@@ -266,7 +266,8 @@ reply.
 
 - The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
   first and last stages to work on hidden states instead of tokens.
-- Hedging (06 #55), and longer or model-made guesses (06 #53).
+- Hedging (06 #55), longer guesses, and guesses from a small model
+  (`-chain-draft`) switched on by default (06 #53).
 - 8-bit activations. They would halve link traffic again and need an
   evaluation of the replies they change.
 - Keeping a chain's links, leases and KV state warm between replies beyond

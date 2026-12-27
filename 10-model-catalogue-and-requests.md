@@ -16,14 +16,14 @@ weight uploads; this document specifies the curated catalogue, the advisory
 Model requests/vote flow, review workflow, third-party indexes and privacy/
 abuse requirements.
 
-**Planned model class (post-v2):** `embedding` models (signed `pooling`,
+**Embedding model class:** `embedding` models (signed `pooling`,
 Local `POST /api/models/{id}/embeddings`) enter the same curated catalogue and request
 flow with a `class=embedding` bucket. The requests API accepts
 `class: "chat" | "embedding"` on `POST /v0/requests` (default `chat`);
 unknown class is rejected; still no weight uploads. First eval numbers:
 [spikes/results/E1.md](spikes/results/E1.md). Design:
 [docs/design/embedding-models.md](docs/design/embedding-models.md);
-decision 06 #44. Not in v1/v2.
+decision 06 #44.
 
 ## 1. Goals and non-goals
 

@@ -813,6 +813,9 @@ go build -p 8 -o qm-stage-exec ./cmd/qm-stage-exec
 QUILTMESH_ONNXRUNTIME=/path/to/libonnxruntime.so ./qm-stage-exec ...
 ```
 
+The ONNX tests look for an installed library and fail if it is older than 1.31;
+`QUILTMESH_TEST_ONNXRUNTIME=/path/to/libonnxruntime.so` names another one.
+
 The helper speaks only the daemon's bounded stdin/stdout tensor frame protocol
 and is normally spawned by `qm-daemon` for a configured stage donor. Its
 graph validation runs against the request's signed stage op/weight allowlists
@@ -882,7 +885,10 @@ the helper exits fail-closed. See `spikes/results/P3d.md`.
   in logs/storage
 - `POST /api/models/{id}/shared-chat` — Shared-mode-only text requester
   endpoint for the app (409 in Local mode): strict JSON messages plus optional
-  limits/sampling, `enableThinking` and relay-only `routes` hints. Fetches/
+  limits/sampling, `enableThinking` and relay-only `routes` hints. Models on the
+  Shared mode list run as a [stage chain](../docs/design/skippy-chain.md), with
+  `-shared-inference` only, and can stream (`stream: true`); without `sampling`
+  they use the settings the catalog entry advises and a new random seed. Fetches/
   verifies signed manifest tokenizer assets, renders the pinned chat template
   locally with a bounded data-only Jinja subset (the catalog's chat models;
   unsupported constructs fail closed), tokenizes locally and detokenizes the
@@ -894,9 +900,10 @@ the helper exits fail-closed. See `spikes/results/P3d.md`.
   deterministic greedy/temperature/top-k/top-p/seed sampling -> local
   detokenize), with per-stage receipts/credit and multi-stage metadata;
   optional `decodeSteps` (1–8) drives stateful multi-step pipeline decode
-  using descriptor `states`. A model's reasoning is returned apart from its
+  using descriptor `states`. These two paths take the most likely token when
+  `sampling` is left out. A model's reasoning is returned apart from its
   answer, as `thinking` beside `reply` and as `{"thinking":"..."}` events in a
-  stream. Both paths return reply text plus
+  stream. Every path returns reply text plus
   metadata-only receipt/stage fields and daemon-derived route labels, never
   logging/persisting prompt/reply/token content. Catalog entries with signed
   tokenizer assets report `sharedReady: true`

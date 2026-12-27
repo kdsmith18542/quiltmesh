@@ -1,4 +1,4 @@
-# Quiltmesh Phase 0 UI
+# Quiltmesh desktop app
 
 Tauri v2 + React + TypeScript desktop UI wired to the local Go daemon in
 `../daemon/`.
@@ -51,8 +51,9 @@ npm test           # formatter/catalogue tests + mocked daemon UI tests
 cargo check -j 8 --manifest-path src-tauri/Cargo.toml
 ```
 
-The UI never starts inference itself; the daemon defaults to CPU-only
-llama-server (`-ngl 0`) and caps context at 4096, so UI work needs no GPU.
+The UI never starts inference itself. The daemon puts as many layers on the
+graphics card as fit; start it with `-local-gpu off` to keep UI work on the CPU.
+Context is capped at 4096.
 GPU test settings are in `../07-phase0-spikes.md`.
 
 ## What is wired to the daemon
@@ -78,7 +79,7 @@ GPU test settings are in `../07-phase0-spikes.md`.
   the peers/HTTPS split via `peerShare`.
 - Streaming chat through `POST /api/models/{id}/chat` SSE from the local
   `llama-server` (`internal/infer`), with stop/copy and plain-language errors.
-  Chat sessions live in memory only: **New chat** aborts any in-flight stream,
+  Chat history lives in memory only: **New chat** aborts any in-flight stream,
   clears messages/draft state, and a jsdom canary test checks that prompts and
   replies never enter `localStorage`, `sessionStorage` or cookies across
   clear/restart. A local best-effort sensitive-content check flags
@@ -89,12 +90,17 @@ GPU test settings are in `../07-phase0-spikes.md`.
   copy and keeps Web Storage untouched. In Shared mode, models whose daemon
   entry reports `sharedReady` open a Shared requester chat (no local model
   download needed) through `POST /api/models/{id}/shared-chat`, with the reply
-  computed by a relay-connected donor and tokenized/detokenized locally by the
-  daemon. Before sending, the local placeholder-swap helper
+  computed by a chain of donors joined through the relay and
+  tokenized/detokenized locally by the daemon. Before sending, the local placeholder-swap helper
   (`src/lib/placeholder.ts`) replaces e-mail/phone/card/IBAN/introduced-name
   items with in-memory placeholders and restores them locally in the reply;
   the vault is cleared on New chat, unmount or leaving Shared mode and never
   touches Web Storage or logs.
+- **Memory page:** off by default. Short facts about the user, kept as files by
+  the daemon and used in Local chats only
+  ([chat-memory](../docs/design/chat-memory.md)).
+- **Embeddings:** on this device, or on a project server when the user picks
+  Shared.
 - **Model requests page:** searchable/filterable/sortable request list, advisory
   voting, private abuse/license reports and a metadata-only request form. It
   talks only to the daemon proxy under `/api/requests` (which forwards to a
@@ -113,7 +119,8 @@ GPU test settings are in `../07-phase0-spikes.md`.
   `Signed manifest · <tiler>`. Production transparency-log proofs are still
   pending deployment.
 - Share & Donate explains when opt-in seeding is temporarily held (on battery,
-  unknown power source, or idle-only waiting for user inactivity), using the
+  unknown power source, or waiting for user inactivity unless the user chose to
+  share always), using the
   daemon's `idle` and `power` fields in `/api/status`.
 - **Local inference** is the default mode (private, no donation, no P2P
   traffic). **Shared mode** is an explicit opt-in on Share & donate with a
@@ -140,8 +147,7 @@ GPU test settings are in `../07-phase0-spikes.md`.
   inherited socketpair fd); Share & donate shows a warning whenever
   `/api/status` reports a degraded or unavailable sandbox layer. Reporting
   idle/power via `PUT /api/idle` / `PUT /api/power` from a sandboxed
-  supervisor and packaged sidecar bundling remain future work. The sidecar
-  already accepts
+  supervisor remains future work. The installers include the sidecar, which accepts
   `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching, never
   bulk; seeding uses `-p2p-port` with automatic UPnP/NAT-PMP/PCP router
   mapping, pauses on battery/idle-only/metered where detected, and stops at the
@@ -154,13 +160,14 @@ GPU test settings are in `../07-phase0-spikes.md`.
 ## In-app updates
 
 The app asks `https://quiltmesh.com/updates.json` for the newest version only
-after the user turns checking on or presses "Check now", and installs only when
-the user presses "Update". Linux AppImage and `.deb` and Windows installs can
+after the user turns checking on, then at each start, or when the user presses
+"Check now". It installs only when the user presses "Update". Linux AppImage and `.deb` and Windows installs can
 update; macOS installs cannot yet. An empty `pubkey` in
 `src-tauri/tauri.conf.json` turns the feature off.
 
 Each release needs a higher version number, set in `package.json`,
-`src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `src/lib/version.ts`.
+`package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`,
+`src-tauri/tauri.conf.json` and `src/lib/version.ts`.
 The number is plain (`0.1.7` for `alpha.7`) because the Windows MSI format does
 not take names like `0.1.0-alpha.7`.
 

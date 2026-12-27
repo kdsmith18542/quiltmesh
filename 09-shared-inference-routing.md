@@ -443,7 +443,7 @@ Error payloads use `{ code, detail_meta }`: codes include `busy`, `cap`,
   zeroed on send failure. Completing tensors >64 MiB and mid-tensor
   continuation are covered by real TLS relay tests.
 
-### 5.3.1 Embedding class (post-v2, 06 #44)
+### 5.3.1 Embedding class (06 #44)
 
 Message set (`sharedproto` validation; donor runtime in `sharednode`,
 daemon wiring via `-shared-donor-config` `mode: "embedding"` and
@@ -491,7 +491,8 @@ three-donor Qwen3 8B chain matching the full model on greedy replies
 
 - `stage_offer`: stage `chain`, plus `chain`, `stage_index`, `stage_count`,
   `layer_start`, `layer_end`, `splits` (the first layer of every stage after
-  the first) and `sampling`. `max_steps` is the most output tokens and
+  the first) and `sampling` (temperature, top-p, top-k and a 32-bit seed; other
+  filters are off). `max_steps` is the most output tokens and
   `context_len` the context size.
 - `stage_accept`: a one-time X25519 key for each of the donor's two links,
   signed with its node key over the manifest, chain, link, stage and
@@ -760,8 +761,9 @@ specs:
 4. **Warm-route discovery format** for stage availability/tickets across
    trackers/rendezvous without exposing prompts or stable identities; relay
    ticket rotation/expiry. The metadata-only signed tracker hint schema and
-   requester discovery/denial filtering are implemented; iroh rendezvous
-   transport, relay ticket rotation and multi-relay selection remain open.
+   requester discovery/denial filtering are implemented, and chain donors move
+   to a backup relay when theirs is down; iroh rendezvous transport, relay
+   ticket rotation and choosing between relays by speed remain open.
 5. **Relay-only transport performance/cost**: relay selection, multiple
    relays, collusion assumptions, padding/batching overhead, throughput/cost
    targets, failover behavior; whether a less-private label is ever offered

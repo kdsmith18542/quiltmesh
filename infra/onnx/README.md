@@ -130,8 +130,8 @@ tighter Landlock + seccomp helper sandbox; escape-probe coverage lives in
 `cmd/qm-stage-exec` (`TestStageSandboxEscapeProbes`) and
 `spikes/results/P3d.md`.
 
-All gated tests skip when their env vars are unset, so normal CI does not
-need a model file or ONNX Runtime. See
+The real-model tests above skip when their env vars are unset, so CI needs no
+model file. See
 [spikes/results/P3b.md](../../spikes/results/P3b.md),
 [spikes/results/P3c.md](../../spikes/results/P3c.md),
 [spikes/results/P3e.md](../../spikes/results/P3e.md),

@@ -1,21 +1,19 @@
 # Embedding models
 
-Date: 20 Dec 2026. Status: implemented (eval gate passes, `spikes/results/E1.md`); the user-facing Shared embeddings release is post-v2.
+Date: 20 Dec 2026. Status: built for Local and Shared mode, and both are in the
+app (eval gate passes, `spikes/results/E1.md`). Shared embeddings run on a project
+server as a trial.
 Builds on: tiler `embed`/`head` roles (SPEC §2.1), Shared mode whole-model
 donors (09), model catalogue/requests (10), and the S9 GGUF forward work
 (`spikes/S9-onnx-llama`).
 
 ## Intent
 
-Quiltmesh today is generative: token in, tokens out. Users and local apps
+Chat models take tokens in and give tokens out. Users and local apps
 also need **vector embeddings** — for semantic search, clustering, RAG over
 local documents, and matching. The product should offer first-class
 **embedding models** in the same catalogue, with the same verified download,
-privacy posture and (later) Shared-mode serving as chat models.
-
-This is **not** v1 (Phases 0–2) and **not** v2 (Phase 3 chat serving). It
-is a planned extension so tiler/catalogue/API decisions made now do not
-paint us into a corner.
+privacy posture and Shared-mode serving as chat models.
 
 ## Goals
 
@@ -32,7 +30,7 @@ paint us into a corner.
    **more** identifying than a chat reply summary. UI/labels must say who
    can see the vector (08 §5 / SPEC §9 trust tiers). No silent “just a
    helper” framing.
-5. **Shared mode later, opt-in:** a donor that computes embeddings for a
+5. **Shared mode, opt-in:** a donor that computes embeddings for a
    requester is a **compute donor** with the same donor-readable warning as
    chat. Vectors and prompts stay E2E-encrypted on the wire; the donor sees
    the input it embeds (SPEC §10.2).

@@ -7,6 +7,11 @@ rather than by today's specs, which change as tracks land. Each track has
 a first milestone with a measurable result. Local mode is out of scope:
 it stays the stock llama.cpp runtime on the user's own hardware.
 
+Built so far (26 Dec 2026): T1 runs layer ranges on the Skippy fork
+([skippy-chain](skippy-chain.md)); T2 checks up to three tokens a pass, guessed
+from the conversation or, off by default, by a small model; T4 picks routes by
+relay delay and compute class ([speed-and-capacity](speed-and-capacity.md#choosing-faster-routes)).
+
 ## Targets
 
 Starting targets for Shared mode, estimates to calibrate in T10:
@@ -75,8 +80,8 @@ A pipeline slice needs what a whole-model runtime does not:
 contiguous GGUF layer ranges as stages on a patched llama.cpp, and
 prima.cpp shards KV by layer and exchanges only activations. The desk
 review of Skippy ([t1-skippy-evaluation](t1-skippy-evaluation.md))
-recommends adopting its runtime and stage worker, pinned and wrapped by
-the governor, sandbox and relay, subject to spike T1-S1.
+recommended adopting its runtime and stage worker, pinned and wrapped by
+the governor, sandbox and relay. Spike T1-S1 passed and the fork is in use.
 
 First milestone: one GLM-4.7-Flash slice holds donor-resident KV,
 verifies 32 tree positions in about the time of one, rolls back

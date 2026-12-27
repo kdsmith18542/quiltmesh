@@ -16,10 +16,10 @@ first donor receives token IDs; the requester kit (06 #57) is not built. The
 donor counts below assume ONNX runtime overhead and have not been
 re-measured on ggml.
 
-The catalog's starter MoE models run in Local inference today as single
-GGUF files. None has a pipeline variant, so none can run as Shared mode
-slices. Expert routing, fan-out and combine exist and pass relay tests on
-synthetic stages; no real MoE has run through them. This plan takes one
+The rest of this page is the ONNX plan of 21 Dec 2026. At that time the
+catalog's starter MoE models ran only in Local inference, as single GGUF
+files, and none had a pipeline variant. Expert routing, fan-out and combine exist and pass relay tests on
+synthetic stages; no real MoE has run through that path. This plan takes one
 real catalog MoE through, then scales.
 
 ## First target: GLM-4.7-Flash

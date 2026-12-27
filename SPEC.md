@@ -634,7 +634,9 @@ the Phase 3 spike plan are in
   requester returns them in `chain_link` and each donor verifies its
   neighbours before opening a link; `chain_ready`, `chain_close` and
   `chain_closed` (link digests) end the exchange. All links use one relay.
-  A failed chain is rebuilt from the start. Details in 09 §5.3.2.
+  A failed chain is rebuilt from the start. Without a choice by the caller,
+  sampling is what the catalog entry advises, with a new random seed for each
+  reply. Details in 09 §5.3.2.
 - **Shared mode execution limits (06 #34):** work runs in preemptible
   chunks under the donor's sliding-window duty caps with bounded
   burst/overshoot and foreground/lease eviction; a request queues when
@@ -691,10 +693,10 @@ the Phase 3 spike plan are in
   signed bundle CLI `qm-sign denylist-bundle`/`verify-denylist-bundle` and
   atomic daemon `POST /api/denylist/bundle` import are implemented).
 
-### 10.4 Embedding models (post-v2, specified now)
+### 10.4 Embedding models
 
 Full design: [docs/design/embedding-models.md](docs/design/embedding-models.md).
-Not in v1/v2; specified so catalogue and wire choices stay compatible.
+Local and Shared are built and in the app.
 
 - **Manifest class:** `class: "embedding"` (default `chat`) with signed
   `pooling` (`mean` | `cls` | `last` | `max`), optional `output_dim`,
@@ -706,12 +708,12 @@ Not in v1/v2; specified so catalogue and wire choices stay compatible.
   truncate }` → `{ dim, pooling, vectors }`. Loopback, token/Host/Origin
   checks, metadata-only activity (model id, token count, dim; never text or
   vectors). Overlong input without `truncate` is 400.
-- **Shared mode (post-v2):** dedicated `embed_offer` / `embed_input` /
+- **Shared mode:** dedicated `embed_offer` / `embed_input` /
   `embed_output` messages (not `gen_*` sampling fields). One forward, one
   sealed vector frame (P5 padding rules). Donor runtime (`sharednode.ServeEmbedDonor`/`RequestEmbed`) and daemon wiring
   (`mode: "embedding"` donor config, `POST /api/shared/embeddings`,
   `POST /api/models/{id}/shared-embeddings`) and the app's Shared choice are
-  built; the user-facing Shared gate stays with the rest of post-v2 (05). Donor-readable warning must cover
+  built; donors are project servers, as a trial. Donor-readable warning must cover
   embedding work. Spot check = alternate-donor re-embed, cosine ≥ 0.999
   (Q8_0 tolerance; not bitwise). Receipts stay metadata-only — no vectors.
 - **Gate (05):** cosine(Ours, Reference) ≥ 0.999 mean on a fixed sentence
@@ -744,8 +746,7 @@ Fixed (starting values, revisable with evidence in 06):
 
 Open:
 - Hugging Face's egress allowance for anonymous app traffic (S2: no
-  published number; ask them). Mirror: project server (06 #12; public
-  hostname/TLS pending).
+  published number; ask them). The project mirror (06 #12) is live.
 - Symmetric / double NAT direct-path rate (S1 open).
 - Rekor DSSE acceptance (§4.1 spike).
 - MoE per-model `experts.group_size` tuning (§4).

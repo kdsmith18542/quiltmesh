@@ -492,6 +492,8 @@ only behind passed gates.
     sentence set (Q8_0 tolerance from S9, not bitwise). Tiler `embed`/`head`
     roles already exist (SPEC §2.1). Full design
     `docs/design/embedding-models.md`. Not in v1/v2.
+    *Amended 24 Dec 2026:* built early. The app offers both; Shared runs on a
+    project server as a trial.
 45. **Shared mode is slices only; maintainer nodes are a capped fallback**
     (20 Dec 2026; supersedes the whole-model clauses of #30/#34).
     - **Local mode:** the user runs the whole model privately at full

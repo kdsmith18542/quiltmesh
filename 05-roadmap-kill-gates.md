@@ -190,9 +190,10 @@ Optional paid features may follow once v1 has users. Commitments: no
 tracking ads, and the free Shared mode must pass its own gates with
 every paid or boosted node switched off.
 
-## Post-v2 — Embedding models
+## Embedding models
 
-Local and Shared vector embeddings
+Local and Shared vector embeddings, both in the app; Shared runs on a project
+server as a trial
 ([design](docs/design/embedding-models.md), 06 #44, SPEC §10.4).
 
 - Cosine ≥0.999 against the reference. **Pass** ([E1](spikes/results/E1.md)).
