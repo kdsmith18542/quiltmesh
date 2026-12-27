@@ -39,6 +39,7 @@ func TestDecodeReplySeparatesThinking(t *testing.T) {
 	think, thinkIDs := replyTokenizer([]string{"<turn>", "<think>", "</think>"}, "a", " b", "\n", "assistant")
 	gemma, gemmaIDs := replyTokenizer([]string{"<|turn>", "<|channel>", "<channel|>"}, "a", " b", "thought", "\n", "model")
 	harmony, harmonyIDs := replyTokenizer([]string{"<|start|>", "<|channel|>", "<|message|>", "<|end|>"}, "a", " b", "analysis", "final", "assistant")
+	muse, museIDs := replyTokenizer([]string{"<|start|>", "<|message|>", "<|eom|>", "<|eot|>"}, "assistant", " to=self", " to=user", "a", " b", "thought", "answer", "\n")
 	for _, c := range []struct {
 		name            string
 		tok             *Tokenizer
@@ -55,6 +56,9 @@ func TestDecodeReplySeparatesThinking(t *testing.T) {
 		{"closed again in the answer", think, thinkIDs, "<turn>~<think>", "a~</think>~a~</think>", "a", "a</think>"},
 		{"labelled", gemma, gemmaIDs, "<|turn>~model~\n", "<|channel>~thought~\n~a~<channel|>~a~ b", "a", "a b"},
 		{"channels", harmony, harmonyIDs, "<|start|>~assistant", "<|channel|>~analysis~<|message|>~a~ b~<|end|>~<|start|>~assistant~<|channel|>~final~<|message|>~a", "a b", "a"},
+		{"muse", muse, museIDs, "<|start|>~assistant", " to=self~<|message|>~a~ b~<|eom|>~<|start|>~assistant~ to=user~<|message|>~answer~<|eot|>", "a b", "answer"},
+		{"muse implicit reasoning", muse, museIDs, "<|start|>~assistant", "thought~<|eom|>~<|start|>~assistant~ to=user~<|message|>~a~ b~<|eot|>", "thought", "a b"},
+		{"muse answer only", muse, museIDs, "<|start|>~assistant", " to=user~<|message|>~answer~<|eot|>", "", "answer"},
 	} {
 		prompt, output := c.ids(c.prompt), c.ids(c.output)
 		got, err := c.tok.DecodeReply(prompt, output)

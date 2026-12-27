@@ -809,6 +809,7 @@ type exprTest struct {
 	base tplExpr
 	name string
 	neg  bool
+	arg  tplExpr
 }
 type exprTernary struct {
 	thenExpr, cond, elseExpr tplExpr
@@ -1130,7 +1131,17 @@ func (p *exprParser) parsePostfix() (tplExpr, error) {
 			if tok.kind != exprIdent || !tplTests[tok.text] {
 				return nil, fmt.Errorf("%w: test %s", ErrTemplateUnsupported, tok.text)
 			}
-			base = &exprTest{base: base, name: tok.text, neg: neg}
+			var arg tplExpr
+			if tok.text == "sameas" {
+				if p.peek().kind == exprEOF || p.peek().kind == exprOp && (p.peek().text == ")" || p.peek().text == "]" || p.peek().text == "}" || p.peek().text == "," || p.peek().text == "|") {
+					return nil, fmt.Errorf("%w: test sameas argument", ErrTemplateUnsupported)
+				}
+				arg, err = p.parsePostfix()
+				if err != nil {
+					return nil, err
+				}
+			}
+			base = &exprTest{base: base, name: tok.text, neg: neg, arg: arg}
 		default:
 			return base, nil
 		}
@@ -1677,7 +1688,16 @@ func (e *tplEval) evalExpr(x tplExpr) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		res := evalTest(n.name, base)
+		res := false
+		if n.name == "sameas" {
+			arg, err := e.evalExpr(n.arg)
+			if err != nil {
+				return nil, err
+			}
+			res = sameAs(base, arg)
+		} else {
+			res = evalTest(n.name, base)
+		}
 		if n.neg {
 			res = !res
 		}
@@ -2289,8 +2309,36 @@ func applyFilter(name string, base any, args []any, kwargs map[string]any) (any,
 	if name == "tojson" {
 		delete(kwargs, "ensure_ascii") // text is never escaped to ASCII
 	}
-	if name == "sort" && len(args) == 0 && len(kwargs) == 1 {
-		return sortByAttribute(base, kwargs["attribute"])
+	if name == "sort" && len(args) == 0 {
+		if attribute, ok := kwargs["attribute"]; ok && len(kwargs) == 1 {
+			return sortByAttribute(base, attribute)
+		}
+		caseSensitive := false
+		for k, v := range kwargs {
+			if k != "case_sensitive" {
+				return nil, fmt.Errorf("%w: filter kwargs", ErrTemplateUnsupported)
+			}
+			b, ok := v.(bool)
+			if !ok {
+				return nil, fmt.Errorf("%w: sort", ErrTemplateUnsupported)
+			}
+			caseSensitive = b
+		}
+		return sortStrings(base, caseSensitive)
+	}
+	if name == "unique" && len(args) == 0 {
+		caseSensitive := false
+		for k, v := range kwargs {
+			if k != "case_sensitive" {
+				return nil, fmt.Errorf("%w: filter kwargs", ErrTemplateUnsupported)
+			}
+			b, ok := v.(bool)
+			if !ok {
+				return nil, fmt.Errorf("%w: unique", ErrTemplateUnsupported)
+			}
+			caseSensitive = b
+		}
+		return uniqueStrings(base, caseSensitive)
 	}
 	if len(kwargs) > 0 {
 		return nil, fmt.Errorf("%w: filter kwargs", ErrTemplateUnsupported)
@@ -2377,6 +2425,24 @@ func applyFilter(name string, base any, args []any, kwargs map[string]any) (any,
 		return strings.TrimSuffix(raw.String(), "\n"), nil
 	case "string":
 		return toString(base), nil
+	case "replace":
+		if len(args) < 2 || len(args) > 3 {
+			return nil, fmt.Errorf("%w: replace", ErrTemplateUnsupported)
+		}
+		oldS, ok1 := args[0].(string)
+		newS, ok2 := args[1].(string)
+		if !ok1 || !ok2 {
+			return nil, fmt.Errorf("%w: replace", ErrTemplateUnsupported)
+		}
+		str := toString(base)
+		if len(args) == 2 {
+			return strings.ReplaceAll(str, oldS, newS), nil
+		}
+		n, ok := intValue(args[2])
+		if !ok {
+			return nil, fmt.Errorf("%w: replace", ErrTemplateUnsupported)
+		}
+		return strings.Replace(str, oldS, newS, int(n)), nil
 	case "lower":
 		return strings.ToLower(toString(base)), nil
 	case "upper":
@@ -2457,6 +2523,56 @@ func applyFilter(name string, base any, args []any, kwargs map[string]any) (any,
 	return nil, fmt.Errorf("%w: filter %s", ErrTemplateUnsupported, name)
 }
 
+// sortStrings sorts a list of strings, optionally ignoring case.
+func sortStrings(base any, caseSensitive bool) (any, error) {
+	list, ok := base.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: sort", ErrTemplateUnsupported)
+	}
+	out := make([]any, len(list))
+	for i, item := range list {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: sort", ErrTemplateUnsupported)
+		}
+		out[i] = s
+	}
+	slices.SortStableFunc(out, func(a, b any) int {
+		ka, kb := toString(a), toString(b)
+		if !caseSensitive {
+			ka, kb = strings.ToLower(ka), strings.ToLower(kb)
+		}
+		return cmp.Compare(ka, kb)
+	})
+	return out, nil
+}
+
+// uniqueStrings drops repeated strings, keeping the first occurrence.
+func uniqueStrings(base any, caseSensitive bool) (any, error) {
+	list, ok := base.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: unique", ErrTemplateUnsupported)
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]any, 0, len(list))
+	for _, item := range list {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: unique", ErrTemplateUnsupported)
+		}
+		key := s
+		if !caseSensitive {
+			key = strings.ToLower(s)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, s)
+	}
+	return out, nil
+}
+
 // sortByAttribute sorts maps by a member that is a number in every one.
 func sortByAttribute(base, attribute any) (any, error) {
 	list, ok1 := base.([]any)
@@ -2484,7 +2600,35 @@ func sortByAttribute(base, attribute any) (any, error) {
 
 // tplTests are the names evalTest knows; the parser refuses others.
 var tplTests = map[string]bool{"defined": true, "undefined": true, "string": true, "number": true, "boolean": true,
-	"mapping": true, "sequence": true, "iterable": true, "true": true, "false": true, "none": true}
+	"mapping": true, "sequence": true, "iterable": true, "true": true, "false": true, "none": true, "sameas": true}
+
+// sameAs is Jinja's identity test. Scalars are compared by type and value,
+// which matches Python for the values chat templates use (undefined, none,
+// booleans).
+func sameAs(a, b any) bool {
+	if _, ok := a.(tplUndefined); ok {
+		_, ok = b.(tplUndefined)
+		return ok
+	}
+	if _, ok := b.(tplUndefined); ok {
+		return false
+	}
+	switch x := a.(type) {
+	case nil:
+		return b == nil
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case int64:
+		if y, ok := b.(int64); ok {
+			return x == y
+		}
+	}
+	return false
+}
 
 func evalTest(name string, base any) bool {
 	switch name {

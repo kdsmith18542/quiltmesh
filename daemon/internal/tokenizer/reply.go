@@ -43,6 +43,11 @@ func (t *Tokenizer) DecodeReply(prompt, output []uint64) (Reply, error) {
 			return t.decodeChannels(output, channel, message)
 		}
 	}
+	if _, ok := t.addedID("<|eom|>"); ok {
+		if _, ok := t.addedID("<|eot|>"); ok {
+			return t.decodeMuse(output)
+		}
+	}
 	for _, m := range thinkingMarkers {
 		open, ok := t.addedID(m.open)
 		if !ok {
@@ -107,6 +112,103 @@ func (t *Tokenizer) decodeThinking(prompt, output []uint64, open, end uint64, la
 	return Reply{
 		Thinking: strings.TrimLeftFunc(strings.TrimPrefix(thought, label), unicode.IsSpace),
 		Text:     strings.TrimLeftFunc(text, unicode.IsSpace),
+	}, nil
+}
+
+// decodeMuse reads the message turns Muse Glimmer writes: a header naming the
+// recipient before <|message|>, then content ending at <|eom|> (reasoning) or
+// <|eot|> (answer). Some checkpoints skip the header for reasoning and continue
+// straight into it after the generation prefix, ending at <|eom|>.
+func (t *Tokenizer) decodeMuse(output []uint64) (Reply, error) {
+	start, hasStart := t.addedID("<|start|>")
+	message, hasMessage := t.addedID("<|message|>")
+	eom, _ := t.addedID("<|eom|>")
+	eot, _ := t.addedID("<|eot|>")
+	var thinking, text strings.Builder
+	var header, body []uint64
+	inBody, afterStart := false, false
+	recipient := ""
+	flush := func(ids []uint64, toThinking bool) error {
+		if len(ids) == 0 {
+			return nil
+		}
+		s, err := t.Decode(ids)
+		if err != nil {
+			return err
+		}
+		if toThinking {
+			thinking.WriteString(s)
+		} else {
+			text.WriteString(s)
+		}
+		return nil
+	}
+	setRecipient := func(ids []uint64) error {
+		s, err := t.Decode(ids)
+		if err != nil {
+			return err
+		}
+		switch {
+		case strings.Contains(s, "to="):
+			if strings.Contains(s, "to=self") {
+				recipient = "self"
+			} else {
+				recipient = "user"
+			}
+		default:
+			recipient = ""
+		}
+		return nil
+	}
+	for _, id := range output {
+		switch {
+		case hasStart && id == start:
+			header, body, inBody, recipient, afterStart = nil, nil, false, "", true
+		case hasMessage && id == message:
+			if err := setRecipient(header); err != nil {
+				return Reply{}, err
+			}
+			header, body, inBody, afterStart = nil, nil, true, false
+		case id == eom || id == eot:
+			if inBody {
+				if err := flush(body, recipient == "self"); err != nil {
+					return Reply{}, err
+				}
+			} else if err := flush(header, true); err != nil { // reasoning without a header
+				return Reply{}, err
+			}
+			header, body, inBody, recipient, afterStart = nil, nil, false, "", false
+		case afterStart:
+			// <|start|> is followed by the assistant role name, then the
+			// recipient; neither is content.
+			afterStart = false
+			if s, err := t.Decode([]uint64{id}); err != nil {
+				return Reply{}, err
+			} else if strings.TrimSpace(s) != "assistant" {
+				header = append(header, id)
+			}
+		case inBody:
+			body = append(body, id)
+		default:
+			header = append(header, id)
+		}
+	}
+	if len(body) > 0 {
+		if err := flush(body, recipient == "self"); err != nil {
+			return Reply{}, err
+		}
+	} else if !inBody && len(header) > 0 {
+		// While the reply is still streaming, show implicit reasoning as it
+		// arrives; a header naming a recipient is not content.
+		if s, err := t.Decode(header); err == nil && !strings.Contains(s, "to=") {
+			thinking.WriteString(s)
+		} else if err != nil {
+			return Reply{}, err
+		}
+	}
+	return Reply{
+		Thinking: strings.TrimLeftFunc(thinking.String(), unicode.IsSpace),
+		Text:     strings.TrimLeftFunc(text.String(), unicode.IsSpace),
 	}, nil
 }
 

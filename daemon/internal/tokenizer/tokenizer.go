@@ -199,6 +199,29 @@ func validatePostProcessor(raw json.RawMessage) error {
 	switch head.Type {
 	case "ByteLevel":
 		return nil
+	case "TemplateProcessing":
+		var tp struct {
+			Single        []map[string]json.RawMessage `json:"single"`
+			Pair          []map[string]json.RawMessage `json:"pair"`
+			SpecialTokens map[string]json.RawMessage   `json:"special_tokens"`
+		}
+		if err := json.Unmarshal(raw, &tp); err != nil || tp.SpecialTokens == nil ||
+			len(tp.Single) > 16 || len(tp.Pair) > 32 {
+			return ErrUnsupported
+		}
+		for _, list := range [][]map[string]json.RawMessage{tp.Single, tp.Pair} {
+			for _, item := range list {
+				if len(item) != 1 {
+					return ErrUnsupported
+				}
+				for kind := range item {
+					if kind != "SpecialToken" && kind != "Sequence" && kind != "Pair" {
+						return ErrUnsupported
+					}
+				}
+			}
+		}
+		return nil
 	default:
 		return ErrUnsupported
 	}

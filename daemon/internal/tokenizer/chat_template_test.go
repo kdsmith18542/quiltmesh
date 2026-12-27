@@ -236,3 +236,62 @@ func TestByteFallbackTokenizerWithASeparateTemplate(t *testing.T) {
 		t.Fatalf("another normalizer: %v", err)
 	}
 }
+
+func TestTemplateMuseConstructs(t *testing.T) {
+	src := `{{ false is sameas false }}:{{ none is sameas false }}:{{ missing is not sameas false }}:{{ ['b','a','B','a'] | unique(case_sensitive=true) | sort(case_sensitive=true) | join(',') }}:{{ '<|x|>' | replace('<|', '< |') }}`
+	tpl, err := parseTemplate(src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, err := tpl.render(nil, ChatOptions{})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	const want = `True:False:True:B,a,b:< |x|>`
+	if got != want {
+		t.Fatalf("render = %q, want %q", got, want)
+	}
+}
+
+func TestTemplateProcessingPostProcessorIsAccepted(t *testing.T) {
+	syn := syntheticTokenizer(t)
+	var doc map[string]any
+	if err := json.Unmarshal(syn.tokenizerJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["post_processor"] = map[string]any{
+		"type": "TemplateProcessing",
+		"single": []any{
+			map[string]any{"SpecialToken": map[string]any{"id": "<|im_start|>", "type_id": 0}},
+			map[string]any{"Sequence": map[string]any{"id": "A", "type_id": 0}},
+		},
+		"pair": []any{},
+		"special_tokens": map[string]any{
+			"<|im_start|>": map[string]any{"id": "<|im_start|>", "ids": []int{300}, "tokens": []string{"<|im_start|>"}},
+		},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := *syn.manifest.Tokenizer
+	spec.Files = append([]manifest.File(nil), syn.manifest.Tokenizer.Files...)
+	sum := sha256.Sum256(raw)
+	spec.Files[0].Size = uint64(len(raw))
+	spec.Files[0].SHA256 = hex.EncodeToString(sum[:])
+	tok, err := Parse(&spec, map[string][]byte{"tokenizer.json": raw, "tokenizer_config.json": syn.tokenizerConfig})
+	if err != nil {
+		t.Fatalf("parse with TemplateProcessing: %v", err)
+	}
+	if ids, err := tok.Encode("hi"); err != nil || len(ids) != 1 || ids[0] != 256 {
+		t.Fatalf("encode = %v, %v", ids, err)
+	}
+	doc["post_processor"] = map[string]any{"type": "TemplateProcessing", "single": []any{"bad"}}
+	raw, _ = json.Marshal(doc)
+	sum = sha256.Sum256(raw)
+	spec.Files[0].Size = uint64(len(raw))
+	spec.Files[0].SHA256 = hex.EncodeToString(sum[:])
+	if _, err := Parse(&spec, map[string][]byte{"tokenizer.json": raw, "tokenizer_config.json": syn.tokenizerConfig}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("malformed TemplateProcessing err = %v", err)
+	}
+}
