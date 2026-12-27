@@ -86,8 +86,8 @@ func newSliceFixture(t *testing.T) *sliceFixture {
 // prediction blocks.
 func newNextNSliceFixture(t *testing.T, nextn int) *sliceFixture {
 	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("slices are written on Linux only")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("slices are written on Linux and Windows only")
 	}
 	data, m := slicetest.ModelNextN(4, nextn)
 	f := &sliceFixture{data: data, hashed: map[uint64]int{}}

@@ -420,7 +420,7 @@ func parseSliceHeader(path string) (*gguf.File, error) {
 // are left out: the next fetch clears them.
 func slicesSize(root string) (uint64, error) {
 	var total uint64
-	err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -440,7 +440,7 @@ func slicesSize(root string) (uint64, error) {
 		if err != nil {
 			return err
 		}
-		total += allocatedBytes(info)
+		total += allocatedBytes(path, info)
 		return nil
 	})
 	return total, err

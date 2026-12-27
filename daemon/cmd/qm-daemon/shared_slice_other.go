@@ -1,8 +1,8 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package main
 
 import "io/fs"
 
-// allocatedBytes counts a file in full. Slices are used on Linux only.
-func allocatedBytes(info fs.FileInfo) uint64 { return uint64(info.Size()) }
+// allocatedBytes counts a file in full on systems without sparse slices.
+func allocatedBytes(_ string, info fs.FileInfo) uint64 { return uint64(info.Size()) }

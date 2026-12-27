@@ -133,12 +133,12 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 	tracker, _ := ctl.(processMeter)
 	// Without the full model, the range is served from a partial file.
 	p.Chain.sliceDir = filepath.Join(state, "slices", strings.TrimPrefix(p.Manifest, "man:"))
-	if p.Chain.file != "" && runtime.GOOS == "linux" {
+	if p.Chain.file != "" && (runtime.GOOS == "linux" || runtime.GOOS == "windows") {
 		p.Chain.slicePath = filepath.Join(p.Chain.sliceDir, p.Chain.file)
 	}
 	if p.ModelPath == "" {
-		if runtime.GOOS != "linux" {
-			return errors.New("chain mode: a slice of a model needs Linux")
+		if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+			return errors.New("chain mode: a slice of a model needs Linux or Windows")
 		}
 		p.Chain.Slice = p.Chain.slicePath
 		p.ModelPath = p.Chain.Slice
