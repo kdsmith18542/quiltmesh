@@ -122,6 +122,14 @@ fn shared_inference_enabled() -> bool {
     cfg!(debug_assertions) || option_env!("QUILTMESH_SHARED_INFERENCE") == Some("1")
 }
 
+fn skippy_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "skippy.exe"
+    } else {
+        "skippy"
+    }
+}
+
 fn shared_args(enabled: bool, skippy_dir: Option<&Path>) -> Vec<String> {
     if !enabled {
         return Vec::new();
@@ -136,7 +144,7 @@ fn shared_args(enabled: bool, skippy_dir: Option<&Path>) -> Vec<String> {
     ];
     if let Some(dir) = skippy_dir {
         args.push("-skippy".to_string());
-        args.push(dir.join("skippy").to_string_lossy().into_owned());
+        args.push(dir.join(skippy_binary_name()).to_string_lossy().into_owned());
         args.push("-skippy-runtime".to_string());
         args.push(dir.join("runtime").to_string_lossy().into_owned());
         args.push("-chain-port-base".to_string());
@@ -222,9 +230,9 @@ fn use_bundled_llama_server(app: &tauri::App) {
     }
 }
 
-/// Linux release bundles ship the pinned Skippy install (binary and runtime)
-/// under `<resources>/skippy/`. Point the daemon at it unless the user chose
-/// one through QUILTMESH_SKIPPY_DIR.
+/// Linux and Windows release bundles ship the pinned Skippy install (binary
+/// and runtime) under `<resources>/skippy/`. Point the daemon at it unless
+/// the user chose one through QUILTMESH_SKIPPY_DIR.
 fn use_bundled_skippy(app: &tauri::App) {
     if std::env::var_os("QUILTMESH_SKIPPY_DIR").is_some_and(|v| !v.is_empty()) {
         return;
@@ -233,7 +241,7 @@ fn use_bundled_skippy(app: &tauri::App) {
         return;
     };
     let skippy = dir.join("skippy");
-    if skippy.join("skippy").is_file() && skippy.join("runtime").is_dir() {
+    if skippy.join(skippy_binary_name()).is_file() && skippy.join("runtime").is_dir() {
         std::env::set_var("QUILTMESH_SKIPPY_DIR", skippy);
     }
 }

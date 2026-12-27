@@ -30,7 +30,7 @@ downloaded and chats with it.
 
 **Non-goals (first version)**
 
-- Donating from Windows or macOS: the chain worker is Linux only. Asking
+- Donating from macOS: the chain worker runs on Linux and Windows. Asking
   works on every platform.
 - Keeping a chain's links, leases or conversation state warm across replies.
   Each reply still opens fresh links and a lease, though the donor's stage
@@ -280,7 +280,7 @@ GLM-4.7 Flash  Needs 4 more donors
 | Guard active | "Paused while you use your PC" (or on battery, or metered) |
 | `too_small` | "At this level your PC can't hold a model piece yet" |
 | Disk limit | "Not enough free disk for a model piece" |
-| Windows or macOS | "Helping isn't available on this system yet. You can still use Shared mode models." |
+| macOS | "Helping isn't available on this system yet. You can still use Shared mode models." |
 
 In chat, a model not on this PC but ready in Shared mode can be opened
 directly, with the existing Shared mode warning. A reply shows "Connecting to
@@ -290,8 +290,8 @@ Asking does not require donating: a share of 0 is allowed.
 
 ## Installers
 
-Linux installers gain the pinned Skippy binary and its CPU and Vulkan
-runtime, checked by hash. The app passes them and the tracker address to the
+Linux and Windows installers gain the pinned Skippy binary and its CPU and
+Vulkan runtime, checked by hash. The app passes them and the tracker address to the
 daemon. The governor opens the donor sandbox only while Shared mode is on. GPU
 donation uses Vulkan, and falls back to asking for a CPU assignment when the
 GPU cannot be used.
@@ -376,7 +376,7 @@ Each step is usable in tests without the next.
 
 ## Next projects
 
-Windows donors; keeping chain links, leases and KV state warm across replies;
+macOS donors; keeping chain links, leases and KV state warm across replies;
 enabling the other catalog chat models; a measured speed estimate; a
 headless CLI for local and operator workflows
 ([plan](headless-cli.md)).

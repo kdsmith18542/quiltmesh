@@ -60,8 +60,12 @@ type Config struct {
 	LocalExecutorPath string
 	// StageExecutorPath is the qm-stage-exec binary the governor's stage
 	// broker launches, confined, on the daemon's behalf (Windows/macOS).
-	// Empty disables the broker; a sandboxed daemon then refuses stages.
+	// Empty disables ONNX helper launches through the broker.
 	StageExecutorPath string
+	// ChainSkippy is the Skippy binary the stage broker may launch as a
+	// restricted chain stage on Windows, with no capabilities and no access
+	// to the daemon's private state.
+	ChainSkippy string
 	// StageOnnxRuntime is the ONNX Runtime library stage helpers may load.
 	StageOnnxRuntime string
 	InnerBinary      string
@@ -469,7 +473,14 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		execDirs[filepath.Dir(sc)] = true
 	}
 	var chainDirs []string
+	chainSkippy := ""
 	if sk := resolveExistingPath(nil, parsed.skippy); sk != "" {
+		if abs, err := filepath.Abs(sk); err == nil {
+			sk = abs
+		}
+		if st, err := os.Stat(sk); err == nil && st.Mode().IsRegular() {
+			chainSkippy = sk
+		}
 		chainDirs = append(chainDirs, filepath.Dir(sk))
 	} else if parsed.skippy != "" {
 		chainDirs = append(chainDirs, filepath.Dir(parsed.skippy))
@@ -550,6 +561,7 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		ExtraROFiles:      roFiles,
 		LocalExecutorPath: llamaPath,
 		StageExecutorPath: stageExecPath,
+		ChainSkippy:       chainSkippy,
 		StageOnnxRuntime:  stageRuntime,
 		GPU:               parsed.gpu,
 		CPUPct:            opts.CPUPct,

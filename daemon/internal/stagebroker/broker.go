@@ -35,13 +35,18 @@ var ErrUnavailable = errors.New("stagebroker: broker unavailable")
 type wireMsg struct {
 	Type          string   `json:"type"` // spawn | kill | spawned | exit
 	ID            uint64   `json:"id"`
+	Kind          string   `json:"kind,omitempty"` // empty = ONNX helper, "chain" = Skippy stage
 	OnnxRuntime   string   `json:"onnxRuntime,omitempty"`
 	ReadOnlyDirs  []string `json:"readOnlyDirs,omitempty"`
 	ReadOnlyFiles []string `json:"readOnlyFiles,omitempty"`
+	Args          []string `json:"args,omitempty"`
+	Dir           string   `json:"dir,omitempty"`
+	Env           []string `json:"env,omitempty"`
 	GPU           bool     `json:"gpu,omitempty"`
 	OK            bool     `json:"ok,omitempty"`
 	Error         string   `json:"error,omitempty"`
 	PID           int      `json:"pid,omitempty"`
+	ExitCode      int      `json:"exitCode,omitempty"`
 	// Files is how many stdio files accompany a spawned response (1 = one
 	// bidirectional socket, 2 = stdin write end + stdout read end).
 	Files int `json:"files,omitempty"`

@@ -31,8 +31,7 @@ builds keep Shared inference off. A cross-host Qwen3 8B chain has since run
 through the daemon's Shared chat path on two rented GPUs with a test tracker
 and the public relay, with automatic slices and draft guessing on by default.
 Still open: route and operator controls, measured speed estimate, contexts
-beyond 4,096 tokens, wider NAT/home-network measurements, Windows or macOS
-donors, DeepSeek-class MoE placement and the private-network runtime.
+beyond 4,096 tokens, wider NAT/home-network measurements, macOS donors, DeepSeek-class MoE placement and the private-network runtime.
 
 ## 1. Scope and invariants
 

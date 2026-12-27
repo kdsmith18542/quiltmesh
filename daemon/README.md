@@ -429,8 +429,12 @@ Wiring in this build:
   and native approval also uses the pipe). Local inference is launched via a
   supervisor-owned sandboxed helper in a separate uncapped Job Object (named
   pipe control protocol; only the configured llama-server path); the daemon's
-  Local `infer.Manager` uses it and `ChatShared` stays direct/capped. Reports
-  show `job=enforced`, `isolation=enforced`, `local-executor=enforced`, or
+  Local `infer.Manager` uses it and `ChatShared` stays direct/capped. The
+  stage broker launches Skippy chain stages in a restricted token with the
+  daemon package SID and zero capabilities, granting Users and the package
+  SID only the stage paths and fixing the Windows 10 object-namespace and
+  process DACLs Skippy needs for path canonicalization and socket duplication.
+  Reports show `job=enforced`, `isolation=enforced`, `local-executor=enforced`, or
   report the failed layer with a reason on fallback. macOS launches under
   `taskpolicy -b` +
   `sandbox-exec -p` with a deny-by-default profile (exec only from

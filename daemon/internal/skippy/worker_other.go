@@ -1,22 +1,23 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package skippy
 
 import (
 	"context"
 	"errors"
+	"io"
 
-	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
 )
 
-var errNotLinux = errors.New("skippy: chain stages need Linux")
+var errNotLinux = errors.New("skippy: chain stages need Linux or Windows")
 
-// Start is implemented on Linux only.
-func Start(context.Context, Options, Job) (sharednode.ChainWorker, error) {
-	return nil, errNotLinux
+func defaultConfine() func(supervisor.Config) ([]string, error) {
+	return func(supervisor.Config) ([]string, error) { return nil, errNotLinux }
 }
 
-// ResidentTensors is implemented on Linux only.
-func ResidentTensors(context.Context, Options, uint64, uint64, uint64) ([]string, error) {
+func prepareStagePlatform(*worker, *preparedStage) error { return nil }
+
+func startStagePlatform(*worker, context.Context, *preparedStage, io.Writer) (stageProc, error) {
 	return nil, errNotLinux
 }
