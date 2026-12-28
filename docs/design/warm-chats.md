@@ -1,8 +1,8 @@
 # Keeping chats warm
 
-Status: proposed (27 Dec 2026). Stages 1 and 2 are written in the Skippy fork
-and measured on processors; neither is released. No donor keeps anything
-between replies yet.
+Status: built, not released (27 Dec 2026). Stages 1 to 4 are written and
+measured on processors. Donors keep nothing until a Skippy release has stages
+1 and 2.
 
 ## Intent
 
@@ -45,7 +45,8 @@ requester for one chat, and only the first donor receives it.
   often a word occurs.
 
 A later stage does learn that a request continues an earlier one, and how much
-of it is unchanged. A relay can guess the same from the smaller messages.
+of it is unchanged. The tracker learns it too, when asked for the same donors again, and a relay can
+guess it from the smaller messages.
 
 | Alternative | Why not |
 |---|---|
@@ -71,12 +72,33 @@ of it is unchanged. A relay can guess the same from the smaller messages.
    edited, one that was trimmed, and a donor that lost its state.
 4. **Daemon.** The requester makes a key per chat, asks the same donors first
    and falls back to any others. A chain reuses state only when every donor in
-   it runs a Skippy with labels.
+   it runs a Skippy with labels. See [below](#in-the-daemon).
 5. **Links.** Keep links and leases open between replies, if step 4 still leaves
    a wait worth removing.
 
-Each stage can ship without the next one. Until stage 4 the prompt cache stays
-off for donors.
+Each stage can ship without the next one.
+
+## In the daemon
+
+- **Who can.** A donor asks its Skippy for `--prefix-cache-idle-secs`. If it is
+  there, the donor's announced `caps_class` ends in `:warm`. Older trackers and
+  requesters ignore that.
+- **The chat.** The app gives each conversation a random name, new after New
+  chat, and tells only its own daemon. The daemon keeps a random key and the last
+  route per name and model, in memory, for six idle minutes and at most 32 chats.
+- **The route.** The requester asks the tracker for the same donors and layers
+  again. They are used if they are free and nobody ahead in line needs them;
+  otherwise any donors are, and the chat is computed in full.
+- **The offer.** If all donors are `:warm`, each offer says `keep` and the first
+  one carries the key. Otherwise neither is sent and every stage runs with its
+  prompt cache off, as before. An older stage would take labels for token IDs.
+- **No key.** A stage that keeps prompts always computes under some key. A
+  request without one gets a random key that is used once.
+- **Forgetting.** The idle limit is five minutes, like that of the loaded stage.
+  Turning Shared mode off or a failed chain ends the stage process at once.
+- **Memory.** Kept state stays inside the memory a stage already reserves for its
+  4,096 tokens, so the donor's share covers it. Copies of activations are
+  limited to the newest one.
 
 ## Measured
 
@@ -103,6 +125,19 @@ reuse, and no token ID was found in what later stages received.
   computed again. Both replies were right.
 - Trimming the start of a long chat loses all reuse, because every label
   depends on the text before it.
+
+Through two donor daemons, a tracker and a relay on one machine, with each
+donor at a 10% share:
+
+| Request | Prompt tokens | First word |
+|---|---|---|
+| First message | 1,200 | 18.1 s |
+| Second message | 1,215 | 2.4 s |
+| Same text in another chat | 1,215 | 14.0 s |
+| Second message, second donor on an older Skippy | 1,215 | 14.0 s |
+
+The two replies to the same text were equal. After Shared mode was turned off, both
+stages were gone within 0.3 s. `TestRealChainKeepsAChatWarm` repeats this.
 
 Not measured: graphics cards, long prompts, large models, and real links.
 
@@ -133,15 +168,12 @@ Not covered yet:
 - On a donor that is never idle, the working buffers hold the latest requests.
 - Models that keep more than plain attention state, such as Qwen4. With a limit
   they get no reuse.
-- Shared mode stopping or a lease being revoked, which stage 4 has to handle.
+- A stage process that is ended does not overwrite its memory first. The system
+  clears it before another program gets it.
 
 ## Open questions
 
-- Decision 06 #51 allows state in memory with an idle limit, but its amendment
-  limits chains to one reply. Stage 4 needs that amendment lifted, and
-  [08](../../08-privacy-and-data-protection.md) updated with it.
-- How long to keep state. Five minutes would match the loaded stage.
-- How much of a donor's memory share may go to it, and whose is dropped first.
+- Whether five minutes is the right time to keep state.
 - Models with recurrent layers, such as Qwen4, resume only at saved points, so
   they may gain less. Their state also needs its own overwriting first.
 - How to trim a chat that outgrows its context. Trimming a little on every

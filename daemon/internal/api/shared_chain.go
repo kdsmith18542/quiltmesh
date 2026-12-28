@@ -115,7 +115,7 @@ func (s *Server) handlePlannedChainChat(w http.ResponseWriter, r *http.Request, 
 	resp, err := s.sharedRequester.RequestPlannedChain(r.Context(), sharedrequester.PlannedRequest{
 		Model: model, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
 		PromptTokens: promptTokens, MaxTokens: maxTokens, DeadlineMs: deadlineMs,
-		Sampling: *req.Sampling,
+		Sampling: *req.Sampling, Chat: req.Chat,
 	})
 	if err != nil {
 		writePlannedChainError(w, err)
@@ -280,7 +280,7 @@ func (s *Server) streamPlannedChainChat(w http.ResponseWriter, r *http.Request, 
 	resp, err := s.sharedRequester.RequestPlannedChain(ctx, sharedrequester.PlannedRequest{
 		Model: model, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
 		PromptTokens: promptTokens, MaxTokens: maxTokens, DeadlineMs: deadlineMs,
-		Sampling: *req.Sampling, OnTokens: onTokens, OnWait: onWait, OnConnect: onConnect,
+		Sampling: *req.Sampling, Chat: req.Chat, OnTokens: onTokens, OnWait: onWait, OnConnect: onConnect,
 	})
 	mu.Lock()
 	if err == nil && resp != nil && len(resp.OutputTokens) > len(allTokens) {

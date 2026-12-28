@@ -1,0 +1,224 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
+)
+
+// realChainDonor is a daemon that serves layers of Qwen3 0.6B with a real
+// Skippy stage.
+type realChainDonor struct {
+	cfg    daemonConfigFile
+	ports  int
+	output *lockedBuffer
+}
+
+// loaded reports whether the donor's stage listens on one of its ports.
+func (d *realChainDonor) loaded() bool {
+	for i := range skippy.Ports {
+		if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", d.ports+i), 100*time.Millisecond); err == nil {
+			c.Close()
+			return true
+		}
+	}
+	return false
+}
+
+// TestRealChainKeepsAChatWarm runs a conversation through two donor daemons, a
+// tracker and a relay. QM_REAL_SKIPPY and QM_REAL_SKIPPY_RUNTIME name the fork's
+// binary and its CPU runtime, and QM_REAL_CHAIN_MODEL the file of
+// qwen3-0.6b-q8. With QM_REAL_SKIPPY_OLD and QM_REAL_SKIPPY_OLD_RUNTIME, the
+// second donor runs a Skippy that cannot keep chats, and nothing is kept.
+func TestRealChainKeepsAChatWarm(t *testing.T) {
+	bins := [2]string{os.Getenv("QM_REAL_SKIPPY"), os.Getenv("QM_REAL_SKIPPY")}
+	runtimes := [2]string{os.Getenv("QM_REAL_SKIPPY_RUNTIME"), os.Getenv("QM_REAL_SKIPPY_RUNTIME")}
+	modelPath := os.Getenv("QM_REAL_CHAIN_MODEL")
+	if bins[0] == "" || runtimes[0] == "" || modelPath == "" {
+		t.Skip("QM_REAL_SKIPPY, QM_REAL_SKIPPY_RUNTIME or QM_REAL_CHAIN_MODEL not set")
+	}
+	old := os.Getenv("QM_REAL_SKIPPY_OLD") != ""
+	if old {
+		bins[1], runtimes[1] = os.Getenv("QM_REAL_SKIPPY_OLD"), os.Getenv("QM_REAL_SKIPPY_OLD_RUNTIME")
+	}
+	dir := t.TempDir()
+	entry, ok := catalog.Get("qwen3-0.6b-q8")
+	if !ok {
+		t.Fatal("model is not in the catalog")
+	}
+	model, err := chainplan.FromEntry(entry, chainplan.Shape{KVHeads: 8, KVHeadDim: 128})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(modelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: time.Second})
+	relayServer := httptest.NewTLSServer(relay.Handler())
+	t.Cleanup(func() { relay.Close(); relayServer.Close() })
+	caPath := filepath.Join(dir, "relay-ca.pem")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relayServer.Certificate().Raw}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trackerServer := httptest.NewServer(tracker.New(time.Hour, 1800).Handler())
+	t.Cleanup(trackerServer.Close)
+
+	governorExe := buildGovernorBinary(t, dir)
+	client := &http.Client{Timeout: 10 * time.Second}
+	var donors [2]*realChainDonor
+	for i := range donors {
+		state, govState := filepath.Join(dir, fmt.Sprintf("donor-%d", i)), filepath.Join(dir, fmt.Sprintf("governor-%d", i))
+		st, err := store.Open(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: uint64(info.Size()), SHA256: entry.Manifest.Files[0].SHA256}); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(dir, fmt.Sprintf("donor-%d.json", i))
+		cfg, _ := json.Marshal(map[string]any{
+			"schema": 0, "mode": "chain", "relay_url": relayServer.URL,
+			"relay_ticket": fmt.Sprintf("relay-ticket-warm-chain-%d", i), "session_id": fmt.Sprintf("session-warm-chain-%04d", i),
+			"model_id": entry.ID, "manifest": model.Manifest, "template_hash": entry.Manifest.Tokenizer.TemplateHash, "resource": "cpu",
+			"max_context_tokens": chainplan.ContextTokens, "max_batch_tokens": 512, "max_output_tokens": chainplan.MaxReplyTokens,
+			"max_first_quantum_ms": 50, "first_quantum_ms": 2,
+			"kv_layers": model.Layers, "kv_heads": 8, "kv_head_dim": 128, "kv_dtype": "f16",
+			"layer_start": i * 14, "layer_end": (i + 1) * 14,
+		})
+		if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gov, _ := startTestGovernor(t, governorExe, govState)
+		t.Cleanup(func() { gov.stop(true) })
+		// Below the ports that Linux gives to outgoing connections.
+		donor := &realChainDonor{ports: 21000 + 100*i, output: &lockedBuffer{}}
+		cmd := exec.Command(os.Args[0], "-state-dir", state, "-addr", "127.0.0.1:0", "-sidecar", filepath.Join(dir, "none"),
+			"-requests-url", "", "-governor-config", filepath.Join(govState, "governor.json"), "-watch-stdin",
+			"-shared-ca-cert", caPath, "-tracker", trackerServer.URL, "-shared-donor-config", cfgPath,
+			"-skippy", bins[i], "-skippy-runtime", runtimes[i], "-chain-port-base", fmt.Sprint(donor.ports))
+		cmd.Env = append(os.Environ(), "QM_DAEMON_TEST_SUBPROCESS=1", "QUILTMESH_METERED=0", "QUILTMESH_STATE_DIR="+state)
+		cmd.Stdout, cmd.Stderr = donor.output, donor.output
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			stdin.Close()
+			kill := time.AfterFunc(8*time.Second, func() { cmd.Process.Kill() })
+			cmd.Wait()
+			kill.Stop()
+			if t.Failed() {
+				t.Logf("donor %d:\n%s", i, donor.output.String())
+			}
+		})
+		donor.cfg = waitDaemonConfigSafe(t, state, donor.output)
+		waitForDaemonHealth(t, client, donor.cfg)
+		waitNativeEnabled(t, client, donor.cfg, govState, true)
+		donors[i] = donor
+	}
+
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := reciprocity.OpenLedger(filepath.Join(dir, "ledger.json"), identity.NodeID(key.Public().(ed25519.PublicKey)), reciprocity.Config{
+		HalfLife: 30 * 24 * time.Hour, MaxPeerBalance: 1000, DailyCreditCap: 1000,
+		DailyDiminishThreshold: 1000, DiminishFactor: 0.5, MaxReceiptsPerPeer: 4,
+		Weights: map[string]float64{reciprocity.KindStageSteps: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requester := &sharedrequester.Service{Ledger: ledger, HTTP: relayServer.Client(), TrackerURLs: []string{trackerServer.URL}}
+	ask := func(chat string, prompt []uint64) (reply []uint64, first time.Duration) {
+		t.Helper()
+		waitTrackerRoutes(t, tracker.NewClient(trackerServer.URL, trackerServer.Client()), model.Manifest, "", 2)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		var started time.Time
+		resp, err := requester.RequestPlannedChain(ctx, sharedrequester.PlannedRequest{
+			Model: model, TemplateHash: entry.Manifest.Tokenizer.TemplateHash, PromptTokens: prompt, MaxTokens: 12, DeadlineMs: 60000,
+			Sampling: sharedrequester.Sampling{TopPMilli: 1000}, Chat: chat,
+			OnTokens: func(tokens []uint64) {
+				if first == 0 && len(tokens) > 0 {
+					first = time.Since(started)
+				}
+			},
+			OnConnect: func() { started = time.Now() },
+		})
+		if err != nil {
+			t.Fatalf("chat %q: %v", chat, err)
+		}
+		t.Logf("chat %q: %d prompt tokens, first token after %v", chat, len(prompt), first.Round(10*time.Millisecond))
+		return resp.OutputTokens, first
+	}
+
+	prompt := make([]uint64, 1200)
+	for i := range prompt {
+		prompt[i] = uint64(300 + (7*i*i+13*i)%20000)
+	}
+	reply, _ := ask("chat", prompt)
+	next := append(slices.Concat(prompt, reply), 311, 312, 313)
+	warmReply, warm := ask("chat", next)
+	// Another chat may not find what the first one left, and answers the same.
+	coldReply, cold := ask("other", next)
+	if !slices.Equal(warmReply, coldReply) {
+		t.Errorf("replies differ: %v, %v", warmReply, coldReply)
+	}
+	if kept := warm*2 < cold; kept == old {
+		t.Errorf("first token after %v in the same chat and %v in another", warm, cold)
+	}
+	if !donors[0].loaded() || !donors[1].loaded() {
+		t.Error("a stage was not kept loaded")
+	}
+
+	// Turning Shared mode off ends the stage and what it kept.
+	for i, d := range donors {
+		var settings map[string]any
+		decodeJSONToMap(t, daemonRequest(t, client, d.cfg, http.MethodGet, "/api/settings", "", nil), &settings)
+		settings["sharedMode"] = false
+		body, _ := json.Marshal(settings)
+		resp := daemonRequest(t, client, d.cfg, http.MethodPut, "/api/settings", string(body), nil)
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("settings: %d %s", resp.StatusCode, raw)
+		}
+		off := time.Now()
+		for d.loaded() {
+			if time.Since(off) > 10*time.Second {
+				t.Fatalf("donor %d still has its stage loaded", i)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Logf("donor %d: stage gone %v after Shared mode was turned off", i, time.Since(off).Round(10*time.Millisecond))
+	}
+}

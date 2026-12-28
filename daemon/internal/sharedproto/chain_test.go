@@ -82,3 +82,37 @@ func TestChainMessagesAreBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyTheFirstDonorIsGivenTheChatKey(t *testing.T) {
+	later := *chainMessages()[0]
+	first := later
+	first.StageIndex, first.LayerStart, first.LayerEnd = 0, 0, 5
+	for name, c := range map[string]struct {
+		offer Message
+		keep  bool
+		key   []byte
+		ok    bool
+	}{
+		"first, not kept":        {first, false, nil, true},
+		"later, not kept":        {later, false, nil, true},
+		"first, kept":            {first, true, make32(7), true},
+		"later, kept":            {later, true, nil, true},
+		"later with the key":     {later, true, make32(7), false},
+		"first without a key":    {first, true, nil, false},
+		"first with a short key": {first, true, make32(7)[:16], false},
+		"a key but not kept":     {first, false, make32(7), false},
+	} {
+		m := c.offer
+		m.Keep, m.ChatKey = c.keep, c.key
+		raw, err := Encode(&m)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err != nil {
+			continue
+		}
+		if got, err := Decode(raw); err != nil || !reflect.DeepEqual(got, &m) {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+	}
+}

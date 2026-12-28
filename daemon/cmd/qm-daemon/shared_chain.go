@@ -183,8 +183,11 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 		o.RuntimeDir = gpuBundle
 		o.Selection, o.GPU, o.GPULayers = "vulkan", true, -1
 	}
+	if o.Keeps, err = skippy.CanKeep(context.Background(), o); err != nil {
+		log.Printf("shared chain donor: chats are not kept warm: %v", err)
+	}
 	p.Chain.options, p.Chain.tracker = o, tracker
-	p.Chain.warm = skippy.NewWarmPool(5 * time.Minute)
+	p.Chain.warm = skippy.NewWarmPool(skippy.KeepIdle)
 	return nil
 }
 
@@ -202,6 +205,8 @@ func (c *chainPlan) setTable(m chainplan.Model) {
 func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message) (governor.AdmissionRequest, sharedproto.ErrorCode) {
 	layers := p.KV.Layers
 	switch {
+	case offer.Keep && !p.Chain.options.Keeps:
+		return governor.AdmissionRequest{}, sharedproto.ErrCodeUnsupportedOp
 	case offer.ContextLen > p.MaxContextTokens:
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeContextExceeded
 	case offer.MaxSteps == 0 || offer.MaxSteps > p.MaxOutputTokens:
@@ -391,6 +396,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 				Context: offer.ContextLen, MaxTokens: offer.MaxSteps,
 				TemperatureMilli: offer.Sampling.TemperatureMilli, TopPMilli: offer.Sampling.TopPMilli,
 				TopK: offer.Sampling.TopK, Seed: offer.Sampling.Seed,
+				Keep: offer.Keep, ChatKey: offer.ChatKey,
 				Loaded: plan.Chain.loadReport(offer),
 				Started: func(pid int) (func(), error) {
 					lease.setPID(pid)

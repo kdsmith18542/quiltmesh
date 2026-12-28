@@ -24,7 +24,8 @@ import (
 // test below, so the test exercises the real daemon process/socket/wiring
 // without building a separate binary first.
 func TestMain(m *testing.M) {
-	if os.Getenv("QM_DAEMON_TEST_SUBPROCESS") == "1" {
+	// The sandbox starts this binary again to set itself up inside.
+	if os.Getenv("QM_DAEMON_TEST_SUBPROCESS") == "1" || len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
 		main()
 		os.Exit(0)
 	}

@@ -47,6 +47,8 @@ type plannedHarness struct {
 	failStart    map[int]bool
 	// onInput, if set, is called when the prompt reaches donor 0.
 	onInput     func()
+	caps        []string               // each donor's capability class
+	offers      []*sharedproto.Message // as each donor got it
 	receiptWait time.Duration
 }
 
@@ -95,6 +97,7 @@ func newPlannedHarness(t *testing.T, count int, wrap func(http.Handler) http.Han
 		h.keys = append(h.keys, key)
 		h.routes = append(h.routes, route)
 		h.workers = append(h.workers, chaintest.New(t, firstSet[i]))
+		h.caps, h.offers = append(h.caps, ""), append(h.offers, nil)
 	}
 	return h
 }
@@ -127,7 +130,8 @@ func (h *plannedHarness) serve() {
 			done <- sharednode.ServeChainDonor(dctx, link, sharednode.ChainDonor{
 				Manifest: h.model.Manifest, LayerCount: uint64(h.model.Layers), DonorKey: h.keys[idx],
 				RelayURL: h.relayURL, HTTP: h.client, LinkWait: 20 * time.Millisecond, ReceiptWait: max(h.receiptWait, time.Second),
-				Start: func(context.Context, *sharedproto.Message) (sharednode.ChainWorker, error) {
+				Start: func(_ context.Context, offer *sharedproto.Message) (sharednode.ChainWorker, error) {
+					h.offers[idx] = offer
 					if h.failStart[idx] {
 						return nil, errors.New("setup failed")
 					}
@@ -169,7 +173,7 @@ func (h *plannedHarness) hint(donor, start, end int, now time.Time) tracker.Rout
 	route := h.routes[donor]
 	hint := tracker.RouteHint{
 		Manifest: h.model.Manifest, Stage: tracker.ChainStageID,
-		RelayURL: h.relayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
+		RelayURL: h.relayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID, CapsClass: h.caps[donor],
 		LayerStart: uint32(start), LayerEnd: uint32(end),
 		MemoryBytes: 64, ContextMax: 4096, MaxBatch: 1,
 		LeaseExpiresMs: now.Add(time.Hour).UnixMilli(), ExpiresAtMs: now.Add(time.Hour).UnixMilli(),
@@ -184,6 +188,7 @@ func (h *plannedHarness) hint(donor, start, end int, now time.Time) tracker.Rout
 type plannedChainCall struct {
 	Ticket  string
 	Exclude []string
+	Again   string
 }
 
 type plannedTracker struct {
@@ -203,7 +208,7 @@ func newPlannedTracker(t *testing.T) *plannedTracker {
 	p := &plannedTracker{chainStatus: http.StatusOK}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v0/chain", func(w http.ResponseWriter, r *http.Request) {
-		call := plannedChainCall{Ticket: r.URL.Query().Get("ticket")}
+		call := plannedChainCall{Ticket: r.URL.Query().Get("ticket"), Again: r.URL.Query().Get("again")}
 		if ex := r.URL.Query().Get("exclude"); ex != "" {
 			call.Exclude = strings.Split(ex, ",")
 		}

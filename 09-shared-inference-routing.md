@@ -494,7 +494,11 @@ three-donor Qwen3 8B chain matching the full model on greedy replies
   `layer_start`, `layer_end`, `splits` (the first layer of every stage after
   the first) and `sampling` (temperature, top-p, top-k and a 32-bit seed; other
   filters are off). `max_steps` is the most output tokens and
-  `context_len` the context size.
+  `context_len` the context size. Optional: `keep`, which asks the donor to
+  keep the prompt's state for the chat's next reply, and with it `chat_key`, 32
+  random bytes, for stage 0 only. Requesters send them only if every donor of
+  the chain announces a `caps_class` that ends in `:warm`, because older donors
+  reject fields they do not know.
 - `stage_accept`: a one-time X25519 key for each of the donor's two links,
   signed with its node key over the manifest, chain, link, stage and
   direction.
@@ -508,6 +512,8 @@ three-donor Qwen3 8B chain matching the full model on greedy replies
   sent. The two ends of each link must report the same digest before receipts
   are signed (kind `stage_steps`, one unit).
 - A chain lease covers one reply, at most 10 minutes; setup is bounded at 3.
+  State that is kept for the next reply is not a lease: the donor may drop it
+  at any time, and the next chain then computes the whole prompt.
   On any failure the requester cancels every donor and may rebuild the chain
   from the start.
 
@@ -520,8 +526,10 @@ three-donor Qwen3 8B chain matching the full model on greedy replies
 - `queue_leave`: `req`.
 
 **Tracker chain line (implemented in `qm-tracker`):** requesters use
-`GET /v0/chain?man=&ticket=&exclude=` separately from the donor queue
-messages. The tracker returns a route of signed announcements with stage
+`GET /v0/chain?man=&ticket=&exclude=&again=` separately from the donor queue
+messages. `again` is optional: the route of a chat's last reply
+(`donor:start-end`, comma separated), which is given again if those donors are
+free. The tracker returns a route of signed announcements with stage
 ranges (chosen donors held for 30 s), a place in line (`ticket`, `position`,
 `retry_seconds`; renewed every 5 s, dropped after 15 s, at most 20 places per
 model and 2 per address), or `reason: "full" | "no_route"` (with `needed` for

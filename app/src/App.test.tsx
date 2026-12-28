@@ -1530,6 +1530,44 @@ describe('Quiltmesh app with daemon API', () => {
     expect(sharedBodies[0]).not.toContain('alice@example.com');
   });
 
+  it('names a Shared chat by a random ID that New chat changes', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    const chats: string[] = [];
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/models/qwen3-8b-q4km/shared-chat')) {
+        chats.push((JSON.parse(String(init?.body)) as { chat: string }).chat);
+        const stream = controlledSseResponse();
+        stream.pushEvent({ delta: `Reply ${chats.length}` });
+        stream.pushEvent({ done: true });
+        stream.close();
+        return stream.response;
+      }
+      return original(input, init);
+    });
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
+    const send = async (n: number) => {
+      fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: `Question ${n}` } });
+      fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+      await screen.findByText(`Reply ${n}`);
+      await screen.findByRole('button', { name: /^Send$/ });
+    };
+    await send(1);
+    await send(2);
+    fireEvent.click(screen.getByRole('button', { name: /New chat/ }));
+    await send(3);
+    expect(chats[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(chats[1]).toBe(chats[0]);
+    expect(chats[2]).not.toBe(chats[0]);
+  });
+
   it('offers the largest local fit when Shared mode is full', async () => {
     settings = { ...baseSettings, sharedMode: true };
     models[1].sharedReady = true;

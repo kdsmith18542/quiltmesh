@@ -79,6 +79,8 @@ export default function App() {
   const [memoryOn, setMemoryOn] = useState(false);
   const [appearance, setAppearance] = useState<Appearance>(() => loadAppearance());
   const abortRef = useRef<Map<string, AbortController>>(new Map());
+  // A random name for each open conversation, which lets donors keep it warm.
+  const chatNames = useRef<Map<string, string>>(new Map());
   const placeholderVaults = useRef<Map<string, PlaceholderVault>>(new Map());
 
   useEffect(() => {
@@ -498,6 +500,8 @@ export default function App() {
         role: message.role,
         content: vault.protect(message.content),
       }));
+      const chatName = chatNames.current.get(modelId) ?? crypto.randomUUID();
+      chatNames.current.set(modelId, chatName);
       let rawReply = '';
       daemonApi
         .sharedChat(modelId, protectedMessages, controller.signal, {
@@ -511,7 +515,7 @@ export default function App() {
             rawReply += delta;
             updateAssistant({ content: vault.restore(rawReply), thinking: false });
           },
-        })
+        }, chatName)
         .then((result) => {
           if (result.labels) {
             setTrustLabels((prev) => ({ ...prev, [modelId]: result.labels as ApiTrustLabels }));
@@ -641,6 +645,7 @@ export default function App() {
       return next;
     });
     clearPlaceholderVault(modelId);
+    chatNames.current.delete(modelId);
     setStreamingModel((current) => (current === modelId ? null : current));
     setPendingChatModel((current) => (current === modelId ? null : current));
     // Remount the chat view so the local draft/copy state is wiped too.

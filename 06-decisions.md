@@ -631,6 +631,13 @@ only behind passed gates.
     *Amended 22 Dec 2026:* stage chains (09 §5.3.2) keep KV inside the
     stage process for one reply only, and a failed chain is rebuilt from the
     start instead of replacing one stage.
+    *Amended 27 Dec 2026:* a chain may keep a chat's KV in the memory of its
+    stage processes until the next reply, so that only new text is computed.
+    It is found again only with a random key made for that chat, which the
+    requester gives to the first donor alone. It is dropped and overwritten
+    after five idle minutes, and dropped when Shared mode stops, a chain fails or
+    the stage unloads. A chain keeps nothing unless every donor in it can do
+    this ([design](docs/design/warm-chats.md)).
 52. **The tracker plans routes** (22 Dec 2026; A3). The tracker may plan
     centrally: slice assignments, routes and backups from signed hints
     and measured latencies. Its limits are privacy and security, not

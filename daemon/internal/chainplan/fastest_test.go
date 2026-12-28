@@ -197,3 +197,30 @@ func BenchmarkFastest(b *testing.B) {
 		})
 	}
 }
+
+func TestAgainNeedsEveryDonorOnOneRelay(t *testing.T) {
+	stages := []Stage{{"a", 0, 4}, {"b", 4, 8}}
+	at := func(id, relay string, start, end int) Donor {
+		return Donor{ID: id, RelayURL: relay, Start: start, End: end}
+	}
+	for name, c := range map[string]struct {
+		donors []Donor
+		stages []Stage
+		want   bool
+	}{
+		"same donors":       {[]Donor{at("a", "r", 0, 4), at("b", "r", 2, 8)}, stages, true},
+		"one of two relays": {[]Donor{at("a", "q", 0, 4), at("a", "r", 0, 4), at("b", "r", 4, 8)}, stages, true},
+		"no shared relay":   {[]Donor{at("a", "q", 0, 4), at("b", "r", 4, 8)}, stages, false},
+		"one listed twice":  {[]Donor{at("a", "r", 0, 4), at("a", "r", 0, 5)}, stages, false},
+		"one has left":      {[]Donor{at("a", "r", 0, 4)}, stages, false},
+		"other layers now":  {[]Donor{at("a", "r", 0, 4), at("b", "r", 5, 8)}, stages, false},
+		"no route":          {[]Donor{at("a", "r", 0, 8)}, nil, false},
+		"a gap":             {[]Donor{at("a", "r", 0, 4), at("b", "r", 4, 8)}, []Stage{{"a", 0, 3}, {"b", 4, 8}}, false},
+		"one donor twice":   {[]Donor{at("a", "r", 0, 8)}, []Stage{{"a", 0, 4}, {"a", 4, 8}}, false},
+		"ends early":        {[]Donor{at("a", "r", 0, 4), at("b", "r", 4, 8)}, []Stage{{"a", 0, 4}, {"b", 4, 7}}, false},
+	} {
+		if got := Again(8, c.donors, c.stages); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

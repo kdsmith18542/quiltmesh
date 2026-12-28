@@ -1065,6 +1065,9 @@ func writeSharedEmbedError(w http.ResponseWriter, err error) {
 	writeSharedRequestError(w, err)
 }
 
+// maxChatName fits a UUID.
+const maxChatName = 64
+
 type sharedChatTextRequest struct {
 	Messages   []infer.Message `json:"messages"`
 	MaxTokens  uint64          `json:"maxTokens,omitempty"`
@@ -1076,6 +1079,9 @@ type sharedChatTextRequest struct {
 	Routes         []warmroute.RouteEntry    `json:"routes,omitempty"`
 	DecodeSteps    uint64                    `json:"decodeSteps,omitempty"`
 	Stream         bool                      `json:"stream,omitempty"`
+	// Chat is a random name for the conversation, new for every one, so that
+	// Shared mode donors can keep it warm until the next message.
+	Chat string `json:"chat,omitempty"`
 }
 
 type sharedChatTextResponse struct {
@@ -1163,6 +1169,10 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 	chatMessages := make([]tokenizer.ChatMessage, len(req.Messages))
 	for i, m := range req.Messages {
 		chatMessages[i] = tokenizer.ChatMessage{Role: m.Role, Content: m.Content}
+	}
+	if len(req.Chat) > maxChatName {
+		writeError(w, http.StatusBadRequest, "chat name too long")
+		return
 	}
 	enableThinking := false
 	if req.EnableThinking != nil {

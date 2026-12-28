@@ -318,3 +318,20 @@ func TestWholeReply(t *testing.T) {
 		t.Error("another kind is recognised")
 	}
 }
+
+func TestKeptPromptsAlwaysHaveAKey(t *testing.T) {
+	key := func(j Job) string {
+		k, _ := completionRequest("m", j, []uint64{1})["prompt_cache_key"].(string)
+		return k
+	}
+	if k := key(Job{}); k != "" {
+		t.Errorf("a prompt that is not kept has the key %q", k)
+	}
+	chat := Job{Keep: true, ChatKey: []byte{1, 2}}
+	if k := key(chat); k != "0102" || key(chat) != k {
+		t.Errorf("key %q", k)
+	}
+	if a, b := key(Job{Keep: true}), key(Job{Keep: true}); len(a) != 64 || a == b {
+		t.Errorf("requests without a chat have the keys %q and %q", a, b)
+	}
+}

@@ -67,6 +67,35 @@ func (d Donor) price(n int) int64 {
 	return int64(rtt)*1000 + stageMicros + int64(n)*layerMicros(d.Caps)
 }
 
+// Again reports whether donors can run exactly these stages, those of an
+// earlier chain, on one relay.
+func Again(layers int, donors []Donor, stages []Stage) bool {
+	if len(stages) < 2 || len(stages) > MaxStages || stages[0].Start != 0 || stages[len(stages)-1].End != layers {
+		return false
+	}
+	relays := map[string]int{} // stages that a donor on the relay can run
+	seen := map[string]bool{}
+	for i, s := range stages {
+		if s.Start >= s.End || i > 0 && s.Start != stages[i-1].End || seen[s.DonorID] {
+			return false
+		}
+		seen[s.DonorID] = true
+		on := map[string]bool{}
+		for _, d := range donors {
+			if d.ID == s.DonorID && d.Start <= s.Start && d.End >= s.End && d.End <= layers && !on[d.RelayURL] {
+				on[d.RelayURL] = true
+				relays[d.RelayURL]++
+			}
+		}
+	}
+	for _, n := range relays {
+		if n == len(stages) {
+			return true
+		}
+	}
+	return false
+}
+
 // Fastest plans like Route, but prefers the chain whose pass over all layers
 // should take the least time. It finds a route exactly when Route does, never a
 // slower one, and gives Route's when no donor states a round trip.

@@ -56,6 +56,7 @@ func TestChainRequestRefusesWhatTheDonorDidNotOffer(t *testing.T) {
 		"no reply":        {func(m *sharedproto.Message) { m.MaxSteps = 0 }, sharedproto.ErrCodeCap},
 		"past the model":  {func(m *sharedproto.Message) { m.LayerEnd = 17 }, sharedproto.ErrCodeUnsupportedOp},
 		"the whole model": {func(m *sharedproto.Message) { m.LayerEnd = 16 }, sharedproto.ErrCodeCap},
+		"a kept chat":     {func(m *sharedproto.Message) { m.Keep = true }, sharedproto.ErrCodeUnsupportedOp},
 	} {
 		offer := good
 		c.change(&offer)
@@ -528,5 +529,19 @@ func TestHungTrackerDoesNotDelayTheNextSession(t *testing.T) {
 	// The old listing is withdrawn at once and the next is due on a tick.
 	if took := time.Since(start); took > 1500*time.Millisecond {
 		t.Errorf("the next session was listed after %v", took)
+	}
+}
+
+func TestChainDonorSaysWhetherItKeepsChats(t *testing.T) {
+	for keeps, want := range map[bool]string{false: "cpu-small", true: "cpu-small:warm"} {
+		plan := listedChainPlan()
+		plan.Chain.options.Keeps = keeps
+		rt := newRouteTracker(t)
+		a := chainAnnouncer(t, rt, plan, newTestClock(time.Now()))
+		a.start(t)
+		plan.Chain.state.set(phaseReady)
+		if h := waitTrackerRoutes(t, rt.cli, plan.Manifest, "", 1).Routes[0].Hint; h.CapsClass != want {
+			t.Errorf("keeps %v: class %q, want %q", keeps, h.CapsClass, want)
+		}
 	}
 }

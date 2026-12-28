@@ -142,6 +142,7 @@ type Service struct {
 
 	tails chainTails
 	avoid avoidList
+	chats warmChats
 }
 
 // maintainerRoute reports whether a whole-model route may be used: only a
