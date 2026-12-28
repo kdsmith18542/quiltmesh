@@ -1,6 +1,7 @@
 # Headless CLI (`qm`)
 
-Date: 23 Dec 2026. Status: plan. Builds on:
+Date: 23 Dec 2026. Status: phase 1 (read-only commands) built,
+27 Dec 2026; the rest is a plan. Builds on:
 [README](../../README.md),
 [governor design](../../11-resource-governor-design.md),
 [Shared mode assignment](shared-mode-assignment.md),
@@ -139,6 +140,8 @@ Suggested shape:
    codes; add `status`, `capacity`, `doctor`, `models`, `downloads`,
    `settings show`, `cache list`. Verify token discovery, redaction and
    daemon-unavailable errors.
+   Built in `daemon/cmd/qm`; it is not in any release yet. See the
+   [daemon README](../../daemon/README.md#terminal-commands-qm).
 2. **Inference and requests:** `chat` Local and Shared streaming with
    waiting/queue events, `embed`, requests read/submit/vote/report. Add
    cancellation, streaming and no-persistence tests.
