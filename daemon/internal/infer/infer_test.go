@@ -59,6 +59,11 @@ func runFakeLlama() {
 		if arg == "--fit-target" && i+1 < len(os.Args) {
 			free = " free=" + os.Args[i+1]
 		}
+		if arg == "-c" && i+1 < len(os.Args) {
+			if os.Getenv("QM_FAKE_LLAMA_MAX_CONTEXT") == "4096" && os.Args[i+1] == "8192" {
+				os.Exit(1)
+			}
+		}
 		if arg == "--reasoning-budget" && i+1 < len(os.Args) {
 			free += " think=" + os.Args[i+1]
 		}
@@ -325,7 +330,7 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false, m.offloadFor(true, false)), " ")
+	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false, m.offloadFor(true, false), 4096), " ")
 	if !strings.Contains(args, "--host /tmp/sock") || !strings.Contains(args, "-c 4096") || !strings.Contains(args, "-ngl 0") || !strings.Contains(args, "--log-disable") {
 		t.Fatalf("unsafe or missing default args: %s", args)
 	}
@@ -333,7 +338,7 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 		t.Fatalf("secret leaked into argv: %s", args)
 	}
 	if _, err := New(Config{StateDir: t.TempDir(), ContextSize: 8192}); err == nil {
-		t.Fatal("context > 4096 accepted in MVP")
+		t.Fatal("context > 4096 accepted")
 	}
 	for _, bad := range [][]string{
 		{"--log-prompts-dir", "/tmp/prompts"},

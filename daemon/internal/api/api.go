@@ -584,6 +584,15 @@ type ModelView struct {
 	Draft *DraftView `json:"draft,omitempty"`
 }
 
+// chatContextText words how much of a chat a model reads on this PC. More than
+// 4,096 tokens depends on the free memory.
+func chatContextText(tokens int) string {
+	if tokens > 4096 {
+		return fmt.Sprintf("Up to %dK tokens on this PC", tokens/1024)
+	}
+	return fmt.Sprintf("%dK tokens on this PC", tokens/1024)
+}
+
 func (s *Server) modelView(e catalog.Entry) ModelView {
 	size := uint64(0)
 	for _, f := range e.Manifest.Files {
@@ -619,6 +628,9 @@ func (s *Server) modelView(e catalog.Entry) ModelView {
 	}
 	if v.Class == "" {
 		v.Class = manifest.ClassChat
+	}
+	if c, ok := s.executor.(interface{ MaxChatContext() int }); ok && v.Class == manifest.ClassChat {
+		v.Context = chatContextText(c.MaxChatContext())
 	}
 	if v.Tags == nil {
 		v.Tags = []string{}

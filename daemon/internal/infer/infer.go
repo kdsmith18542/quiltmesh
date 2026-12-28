@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
@@ -47,7 +49,15 @@ type Message struct {
 type Config struct {
 	StateDir        string
 	LlamaServerPath string
-	ContextSize     int
+	// ContextSize is the context of every executor, at most and by default
+	// 4,096 tokens. A Local chat may get more, see contextFor.
+	ContextSize int
+	// NoGPU says that this PC has no graphics device, so automatic offload is
+	// not tried.
+	NoGPU bool
+	// FreeMemory returns the memory available now in bytes, 0 if unknown.
+	// Defaults to the hardware sample.
+	FreeMemory func() uint64
 	// GPU requests full GPU offload for every executor and fails closed when
 	// the accelerator does not take the model (developer/strict mode).
 	GPU bool
@@ -157,10 +167,14 @@ type serverProc struct {
 	dir       string
 	modelID   string
 	embedding bool
-	client    *http.Client
-	done      chan struct{}
-	waitErr   error
-	log       *tailBuffer
+	context   int // tokens
+	// starts is where shortened chats start, by the hash of their first
+	// message. Guarded by Manager.mu.
+	starts  map[[sha256.Size]byte]int
+	client  *http.Client
+	done    chan struct{}
+	waitErr error
+	log     *tailBuffer
 	// users counts Local requests in progress and uses counts all of them, so
 	// the idle timer unloads only an executor unused since it was set. Both
 	// are guarded by Manager.mu.
@@ -178,7 +192,7 @@ type Manager struct {
 	localClient *localexec.Client
 	// gpuAutoFailed is set when an automatic GPU start failed; later Local
 	// starts go straight to CPU.
-	gpuAutoFailed bool
+	gpuAutoFailed atomic.Bool
 }
 
 // offload is how many model layers an executor puts on the GPU.
@@ -200,7 +214,7 @@ func (m *Manager) offloadFor(local, embedding bool) offload {
 	switch {
 	case m.cfg.GPU:
 		return offloadAll
-	case local && !embedding && m.cfg.GPUAuto && !m.gpuAutoFailed:
+	case local && !embedding && m.cfg.GPUAuto && !m.cfg.NoGPU && !m.gpuAutoFailed.Load():
 		return offloadAuto
 	}
 	return offloadNone
@@ -214,7 +228,7 @@ func (m *Manager) GPUStatus() string {
 	switch {
 	case m.cfg.GPU:
 		return "strict"
-	case m.cfg.GPUAuto && m.gpuAutoFailed:
+	case m.cfg.GPUAuto && m.gpuAutoFailed.Load():
 		return "cpu-fallback"
 	case m.cfg.GPUAuto:
 		return "auto"
@@ -230,13 +244,14 @@ func New(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	if cfg.ContextSize <= 0 {
-		cfg.ContextSize = 4096
+		cfg.ContextSize = defaultContext
 	}
-	if cfg.ContextSize > 4096 {
-		// The dev machine has an 8 GB GPU and crashes on large KV budgets;
-		// keep the MVP advertised context bounded until the GPU profiles are
-		// properly tested.
-		return nil, fmt.Errorf("infer: context %d exceeds MVP safe cap 4096", cfg.ContextSize)
+	if cfg.ContextSize > defaultContext {
+		// A larger context pushes layers off a small graphics card.
+		return nil, fmt.Errorf("infer: context %d exceeds the safe cap %d", cfg.ContextSize, defaultContext)
+	}
+	if cfg.FreeMemory == nil {
+		cfg.FreeMemory = func() uint64 { return hardware.SampleSystem(cfg.StateDir).RAMAvailableBytes }
 	}
 	if cfg.StartTimeout <= 0 {
 		cfg.StartTimeout = 45 * time.Second
@@ -334,13 +349,13 @@ func defaultGPUVerify(ctx context.Context, pid int) bool {
 	return false
 }
 
-func (m *Manager) buildArgs(host, port, modelPath string, embedding bool, mode offload) []string {
+func (m *Manager) buildArgs(host, port, modelPath string, embedding bool, mode offload, contextSize int) []string {
 	args := []string{
 		"--host", host,
 		"--no-webui",
 		"--log-disable",
 		"-m", modelPath,
-		"-c", strconv.Itoa(m.cfg.ContextSize),
+		"-c", strconv.Itoa(contextSize),
 	}
 	if port != "" {
 		args = append(args, "--port", port)
@@ -495,7 +510,7 @@ func (m *Manager) startLocked(modelID, modelPath string, local, embedding bool) 
 	if err != nil && mode == offloadAuto {
 		// A broken or sandbox-blocked GPU driver must not stop Local
 		// inference: retry once on CPU without loading the GPU backend.
-		m.gpuAutoFailed = true
+		m.gpuAutoFailed.Store(true)
 		log.Printf("infer: GPU start failed, Local inference continues on CPU: %s", firstLine(err.Error()))
 		return m.startModeLocked(modelID, modelPath, local, embedding, offloadNone)
 	}
@@ -516,6 +531,19 @@ func firstLine(s string) string {
 }
 
 func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bool, mode offload) (*serverProc, error) {
+	contextSize := m.cfg.ContextSize
+	if local && !embedding {
+		contextSize = m.contextFor(modelPath, mode)
+	}
+	proc, err := m.startContextLocked(modelID, modelPath, local, embedding, mode, contextSize)
+	if err != nil && contextSize > m.cfg.ContextSize {
+		log.Printf("infer: start with %d tokens of context failed, trying %d: %s", contextSize, m.cfg.ContextSize, firstLine(err.Error()))
+		return m.startContextLocked(modelID, modelPath, local, embedding, mode, m.cfg.ContextSize)
+	}
+	return proc, err
+}
+
+func (m *Manager) startContextLocked(modelID, modelPath string, local, embedding bool, mode offload, contextSize int) (*serverProc, error) {
 	llamaPath, err := m.llamaPath()
 	if err != nil {
 		return nil, err
@@ -550,11 +578,18 @@ func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bo
 		dir:       socketDir,
 		modelID:   modelID,
 		embedding: embedding,
+		context:   contextSize,
 		done:      make(chan struct{}),
 		log:       logBuf,
 	}
-	args := m.buildArgs(hostArg, portArg, modelPath, embedding, mode)
+	args := m.buildArgs(hostArg, portArg, modelPath, embedding, mode, contextSize)
 	if local && !embedding {
+		if mode == offloadNone {
+			// One chat at a time has the whole context. The cache keeps earlier
+			// chats for a quick return; llama-server would let it grow to 8 GiB.
+			args = append(args, "-np", "1", "--cache-ram", strconv.Itoa(chatCacheMiB),
+				"--ctx-checkpoints", strconv.Itoa(chatCheckpoints))
+		}
 		args = append(args, "--reasoning-budget", strconv.Itoa(localThinkingTokens), "--reasoning-budget-message", localThinkingEnd)
 	}
 	useBroker := local && m.cfg.LocalExecutorEndpoint != ""
@@ -701,7 +736,7 @@ func (p *serverProc) stop() {
 
 // localReplyTokens caps one Local reply. A reasoning model's thoughts count
 // toward it, so it leaves room for the answer after them. It is half of the
-// largest context.
+// default context and a quarter of the longest.
 const localReplyTokens = 2048
 
 // localThinkingTokens caps the thoughts of one Local reply, so at least half
@@ -726,7 +761,7 @@ const (
 // leave room for a reply. System messages at the start and the newest message
 // always stay.
 func (m *Manager) fitMessages(ctx context.Context, proc *serverProc, messages []Message) ([]Message, error) {
-	contextSize := m.cfg.ContextSize
+	contextSize := proc.context
 	budget := max(contextSize-localReplyTokens, contextSize/2)
 	// A token covers at least one byte, so a short conversation always fits.
 	size := 0
@@ -767,21 +802,26 @@ func (m *Manager) fitMessages(ctx context.Context, proc *serverProc, messages []
 	if used > contextSize-min(minReplyTokens, contextSize/4) {
 		return nil, ErrMessageTooLong
 	}
+	room, history := budget-used, 0
+	var fits []keptHistory
 	start := last
 	for start > system {
 		n, err := count(messages[start-1])
 		if err != nil {
 			return nil, err
 		}
-		if used+n > budget {
+		if history+n > room {
 			break
 		}
-		used += n
+		history += n
 		start--
+		// Some chat templates refuse a conversation that starts with a reply.
+		if messages[start].Role != "assistant" {
+			fits = append(fits, keptHistory{start, history})
+		}
 	}
-	// Some chat templates refuse a conversation that starts with a reply.
-	for start > system && start < last && messages[start].Role == "assistant" {
-		start++
+	if start > system {
+		start = m.steadyStart(proc, messages, system, room, fits)
 	}
 	return append(messages[:system:system], messages[start:]...), nil
 }

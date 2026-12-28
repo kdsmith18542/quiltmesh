@@ -1142,3 +1142,28 @@ func TestRetiredModelIsListedOnlyWithFiles(t *testing.T) {
 		t.Fatal("a retired model with files is not listed, so it cannot be deleted")
 	}
 }
+
+type contextExecutor struct {
+	*fakeExecutor
+	tokens int
+}
+
+func (e contextExecutor) MaxChatContext() int { return e.tokens }
+
+// The page shows how much of a chat is read on this PC, not the most the model
+// was made for.
+func TestCatalogShowsTheChatContextOfThisPC(t *testing.T) {
+	for tokens, want := range map[int]string{4096: "4K tokens on this PC", 8192: "Up to 8K tokens on this PC"} {
+		env := setup(t)
+		env.srv.executor = contextExecutor{&fakeExecutor{}, tokens}
+		var views []ModelView
+		if err := json.Unmarshal(request(env.srv.Handler(), http.MethodGet, "/api/catalog", "").Body.Bytes(), &views); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range views {
+			if embedding := v.Class == "embedding"; !embedding && v.Context != want || embedding && v.Context == want {
+				t.Errorf("%s (%s): context %q", v.ID, v.Class, v.Context)
+			}
+		}
+	}
+}

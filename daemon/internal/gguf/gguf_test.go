@@ -668,13 +668,23 @@ func TestParseKeepsTheBlockCountsOfTheArchitecture(t *testing.T) {
 		return binary.LittleEndian.AppendUint32(b, v)
 	}
 	b := binary.LittleEndian.AppendUint32([]byte("GGUF"), 3)
-	b = binary.LittleEndian.AppendUint64(b, 0) // tensors
-	b = binary.LittleEndian.AppendUint64(b, 6) // keys
+	b = binary.LittleEndian.AppendUint64(b, 0)  // tensors
+	b = binary.LittleEndian.AppendUint64(b, 12) // keys
 	b = num(b, "glm.nextn_predict_layers", tInt32, 1)
 	b = num(b, "other.block_count", tUint32, 99)
 	b = num(b, "glm.block_count", tUint32, 7)
 	b = num(b, "other.hyper_connection.count", tUint32, 9)
 	b = num(b, "glm.hyper_connection.count", tUint32, 4)
+	b = num(b, "glm.context_length", tUint32, 32768)
+	b = num(b, "glm.embedding_length", tUint32, 640)
+	b = num(b, "glm.attention.head_count", tUint32, 10)
+	b = num(b, "glm.attention.key_length", tUint32, 100)
+	b = binary.LittleEndian.AppendUint32(str(b, "glm.attention.head_count_kv"), tArray) // given per layer
+	b = binary.LittleEndian.AppendUint64(binary.LittleEndian.AppendUint32(b, tInt32), 3)
+	for _, n := range []uint32{2, 5, 0} {
+		b = binary.LittleEndian.AppendUint32(b, n)
+	}
+	b = num(b, "other.attention.value_length", tUint32, 9)
 	b = str(binary.LittleEndian.AppendUint32(str(b, keyArchitecture), tString), "glm")
 	f, err := Parse(bytes.NewReader(b), uint64(len(b)))
 	if err != nil {
@@ -682,5 +692,9 @@ func TestParseKeepsTheBlockCountsOfTheArchitecture(t *testing.T) {
 	}
 	if f.BlockCount != 7 || f.NextNPredictLayers != 1 || f.ResidualStreams != 4 {
 		t.Fatalf("block count %d, next-token layers %d, residual streams %d", f.BlockCount, f.NextNPredictLayers, f.ResidualStreams)
+	}
+	// 7 layers, 5 heads, keys of 100 and values of 640/10, 2 bytes each.
+	if f.ContextLength != 32768 || f.ContextTokenBytes != 7*5*164*2 {
+		t.Fatalf("context %d tokens of %d bytes", f.ContextLength, f.ContextTokenBytes)
 	}
 }
