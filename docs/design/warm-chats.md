@@ -1,8 +1,8 @@
 # Keeping chats warm
 
-Status: proposed (27 Dec 2026). Stage 1 is written in the Skippy fork and
-measured on a processor; it is not released. No donor keeps anything between
-replies yet.
+Status: proposed (27 Dec 2026). Stages 1 and 2 are written in the Skippy fork
+and measured on processors; neither is released. No donor keeps anything
+between replies yet.
 
 ## Intent
 
@@ -59,10 +59,12 @@ of it is unchanged. A relay can guess the same from the smaller messages.
    without them. A labelled prompt does not use the shortcuts that repeat a
    kept token, so every reply is computed. A prompt that carries neither IDs
    nor labels is never cached: two of one length would look the same.
-2. **Forgetting** (Skippy). Kept state gets an idle limit. Today it leaves only
-   when room is needed or the stage unloads, and on a busy donor that could be
-   hours. Dropped state is also overwritten, as 06 #51 asks; removing it from
-   the cache may only free the memory.
+2. **Forgetting** (Skippy). Kept state gets an idle limit, set with
+   `--prefix-cache-idle-secs`. State unused for that long is dropped and
+   overwritten, which happens at most a quarter of the limit, or 30 seconds,
+   late. The engine zeroes free attention cells and, once no request is running,
+   its working buffers. Skippy zeroes larger blocks of its own memory as it
+   frees them. If the engine cannot do this for a model, nothing is kept.
 3. **Proof on a real chain.** The same chat with and without reuse, on two
    stages: same replies at temperature 0, time to the first word, memory, and a
    second chat with the same text that must not get faster. Also a chat that was
@@ -104,6 +106,35 @@ reuse, and no token ID was found in what later stages received.
 
 Not measured: graphics cards, long prompts, large models, and real links.
 
+### What is left in memory
+
+The same model on two stages, with a limit of 10 seconds. After two messages the
+donors' memory was searched for samples of the chat's state and for its token
+IDs, then searched again once the limit had passed.
+
+| Found | Without a limit | With a limit, after it passed |
+|---|---|---|
+| Chat state, either donor | All samples | None |
+| Token IDs, first donor | 10 of 10 samples | 0 of 10 |
+| Token IDs, second donor | None | None |
+
+- What still differed from before the chat was about 1 MiB per donor. Two
+  different chats left the same kind of data there: addresses, layer names and
+  counters.
+- A finer search of the first donor, for every run of three token IDs, found 2
+  of 906. Blocks under 256 bytes are not overwritten.
+- The next message was computed in full, with the same reply, and the one after
+  it reused state again. The limit did not slow a reused message.
+- With an engine that cannot overwrite, both stages kept nothing.
+
+Not covered yet:
+
+- Working buffers inside graphics drivers and graphics backends.
+- On a donor that is never idle, the working buffers hold the latest requests.
+- Models that keep more than plain attention state, such as Qwen4. With a limit
+  they get no reuse.
+- Shared mode stopping or a lease being revoked, which stage 4 has to handle.
+
 ## Open questions
 
 - Decision 06 #51 allows state in memory with an idle limit, but its amendment
@@ -112,6 +143,6 @@ Not measured: graphics cards, long prompts, large models, and real links.
 - How long to keep state. Five minutes would match the loaded stage.
 - How much of a donor's memory share may go to it, and whose is dropped first.
 - Models with recurrent layers, such as Qwen4, resume only at saved points, so
-  they may gain less.
+  they may gain less. Their state also needs its own overwriting first.
 - How to trim a chat that outgrows its context. Trimming a little on every
   message would lose all reuse each time; trimming more, less often, would not.
