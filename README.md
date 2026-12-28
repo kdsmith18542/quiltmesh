@@ -29,7 +29,7 @@ donation, seeding and peer traffic.
 | **Daemon** (`daemon/cmd/qm-daemon`) | Go service behind the app: catalogue, verified downloads, local `llama-server` supervision, Shared mode requester and donor, loopback API. |
 | **Governor** (`daemon/cmd/qm-governor`) | Separate watchdog that owns the donation caps. It leases work to the daemon, meters CPU/GPU duty and memory, and kills donor work that exceeds a cap. The app can only lower caps; raising them needs a native OS approval. |
 | **Transfer sidecar** (`sidecar/`) | iroh-based peer transfer: verified pieces, seeding, LAN and tracker discovery. |
-| **Stage runtime** | Pinned [Skippy fork](https://github.com/kdsmith18542/Skippy-QM) for Linux donor stage chains (CPU, Vulkan and CUDA). |
+| **Stage runtime** | Pinned [Skippy fork](https://github.com/kdsmith18542/Skippy-QM) for donor stage chains on Linux and Windows (CPU and Vulkan; CUDA on Linux). |
 | **Network services** | Tracker, relays, mirror, catalogue, update and model-request services (`daemon/cmd/qm-*`, `infra/`). |
 
 Donation is enforced by the operating system as well as by the governor:
@@ -53,7 +53,7 @@ Pre-release. Working today:
 - Shared mode chat and embeddings over relays, with signed receipts,
   spot checks and denylist (the blind-token priority issuer is built but
   not yet deployed).
-- Shared mode donor stage chains on Linux with automatic slice assignment,
+- Shared mode donor stage chains on Linux and Windows with automatic slice assignment,
   a waiting line, warm stage workers and a live development rollout
   ([P6](spikes/results/P6.md),
   [design](docs/design/shared-mode-assignment.md)); public builds keep
@@ -70,7 +70,7 @@ Still open:
   ([P7](spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay),
   [moe-pipeline](docs/design/moe-pipeline.md)), not yet through the whole app.
   Cross-host GPU chains have run through the daemon's Shared chat path on two
-  rented GPUs with a test tracker and the public relay, including automatic
+  remote GPUs with a test tracker and the public relay, including automatic
   slices and draft guessing; longer contexts and wider real-home
   donor/network tests remain.
 - macOS donor stage chains.

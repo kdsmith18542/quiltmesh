@@ -23,14 +23,15 @@ Qwen3 0.6B, default 10% envelopes) are in
 [05 Phase 3](05-roadmap-kill-gates.md#phase-3--shared-mode-inference-v2).
 Planned chain routing, automatic layer assignment, tracker capacity and
 waiting line, streaming Shared chat in the daemon and app, warm stages and
-the Linux development packaging are built and tested in the lab (CPU, Vulkan
+the Linux and Windows development packaging are built and tested in the lab (CPU, Vulkan
 GPU and warm-stage runs, Qwen3 8B,
 [P6](spikes/results/P6.md)) and exercised in the live development rollout,
 including the public relay and a requester on a separate network; public
 builds keep Shared inference off. A cross-host Qwen3 8B chain has since run
-through the daemon's Shared chat path on two rented GPUs with a test tracker
+through the daemon's Shared chat path on two remote GPUs with a test tracker
 and the public relay, with automatic slices and draft guessing on by default.
-Still open: route and operator controls, measured speed estimate, contexts
+Windows donors have served a full chain from the installed app. Still open:
+route and operator controls, measured speed estimate, contexts
 beyond 4,096 tokens, wider NAT/home-network measurements, macOS donors, DeepSeek-class MoE placement and the private-network runtime.
 
 ## 1. Scope and invariants

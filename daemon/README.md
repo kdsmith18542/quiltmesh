@@ -63,6 +63,11 @@ Go daemon behind the Tauri UI.
   used for Local chat or seeded. A slice is deleted once the full model is
   downloaded, and fetched again if that model is deleted; slices of other
   manifests are deleted when the donor is set up.
+- A chain stage that fails to load because of the graphics driver is loaded
+  once more. If that fails too, an automatic donor goes on with the CPU until
+  the graphics card is turned off and on in the app or the daemon restarts.
+  After three other failed loads in a row it leaves for 10 minutes. Offers
+  whose stages do not cover the model exactly are refused.
 - Streams OpenAI-compatible chat completions from llama-server over SSE to
   the UI. Prompts are never logged. Privacy hygiene: `llama-server` runs
   with `--log-disable`, runtime stdout/stderr is discarded after startup,
@@ -306,7 +311,7 @@ Go daemon behind the Tauri UI.
   exercised in the live development rollout, including a requester on a
   separate network and ordinary/maintainer chain stages. Public builds keep
   Shared inference off. A cross-host Qwen3 8B chain has since run through the
-  daemon's Shared chat path with two rented GPUs, automatic slices and draft
+  daemon's Shared chat path with two remote GPUs, automatic slices and draft
   guessing on by default. Public issuer deployment, multi-instance issuer
   state, wider home-network packet captures, GPU ONNX pipelines at real model
   scale, MoE expert routing and the private-network runtime remain open.

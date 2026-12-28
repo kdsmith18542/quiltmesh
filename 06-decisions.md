@@ -760,17 +760,13 @@ list keeps the open decisions and work.
   B3–B7): long context, mixed backends in one route, model update
   rollover, donor-to-donor slice seeding and a mirror egress budget, and
   an opt-in field metric set.
-- **Relay forwarding chain** ([speed-and-capacity](docs/design/speed-and-capacity.md)):
-  the relay passes encrypted stage outputs donor to donor on a
-  requester-signed route instead of through the requester.
 - **MoE slices** ([moe-pipeline](docs/design/moe-pipeline.md#proposals-needing-a-decision-06)):
-  requester-local embedding and head (a ~420 MiB kit), 4-bit weights in
-  slices (`MatMulNBits` contrib op or load-time dequant), `TopK` in the
-  op allowlist, per-route context limits.
+  the requester kit (#57) and per-route context limits. The ONNX proposals
+  there are superseded by #50.
 - **Shared mode inference:** set Phase 3 throughput targets from
   measurements under default caps; measure DeepSeek-class MoE bandwidth
   and latency (co-located first, then volunteers); resolve
   [09](09-shared-inference-routing.md) §9.
-- **Catalogue and requests:** app page and maintainer moderation UI for
-  the request board; anti-abuse tuning and moderation runbook
+- **Catalogue and requests:** anti-abuse tuning and a moderation runbook
+  for the request board
   ([10](10-model-catalogue-and-requests.md) §6–8).
