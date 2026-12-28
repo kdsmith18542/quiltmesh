@@ -652,14 +652,6 @@ fn json_number_at(value: &serde_json::Value, path: &[&str]) -> Result<f64, Strin
         .ok_or_else(|| "invalid governor envelope".to_string())
 }
 
-fn on_off(v: bool) -> &'static str {
-    if v {
-        "ON"
-    } else {
-        "OFF"
-    }
-}
-
 fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String> {
     if !env.is_object() {
         return Err("invalid governor envelope".to_string());
@@ -681,44 +673,49 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
         None | Some(serde_json::Value::Null) => 0.0,
         Some(_) => json_number_at(env, &["sharePct"])?,
     };
-    let share_line = if operator {
-        String::new()
-    } else {
-        format!(
-            "Share of this PC: {share_pct:.0}% of CPU and GPU time, memory and graphics memory\n"
-        )
-    };
     let when = if json_bool_at(env, &["guards", "idleOnly"])? {
-        "only while this PC is idle"
+        "Only while you are not using this PC."
     } else {
-        "always, also while you are using this PC"
+        "Also while you are using this PC."
     };
     let disk_bytes = json_number_at(env, &["resources", "disk", "maxBytes"])?;
-    let lease_ms = json_number_at(env, &["leaseMs"])?;
     let gib = 1024.0 * 1024.0 * 1024.0;
+    if !shared && !net {
+        return Ok("Turn off all sharing?\n\nChats run only on this PC.".to_string());
+    }
+    let mut parts = vec!["Use these sharing settings?".to_string()];
+    if cpu || gpu {
+        // The share caps both, as the governor does. A maintainer's PC has none.
+        let cap = |pct: f64| if operator { pct } else { pct.min(share_pct) };
+        let mut uses = Vec::new();
+        if cpu {
+            uses.push(format!("{:.0}% of the processor", cap(cpu_pct)));
+        }
+        if gpu {
+            uses.push(format!(
+                "{:.0}% of the graphics card and {:.1} GB of its memory",
+                cap(gpu_pct),
+                vram_bytes / gib
+            ));
+        }
+        uses.push(format!("{:.1} GB of memory", ram_bytes / gib));
+        uses.push(format!("{:.0} GB of disk", disk_bytes / gib));
+        parts.push(format!(
+            "This PC helps run models for others, with up to:\n\u{2022} {}\n{when}",
+            uses.join("\n\u{2022} ")
+        ));
+    }
     // Sharing exposes this PC's address, in either mode (06 #47).
-    let ip_line = if net {
-        "Sharing your downloads lets the people downloading them and the tracker see your IP address and which models you share.\n\n"
-    } else {
-        ""
-    };
-    Ok(format!(
-        "Shared mode: {}\nShare: {}\n\n{}Network seeding donation: {} (up to {:.1}% of upload)\nCPU donation: {} (up to {:.1}% duty)\nGPU donation: {} (up to {:.1}% duty)\nRAM allowance: {:.1} GiB\nGraphics memory allowance: {:.1} GiB\nDisk cache allowance: {:.1} GiB\nLease: {:.0} ms\n\n{}Shared mode can run work on other people's machines and lets donors read the prompts and answers they compute; a malicious host can inspect its machine. Local inference remains private. You can lower limits, disable resources or leave Shared mode at any time.",
-        on_off(shared),
-        when,
-        share_line,
-        on_off(net),
-        up_pct,
-        on_off(cpu),
-        cpu_pct,
-        on_off(gpu),
-        gpu_pct,
-        ram_bytes / gib,
-        vram_bytes / gib,
-        disk_bytes / gib,
-        lease_ms,
-        ip_line
-    ))
+    if net {
+        parts.push(format!(
+            "Models you downloaded are shared, with up to {up_pct:.0}% of your upload. The people downloading them and our servers can see your IP address and which models you share."
+        ));
+    }
+    if shared {
+        parts.push("The PCs that help with a Shared chat can read it.".to_string());
+    }
+    parts.push("You can change this at any time.".to_string());
+    Ok(parts.join("\n\n"))
 }
 
 #[cfg(target_os = "linux")]
@@ -748,7 +745,7 @@ fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
         &[
             "--question",
             "--title",
-            "Quiltmesh native approval",
+            "Quiltmesh",
             "--width",
             "480",
             "--ok-label",
@@ -763,7 +760,7 @@ fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
     }
     if let Some(v) = run_confirm_program(
         "kdialog",
-        &["--title", "Quiltmesh native approval", "--yesno", summary],
+        &["--title", "Quiltmesh", "--yesno", summary],
     )? {
         return Ok(v);
     }
@@ -771,7 +768,7 @@ fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
         "yad",
         &[
             "--title",
-            "Quiltmesh native approval",
+            "Quiltmesh",
             "--text",
             summary,
             "--button=Cancel:1",
@@ -786,7 +783,7 @@ fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
 #[cfg(target_os = "macos")]
 fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
     let script = r#"on run argv
-display dialog (item 1 of argv) with title "Quiltmesh native approval" buttons {"Cancel", "Approve"} default button "Approve" cancel button "Cancel"
+display dialog (item 1 of argv) with title "Quiltmesh" buttons {"Cancel", "Approve"} default button "Approve" cancel button "Cancel"
 end run"#;
     let out = Command::new("osascript")
         .args(["-e", script, summary])
@@ -804,7 +801,7 @@ end run"#;
 
 #[cfg(target_os = "windows")]
 fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
-    let script = "Add-Type -AssemblyName PresentationFramework; $r=[System.Windows.MessageBox]::Show($env:QUILTMESH_DIALOG_TEXT,'Quiltmesh native approval',[System.Windows.MessageBoxButton]::YesNo,[System.Windows.MessageBoxImage]::Warning); if ($r -eq [System.Windows.MessageBoxResult]::Yes) { Write-Output 'Yes' } else { Write-Output 'No' }";
+    let script = "Add-Type -AssemblyName PresentationFramework; $r=[System.Windows.MessageBox]::Show($env:QUILTMESH_DIALOG_TEXT,'Quiltmesh',[System.Windows.MessageBoxButton]::YesNo,[System.Windows.MessageBoxImage]::Warning); if ($r -eq [System.Windows.MessageBoxResult]::Yes) { Write-Output 'Yes' } else { Write-Output 'No' }";
     let out = Command::new("powershell.exe")
         .args(["-NoProfile", "-Sta", "-Command", script])
         .env("QUILTMESH_DIALOG_TEXT", summary)
@@ -1176,28 +1173,40 @@ mod tests {
     #[test]
     fn summary_contains_expected_fields_and_rejects_malformed() {
         let summary = governor_confirmation_text(&sample_envelope()).unwrap();
-        assert!(summary.contains("Shared mode: ON"));
-        assert!(summary.contains("Network seeding donation: ON"));
+        assert!(summary.contains("shared, with up to 10% of your upload"));
         assert!(summary.contains("see your IP address"));
-        assert!(summary.contains("Share: only while this PC is idle"));
-        assert!(summary.contains("donors read the prompts"));
-        // An envelope without a share shows 0%.
-        assert!(summary.contains("Share of this PC: 0%"));
-        let mut always = sample_envelope();
-        always["guards"]["idleOnly"] = json!(false);
-        let summary = governor_confirmation_text(&always).unwrap();
-        assert!(summary.contains("Share: always, also while you are using this PC"));
+        assert!(summary.contains("The PCs that help with a Shared chat can read it."));
+        assert!(!summary.contains("helps run models"));
         let mut shared = sample_envelope();
-        shared["sharePct"] = json!(50);
+        shared["resources"]["network"]["enabled"] = json!(false);
+        shared["resources"]["cpu"] = json!({"enabled": true, "dutyPct": 50});
+        // An envelope without a share shows 0%.
         let summary = governor_confirmation_text(&shared).unwrap();
-        assert!(summary.contains("Share of this PC: 50%"));
-        assert!(summary.contains("Graphics memory allowance: 1.0 GiB"));
+        assert!(summary.contains("0% of the processor"));
+        assert!(!summary.contains("IP address"));
+        assert!(!summary.contains("graphics card"));
+        shared["resources"]["gpu"]["enabled"] = json!(true);
+        shared["resources"]["gpu"]["dutyPct"] = json!(50);
+        shared["sharePct"] = json!(25);
+        let summary = governor_confirmation_text(&shared).unwrap();
+        assert!(summary.contains("25% of the processor"));
+        assert!(summary.contains("25% of the graphics card and 1.0 GB of its memory"));
+        assert!(summary.contains("2.0 GB of memory"));
+        assert!(summary.contains("50 GB of disk"));
+        assert!(summary.contains("Only while you are not using this PC."));
+        shared["guards"]["idleOnly"] = json!(false);
+        let summary = governor_confirmation_text(&shared).unwrap();
+        assert!(summary.contains("Also while you are using this PC."));
         shared["sharePct"] = json!("lots");
         assert!(governor_confirmation_text(&shared).is_err());
-        shared["sharePct"] = json!(50);
+        shared["sharePct"] = json!(25);
         shared["operator"] = json!(true);
-        let operator_summary = governor_confirmation_text(&shared).unwrap();
-        assert!(!operator_summary.contains("Share of this PC"));
+        let summary = governor_confirmation_text(&shared).unwrap();
+        assert!(summary.contains("50% of the processor"));
+        let mut off = sample_envelope();
+        off["sharedMode"] = json!(false);
+        off["resources"]["network"]["enabled"] = json!(false);
+        assert!(governor_confirmation_text(&off).unwrap().starts_with("Turn off all sharing?"));
         assert!(governor_confirmation_text(&json!({"sharedMode": true})).is_err());
         assert!(governor_confirmation_text(&json!([])).is_err());
     }
@@ -1243,7 +1252,7 @@ mod tests {
         .unwrap();
         assert!(prepared);
         assert_eq!(out["approved"], true);
-        assert!(shown.contains("Shared mode: ON"));
+        assert!(shown.contains("Use these sharing settings?"));
         let req = handle.join().unwrap();
         assert!(req.starts_with("PUT /api/governor/native HTTP/1.1\r\n"));
         assert!(req.contains("Authorization: Bearer local-secret\r\n"));

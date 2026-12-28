@@ -80,10 +80,18 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
     let update = newer(&app)
         .await?
         .ok_or_else(|| "there is no newer version".to_string())?;
-    update
-        .download_and_install(|_, _| {}, || {})
+    // The download is checked against the update key before it is returned.
+    let package = update
+        .download(|_, _| {}, || {})
         .await
         .map_err(|err| err.to_string())?;
+    #[cfg(target_os = "linux")]
+    let installed = bundle_type() == Some(BundleType::Deb) && install_deb(&package)?;
+    #[cfg(not(target_os = "linux"))]
+    let installed = false;
+    if !installed {
+        update.install(package).map_err(|err| err.to_string())?;
+    }
     // Both raise RunEvent::Exit, which stops the services first.
     if std::env::var_os("APPIMAGE").is_some() {
         REOPEN.store(true, Ordering::SeqCst);
@@ -92,6 +100,40 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
         app.request_restart();
     }
     Ok(())
+}
+
+/// Installs a checked .deb with the system's password window. The updater would
+/// ask again in a window of its own after a refusal. Returns false if this
+/// system has no such window, and the updater should try its other ways.
+#[cfg(target_os = "linux")]
+fn install_deb(package: &[u8]) -> Result<bool, String> {
+    let dir = tempfile::Builder::new()
+        .prefix("quiltmesh-update")
+        .tempdir()
+        .map_err(|err| err.to_string())?;
+    let path = dir.path().join("package.deb");
+    std::fs::write(&path, package).map_err(|err| err.to_string())?;
+    match std::process::Command::new("pkexec")
+        .args(["dpkg", "-i"])
+        .arg(&path)
+        .status()
+    {
+        Ok(status) => pkexec_result(status.code()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// pkexec exits with 126 when its window is closed and 127 when it could not
+/// ask or was not allowed; any other code is dpkg's.
+#[cfg(target_os = "linux")]
+fn pkexec_result(code: Option<i32>) -> Result<bool, String> {
+    match code {
+        Some(0) => Ok(true),
+        Some(126) => Err("the password window was closed".to_string()),
+        Some(127) => Ok(false),
+        _ => Err("the package could not be installed".to_string()),
+    }
 }
 
 /// Set when an updated AppImage is to be opened once this one has exited.
@@ -125,5 +167,15 @@ mod tests {
         assert!(!can_update("", Some(BundleType::Msi)));
         assert!(!can_update("key", Some(BundleType::App)));
         assert!(!can_update("key", None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_closed_password_window_is_not_asked_again() {
+        assert_eq!(pkexec_result(Some(0)), Ok(true));
+        assert!(pkexec_result(Some(126)).is_err());
+        assert_eq!(pkexec_result(Some(127)), Ok(false));
+        assert!(pkexec_result(Some(1)).is_err());
+        assert!(pkexec_result(None).is_err());
     }
 }
