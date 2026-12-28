@@ -1,10 +1,19 @@
 package infer
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"os/exec"
+	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 )
 
 const (
@@ -13,6 +22,11 @@ const (
 	// would keep people waiting too long: a processor reads a few dozen tokens
 	// a second on an 8B model.
 	longContext = 8192
+	// cardContext is the most a Local chat gets on a graphics card.
+	cardContext = 32768
+	// minCardBytes is the least card memory a longer context is tried on. It
+	// leaves out graphics built into the processor.
+	minCardBytes = 6 << 30
 	// chatCacheMiB bounds llama-server's cache of earlier chats. It always
 	// keeps the latest one, however large.
 	chatCacheMiB = 1024
@@ -24,49 +38,179 @@ const (
 	freeAfterLoad = 2 << 30
 )
 
-// MaxChatContext is the longest context a Local chat can get on this PC. A
-// model may get less when memory is short. It does not wait for a model that
-// is loading.
-func (m *Manager) MaxChatContext() int {
-	return m.maxContext(m.offloadFor(true, false))
+// contextPlan is the context to start an executor with. With fitArch, the
+// model's architecture, llama-server picks the longest context up to size that
+// leaves the whole model on the graphics card.
+type contextPlan struct {
+	size    int
+	fitArch string
 }
 
-// maxContext keeps the default context on a graphics card: a longer one
-// can push layers of the model off it.
-func (m *Manager) maxContext(mode offload) int {
-	if m.cfg.ContextSize < defaultContext || mode != offloadNone {
-		return m.cfg.ContextSize
+// modelHeader is what the context choice needs of a GGUF header.
+type modelHeader struct {
+	arch                        string
+	context, tokenBytes, length uint64
+}
+
+func (m *Manager) header(modelPath string) (modelHeader, bool) {
+	st, err := os.Stat(modelPath)
+	if err != nil {
+		return modelHeader{}, false
 	}
-	return longContext
-}
-
-// contextFor picks the context a Local chat model is loaded with: the longest
-// this PC allows, if the model was made for it and memory has room for the
-// model, that context twice (llama-server keeps a copy of the chat before)
-// and freeAfterLoad.
-func (m *Manager) contextFor(modelPath string, mode offload) int {
-	size := m.maxContext(mode)
-	if size <= m.cfg.ContextSize {
-		return m.cfg.ContextSize
+	if v, ok := m.headers.Load(modelPath); ok && v.(modelHeader).length == uint64(st.Size()) {
+		return v.(modelHeader), true
 	}
 	f, err := os.Open(modelPath)
 	if err != nil {
-		return m.cfg.ContextSize
+		return modelHeader{}, false
 	}
 	defer f.Close()
-	st, err := f.Stat()
+	g, err := gguf.Parse(f, uint64(st.Size()))
+	if err != nil || g.ContextTokenBytes == 0 || g.ContextLength == 0 {
+		return modelHeader{}, false
+	}
+	h := modelHeader{g.Architecture, g.ContextLength, g.ContextTokenBytes, g.Size}
+	m.headers.Store(modelPath, h)
+	return h, true
+}
+
+// maxContext is the longest context tried for a Local chat on this PC.
+func (m *Manager) maxContext(mode offload) int {
+	switch {
+	case m.cfg.ContextSize < defaultContext:
+	case mode == offloadNone:
+		return longContext
+	case mode == offloadAuto && m.cfg.CardBytes >= minCardBytes:
+		return cardContext
+	}
+	return m.cfg.ContextSize
+}
+
+// MaxChatContext is about the longest context a Local chat with a model of
+// modelBytes can get on this PC. modelPath is empty while the model is not
+// downloaded. It does not wait for a model that is loading.
+func (m *Manager) MaxChatContext(modelPath string, modelBytes uint64) int {
+	mode := m.offloadFor(true, false)
+	size := m.maxContext(mode)
+	if size <= defaultContext || mode == offloadNone {
+		return size
+	}
+	tokenBytes := uint64(128 << 10) // as much as most models of the catalogue
+	if modelPath != "" {
+		if h, ok := m.header(modelPath); ok {
+			tokenBytes = h.tokenBytes
+		}
+	}
+	used := modelBytes + gpuFreeMiB<<20 + 512<<20 // work memory
+	if m.cfg.CardBytes <= used {
+		return defaultContext
+	}
+	fits := (m.cfg.CardBytes - used) / tokenBytes / 1024 * 1024
+	return int(max(defaultContext, min(uint64(size), fits)))
+}
+
+// contextFor picks the context a Local chat model is loaded with: the longest
+// this PC allows that the model was made for and memory has room for. On the
+// processor that is room for the model, the context twice (llama-server keeps
+// a copy of the chat before) and freeAfterLoad. On a graphics card only the
+// copy needs main memory, and llama-server fits the rest to the card.
+func (m *Manager) contextFor(modelPath string, mode offload) contextPlan {
+	longest := m.maxContext(mode)
+	plan := contextPlan{size: m.cfg.ContextSize}
+	if longest <= m.cfg.ContextSize {
+		return plan
+	}
+	h, ok := m.header(modelPath)
+	if !ok {
+		return plan
+	}
+	free := m.cfg.FreeMemory()
+	for size := longest; size > m.cfg.ContextSize; size /= 2 {
+		need := uint64(size)*h.tokenBytes + freeAfterLoad
+		if mode == offloadNone {
+			need += h.length + uint64(size)*h.tokenBytes
+		}
+		if h.context < uint64(size) || free < need {
+			continue
+		}
+		plan.size = size
+		if mode == offloadAuto {
+			plan.fitArch = h.arch
+		}
+		break
+	}
+	return plan
+}
+
+// cardUsable asks llama-server whether it can use a graphics card. Without a
+// working driver it would start anyway and run on the processor.
+func (m *Manager) cardUsable() error {
+	llamaPath, err := m.llamaPath()
 	if err != nil {
-		return m.cfg.ContextSize
+		return err
 	}
-	header, err := gguf.Parse(f, uint64(st.Size()))
-	if err != nil || header.ContextTokenBytes == 0 || header.ContextLength < uint64(size) {
-		return m.cfg.ContextSize
+	// llama-server exits with an error if there is no such device, and
+	// otherwise after the list. The helper reports only how it ended.
+	args := []string{"--device", "Vulkan0", "--list-devices"}
+	ended := make(chan error, 1)
+	var stop func()
+	if m.cfg.LocalExecutorEndpoint != "" {
+		client, err := m.localExecutorClientLocked()
+		if err != nil {
+			return err
+		}
+		pid, err := client.SpawnWith(llamaPath, args, "", localexec.SpawnOptions{GPU: true})
+		if err != nil {
+			return err
+		}
+		stop = func() { _ = client.Stop(pid) }
+		exit := client.Wait(pid)
+		go func() { ended <- localexec.ExitError(<-exit) }()
+	} else {
+		cmd := exec.Command(llamaPath, args...)
+		cmd.Env = localexec.WithGPUBackend(os.Environ(), llamaPath, true)
+		setProcAttrs(cmd)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		stop = func() { _ = cmd.Process.Kill() }
+		go func() { ended <- cmd.Wait() }()
 	}
-	need := header.Size + 2*uint64(size)*header.ContextTokenBytes + freeAfterLoad
-	if m.cfg.FreeMemory() < need {
-		return m.cfg.ContextSize
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(15 * time.Second):
+		stop()
+		return errors.New("no answer")
 	}
-	return size
+}
+
+// chosenContext asks llama-server which context it picked.
+func (m *Manager) chosenContext(proc *serverProc, longest int) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://llama/props", nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+proc.key)
+	resp, err := proc.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	var props struct {
+		Settings struct {
+			Context int `json:"n_ctx"`
+		} `json:"default_generation_settings"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&props); err != nil {
+		return 0, err
+	}
+	if size := props.Settings.Context; size >= defaultContext && size <= longest {
+		return size, nil
+	}
+	return 0, fmt.Errorf("llama-server chose a context of %d", props.Settings.Context)
 }
 
 // keptHistory is a possible start of a shortened conversation and the tokens

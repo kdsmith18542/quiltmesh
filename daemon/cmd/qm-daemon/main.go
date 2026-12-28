@@ -174,7 +174,7 @@ func main() {
 	uplinkMbit := flag.Float64("uplink-mbit", 0, "upload speed in Mbit/s that the upload limit is a percentage of (0 measures it)")
 	downlinkMbit := flag.Float64("downlink-mbit", 0, "download speed in Mbit/s that the download limit is a percentage of (0 measures it)")
 	p2pPort := flag.Int("p2p-port", 41641, "stable UDP port for seeding (0 = random; keep one port open/mapped while sharing)")
-	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096; Local chats on the processor may get 8192)")
+	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096; Local chats may get more where this PC allows)")
 	gpu := flag.Bool("gpu", false, "strict GPU mode: full offload for every executor, failing closed if the GPU does not take the model (developers)")
 	watchStdin := flag.Bool("watch-stdin", false, "exit when stdin closes (for the Tauri supervisor)")
 	var trackerURLs []string
@@ -942,6 +942,9 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		return err
 	}
 	donorCache := newDonorSliceCachePopulator(entries, st, cacheMgr, govController, activityLog)
+	device := hardware.Detect(stateDir)
+	log.Printf("device: %s/%s, %d CPU cores, %.1f GiB RAM, GPU %q, %.1f GiB VRAM",
+		device.OS, device.Arch, device.CPUCores, float64(device.RAMTotalBytes)/(1<<30), device.GPU, device.VRAMGb)
 	exec, err := infer.New(infer.Config{
 		StateDir:              stateDir,
 		LlamaServerPath:       llamaPath,
@@ -949,6 +952,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		GPU:                   gpu,
 		GPUAuto:               *localGPUFlag == "auto",
 		NoGPU:                 hardware.NoGPU(),
+		CardBytes:             uint64(device.VRAMGb * (1 << 30)),
 		LocalCgroupProcs:      os.Getenv("QUILTMESH_LOCAL_CGROUP_PROCS"),
 		LocalExecutorEndpoint: os.Getenv("QUILTMESH_LOCAL_EXECUTOR_ENDPOINT"),
 		Activity:              activityLog,
@@ -1002,10 +1006,6 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		sharedDonor.Cache = donorCache
 		defer sharedDonor.Close()
 	}
-	device := hardware.Detect(stateDir)
-	log.Printf("device: %s/%s, %d CPU cores, %.1f GiB RAM, GPU %q, %.1f GiB VRAM",
-		device.OS, device.Arch, device.CPUCores, float64(device.RAMTotalBytes)/(1<<30), device.GPU, device.VRAMGb)
-
 	var autoD *autoDonor
 	if auto.wanted(sharedDonorConfig) {
 		donor, err := newAutoDonor(auto, chain, autoWiring{

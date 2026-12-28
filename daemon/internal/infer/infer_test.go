@@ -33,6 +33,12 @@ func TestMain(m *testing.M) {
 }
 
 func runFakeLlama() {
+	if os.Args[len(os.Args)-1] == "--list-devices" {
+		if os.Getenv("QM_FAKE_LLAMA_NO_CARD") == "1" {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	host, port := "", ""
 	for i, arg := range os.Args {
 		if arg == "--host" && i+1 < len(os.Args) {
@@ -97,6 +103,9 @@ func runFakeLlama() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"default_generation_settings":{"n_ctx":%s}}`, os.Getenv("QM_FAKE_LLAMA_FIT_CONTEXT"))
 	})
 	mux.HandleFunc("/tokenize", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
@@ -330,7 +339,7 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false, m.offloadFor(true, false), 4096), " ")
+	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false, m.offloadFor(true, false), contextPlan{size: 4096}), " ")
 	if !strings.Contains(args, "--host /tmp/sock") || !strings.Contains(args, "-c 4096") || !strings.Contains(args, "-ngl 0") || !strings.Contains(args, "--log-disable") {
 		t.Fatalf("unsafe or missing default args: %s", args)
 	}

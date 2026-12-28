@@ -4,21 +4,33 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestRealLongChat runs a chat on the processor past 4,096 tokens and past the
-// longer context, with a real llama-server and model.
+// TestRealLongChat fills a chat past 4,096 tokens and then past its context,
+// with a real llama-server and model.
 //
 //	QM_LONG_CHAT_LLAMA=<llama-server> QM_LONG_CHAT_MODEL=<gguf> go test ./internal/infer -run RealLongChat -v
+//
+// It runs on the processor, or with QM_LONG_CHAT_CARD_GB on a graphics card of
+// that size. QM_LONG_CHAT_KEEP_MIB leaves more of the card free, as on a
+// smaller one. QM_LONG_CHAT_WANT checks the chosen context.
 func TestRealLongChat(t *testing.T) {
 	llama, model := os.Getenv("QM_LONG_CHAT_LLAMA"), os.Getenv("QM_LONG_CHAT_MODEL")
 	if llama == "" || model == "" {
 		t.Skip("QM_LONG_CHAT_LLAMA and QM_LONG_CHAT_MODEL not set")
 	}
-	m, err := New(Config{StateDir: t.TempDir(), LlamaServerPath: llama, StartTimeout: 90 * time.Second})
+	cfg := Config{StateDir: t.TempDir(), LlamaServerPath: llama, StartTimeout: 90 * time.Second}
+	if card, _ := strconv.Atoi(os.Getenv("QM_LONG_CHAT_CARD_GB")); card > 0 {
+		cfg.GPUAuto, cfg.CardBytes = true, uint64(card)<<30
+	}
+	if keep := os.Getenv("QM_LONG_CHAT_KEEP_MIB"); keep != "" {
+		cfg.ExtraArgs = []string{"--fit-target", keep}
+	}
+	m, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,20 +75,26 @@ func TestRealLongChat(t *testing.T) {
 		}
 		return b.String()
 	}
-	_, first, short := ask("The password of the blue door is HERON. Remember it.\n"+notes(1, 330)+"Reply with only: OK", false)
-	proc := m.activeForTest()
-	t.Logf("context %d; first message: %v to the first word, shortened %v", proc.context, first, short)
-	if proc.context != longContext {
-		t.Fatalf("context %d, want %d", proc.context, longContext)
+	begin := time.Now()
+	_, first, _ := ask("Reply with only: OK", false)
+	chat = nil
+	size := m.activeForTest().context
+	t.Logf("context %d, mode %s; loaded and answering after %v", size, m.GPUStatus(), time.Since(begin))
+	if want := os.Getenv("QM_LONG_CHAT_WANT"); want != "" && want != strconv.Itoa(size) {
+		t.Errorf("context %d, want %s", size, want)
 	}
-	var reply string
-	reply, first, short = ask("What is the password of the blue door? Reply with only the password.", true)
-	t.Logf("follow-up: %v, shortened %v: %q", first, short, reply)
+	// A note takes about 17 tokens.
+	room := (size - replyTokens(size)) / 17
+	_, first, short := ask("The password of the blue door is HERON. Remember it.\n"+notes(1, room*8/10)+"Reply with only: OK", false)
+	t.Logf("first message of about %d tokens: %v to the first word, shortened %v", room*8/10*17, first, short)
+	begin = time.Now()
+	reply, first, short := ask("What is the password of the blue door? Reply with only the password.", true)
+	t.Logf("follow-up: %v, whole reply %v, shortened %v: %q", first, time.Since(begin), short, reply)
 	if short || !strings.Contains(reply, "HERON") {
 		t.Errorf("the start of the chat was forgotten")
 	}
-	for i := range 5 {
-		_, first, short = ask(notes(1000+100*i, 25)+"Reply with only: OK", false)
-		t.Logf("turn %d: %v, shortened %v", i+3, first, short)
+	for i := range 6 {
+		_, first, short = ask(notes(5000+1000*i, room/12)+"Reply with only: OK", false)
+		t.Logf("turn %d, about %d new tokens: %v, shortened %v", i+3, room/12*17, first, short)
 	}
 }

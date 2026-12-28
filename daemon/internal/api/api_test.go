@@ -1148,7 +1148,7 @@ type contextExecutor struct {
 	tokens int
 }
 
-func (e contextExecutor) MaxChatContext() int { return e.tokens }
+func (e contextExecutor) MaxChatContext(string, uint64) int { return e.tokens }
 
 // The page shows how much of a chat is read on this PC, not the most the model
 // was made for.

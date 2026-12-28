@@ -629,8 +629,14 @@ func (s *Server) modelView(e catalog.Entry) ModelView {
 	if v.Class == "" {
 		v.Class = manifest.ClassChat
 	}
-	if c, ok := s.executor.(interface{ MaxChatContext() int }); ok && v.Class == manifest.ClassChat {
-		v.Context = chatContextText(c.MaxChatContext())
+	if c, ok := s.executor.(interface {
+		MaxChatContext(modelPath string, modelBytes uint64) int
+	}); ok && v.Class == manifest.ClassChat {
+		path := ""
+		if local, ok := s.store.LocalModel(e.ID); ok {
+			path = local.Path
+		}
+		v.Context = chatContextText(c.MaxChatContext(path, size))
 	}
 	if v.Tags == nil {
 		v.Tags = []string{}

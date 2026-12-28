@@ -55,6 +55,8 @@ type Config struct {
 	// NoGPU says that this PC has no graphics device, so automatic offload is
 	// not tried.
 	NoGPU bool
+	// CardBytes is the memory of this PC's graphics card, 0 if unknown.
+	CardBytes uint64
 	// FreeMemory returns the memory available now in bytes, 0 if unknown.
 	// Defaults to the hardware sample.
 	FreeMemory func() uint64
@@ -193,6 +195,9 @@ type Manager struct {
 	// gpuAutoFailed is set when an automatic GPU start failed; later Local
 	// starts go straight to CPU.
 	gpuAutoFailed atomic.Bool
+	// cardChecked is set once cardUsable said yes. Guarded by mu.
+	cardChecked bool
+	headers     sync.Map // model path to modelHeader
 }
 
 // offload is how many model layers an executor puts on the GPU.
@@ -349,7 +354,11 @@ func defaultGPUVerify(ctx context.Context, pid int) bool {
 	return false
 }
 
-func (m *Manager) buildArgs(host, port, modelPath string, embedding bool, mode offload, contextSize int) []string {
+func (m *Manager) buildArgs(host, port, modelPath string, embedding bool, mode offload, size contextPlan) []string {
+	contextSize := size.size
+	if size.fitArch != "" {
+		contextSize = 0 // chosen by --fit
+	}
 	args := []string{
 		"--host", host,
 		"--no-webui",
@@ -531,19 +540,30 @@ func firstLine(s string) string {
 }
 
 func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bool, mode offload) (*serverProc, error) {
-	contextSize := m.cfg.ContextSize
+	size := contextPlan{size: m.cfg.ContextSize}
 	if local && !embedding {
-		contextSize = m.contextFor(modelPath, mode)
+		size = m.contextFor(modelPath, mode)
+		if size.fitArch != "" && !m.cardChecked {
+			if err := m.cardUsable(); err != nil {
+				return nil, fmt.Errorf("no usable graphics card: %w", err)
+			}
+			m.cardChecked = true
+		}
 	}
-	proc, err := m.startContextLocked(modelID, modelPath, local, embedding, mode, contextSize)
-	if err != nil && contextSize > m.cfg.ContextSize {
-		log.Printf("infer: start with %d tokens of context failed, trying %d: %s", contextSize, m.cfg.ContextSize, firstLine(err.Error()))
-		return m.startContextLocked(modelID, modelPath, local, embedding, mode, m.cfg.ContextSize)
+	proc, err := m.startContextLocked(modelID, modelPath, local, embedding, mode, size)
+	if err == nil && size.fitArch != "" {
+		if proc.context, err = m.chosenContext(proc, size.size); err != nil {
+			stopSlotLocked(&proc)
+		}
+	}
+	if err != nil && size.size > m.cfg.ContextSize {
+		log.Printf("infer: %d tokens of context did not work, trying %d: %s", size.size, m.cfg.ContextSize, firstLine(err.Error()))
+		return m.startContextLocked(modelID, modelPath, local, embedding, mode, contextPlan{size: m.cfg.ContextSize})
 	}
 	return proc, err
 }
 
-func (m *Manager) startContextLocked(modelID, modelPath string, local, embedding bool, mode offload, contextSize int) (*serverProc, error) {
+func (m *Manager) startContextLocked(modelID, modelPath string, local, embedding bool, mode offload, size contextPlan) (*serverProc, error) {
 	llamaPath, err := m.llamaPath()
 	if err != nil {
 		return nil, err
@@ -578,19 +598,26 @@ func (m *Manager) startContextLocked(modelID, modelPath string, local, embedding
 		dir:       socketDir,
 		modelID:   modelID,
 		embedding: embedding,
-		context:   contextSize,
+		context:   size.size,
 		done:      make(chan struct{}),
 		log:       logBuf,
 	}
-	args := m.buildArgs(hostArg, portArg, modelPath, embedding, mode, contextSize)
+	args := m.buildArgs(hostArg, portArg, modelPath, embedding, mode, size)
 	if local && !embedding {
-		if mode == offloadNone {
+		if size.fitArch != "" {
+			// --fit takes the longest context the model says it can have
+			// that leaves the whole model on the card, and 4,096 tokens
+			// before it moves layers off.
+			args = append(args, "--fit-ctx", strconv.Itoa(defaultContext),
+				"--override-kv", fmt.Sprintf("%s.context_length=int:%d", size.fitArch, size.size))
+		}
+		if mode == offloadNone || size.fitArch != "" {
 			// One chat at a time has the whole context. The cache keeps earlier
 			// chats for a quick return; llama-server would let it grow to 8 GiB.
 			args = append(args, "-np", "1", "--cache-ram", strconv.Itoa(chatCacheMiB),
 				"--ctx-checkpoints", strconv.Itoa(chatCheckpoints))
 		}
-		args = append(args, "--reasoning-budget", strconv.Itoa(localThinkingTokens), "--reasoning-budget-message", localThinkingEnd)
+		args = append(args, "--reasoning-budget", strconv.Itoa(replyTokens(size.size)/2), "--reasoning-budget-message", localThinkingEnd)
 	}
 	useBroker := local && m.cfg.LocalExecutorEndpoint != ""
 	if useBroker {
@@ -734,18 +761,19 @@ func (p *serverProc) stop() {
 	}
 }
 
-// localReplyTokens caps one Local reply. A reasoning model's thoughts count
-// toward it, so it leaves room for the answer after them. It is half of the
-// default context and a quarter of the longest.
+// localReplyTokens is the least cap on one Local reply. A reasoning model's
+// thoughts count toward it, so it leaves room for the answer after them.
 const localReplyTokens = 2048
 
-// localThinkingTokens caps the thoughts of one Local reply, so at least half
-// of localReplyTokens is left for the answer. llama-server then ends the
-// thoughts with localThinkingEnd.
-const (
-	localThinkingTokens = localReplyTokens / 2
-	localThinkingEnd    = "\n\nThat is enough thinking. I will give the answer now.\n"
-)
+// replyTokens caps one Local reply at a quarter of a long context and half of
+// the default one. Thoughts get half of the reply.
+func replyTokens(contextSize int) int {
+	return max(localReplyTokens, contextSize/4)
+}
+
+// localThinkingEnd is what llama-server ends thoughts with that used up their
+// half of the reply.
+const localThinkingEnd = "\n\nThat is enough thinking. I will give the answer now.\n"
 
 // ErrMessageTooLong means the newest message alone does not fit the context.
 var ErrMessageTooLong = errors.New("this message is too long for the model")
@@ -762,7 +790,7 @@ const (
 // always stay.
 func (m *Manager) fitMessages(ctx context.Context, proc *serverProc, messages []Message) ([]Message, error) {
 	contextSize := proc.context
-	budget := max(contextSize-localReplyTokens, contextSize/2)
+	budget := max(contextSize-replyTokens(contextSize), contextSize/2)
 	// A token covers at least one byte, so a short conversation always fits.
 	size := 0
 	for _, msg := range messages {
@@ -857,7 +885,7 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 			return err
 		}
 	}
-	return m.streamChatWithLogprobs(ctx, proc, fitted, sampling, localReplyTokens, false, notices.Thinking, onDelta, nil, false, nil)
+	return m.streamChatWithLogprobs(ctx, proc, fitted, sampling, uint64(replyTokens(proc.context)), false, notices.Thinking, onDelta, nil, false, nil)
 }
 
 func (m *Manager) recordActivity(e activity.Event) {
@@ -1381,7 +1409,7 @@ func (m *Manager) streamChatWithLogprobs(ctx context.Context, proc *serverProc, 
 		payload["min_p"] = sampling.MinP
 		payload["presence_penalty"] = sampling.PresencePenalty
 		if sampling.ThinkingStart != "" {
-			payload["reasoning_budget_tokens"] = localThinkingTokens
+			payload["reasoning_budget_tokens"] = replyTokens(proc.context) / 2
 			payload["reasoning_budget_start_tag"] = sampling.ThinkingStart
 			payload["reasoning_budget_end_tag"] = sampling.ThinkingEnd
 			payload["reasoning_budget_message"] = localThinkingEnd

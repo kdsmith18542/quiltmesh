@@ -57,17 +57,23 @@ func TestLocalChatContext(t *testing.T) {
 		free  uint64
 		model string
 		want  int
+		fit   bool
 	}{
-		{"processor", Config{GPUAuto: true, NoGPU: true}, 8 * gib, long, 8192},
-		{"graphics card off", Config{}, 8 * gib, long, 8192},
-		{"graphics card", Config{GPUAuto: true}, 8 * gib, long, 4096},
-		{"strict graphics card", Config{GPU: true, NoGPU: true}, 8 * gib, long, 4096},
-		{"just enough memory", Config{}, 5 * gib, long, 8192}, // 2 x 1.125 GiB and 2 GiB
-		{"little memory", Config{}, 4 * gib, long, 4096},
-		{"memory unknown", Config{}, 0, long, 4096},
-		{"short model", Config{}, 8 * gib, short, 4096},
-		{"unreadable header", Config{}, 8 * gib, unknown, 4096},
-		{"smaller context asked for", Config{ContextSize: 2048}, 8 * gib, long, 2048},
+		{"processor", Config{GPUAuto: true, NoGPU: true}, 8 * gib, long, 8192, false},
+		{"graphics card off", Config{}, 8 * gib, long, 8192, false},
+		{"graphics card", Config{GPUAuto: true}, 8 * gib, long, 4096, false},
+		{"strict graphics card", Config{GPU: true, NoGPU: true}, 8 * gib, long, 4096, false},
+		{"just enough memory", Config{}, 5 * gib, long, 8192, false}, // 2 x 1.125 GiB and 2 GiB
+		{"little memory", Config{}, 4 * gib, long, 4096, false},
+		{"memory unknown", Config{}, 0, long, 4096, false},
+		{"short model", Config{}, 8 * gib, short, 4096, false},
+		{"unreadable header", Config{}, 8 * gib, unknown, 4096, false},
+		{"smaller context asked for", Config{ContextSize: 2048}, 8 * gib, long, 2048, false},
+		{"card", Config{GPUAuto: true, CardBytes: 8 * gib}, 8 * gib, long, 32768, true},
+		{"card, main memory for half", Config{GPUAuto: true, CardBytes: 8 * gib}, 5 * gib, long, 16384, true},
+		{"card, short of main memory", Config{GPUAuto: true, CardBytes: 8 * gib}, 2 * gib, long, 4096, false},
+		{"built-in graphics", Config{GPUAuto: true, CardBytes: 2 * gib}, 8 * gib, long, 4096, false},
+		{"card, short model", Config{GPUAuto: true, CardBytes: 8 * gib}, 8 * gib, short, 4096, false},
 	} {
 		c.cfg.StateDir = t.TempDir()
 		c.cfg.FreeMemory = func() uint64 { return c.free }
@@ -75,8 +81,8 @@ func TestLocalChatContext(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := m.contextFor(c.model, m.offloadFor(true, false)); got != c.want {
-			t.Errorf("%s: context %d, want %d", c.name, got, c.want)
+		if got := m.contextFor(c.model, m.offloadFor(true, false)); got.size != c.want || (got.fitArch != "") != c.fit {
+			t.Errorf("%s: context %+v, want %d", c.name, got, c.want)
 		}
 	}
 }
@@ -143,5 +149,61 @@ func TestShortenedChatKeepsItsStart(t *testing.T) {
 	}
 	if least < 6144/4 {
 		t.Errorf("only %d tokens kept", least)
+	}
+}
+
+// On a card llama-server picks the context. A PC whose card cannot be used
+// gets what the processor allows.
+func TestCardContext(t *testing.T) {
+	model := headerModel(t, 32768)
+	for _, c := range []struct {
+		name, chosen, noCard string
+		want                 int
+	}{
+		{"fits", "21504", "", 21504},
+		{"model does not fit", "4096", "", 4096},
+		{"unexpected size", "65536", "", 4096},
+		{"no driver", "32768", "1", 8192},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := newFakeManager(t, Config{GPUAuto: true, CardBytes: 12 << 30, FreeMemory: func() uint64 { return 16 << 30 }})
+			m.cfg.ContextSize = defaultContext
+			t.Setenv("QM_FAKE_LLAMA_FIT_CONTEXT", c.chosen)
+			t.Setenv("QM_FAKE_LLAMA_NO_CARD", c.noCard)
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			p, err := m.startLocked("m", model, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stopSlotLocked(&p)
+			if p.context != c.want || m.gpuAutoFailed.Load() != (c.noCard != "") {
+				t.Errorf("context %d, card off %v", p.context, m.gpuAutoFailed.Load())
+			}
+		})
+	}
+}
+
+func TestMaxChatContextOnACard(t *testing.T) {
+	model := headerModel(t, 32768) // 144 KiB a token
+	for _, c := range []struct {
+		card  uint64
+		path  string
+		bytes uint64
+		want  int
+	}{
+		{8, model, 5 << 30, 4096},
+		{12, model, 5 << 30, 32768},
+		{10, model, 5 << 30, 17408},
+		{10, "", 5 << 30, 20480},
+		{4, "", 1 << 30, 4096},
+	} {
+		m, err := New(Config{StateDir: t.TempDir(), GPUAuto: true, CardBytes: c.card << 30})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := m.MaxChatContext(c.path, c.bytes); got != c.want {
+			t.Errorf("%d GiB card, %q: %d, want %d", c.card, c.path, got, c.want)
+		}
 	}
 }
