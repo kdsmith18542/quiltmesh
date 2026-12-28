@@ -236,7 +236,7 @@ func (s *Service) requestEmbedSharedOpts(ctx context.Context, req EmbedRequest, 
 	var applied reciprocity.ApplyResult
 	if !opts.skipReceiptApply {
 		requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
-		applied, err = s.Ledger.ApplyAsRequester(*resp.Receipt, requesterID, nowFn())
+		applied, err = s.applyReceipt(*resp.Receipt, requesterID, nowFn())
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
 		}

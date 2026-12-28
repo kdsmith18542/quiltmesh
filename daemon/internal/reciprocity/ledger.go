@@ -172,7 +172,7 @@ type PeerStats struct {
 type ApplyResult struct {
 	ReceiptID string  `json:"receipt_id"`
 	Peer      string  `json:"peer"`
-	Direction string  `json:"direction"` // peer_served_us | we_served_peer
+	Direction string  `json:"direction"` // peer_served_us | we_served_peer | self_served
 	Units     uint64  `json:"units"`
 	Weighted  float64 `json:"weighted"`
 	Credited  float64 `json:"credited"`

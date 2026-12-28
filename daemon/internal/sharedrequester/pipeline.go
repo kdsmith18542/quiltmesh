@@ -1271,7 +1271,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 				return nil, stageErr
 			}
 			labelReq := Request{Manifest: req.Manifest, TemplateHash: req.TemplateHash, ManifestSigned: req.ManifestSigned}
-			applied, err := s.Ledger.ApplyAsRequester(*stageResp.Receipt, requesterID, nowFn())
+			applied, err := s.applyReceipt(*stageResp.Receipt, requesterID, nowFn())
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
 			}

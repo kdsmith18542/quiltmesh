@@ -339,6 +339,23 @@ func sharedFailureActivity(err error) (outcome, reason string) {
 	}
 }
 
+// applyReceipt records a donor's receipt in the local ledger. A route may run
+// through this PC's own donor: its receipt is checked but earns nothing, and
+// the ledger, which refuses receipts from itself, is left as it is.
+func (s *Service) applyReceipt(sr reciprocity.SignedReceipt, requesterID string, now time.Time) (reciprocity.ApplyResult, error) {
+	if sr.Receipt.Donor != s.Ledger.LocalNode() {
+		return s.Ledger.ApplyAsRequester(sr, requesterID, now)
+	}
+	r, id, err := sr.Verify()
+	if err != nil {
+		return reciprocity.ApplyResult{}, err
+	}
+	if r.Requester != requesterID {
+		return reciprocity.ApplyResult{}, reciprocity.ErrNotParty
+	}
+	return reciprocity.ApplyResult{ReceiptID: id, Peer: r.Donor, Direction: "self_served", Units: r.Units}, nil
+}
+
 // RequestShared performs one route selection + relay-only Shared request and
 // applies the resulting receipt as an inbound local-requester receipt. Only
 // metadata (manifest digest, lease id, token count, duration/outcome) is
@@ -527,7 +544,7 @@ func (s *Service) requestShared(ctx context.Context, req Request, opts requestOp
 	var applied reciprocity.ApplyResult
 	if !opts.skipReceiptApply {
 		requesterID := identity.NodeID(reqKey.Public().(ed25519.PublicKey))
-		applied, err = s.Ledger.ApplyAsRequester(*resp.Receipt, requesterID, nowFn())
+		applied, err = s.applyReceipt(*resp.Receipt, requesterID, nowFn())
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrReceiptRejected, err)
 		}
