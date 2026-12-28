@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   ApiActivityEvent,
   ApiCacheStats,
@@ -46,7 +46,8 @@ interface ShareDonateProps {
   seedStatus?: ApiSeedStatus | null;
   help?: ApiHelpStatus | null;
   onRedeemPortable?: () => Promise<void>;
-  onChange: (next: DonationSettings) => void;
+  /** Resolves once the change is saved or refused. */
+  onChange: (next: DonationSettings) => void | Promise<void>;
 }
 
 function dutyWindowPercent(duty?: ApiDutySnapshot | null): number {
@@ -130,18 +131,33 @@ interface LimitSliderProps {
   /** The whole connection in Mbit/s, if known. */
   mbit?: number;
   disabled?: boolean;
-  onCommit: (value: number) => void;
+  step?: number;
+  onCommit: (value: number) => void | Promise<void>;
 }
 
 /**
  * A 0-100% slider that reports its value when it is released, so that a raise
- * opens one confirmation dialog rather than one per step.
+ * opens one confirmation dialog rather than one per step. If the change is
+ * refused it goes back to the saved value.
  */
-function LimitSlider({ id, label, value, mbit, disabled, onCommit }: LimitSliderProps) {
+function LimitSlider({ id, label, value, mbit, disabled, step = 1, onCommit }: LimitSliderProps) {
   const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  const commit = () => {
-    if (draft !== value) onCommit(draft);
+  const saved = useRef(value);
+  const committing = useRef(false);
+  useEffect(() => {
+    saved.current = value;
+    setDraft(value);
+  }, [value]);
+  const commit = async () => {
+    // The confirmation dialog takes the focus, which would commit again.
+    if (draft === value || committing.current) return;
+    committing.current = true;
+    try {
+      await onCommit(draft);
+    } finally {
+      committing.current = false;
+      setDraft(saved.current);
+    }
   };
   const text = mbit && draft > 0 ? `${draft}% · ${formatSpeed((mbit * draft) / 100)}` : `${draft}%`;
   return (
@@ -153,14 +169,14 @@ function LimitSlider({ id, label, value, mbit, disabled, onCommit }: LimitSlider
           type="range"
           min={0}
           max={100}
-          step={1}
+          step={step}
           value={draft}
           disabled={disabled}
           aria-valuetext={text}
           onChange={(event) => setDraft(Number(event.target.value))}
-          onPointerUp={commit}
-          onKeyUp={commit}
-          onBlur={commit}
+          onPointerUp={() => void commit()}
+          onKeyUp={() => void commit()}
+          onBlur={() => void commit()}
         />
         <span className="range-value">{text}</span>
       </div>
@@ -189,14 +205,7 @@ export function ShareDonate({
   onChange,
 }: ShareDonateProps) {
   const [redeemingPortable, setRedeemingPortable] = useState(false);
-  // The slider moves freely; the change is sent when it is released, so a
-  // raise opens one confirmation dialog rather than one per step.
   const savedShare = settings.sharePct ?? 0;
-  const [shareDraft, setShareDraft] = useState(savedShare);
-  useEffect(() => setShareDraft(savedShare), [savedShare]);
-  const commitShare = () => {
-    if (shareDraft !== savedShare) update({ sharePct: shareDraft, cpu: shareDraft > 0, gpu: shareDraft > 0 });
-  };
   const monthlyCap = settings.uploadCapBytes ?? 0;
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const seedView = describeSeedStatus(seedStatus);
@@ -457,26 +466,16 @@ export function ShareDonate({
                 </div>
               </div>
               <div className="cap-control">
-                <label htmlFor="share-pct">Share of this PC</label>
-                <div className="range-row">
-                  <input
-                    id="share-pct"
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={shareDraft}
-                    disabled={!settings.sharedMode}
-                    aria-valuetext={`${shareDraft}%`}
-                    onChange={(event) => setShareDraft(Number(event.target.value))}
-                    onPointerUp={commitShare}
-                    onKeyUp={commitShare}
-                    onBlur={commitShare}
-                  />
-                  <span className="range-value">{shareDraft}%</span>
-                </div>
+                <LimitSlider
+                  id="share-pct"
+                  label="Share of this PC"
+                  step={5}
+                  value={savedShare}
+                  disabled={!settings.sharedMode}
+                  onCommit={(sharePct) => update({ sharePct, cpu: sharePct > 0, gpu: sharePct > 0 })}
+                />
                 <p className="fine-print">
-                  {shareDraft === 0
+                  {savedShare === 0
                     ? 'Nothing is shared.'
                     : 'Raising this asks you to confirm.'}
                 </p>

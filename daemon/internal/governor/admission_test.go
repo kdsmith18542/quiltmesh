@@ -119,6 +119,7 @@ func TestEvaluateGuardsFailClosed(t *testing.T) {
 		{"power unknown", func(g *GuardState) { g.PowerKnown = false }, DenyPowerUnknown},
 		{"on battery", func(g *GuardState) { g.OnBattery = true }, DenyOnBattery},
 		{"metered", func(g *GuardState) { g.Metered = true }, DenyMetered},
+		{"paused", func(g *GuardState) { g.Paused = true }, DenyPaused},
 		{"foreground", func(g *GuardState) { g.Foreground = true }, DenyForeground},
 	}
 	for _, tc := range cases {

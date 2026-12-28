@@ -40,6 +40,7 @@ const WAITING_REASONS: Record<string, HelpStatusView> = {
 };
 
 const PAUSED_REASONS: Record<string, string> = {
+  user: 'Sharing is paused',
   idle: 'Paused while you use your PC',
   battery: 'Paused while on battery',
   metered: 'Paused while on a metered connection',

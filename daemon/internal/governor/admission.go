@@ -32,6 +32,7 @@ const (
 	DenyPowerUnknown           DenyReason = "power_unknown"
 	DenyOnBattery              DenyReason = "on_battery"
 	DenyMetered                DenyReason = "metered"
+	DenyPaused                 DenyReason = "paused"
 	DenyForeground             DenyReason = "foreground"
 	DenyInvalidRequest         DenyReason = "invalid_request"
 	DenyContextExceeded        DenyReason = "context_exceeded"
@@ -57,6 +58,8 @@ type GuardState struct {
 	OnBattery  bool          `json:"onBattery"`
 	Metered    bool          `json:"metered"`
 	Foreground bool          `json:"foreground"`
+	// Paused is the person's own pause of all sharing.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // EvaluateGuards checks envelope guards before donor work. Unknown idle/power
@@ -64,6 +67,9 @@ type GuardState struct {
 func EvaluateGuards(env Envelope, guards GuardState) (bool, DenyReason) {
 	if !env.Active() {
 		return false, DenySharedModeOff
+	}
+	if guards.Paused {
+		return false, DenyPaused
 	}
 	if env.Guards.IdleOnly {
 		if !guards.IdleKnown {

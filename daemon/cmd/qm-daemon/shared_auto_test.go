@@ -52,9 +52,14 @@ type autoGov struct {
 	env governor.Envelope
 }
 
-func (g *autoGov) Envelope() governor.Envelope                                   { return g.env }
-func (g *autoGov) ReportGuards(governor.GuardState) error                        { return nil }
-func (g *autoGov) GuardsAllowed(governor.GuardState) (bool, governor.DenyReason) { return true, "" }
+func (g *autoGov) Envelope() governor.Envelope            { return g.env }
+func (g *autoGov) ReportGuards(governor.GuardState) error { return nil }
+func (g *autoGov) GuardsAllowed(s governor.GuardState) (bool, governor.DenyReason) {
+	if s.Paused {
+		return false, governor.DenyPaused
+	}
+	return true, ""
+}
 
 func newAutoFixture(t *testing.T) *autoFixture {
 	t.Helper()
@@ -374,5 +379,22 @@ func TestAutoDonorSendsItsDiskSpaceOnlyWhenShort(t *testing.T) {
 	}
 	if got := f.a.Status().State; got != "no_disk" {
 		t.Errorf("state %q", got)
+	}
+}
+
+// Pause sharing stops helping with models too, not only uploads.
+func TestAutoDonorPausedByUser(t *testing.T) {
+	f := newAutoFixture(t)
+	paused := false
+	f.a.guards = func() governor.GuardState {
+		return governor.GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, Paused: paused}
+	}
+	if why := f.a.pausedBy(); why != "" {
+		t.Fatalf("paused by %q, want nothing", why)
+	}
+	paused = true
+	f.a.publish(f.clock, "", "")
+	if s := f.a.Status(); s.State != "paused" || s.Reason != "user" {
+		t.Fatalf("status = %+v, want paused by the user", s)
 	}
 }

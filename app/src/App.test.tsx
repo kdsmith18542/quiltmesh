@@ -642,9 +642,22 @@ describe('Quiltmesh app with daemon API', () => {
     await waitFor(() => expect(envelope.resources.network.upPct).toBe(80));
     expect(approvals().length).toBe(before + 1);
 
+    // Refused: the slider goes back, and leaving it does not ask again.
+    tauriInvoke.mockImplementationOnce(async () => {
+      fireEvent.blur(upload);
+      throw 'native approval cancelled';
+    });
+    fireEvent.change(upload, { target: { value: '95' } });
+    fireEvent.pointerUp(upload);
+    expect(await screen.findByText(/Cancelled\. Nothing was changed/)).toBeTruthy();
+    await waitFor(() => expect(upload.value).toBe('80'));
+    fireEvent.blur(upload);
+    expect(approvals().length).toBe(before + 2);
+    expect(envelope.resources.network.upPct).toBe(80);
+
     fireEvent.change(await screen.findByLabelText('Upload a month'), { target: { value: String(2 ** 50) } });
     await waitFor(() => expect(envelope.resources.uploadBytesMonth).toBe(2 ** 50));
-    expect(approvals().length).toBe(before + 2);
+    expect(approvals().length).toBe(before + 3);
     expect(await screen.findByText(/^80% up, \d+% down$/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Measure again' }));
