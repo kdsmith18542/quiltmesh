@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   sandbox:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -83,7 +83,7 @@ jobs:
           [ "$rc" -ne 0 ] || { echo "balloon was not stopped"; exit 1; }
 
   real-programs:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
