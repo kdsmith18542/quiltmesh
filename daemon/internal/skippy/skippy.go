@@ -70,10 +70,13 @@ type Job struct {
 	// Started is told the serving process's ID so it can be metered; the
 	// returned function is called once the process has gone.
 	Started func(pid int) (func(), error)
-	// GPUFailed is called when the stage did not load because the graphics
-	// driver failed, twice in a row.
-	GPUFailed func()
+	// Loaded is told once whether the stage loaded, unless it was closed before
+	// that. The error is ErrGPU if the graphics driver failed twice in a row.
+	Loaded func(error)
 }
+
+// ErrGPU reports a stage that the graphics card could not load.
+var ErrGPU = errors.New("skippy: the graphics card could not load the stage")
 
 // completionRequest is what stage 0 asks Skippy for. Every filter is named,
 // because Skippy has its own values for those left out. Jobs carry no min-p, so

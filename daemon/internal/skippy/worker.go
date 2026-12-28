@@ -285,15 +285,22 @@ func (w *worker) launch(ctx context.Context) {
 		}
 		if gpuError != "" {
 			log.Printf("skippy: stage %d did not load on the graphics card: %s", w.job.Stage, gpuError)
-			if w.job.GPUFailed != nil {
-				w.job.GPUFailed()
-			}
+			err = fmt.Errorf("%w: %w", ErrGPU, err)
 		}
+	}
+	if err != nil && ctx.Err() == nil {
+		w.report(err)
 	}
 	w.err = err
 	close(w.exited)
 	if err != nil {
 		close(w.loaded)
+	}
+}
+
+func (w *worker) report(err error) {
+	if w.job.Loaded != nil {
+		w.job.Loaded(err)
 	}
 }
 
@@ -323,6 +330,7 @@ func (w *worker) serve(ctx context.Context, ps *preparedStage) (gpuError string,
 	go func() {
 		err := w.listening(ctx, gone)
 		if err == nil {
+			w.report(nil)
 			close(w.loaded)
 		}
 		listening <- err

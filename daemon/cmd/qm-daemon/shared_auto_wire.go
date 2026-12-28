@@ -74,7 +74,7 @@ func newAutoDonor(auto autoFlags, chain chainFlags, w autoWiring) (*autoDonor, e
 		}
 		return free - floor
 	}
-	a.build = func(run tracker.AssignRun, m chainplan.Model, resource governor.ResourceKind, gpuFailed func()) (*sharedDonorPlan, error) {
+	a.build = func(run tracker.AssignRun, m chainplan.Model, resource governor.ResourceKind, loaded func(error)) (*sharedDonorPlan, error) {
 		session, err := randomDonorSessionID()
 		if err != nil {
 			return nil, err
@@ -109,9 +109,7 @@ func newAutoDonor(auto autoFlags, chain chainFlags, w autoWiring) (*autoDonor, e
 			localModel: func(id string) (string, bool) { return usableLocalModel(w.store, id) },
 		}
 		plan.Cache = w.cache
-		if resource == governor.ResourceGPU {
-			plan.Chain.gpuFailed = gpuFailed
-		}
+		plan.Chain.loaded = loaded
 		return plan, nil
 	}
 	a.start = func(ctx context.Context, plan *sharedDonorPlan) <-chan struct{} {

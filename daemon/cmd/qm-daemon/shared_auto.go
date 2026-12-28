@@ -18,6 +18,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/api"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
@@ -31,6 +32,10 @@ const (
 	autoMoveEvery  = 24 * time.Hour
 	autoUnseen     = 2 * time.Minute
 	autoMemoryStep = 256 << 20
+	// A donor whose stage fails to load autoLoadTries times in a row would fail
+	// everyone it is picked for, so it leaves for autoLoadRest.
+	autoLoadTries = 3
+	autoLoadRest  = 10 * time.Minute
 )
 
 // autoSaved is what a donor keeps across restarts.
@@ -64,15 +69,19 @@ type autoDonor struct {
 	allowance func(governor.Envelope, governor.ResourceKind) (uint64, bool)
 	// diskFree is what a download may still take.
 	diskFree func() uint64
-	// build makes the plan for run; gpuFailed is called if the GPU
-	// cannot load its stage.
-	build func(run tracker.AssignRun, m chainplan.Model, resource governor.ResourceKind, gpuFailed func()) (*sharedDonorPlan, error)
+	// build makes the plan for run; loaded is told whether each of its stages
+	// loaded.
+	build func(run tracker.AssignRun, m chainplan.Model, resource governor.ResourceKind, loaded func(error)) (*sharedDonorPlan, error)
 	// start runs the donor until ctx ends and closes the channel.
 	start func(ctx context.Context, plan *sharedDonorPlan) <-chan struct{}
 	now   func() time.Time
 	tick  time.Duration
 
-	gpuBad atomic.Bool
+	// gpuBad is set once the graphics card could not load a stage, until the
+	// user turns it off or the app restarts.
+	gpuBad     atomic.Bool
+	loadFailed atomic.Int32 // loads that failed in a row
+	restUntil  time.Time    // owned by run
 
 	mu      sync.Mutex
 	status  api.HelpStatus
@@ -149,6 +158,9 @@ func (a *autoDonor) step(ctx context.Context) {
 	}
 	env := a.gov.Envelope()
 	resource := governor.ResourceCPU
+	if !env.Resources.GPU.Enabled {
+		a.gpuBad.Store(false)
+	}
 	if env.Resources.GPU.Enabled && env.Resources.GPU.VRAMBytes > 0 && !a.gpuBad.Load() {
 		resource = governor.ResourceGPU
 	}
@@ -160,6 +172,17 @@ func (a *autoDonor) step(ctx context.Context) {
 		a.stop()
 		a.askAt, a.askedMem, a.answer, a.problem = time.Time{}, 0, "", ""
 		a.publish(now, "off", "")
+		return
+	}
+	if a.loadFailed.Load() >= autoLoadTries {
+		log.Printf("shared donor: the stage did not load %d times in a row, trying again in %s", autoLoadTries, autoLoadRest)
+		a.stop()
+		// One more failure after the rest is enough for the next.
+		a.loadFailed.Store(autoLoadTries - 1)
+		a.restUntil, a.askAt = now.Add(autoLoadRest), time.Time{}
+	}
+	if now.Before(a.restUntil) {
+		a.publish(now, "waiting", "load_failed")
 		return
 	}
 	mem := allowance / autoMemoryStep * autoMemoryStep
@@ -256,7 +279,7 @@ func (a *autoDonor) take(ctx context.Context, now time.Time, run tracker.AssignR
 	if r != nil && now.Sub(a.saved.Moved) < autoMoveEvery {
 		return
 	}
-	plan, err := a.build(run, *m, resource, func() { a.gpuBad.Store(true) })
+	plan, err := a.build(run, *m, resource, a.stageLoaded)
 	if err != nil {
 		log.Printf("shared donor: %v", err)
 		a.answer, a.problem = "waiting", "refused"
@@ -274,6 +297,19 @@ func (a *autoDonor) take(ctx context.Context, now time.Time, run tracker.AssignR
 	a.running = next
 	a.mu.Unlock()
 	a.answer = "waiting"
+}
+
+// stageLoaded counts loads that fail in a row. A graphics card that failed is
+// not counted: the donor goes on with the CPU.
+func (a *autoDonor) stageLoaded(err error) {
+	switch {
+	case err == nil:
+		a.loadFailed.Store(0)
+	case errors.Is(err, skippy.ErrGPU):
+		a.gpuBad.Store(true)
+	default:
+		a.loadFailed.Add(1)
+	}
 }
 
 func (a *autoDonor) send(ctx context.Context, req tracker.AssignRequest, now time.Time) (tracker.AssignResponse, error) {
@@ -351,6 +387,9 @@ func (a *autoDonor) publish(now time.Time, state, reason string) {
 		if s.State == "helping" && phase == phaseReady && now.Sub(r.ready) >= autoUnseen &&
 			(s.SeenAt == nil || now.Sub(*s.SeenAt) >= autoUnseen) {
 			s.State = "unseen"
+		}
+		if s.State == "helping" && a.gpuBad.Load() {
+			s.Reason = "gpu_failed"
 		}
 	}
 	if s.State != "off" && s.State != "too_small" && s.State != "unsupported" {

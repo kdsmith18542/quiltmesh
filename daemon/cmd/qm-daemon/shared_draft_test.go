@@ -166,8 +166,8 @@ func TestLoweringTheShareDropsTheDraftFirst(t *testing.T) {
 	f.mem = need + 100
 	build := f.a.build
 	drafted := 0
-	f.a.build = func(run tracker.AssignRun, m chainplan.Model, res governor.ResourceKind, bad func()) (*sharedDonorPlan, error) {
-		p, err := build(run, m, res, bad)
+	f.a.build = func(run tracker.AssignRun, m chainplan.Model, res governor.ResourceKind, loaded func(error)) (*sharedDonorPlan, error) {
+		p, err := build(run, m, res, loaded)
 		if f.mem >= need+100 {
 			drafted++
 			p.Chain.draft = &donorDraft{Draft: chainplan.Draft{Memory: 100, Disk: 7}}
