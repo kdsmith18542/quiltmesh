@@ -869,7 +869,7 @@ export default function App() {
             seedStatus={status?.seedStatus}
             help={status?.help}
             onRedeemPortable={redeemPortable}
-            onChange={(next) => void changeSettings(next)}
+            onChange={changeSettings}
           />
         )}
         {view.name === 'memory' && <MemoryView onEnabledChange={setMemoryOn} />}

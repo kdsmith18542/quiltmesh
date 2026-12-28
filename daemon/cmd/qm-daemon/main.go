@@ -871,6 +871,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			OnBattery:  pst.OnBattery,
 			Metered:    hardware.IsMetered(),
 			Foreground: ist.Known && ist.Seconds < 1,
+			Paused:     st.Donation().Paused,
 		}
 		if !ist.Known && ist.Idle { // -assume-idle headless opt-in
 			g.IdleKnown = true

@@ -412,6 +412,8 @@ func (a *autoDonor) pausedBy() string {
 		return ""
 	}
 	switch {
+	case g.Paused:
+		return "user"
 	case g.OnBattery:
 		return "battery"
 	case g.Metered:
