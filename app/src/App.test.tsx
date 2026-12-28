@@ -1477,6 +1477,46 @@ describe('Quiltmesh app with daemon API', () => {
     expect(screen.getByRole('button', { name: /Open Shared chat/ })).toBeTruthy();
   });
 
+  it('tells people when a model they asked about is ready', async () => {
+    window.localStorage.setItem('quiltmesh.tell-me-when-ready', '["qwen3-8b-q4km"]');
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    capacity = {
+      models: [{ manifest: `man:${'ab'.repeat(32)}`, layers: 36, covered: 36, free: true, waiting: 0, needed: 0 }],
+      donors: { helping: 3, busy: 0, fetching: 0, waiting: 0 },
+    };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    expect(await screen.findByText('Qwen3 8B is ready in Shared mode.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open chat' }));
+    await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
+    expect(screen.queryByText('Qwen3 8B is ready in Shared mode.')).toBeNull();
+    expect(window.localStorage.getItem('quiltmesh.tell-me-when-ready')).toBeNull();
+  });
+
+  it('lets people ask to hear when a model is ready, and change their mind', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    capacity = {
+      models: [{ manifest: `man:${'ab'.repeat(32)}`, layers: 36, covered: 10, free: false, waiting: 0, needed: 4 }],
+      donors: { helping: 1, busy: 0, fetching: 0, waiting: 0 },
+    };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Needs 4 more donors');
+    const card = screen.getByRole('heading', { name: 'Qwen3 8B' }).closest('article');
+    fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /View model/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Tell me when ready' }));
+    expect(window.localStorage.getItem('quiltmesh.tell-me-when-ready')).toBe('["qwen3-8b-q4km"]');
+    expect(screen.queryByText('Qwen3 8B is ready in Shared mode.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: "We'll tell you here" }));
+    expect(window.localStorage.getItem('quiltmesh.tell-me-when-ready')).toBeNull();
+  });
+
   it('streams Shared mode replies, shows the line and labels project servers', async () => {
     settings = { ...baseSettings, sharedMode: true };
     models[1].sharedReady = true;

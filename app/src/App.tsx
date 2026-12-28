@@ -25,6 +25,7 @@ import {
 } from './lib/daemon';
 import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
 import { createPlaceholderVault, type PlaceholderVault } from './lib/placeholder';
+import { firstReady, loadWatched, saveWatched } from './lib/readyWatch';
 import { describeSharedError, largestLocalFit } from './lib/sharedModels';
 import { localMessages, sharedMessages } from './lib/memory';
 import { applyAppearance, loadAppearance, saveAppearance } from './lib/theme';
@@ -75,6 +76,7 @@ export default function App() {
   const [chatEpoch, setChatEpoch] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [capacity, setCapacity] = useState<ApiCapacity | null>(null);
+  const [watched, setWatched] = useState<string[]>(loadWatched);
   const [forceLocal, setForceLocal] = useState<Record<string, boolean>>({});
   const [memoryOn, setMemoryOn] = useState(false);
   const [appearance, setAppearance] = useState<Appearance>(() => loadAppearance());
@@ -190,6 +192,17 @@ export default function App() {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [refreshCapacity, settings.sharedMode]);
+
+  const watchModel = useCallback((id: string, on: boolean) => {
+    setWatched((ids) => {
+      const next = ids.filter((item) => item !== id);
+      if (on) next.push(id);
+      saveWatched(next);
+      return next;
+    });
+  }, []);
+  const readyId = settings.sharedMode ? firstReady(watched, capacity) : undefined;
+  const readyModel = models.find((model) => model.id === readyId);
 
   useEffect(() => {
     if (!pendingChatModel) return;
@@ -743,6 +756,8 @@ export default function App() {
               sharedMode={settings.sharedMode}
               device={status?.device ?? null}
               capacity={capacity}
+              watched={watched.includes(featuredModel.id)}
+              onWatch={(on) => watchModel(featuredModel.id, on)}
             />
           ) : (
             <div className="page">
@@ -849,6 +864,24 @@ export default function App() {
           <div className="toast" role="alert">
             <span>{notice}</span>
             <button type="button" aria-label="Dismiss message" onClick={() => setNotice(null)}>
+              <Icon name="x" size={15} />
+            </button>
+          </div>
+        )}
+        {readyModel && !notice && (
+          <div className="toast" role="status">
+            <span>{readyModel.name} is ready in Shared mode.</span>
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => {
+                watchModel(readyModel.id, false);
+                setView({ name: 'chat', modelId: readyModel.id });
+              }}
+            >
+              Open chat
+            </button>
+            <button type="button" aria-label="Dismiss message" onClick={() => watchModel(readyModel.id, false)}>
               <Icon name="x" size={15} />
             </button>
           </div>

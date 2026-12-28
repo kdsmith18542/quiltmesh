@@ -677,8 +677,11 @@ only behind passed gates.
       model when its layers are fully covered and a route is free, labelled
       "Ready in Shared mode · may be slow". A fully covered but busy model
       gives a place in the waiting line; a model without full coverage shows
-      how many more donors it still needs. The "tell me when ready" option is
-      still to come. Revisit this once a speed estimate exists.
+      how many more donors it still needs. Revisit this once a speed
+      estimate exists.
+    - 27 Dec 2026: "Tell me when ready" on a model's page shows a notice in the
+      open app once the model is ready. The choice is stored on that PC only;
+      no one else is told.
 60. **Donation is a slider from 0 to 100%** (22 Dec 2026). The on/off
     donation toggle becomes a slider that starts at 0 (nothing donated)
     and goes up to 100% of the machine. This replaces the fixed 10% share
