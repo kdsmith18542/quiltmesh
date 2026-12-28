@@ -816,6 +816,13 @@ func TestCanKeepAsksSkippy(t *testing.T) {
 			t.Errorf("%s: %d confined commands, left %v", selection, len(seen), left)
 		}
 	}
+	// Vulkan keeps nothing, whatever its Skippy offers, and is not asked.
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	opts.Selection = "vulkan"
+	if got, err := CanKeep(context.Background(), opts); err != nil || got || len(seen) != 0 {
+		t.Errorf("vulkan: %v, %v after %d commands", got, err, len(seen))
+	}
 }
 
 func TestAKeptStageHasALimitAndItsOwnProcess(t *testing.T) {

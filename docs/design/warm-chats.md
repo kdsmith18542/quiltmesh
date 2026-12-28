@@ -82,7 +82,8 @@ Each stage can ship without the next one.
 
 - **Who can.** A donor asks its Skippy for `--prefix-cache-idle-secs`. If it is
   there, the donor's announced `caps_class` ends in `:warm`. Older trackers and
-  requesters ignore that.
+  requesters ignore that. A donor on Vulkan never says it, because replies can
+  be [wrong there](#on-graphics-cards).
 - **The chat.** The app gives each conversation a random name, new after New
   chat, and tells only its own daemon. The daemon keeps a random key and the last
   route per name and model, in memory, for six idle minutes and at most 32 chats.
@@ -139,7 +140,28 @@ donor at a 10% share:
 The two replies to the same text were equal. After Shared mode was turned off, both
 stages were gone within 0.3 s. `TestRealChainKeepsAChatWarm` repeats this.
 
-Not measured: graphics cards, long prompts, large models, and real links.
+### On graphics cards
+
+Qwen3 8B on Vulkan, one RTX 3060 for each of two stages:
+
+| Request | Prompt tokens | First word before | With reuse | Tokens reused |
+|---|---|---|---|---|
+| Second message | 964 | 0.98 s | 0.52 s | 896 |
+| Third message | 1,048 | 1.56 s | 0.69 s | 896 |
+| Edited halfway | 1,048 | 1.24 s | 0.98 s | 512 |
+| Same text in another chat | 1,048 | 1.22 s | 1.32 s | 0 |
+| Long chat | 3,548 | 2.65 s | 0.59 s | 3,456 |
+
+- **Reuse is off on Vulkan for now.** After other chats had been kept,
+  some follow-ups got wrong words. The processor and CUDA were right in the same
+  test. The fault went away with flash attention off, and with cooperative
+  matrices off, on Qwen3 0.6B. The released engine has it too.
+- A chat's state stayed in the card's work memory after the limit: 12 MiB per
+  card. With clearing added for Vulkan nothing was found.
+- Long chats were refused with reuse on, because the prompt was counted twice.
+  Fixed, not yet in a release.
+
+Not measured: larger models, other cards, and real links.
 
 ### What is left in memory
 

@@ -393,7 +393,12 @@ func (w *worker) plan(ctx context.Context) ([][]byte, error) {
 }
 
 // CanKeep reports whether the Skippy in o can keep prompts and forget them again.
+// On Vulkan the answer is no: replies that build on kept state can come out
+// wrong there, with flash attention on cooperative matrices.
 func CanKeep(ctx context.Context, o Options) (bool, error) {
+	if o.Selection == "vulkan" {
+		return false, nil
+	}
 	if o.confine == nil {
 		o.confine = defaultConfine()
 	}

@@ -23,7 +23,7 @@ the changes listed here, chains stand as follows:
 | S4 | Not built as a single stream; links keep several frames in flight over HTTP/2 |
 | S6 | Built with bf16 rather than f16 ([results](../../spikes/results/P7-chain-guessing.md)) |
 | S7 | Built for prompt lookup, up to three tokens per pass, and for Qwen3 8B chains with Qwen3 0.6B draft guessing on by default ([results](../../spikes/results/P7-chain-guessing.md), [chain design](skippy-chain.md#several-tokens-per-pass)) |
-| S11 | Built, not released: each donor keeps its layers' KV until the chat's next reply, for five idle minutes ([warm chats](warm-chats.md)) |
+| S11 | Built, not released: each donor keeps its layers' KV until the chat's next reply, for five idle minutes, not yet on Vulkan ([warm chats](warm-chats.md)) |
 | C1, C2 | First form built: tracker capacity (coverage, free route, waiting, needed; no tokens/s estimate) and automatic layer assignment; P6 lab ran three automatic donors to completion (CPU, one machine) |
 
 ## Where an ONNX pipeline hop's time goes
