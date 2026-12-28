@@ -487,3 +487,116 @@ func TestInternetLimitsAreTheUsersChoice(t *testing.T) {
 		}
 	}
 }
+
+// A damaged state.json must not stop the daemon or lose the downloaded models,
+// and must not bring back sharing that was paused or turned off.
+func TestDamagedStateRecovers(t *testing.T) {
+	for name, raw := range map[string]string{"empty": "", "zeros": "\x00\x00\x00", "cut short": `{"version":1,"models":{`} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			s, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Recovered() {
+				t.Fatal("a new store counts as recovered")
+			}
+			env := EnvelopeFromDonation(DonationSettings{SharedMode: true, Seeding: true, UploadCapPct: 10}, 0)
+			if err := s.MirrorGovernorEnvelope(env, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.MarkDownloaded(LocalModel{ID: "kept", Path: "/x"}); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "state.json")
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err = Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !s.Recovered() {
+				t.Fatal("not reported as recovered")
+			}
+			if _, ok := s.LocalModel("kept"); !ok {
+				t.Fatal("downloaded model lost")
+			}
+			if s.GovernorEnvelope().Active() || !s.Donation().Paused {
+				t.Fatalf("sharing not off and paused: %+v", s.Donation())
+			}
+			if got, err := os.ReadFile(path + ".damaged"); err != nil || string(got) != raw {
+				t.Fatalf("damaged file not kept: %q, %v", got, err)
+			}
+			// The governor's settings come back paused.
+			if err := s.MirrorGovernorEnvelope(env, s.Donation().Paused); err != nil {
+				t.Fatal(err)
+			}
+			if d := s.Donation(); !d.SharedMode || !d.Paused {
+				t.Fatalf("after mirroring: %+v", d)
+			}
+			if s, err = Open(dir); err != nil || s.Recovered() {
+				t.Fatalf("second start: recovered again, %v", err)
+			}
+		})
+	}
+}
+
+// Installs from before the backup get one at the next start.
+func TestOpenBacksUpOldState(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkDownloaded(LocalModel{ID: "m", Path: "/x"}); err != nil {
+		t.Fatal(err)
+	}
+	bak := filepath.Join(dir, "state.json.bak")
+	if err := os.Remove(bak); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bak); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The counter is written every ten seconds, not at every report, and Flush
+// writes what is left.
+func TestUploadCounterIsWrittenInSteps(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := func() uint64 {
+		t.Helper()
+		r, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, n := r.UploadUsage(time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC))
+		return n
+	}
+	at := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	for _, step := range []struct {
+		after time.Duration
+		want  uint64
+	}{{0, 10}, {time.Second, 10}, {9 * time.Second, 10}, {10 * time.Second, 40}, {11 * time.Second, 40}} {
+		if _, err := s.AddUploadBytes(10, at.Add(step.after)); err != nil {
+			t.Fatal(err)
+		}
+		if got := saved(); got != step.want {
+			t.Fatalf("after %s: %d saved, want %d", step.after, got, step.want)
+		}
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := saved(); got != 50 {
+		t.Fatalf("after Flush: %d saved, want 50", got)
+	}
+}

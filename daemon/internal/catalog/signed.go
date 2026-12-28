@@ -250,6 +250,7 @@ func signedEntry(m *manifest.Manifest, tilerName, digest string) (Entry, error) 
 		License:     m.License.SPDX,
 		Source:      source,
 		Trust:       "Signed manifest · " + tilerName,
+		Signed:      true,
 		Tags:        tags,
 		Manifest:    *m,
 	}, nil

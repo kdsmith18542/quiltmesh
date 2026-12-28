@@ -36,7 +36,7 @@ func Start(cfg Config) (*Handle, error) {
 	}
 	rep := FinalizeReport(Report{
 		Platform:         runtime.GOOS,
-		Layers:           []Layer{{Name: "platform", Status: StatusUnavailable, Reason: "OS supervisor adapter is only implemented on Linux"}},
+		Layers:           []Layer{{Name: "platform", Status: StatusUnavailable, Reason: "OS supervisor adapter is not implemented on this system"}},
 		CPULimitPct:      cfg.CPUPct,
 		MemoryLimitMiB:   memMiB,
 		MemoryLimitBytes: memBytes,

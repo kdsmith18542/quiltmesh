@@ -268,8 +268,7 @@ export function ModelRequests() {
           <strong>Public metadata only. No account needed.</strong>
           <p>
             Requests are reviewed by maintainers for license, upstream provenance, safety and tiling before any model is
-            signed, mirrored or served in Shared mode. Accepted requests appear in Discover only after signed catalogue
-            publication.
+            mirrored or served in Shared mode. Accepted requests appear in Discover with an app update.
           </p>
         </div>
       </section>

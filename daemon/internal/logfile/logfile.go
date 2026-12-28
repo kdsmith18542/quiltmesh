@@ -6,6 +6,8 @@ package logfile
 
 import (
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,6 +15,29 @@ import (
 
 // DefaultMaxBytes caps the live file; one rotated copy is kept beside it.
 const DefaultMaxBytes = 5 << 20
+
+// Setup mirrors the standard logger to <stateDir>/logs/<name>, or to the path
+// in override unless that is "off". The packaged app discards the output of
+// its programs, so without this they keep no log at all. Failure to open the
+// file is not fatal: logging continues on stderr. The returned function closes
+// the file and is nil without one.
+func Setup(program, stateDir, name, override string) func() {
+	path := override
+	if path == "off" || (path == "" && stateDir == "") {
+		return nil
+	}
+	if path == "" {
+		path = filepath.Join(stateDir, "logs", name)
+	}
+	w, err := Open(path, DefaultMaxBytes)
+	if err != nil {
+		log.Printf("log file unavailable: %v", err)
+		return nil
+	}
+	log.SetOutput(io.MultiWriter(os.Stderr, w))
+	log.Printf("%s starting", program)
+	return func() { _ = w.Close() }
+}
 
 // Writer appends to path and rotates it to path+".1" once it passes max
 // bytes. It is safe for concurrent use.

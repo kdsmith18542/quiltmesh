@@ -29,6 +29,9 @@ type Entry struct {
 	Source      string   `json:"source"`
 	Trust       string   `json:"trust"`
 	Tags        []string `json:"tags"`
+	// Signed is set once the manifest's signatures were checked. Trust is only
+	// text for people.
+	Signed bool `json:"-"`
 	// Retired models are no longer offered. They stay in the catalogue so that
 	// people who have the files can still use and delete them.
 	Retired bool `json:"retired,omitempty"`

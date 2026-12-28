@@ -1030,7 +1030,7 @@ func (s *Server) handlePortableRedeem(w http.ResponseWriter, r *http.Request) {
 func (s *Server) manifestSigned(digest string) bool {
 	for _, e := range s.catalog {
 		if d, err := manifest.Digest(&e.Manifest); err == nil && d == digest {
-			return strings.HasPrefix(e.Trust, "Signed manifest")
+			return e.Signed
 		}
 	}
 	return false
@@ -1257,7 +1257,7 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 	if deadlineMs == 0 {
 		deadlineMs = 60000
 	}
-	manifestSigned := strings.HasPrefix(entry.Trust, "Signed manifest")
+	manifestSigned := entry.Signed
 	if isPlanned {
 		s.handlePlannedChainChat(w, r, entry, planned, req, promptTokens, maxTokens, maxContext, deadlineMs, manifestSigned)
 		return
@@ -1519,7 +1519,7 @@ func (s *Server) handleSharedEmbeddingsText(w http.ResponseWriter, r *http.Reque
 			Manifest: manifestDigest, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
 			Input: tokens, MaxContext: req.MaxContext, DeadlineMs: req.DeadlineMs,
 			OutputDim: outputDim, Routes: req.Routes,
-			ManifestSigned: strings.HasPrefix(entry.Trust, "Signed manifest"),
+			ManifestSigned: entry.Signed,
 		})
 		if err != nil {
 			writeSharedEmbedError(w, err)
@@ -2288,6 +2288,10 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "input too large")
 		return
 	}
+	if err := s.validateModel(local.Path); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "model failed GGUF validation: "+err.Error())
+		return
+	}
 	pool := entry.Manifest.Model.Pooling
 	if pool == "" {
 		pool = "last"
@@ -2413,7 +2417,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	// The daemon decides the route trust label; the UI never supplies it.
-	labels := s.routeLabelsFor(true, strings.HasPrefix(entry.Trust, "Signed manifest"), false, rolecert.SpotCheckNone)
+	labels := s.routeLabelsFor(true, entry.Signed, false, rolecert.SpotCheckNone)
 	if err := send(map[string]any{"labels": labels}); err != nil {
 		return
 	}

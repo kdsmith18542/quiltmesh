@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
 // LocalFile is one verified upstream file of a locally downloaded model.
@@ -109,9 +110,24 @@ type Store struct {
 	mu    sync.Mutex
 	path  string
 	state stateFile
+	// recovered is set when state.json was damaged and had to be replaced.
+	recovered bool
+	// uploadSaved is when AddUploadBytes last wrote the file, and uploadDirty
+	// is set while newer bytes are only in memory.
+	uploadSaved time.Time
+	uploadDirty bool
 }
 
-// Open loads or creates state in dir (expected to be a private 0700 dir).
+// uploadSaveEvery limits how often the upload counter alone is written. The
+// sidecar reports twice a second while it seeds.
+const uploadSaveEvery = 10 * time.Second
+
+// Recovered reports whether Open found state.json damaged. The store then
+// holds the downloaded models of the last backup, sharing off and paused.
+func (s *Store) Recovered() bool { return s.recovered }
+
+// Open loads or creates state in dir (expected to be a private 0700 dir). A
+// damaged file is kept as state.json.damaged and does not stop the daemon.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -129,6 +145,14 @@ func Open(dir string) (*Store, error) {
 			Donation: donation,
 			Governor: &env,
 		},
+	}
+	damaged, err := securefile.SetAsideIfDamaged(s.path)
+	if err != nil {
+		return nil, err
+	}
+	if damaged {
+		s.recoverModels()
+		return s, s.saveLocked()
 	}
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -162,6 +186,10 @@ func Open(dir string) (*Store, error) {
 		s.state.Governor = &env
 	}
 	s.state.Donation = DonationFromEnvelope(*s.state.Governor, paused)
+	if _, err := os.Stat(s.backupPath()); errors.Is(err, os.ErrNotExist) && len(s.state.Models) > 0 {
+		// The file is from a version without a backup. Next time will do too.
+		_ = s.saveModelsLocked()
+	}
 	return s, nil
 }
 
@@ -170,14 +198,48 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	if err := securefile.Write(s.path, raw); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	s.uploadDirty = false
+	return nil
+}
+
+func (s *Store) backupPath() string { return s.path + ".bak" }
+
+// saveModelsLocked saves the state and a second copy of it, from which
+// recoverModels takes the model list.
+func (s *Store) saveModelsLocked() error {
+	if err := s.saveLocked(); err != nil {
 		return err
 	}
-	return os.Chmod(s.path, 0o600)
+	raw, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return securefile.Write(s.backupPath(), raw)
+}
+
+// recoverModels takes the downloaded models, unfinished downloads and upload
+// counter from the backup, if it is readable. Sharing settings are not taken:
+// they may be older than a choice to share less. Sharing is paused, because
+// whether it was is lost and the governor may still have it on.
+func (s *Store) recoverModels() {
+	s.recovered = true
+	s.state.Donation.Paused = true
+	raw, err := os.ReadFile(s.backupPath())
+	if err != nil {
+		return
+	}
+	var old stateFile
+	if json.Unmarshal(raw, &old) != nil {
+		return
+	}
+	if old.Models != nil {
+		s.state.Models = old.Models
+	}
+	s.state.Progressive = old.Progressive
+	s.state.Upload = old.Upload
 }
 
 // EnvelopeFromDonation derives the governor envelope for a legacy donation
@@ -355,14 +417,14 @@ func (s *Store) MarkDownloaded(m LocalModel) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.Models[m.ID] = m
-	return s.saveLocked()
+	return s.saveModelsLocked()
 }
 
 func (s *Store) RemoveLocal(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.state.Models, id)
-	return s.saveLocked()
+	return s.saveModelsLocked()
 }
 
 // SetProgressive records or updates a pending draft-first download.
@@ -422,12 +484,14 @@ func (s *Store) UploadUsage(now time.Time) (string, uint64) {
 }
 
 // AddUploadBytes records uploaded seeding bytes in the current UTC month and
-// persists the counter. A new month starts from zero.
+// persists the counter at most every uploadSaveEvery; Flush writes the rest.
+// A new month starts from zero.
 func (s *Store) AddUploadBytes(n uint64, now time.Time) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	month := MonthKey(now)
-	if s.state.Upload.Month != month {
+	newMonth := s.state.Upload.Month != month
+	if newMonth {
 		s.state.Upload = UploadUsage{Month: month}
 	}
 	if n > ^uint64(0)-s.state.Upload.Bytes {
@@ -435,8 +499,22 @@ func (s *Store) AddUploadBytes(n uint64, now time.Time) (uint64, error) {
 	} else {
 		s.state.Upload.Bytes += n
 	}
-	err := s.saveLocked()
-	return s.state.Upload.Bytes, err
+	s.uploadDirty = true
+	if since := now.Sub(s.uploadSaved); !newMonth && since >= 0 && since < uploadSaveEvery {
+		return s.state.Upload.Bytes, nil
+	}
+	s.uploadSaved = now
+	return s.state.Upload.Bytes, s.saveLocked()
+}
+
+// Flush writes upload bytes that are only in memory. Call it before exiting.
+func (s *Store) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.uploadDirty {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 func (s *Store) Donation() DonationSettings {
