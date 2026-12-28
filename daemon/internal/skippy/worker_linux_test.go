@@ -111,6 +111,9 @@ func fakeSkippy(args []string) int {
 			c.Close()
 		}
 	}()
+	if slices.Contains(args, "--worker-only") {
+		select {} // only the first stage has an API
+	}
 	http.ListenAndServe(flagValue(args, "--bind-addr"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
