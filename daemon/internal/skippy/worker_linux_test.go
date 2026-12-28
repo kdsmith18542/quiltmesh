@@ -96,9 +96,28 @@ func fakeSkippy(args []string) int {
 		}
 	}
 	var cfg struct {
-		Bind string `json:"bind_addr"`
+		Bind   string `json:"bind_addr"`
+		Stages []struct {
+			Endpoint string `json:"endpoint"`
+		} `json:"stages"`
 	}
 	json.Unmarshal(raw, &cfg)
+	topology, _ := os.ReadFile(flagValue(args, "--topology"))
+	json.Unmarshal(topology, &cfg)
+	// Models named alone-*.gguf load, but their next stage never answers. The
+	// second one is gone before anybody saw its port.
+	if alone := regexp.MustCompile(`alone-(port|dial)`).Find(raw); alone != nil {
+		if string(alone) == "alone-port" {
+			if _, err := net.Listen("tcp", cfg.Bind); err != nil {
+				return 1
+			}
+		} else if _, err := net.Dial("tcp", cfg.Stages[1].Endpoint); err != nil {
+			return 1
+		}
+		time.Sleep(500 * time.Millisecond)
+		fmt.Fprintln(os.Stderr, "error: next stage did not answer")
+		return 1
+	}
 	stage, err := net.Listen("tcp", cfg.Bind)
 	if err != nil {
 		return 1
@@ -725,6 +744,34 @@ func TestStageLoadsAgainAfterTheGraphicsDriverFails(t *testing.T) {
 			}
 			if len(reports) != 1 || (reports[0] == nil) != tc.loads || errors.Is(reports[0], ErrGPU) != tc.gpuFailed {
 				t.Errorf("reported %v", reports)
+			}
+		})
+	}
+}
+
+func TestANextDonorThatNeverAnswersIsNotAFailedLoad(t *testing.T) {
+	for model, own := range map[string]bool{"alone-port": false, "alone-dial": false, "fails-9-other": true} {
+		t.Run(model, func(t *testing.T) {
+			var seen []supervisor.Config
+			opts := testOptions(t, &seen)
+			opts.Model = "/models/" + model + ".gguf"
+			reports := make(chan error, 4)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			w, err := Start(ctx, opts, Job{Chain: "chain-1", Count: 2, Splits: []uint64{4}, LayerEnd: 4, Context: 512, MaxTokens: 16,
+				Loaded: func(err error) { reports <- err }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w.Ready(ctx) == nil {
+				t.Error("the stage counts as ready")
+			}
+			w.Close()
+			if len(reports) != 1 {
+				t.Fatalf("%d reports", len(reports))
+			}
+			if err := <-reports; (err != nil) != own {
+				t.Errorf("reported %v", err)
 			}
 		})
 	}

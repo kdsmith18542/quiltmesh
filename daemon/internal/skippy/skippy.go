@@ -70,8 +70,10 @@ type Job struct {
 	// Started is told the serving process's ID so it can be metered; the
 	// returned function is called once the process has gone.
 	Started func(pid int) (func(), error)
-	// Loaded is told once whether the stage loaded, unless it was closed before
-	// that. The error is ErrGPU if the graphics driver failed twice in a row.
+	// Loaded is told whether the stage loaded its model, unless it was closed
+	// before that. What goes wrong afterwards, such as a next donor that never
+	// answers, is not reported. The error is ErrGPU if the graphics driver failed
+	// twice in a row.
 	Loaded func(error)
 }
 

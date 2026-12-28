@@ -95,11 +95,11 @@ func TestOnlyADonorsOwnLoadFailuresCount(t *testing.T) {
 		err            error
 		told           bool
 	}{
-		"later stage":              {1, 512, bad, true},
-		"first stage":              {0, 512, bad, false},
-		"first stage, card failed": {0, 512, gpu, true},
-		"tiny context":             {1, 1, bad, false},
-		"loaded":                   {0, 512, nil, true},
+		"later stage":               {1, 512, bad, true},
+		"first stage":               {0, 512, bad, true},
+		"tiny context, card failed": {1, 1, gpu, true},
+		"tiny context":              {1, 1, bad, false},
+		"loaded":                    {0, 512, nil, true},
 	} {
 		told := false
 		plan := &chainPlan{loaded: func(err error) { told = err == c.err }}
