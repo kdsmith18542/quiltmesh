@@ -314,7 +314,7 @@ rejects:
   `unsupported`). A donor that asks is counted as waiting even with no run;
   promised runs count as coverage for one hour until announced, and helpers
   renew their signed announcement every 15 s (45 s expiry).
-- **Planned chain routes and waiting line:** `GET /v0/chain?man=&ticket=&exclude=`
+- **Planned chain routes and waiting line:** `GET /v0/chain?man=&ticket=&exclude=&again=`
   returns `{ stages: [{ announce, layer_start, layer_end }], ticket,
   position, retry_seconds, reason?, needed? }`: a route of signed donor
   announcements with the layer range each runs (chosen donors held 30 s), a

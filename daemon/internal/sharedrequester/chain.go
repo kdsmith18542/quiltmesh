@@ -56,6 +56,9 @@ type ChainRequest struct {
 	Routes                            []warmroute.RouteEntry
 	MaxContext, MaxTokens, DeadlineMs uint64
 	Sampling                          Sampling
+	// ChatKey, if set, asks the donors to keep the prompt's state under it. All
+	// of them must have announced that they can.
+	ChatKey []byte
 	// StallTimeoutMs fails a reply that stops arriving; 0 uses 10 s.
 	StallTimeoutMs uint64
 	// OnTokens receives the reply as it is generated.
@@ -92,6 +95,7 @@ func (s *Service) checkChain(req ChainRequest) error {
 	n := len(req.Ranges)
 	if s == nil || s.Ledger == nil || !manifestRE.MatchString(req.Manifest) || !templateHashRE.MatchString(req.TemplateHash) ||
 		n < 2 || n > sharedproto.MaxChainStages || len(req.Routes) != n ||
+		len(req.ChatKey) != 0 && len(req.ChatKey) != sharedproto.ChatKeyBytes ||
 		len(req.PromptTokens) == 0 || len(req.PromptTokens) > sharedproto.MaxTokensPerFrame ||
 		req.MaxContext == 0 || req.MaxContext > 1<<24 || uint64(len(req.PromptTokens)) > req.MaxContext ||
 		req.MaxTokens > 1<<20 || req.DeadlineMs > sharedproto.MaxDeadlineMs {
@@ -281,6 +285,10 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			return donorErr(fmt.Errorf("%w: %w", ErrChainFailed, err))
 		}
 		d.peer = peer
+		var chatKey []byte
+		if i == 0 {
+			chatKey = req.ChatKey
+		}
 		offered := time.Now()
 		if err := peer.SendMessage(ctx, &sharedproto.Message{
 			Type: sharedproto.TypeStageOffer, Man: req.Manifest, Stage: sharednode.ChainStage, Req: requestID,
@@ -288,6 +296,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			ContextLen: req.MaxContext, Batch: 1, Session: d.session, RelayTicket: d.route.RelayTicket,
 			Chain: chainID, StageIndex: uint64(i), StageCount: count,
 			LayerStart: req.Ranges[i][0], LayerEnd: req.Ranges[i][1], ChainSplits: splits,
+			Keep: len(req.ChatKey) > 0, ChatKey: chatKey,
 			Sampling: sharedproto.Sampling{
 				TemperatureMilli: req.Sampling.TemperatureMilli, TopPMilli: req.Sampling.TopPMilli,
 				TopK: req.Sampling.TopK, Seed: req.Sampling.Seed,

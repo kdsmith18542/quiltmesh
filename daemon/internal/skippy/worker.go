@@ -28,6 +28,7 @@ import (
 
 const (
 	planTimeout    = 2 * time.Minute
+	askTimeout     = 20 * time.Second
 	maxErrorOutput = 2 << 10
 	// gpuRetryWait gives the driver a moment after a failed load.
 	gpuRetryWait = time.Second
@@ -235,6 +236,7 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 	if j.Stage == j.Count-1 {
 		floor = 0 // it sends tokens, not activations
 	}
+	j.ChatKey = nil // each chain brings its own
 	run, cancel := context.WithCancel(ctx)
 	w := &worker{opts: o, job: j, dir: dir, window: window, floor: floor, bridge: bridge, cancel: cancel,
 		api:    &http.Client{Transport: &http.Transport{Proxy: nil}},
@@ -390,6 +392,41 @@ func (w *worker) plan(ctx context.Context) ([][]byte, error) {
 	return configs, nil
 }
 
+// CanKeep reports whether the Skippy in o can keep prompts and forget them again.
+// On Vulkan the answer is no: replies that build on kept state can come out
+// wrong there, with flash attention on cooperative matrices.
+func CanKeep(ctx context.Context, o Options) (bool, error) {
+	if o.Selection == "vulkan" {
+		return false, nil
+	}
+	if o.confine == nil {
+		o.confine = defaultConfine()
+	}
+	if err := os.MkdirAll(o.WorkDir, 0o700); err != nil {
+		return false, err
+	}
+	dir, err := os.MkdirTemp(o.WorkDir, "ask-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(dir)
+	// Pdeathsig follows the thread that started the child.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	help := &tail{max: 1 << 20}
+	args := []string{"--runtime-bundle", o.RuntimeDir, "--runtime-selection", o.Selection, "serve", "--help"}
+	proc, err := (&worker{opts: o, dir: dir}).startStage(ctx, &preparedStage{args: args}, help)
+	if err != nil {
+		return false, err
+	}
+	if err := proc.wait(); err != nil {
+		return false, err
+	}
+	return strings.Contains(help.String(), keepFlag), nil
+}
+
 // ResidentTensors runs the planner on o.Model, a model of the given number of
 // layers, and returns the tensors that layers start to end load. The whole model
 // is refused. Only the header of the model has to be there.
@@ -441,15 +478,23 @@ func (w *worker) prepare(ctx context.Context) (*preparedStage, error) {
 	args := []string{"--runtime-bundle", w.opts.RuntimeDir, "--runtime-selection", w.opts.Selection,
 		"serve", "--config", configPath, "--topology", topologyPath, "--stage-transport", "binary",
 		"--threads", threads, "--threads-batch", threads,
-		// A stage outlives a reply and the next one may be someone else's.
-		// Skippy would keep each prompt's state and reply by default, and
-		// reuse shows by its speed that somebody sent the same text.
-		// Nor on disk, where Skippy's own default is off.
-		"--prefix-cache", "off", "--kv-cache-disk", "off",
+		// Never on disk, where Skippy's own default is off too.
+		"--kv-cache-disk", "off",
 		"--activation-codec", activationCodec,
 		// The next donor may load its layers for longer than Skippy's defaults
 		// allow, and the first stage's start includes that wait.
 		"--downstream-connect-timeout-secs", setup, "--startup-timeout-secs", setup}
+	if w.job.Keep {
+		// A prompt is found again only under its chat's key, so the speed of a
+		// reply says nothing about what others asked. The state stays in the
+		// memory the stage has for its context; the budget is for copies of
+		// activations, which this does without.
+		args = append(args, "--prefix-cache", "on", keepFlag, strconv.Itoa(int(KeepIdle/time.Second)),
+			"--prefix-cache-budget", "1MiB")
+	} else {
+		// Skippy would keep each prompt's state and reply by default.
+		args = append(args, "--prefix-cache", "off")
+	}
 	bind := []uint16{w.opts.PortBase + stagePort}
 	if w.job.Stage == 0 {
 		args = append(args, "--bind-addr", loopback(w.opts.PortBase, apiPort), "--model-id", w.opts.ModelID)
@@ -555,8 +600,8 @@ func (w *worker) pidValue() int { return int(w.pid.Load()) }
 // rehearsal.
 func (w *worker) Pace() *chain.Pacer { return &w.pace }
 
-// Rehearse runs a short, fixed list of token IDs that every model has. No reply
-// or prompt state is kept between requests, so it leaves nothing behind.
+// Rehearse runs a short, fixed list of token IDs that every model has. It is
+// shorter than any prompt that is kept, so it leaves nothing behind.
 func (w *worker) Rehearse(ctx context.Context, round, count int) error {
 	tokens := make([]uint64, 8)
 	for i := range tokens {

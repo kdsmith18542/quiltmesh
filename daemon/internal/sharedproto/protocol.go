@@ -273,7 +273,13 @@ type Message struct {
 	LayerStart, LayerEnd   uint64 // stage_offer, half open
 	// ChainSplits is the first layer of every stage after the first, so each
 	// donor can plan the same split (stage_offer).
-	ChainSplits  []uint64
+	ChainSplits []uint64
+	// Keep asks the donor to keep the prompt's state for the chat's next reply.
+	// Only donors that announce WarmCaps know the field (stage_offer).
+	Keep bool
+	// ChatKey is the chat's key for prompt labels. Only the first donor, which
+	// reads the prompt anyway, is given it (stage_offer).
+	ChatKey      []byte
 	LinkKeys     []ChainKey // stage_accept
 	Links        []ChainEnd // chain_link
 	OutputDigest string     // chain_closed, with InputDigest
@@ -891,6 +897,12 @@ func (m *Message) toMap() map[string]any {
 			out["layer_start"], out["layer_end"] = m.LayerStart, m.LayerEnd
 			out["sampling"] = samplingMap(m.Sampling)
 			out["splits"] = uintArray(m.ChainSplits)
+			if m.Keep {
+				out["keep"] = true
+			}
+			if len(m.ChatKey) > 0 {
+				out["chat_key"] = m.ChatKey
+			}
 		}
 	case TypeChainLink, TypeChainReady, TypeChainClose, TypeChainClosed:
 		out["lease"], out["chain"] = m.Lease, m.Chain
@@ -1539,7 +1551,7 @@ func Decode(raw []byte) (*Message, error) {
 			}
 		}
 	case TypeStageOffer:
-		if err := checkKeys(top, "man", "stage", "req", "max_steps", "deadline", "input_spec_digest", "output_spec_digest", "context_len", "batch", "session", "relay_ticket", "checkpoint_ref", "resume_tensor", "resume_offset", "compression", "chain", "stage_index", "stage_count", "layer_start", "layer_end", "sampling", "splits"); err != nil {
+		if err := checkKeys(top, "man", "stage", "req", "max_steps", "deadline", "input_spec_digest", "output_spec_digest", "context_len", "batch", "session", "relay_ticket", "checkpoint_ref", "resume_tensor", "resume_offset", "compression", "chain", "stage_index", "stage_count", "layer_start", "layer_end", "sampling", "splits", "keep", "chat_key"); err != nil {
 			return fail()
 		}
 		if err = decodeChainOffer(top, m); err != nil {

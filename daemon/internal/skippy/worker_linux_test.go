@@ -44,6 +44,13 @@ func fakeSkippy(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage reporting not disabled")
 		return 1
 	}
+	if slices.Contains(args, "--help") {
+		fmt.Println("  --prefix-cache <MODE>")
+		if strings.HasSuffix(flagValue(args, "--runtime-selection"), "-keeps") {
+			fmt.Println("  --prefix-cache-idle-secs <SECS>")
+		}
+		return 0
+	}
 	if slices.Contains(args, "plan-split") {
 		out := flagValue(args, "--output-dir")
 		os.Mkdir(out, 0o700)
@@ -794,5 +801,61 @@ func TestClosingDuringTheSecondLoadIsNotAFailedLoad(t *testing.T) {
 	w.Close()
 	if told || w.Ready(ctx) == nil {
 		t.Fatalf("reported %v, ready %v", told, w.Ready(ctx))
+	}
+}
+
+func TestCanKeepAsksSkippy(t *testing.T) {
+	for selection, want := range map[string]bool{"cpu": false, "cpu-keeps": true} {
+		var seen []supervisor.Config
+		opts := testOptions(t, &seen)
+		opts.Selection = selection
+		if got, err := CanKeep(context.Background(), opts); err != nil || got != want {
+			t.Errorf("%s: %v, %v", selection, got, err)
+		}
+		if left, _ := os.ReadDir(opts.WorkDir); len(seen) != 1 || len(left) != 0 {
+			t.Errorf("%s: %d confined commands, left %v", selection, len(seen), left)
+		}
+	}
+	// Vulkan keeps nothing, whatever its Skippy offers, and is not asked.
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	opts.Selection = "vulkan"
+	if got, err := CanKeep(context.Background(), opts); err != nil || got || len(seen) != 0 {
+		t.Errorf("vulkan: %v, %v after %d commands", got, err, len(seen))
+	}
+}
+
+func TestAKeptStageHasALimitAndItsOwnProcess(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	pool := NewWarmPool(0)
+	defer pool.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	job := Job{Chain: "run-1", Stage: 0, Count: 2, Splits: []uint64{4}, LayerEnd: 4, Context: 512, MaxTokens: 16}
+	kept := job
+	kept.Keep, kept.ChatKey = true, []byte("0123456789abcdef0123456789abcdef")
+	for i, c := range []struct {
+		job      Job
+		commands int // planned and served so far
+		cache    string
+		idle     string
+	}{{kept, 2, "on", "300"}, {kept, 2, "on", "300"}, {job, 4, "off", ""}} {
+		h, err := pool.Acquire(opts, c.job, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Ready(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if pool.worker.job.ChatKey != nil {
+			t.Errorf("chain %d: the loaded stage holds the chat's key", i)
+		}
+		h.Close()
+		serve := seen[len(seen)-1].Command
+		if len(seen) != c.commands || flagValue(serve, "--prefix-cache") != c.cache || flagValue(serve, keepFlag) != c.idle ||
+			flagValue(serve, "--kv-cache-disk") != "off" {
+			t.Errorf("chain %d: %d commands, last %v", i, len(seen), serve)
+		}
 	}
 }

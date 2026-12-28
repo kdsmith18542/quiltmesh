@@ -13,6 +13,14 @@ const (
 	TypeChainClosed Type = "chain_closed" // donor: stage done, with link digests
 )
 
+// ChatKeyBytes is the size of a chat's key.
+const ChatKeyBytes = 32
+
+// WarmCaps ends the capability class of a chain donor that can keep a chat's
+// state between replies and forget it again. It rides in the class because
+// older programs reject announcements and messages with fields they do not know.
+const WarmCaps = ":warm"
+
 // MaxChainStages bounds the donors in one chain.
 const (
 	MaxChainStages = 8
@@ -71,7 +79,8 @@ func validateChain(m *Message) error {
 // a consistent set.
 func validateChainOffer(m *Message) error {
 	if m.Chain == "" {
-		if m.StageIndex != 0 || m.StageCount != 0 || m.LayerStart != 0 || m.LayerEnd != 0 || m.Sampling != (Sampling{}) || m.ChainSplits != nil {
+		if m.StageIndex != 0 || m.StageCount != 0 || m.LayerStart != 0 || m.LayerEnd != 0 || m.Sampling != (Sampling{}) || m.ChainSplits != nil ||
+			m.Keep || m.ChatKey != nil {
 			return errChain
 		}
 		return nil
@@ -79,6 +88,9 @@ func validateChainOffer(m *Message) error {
 	if !reqRE.MatchString(m.Chain) || m.StageCount < 2 || m.StageCount > MaxChainStages ||
 		m.StageIndex >= m.StageCount || m.LayerStart >= m.LayerEnd || m.LayerEnd > maxChainLayers ||
 		!validSampling(m.Sampling) {
+		return errChain
+	}
+	if withKey := m.Keep && m.StageIndex == 0; withKey != (len(m.ChatKey) == ChatKeyBytes) || !withKey && len(m.ChatKey) > 0 {
 		return errChain
 	}
 	return validateSplits(m)
@@ -252,7 +264,13 @@ func decodeChainOffer(top map[string]any, m *Message) error {
 		}
 	}
 	if v, ok := top["splits"]; ok {
-		m.ChainSplits, err = getUintArray(v, false)
+		if m.ChainSplits, err = getUintArray(v, false); err != nil {
+			return err
+		}
 	}
+	if m.Keep, err = getBool(top, "keep", true); err != nil {
+		return err
+	}
+	m.ChatKey, err = getBytes(top, "chat_key", true)
 	return err
 }

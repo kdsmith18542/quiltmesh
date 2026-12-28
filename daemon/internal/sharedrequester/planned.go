@@ -77,8 +77,11 @@ type PlannedRequest struct {
 	MaxTokens    uint64
 	DeadlineMs   uint64
 	Sampling     Sampling
-	OnTokens     func([]uint64)
-	OnWait       func(position int)
+	// Chat names the conversation this is a reply in, so that its donors can
+	// keep what they computed for the next one. Empty keeps nothing.
+	Chat     string
+	OnTokens func([]uint64)
+	OnWait   func(position int)
 	// OnConnect is called once a route has been verified and the chain is
 	// about to connect to its donors.
 	OnConnect func()
@@ -156,6 +159,12 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 	var ticket, ticketURL string
 	retried := false
 	avoid := s.avoid.list(start)
+	chat := req.Chat
+	if chat != "" {
+		chat += " " + req.Model.Manifest
+	}
+	chatKey, again := s.chats.open(chat, start)
+	defer clear(chatKey)
 	for {
 		if err := ctx.Err(); err != nil {
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
@@ -165,7 +174,7 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
 			return nil, ErrSharedFull
 		}
-		ask, err := s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, slices.Concat(exclude, doubtful, avoid), nowFn().UTC())
+		ask, err := s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, slices.Concat(exclude, doubtful, avoid), again, nowFn().UTC())
 		if err != nil {
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
 			return nil, err
@@ -210,6 +219,10 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 				req.OnConnect()
 			}
 			chainReq := plannedChainRequest(req, ask.stages, maxTokens, deadlineMs)
+			var kept []chainplan.Stage
+			if len(chatKey) > 0 && keepsChats(ask.stages) {
+				chainReq.ChatKey, kept = slices.Clone(chatKey), plannedStages(ask.stages)
+			}
 			var sawToken bool
 			var streamed []uint64
 			chainReq.OnTokens = func(tokens []uint64) {
@@ -224,6 +237,7 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			leave := func() { s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket) }
 			resp, early, err := s.requestWithTail(ctx, chainReq, leave)
 			if err == nil {
+				s.chats.ran(chat, kept, nowFn())
 				if !early {
 					leave()
 				}
@@ -233,6 +247,10 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			if ctx.Err() != nil {
 				s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
 				return nil, ctx.Err()
+			}
+			if !errors.Is(err, sharednet.ErrRelayFull) {
+				again = nil // donors drop what they kept when a chain fails
+				s.chats.ran(chat, nil, nowFn())
 			}
 			if errors.Is(err, sharednet.ErrRelayFull) && !sawToken {
 				// A full relay is busy, not a failed donor: release the held
@@ -352,7 +370,7 @@ func (r *PipelineResponse) MaintainerUsed() bool {
 // fetchPlannedRoute asks configured trackers for a route, a line place or a
 // reason, and falls back to planning from the plain donor list when no tracker
 // can plan.
-func (s *Service) fetchPlannedRoute(ctx context.Context, m chainplan.Model, ticket, ticketURL string, exclude []string, now time.Time) (plannedAsk, error) {
+func (s *Service) fetchPlannedRoute(ctx context.Context, m chainplan.Model, ticket, ticketURL string, exclude []string, again []chainplan.Stage, now time.Time) (plannedAsk, error) {
 	var urls []string
 	if ticketURL != "" {
 		urls = append(urls, ticketURL)
@@ -377,7 +395,7 @@ func (s *Service) fetchPlannedRoute(ctx context.Context, m chainplan.Model, tick
 		}
 		var resp tracker.ChainResponse
 		err := s.trackers.Ask(ctx, base, s.HTTP, func(ctx context.Context, cli *tracker.Client) (err error) {
-			resp, err = cli.Chain(ctx, m.Manifest, tk, exclude)
+			resp, err = cli.Chain(ctx, m.Manifest, tk, exclude, again)
 			return err
 		})
 		if err != nil {
@@ -410,7 +428,7 @@ func (s *Service) fetchPlannedRoute(ctx context.Context, m chainplan.Model, tick
 	if noRoute > 0 {
 		return plannedAsk{reason: "no_route", needed: noRoute}, nil
 	}
-	stages, needed, err := s.localPlannedRoute(ctx, m, exclude, now)
+	stages, needed, err := s.localPlannedRoute(ctx, m, exclude, again, now)
 	if err == nil {
 		return plannedAsk{stages: stages}, nil
 	}
@@ -504,9 +522,9 @@ func (s *Service) verifiedMaintainerHint(h tracker.RouteHint, now time.Time) *ro
 }
 
 // localPlannedRoute plans from the signed chain hints the trackers list,
-// using the same chainplan.Fastest as the tracker. It returns ErrNoRoute with
+// using the same chainplan.Fastest as the tracker, or again if its donors are listed. It returns ErrNoRoute with
 // the number of donors still needed when no full route exists.
-func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, exclude []string, now time.Time) ([]plannedHop, int, error) {
+func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, exclude []string, again []chainplan.Stage, now time.Time) ([]plannedHop, int, error) {
 	if len(s.TrackerURLs) == 0 {
 		return nil, 0, ErrInvalidRequest
 	}
@@ -582,7 +600,10 @@ func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, excl
 			RTTMs: h.RTTMs, Caps: h.CapsClass,
 		})
 	}
-	stages, ok := chainplan.Fastest(m.Layers, donors)
+	stages, ok := again, chainplan.Again(m.Layers, donors, again)
+	if !ok {
+		stages, ok = chainplan.Fastest(m.Layers, donors)
+	}
 	if !ok {
 		covered := make([]chainplan.Coverage, 0, len(candidates))
 		for _, c := range candidates {

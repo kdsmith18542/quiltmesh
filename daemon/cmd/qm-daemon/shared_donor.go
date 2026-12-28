@@ -799,6 +799,10 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				if sharedDonorActive(gov.Envelope(), plan) {
 					return true
 				}
+				// A loaded stage may hold what somebody asked.
+				if plan.Chain != nil && plan.Chain.warm != nil {
+					plan.Chain.warm.Discard()
+				}
 				select {
 				case <-ctx.Done():
 					return false

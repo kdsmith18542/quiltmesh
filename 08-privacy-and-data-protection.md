@@ -210,8 +210,13 @@ MUST:
   - disable core dumps for daemon, sidecar and executor processes where the
     OS allows (Linux `RLIMIT_CORE=0`/prctl; macOS `setrlimit`; Windows
     process mitigation/Windows Error Reporting suppression);
-  - wipe session buffers/KV state at conversation end on a best-effort
-    basis (zeroing allocator limitations are documented, not hidden). The
+  - may keep a chat's KV state in memory between its replies (06 #51), for at
+    most five idle minutes and about a minute to clean up. It is found again
+    only with that chat's random key, so no other request can use it or notice
+    it by its speed. Donors after the first get neither the key nor token IDs;
+    they and the tracker can tell that a request continues an earlier one;
+  - wipe session buffers/KV state on a best-effort basis when that time has
+    passed, and end the stage process when Shared mode stops (zeroing allocator limitations are documented, not hidden). The
     pipeline requester carries declared hidden/KV state tensors only in
     memory, never writes them to disk/logs, and zeroes state buffers when a
     request returns; transport frames still need the separate memory-wipe

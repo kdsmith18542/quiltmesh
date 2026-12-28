@@ -6,7 +6,9 @@ package skippy
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +54,8 @@ type Options struct {
 	// Draft is a small model the first stage guesses with, empty to guess from
 	// the conversation. It changes no message, so donors need not agree on it.
 	Draft string
+	// Keeps is whether Binary can keep prompts between replies and forget them.
+	Keeps bool
 
 	// confine replaces supervisor.ConfinedCommand in tests.
 	confine func(supervisor.Config) ([]string, error)
@@ -67,6 +71,13 @@ type Job struct {
 	TemperatureMilli     uint64
 	TopPMilli, TopK      uint64
 	Seed                 uint64
+	// Keep leaves the prompt's state in the stage's memory for the chat's next
+	// reply, until KeepIdle has passed without one. All stages of a chain agree
+	// on it.
+	Keep bool
+	// ChatKey is the chat's key, known to stage 0 alone. A prompt is found again
+	// only under the key it was computed with.
+	ChatKey []byte
 	// Started is told the serving process's ID so it can be metered; the
 	// returned function is called once the process has gone.
 	Started func(pid int) (func(), error)
@@ -84,6 +95,21 @@ var ErrGPU = errors.New("skippy: the graphics card could not load the stage")
 // because Skippy has its own values for those left out. Jobs carry no min-p, so
 // it is off. A top-p of 0 means none was set.
 func completionRequest(model string, job Job, tokens []uint64) map[string]any {
+	body := samplingRequest(model, job, tokens)
+	if job.Keep {
+		// Without a key a stage that keeps prompts would send the next one the
+		// text, so a request that has none gets one that is never used again.
+		key := job.ChatKey
+		if len(key) == 0 {
+			key = make([]byte, 32)
+			_, _ = rand.Read(key) // never fails
+		}
+		body["prompt_cache_key"] = hex.EncodeToString(key)
+	}
+	return body
+}
+
+func samplingRequest(model string, job Job, tokens []uint64) map[string]any {
 	topP := 1.0
 	if job.TopPMilli > 0 {
 		topP = float64(job.TopPMilli) / 1000
@@ -93,6 +119,14 @@ func completionRequest(model string, job Job, tokens []uint64) map[string]any {
 		"top_p": topP, "top_k": job.TopK, "min_p": 0,
 		"stream": true, "return_token_ids": true}
 }
+
+// KeepIdle is how long a stage keeps a chat's state after its last use, and a
+// loaded stage waits for the next chain.
+const KeepIdle = 5 * time.Minute
+
+// keepFlag is the Skippy option that a stage needs to be allowed to keep
+// anything.
+const keepFlag = "--prefix-cache-idle-secs"
 
 const (
 	// maxWindow is the most tokens one pass checks: the current one and what

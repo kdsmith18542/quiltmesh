@@ -23,6 +23,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
@@ -402,6 +403,9 @@ func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (
 			return tracker.RouteHint{}, false
 		}
 		hint.LayerStart, hint.LayerEnd = uint32(c.HeldStart), uint32(c.HeldEnd)
+		if c.options.Keeps {
+			hint.CapsClass += sharedproto.WarmCaps
+		}
 	}
 	if len(a.nodeKey) == ed25519.PrivateKeySize {
 		hint.DonorID = identity.NodeID(a.nodeKey.Public().(ed25519.PublicKey))

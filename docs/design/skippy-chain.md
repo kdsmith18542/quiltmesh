@@ -60,8 +60,8 @@ requester ──control── donor 0 ──link──▶ donor 1 ──link─�
   narrower sandbox: a clean environment, the stream-only socket filter, the
   model file and runtime read-only, and no access to the daemon's state. It
   uses three fixed loopback ports, where its own daemon bridges to the links.
-  Skippy's prefix cache and disk KV cache are off, so a stage keeps no
-  conversation data on disk or between replies.
+  Skippy's disk KV cache is off. Its prefix cache is on, in memory and with an
+  idle limit, only for chains that [keep a chat warm](warm-chats.md).
 - **Planning.** Stage configs come from Skippy's planner, run on each donor.
   The offer carries every split point and the chain ID, so all donors plan the
   same split, and a donor refuses a plan that differs from its offer. The
@@ -291,5 +291,4 @@ reply.
 - Hedging (06 #55) and longer guesses.
 - 8-bit activations. They would halve link traffic again and need an
   evaluation of the replies they change.
-- Keeping a chain's links, leases and KV state warm between replies beyond
-  the loaded stage workers.
+- Keeping a chain's links and leases open between replies.

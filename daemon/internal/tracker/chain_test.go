@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
@@ -153,7 +154,7 @@ func TestChainReturnsSignedStages(t *testing.T) {
 	c.list(testKey(t), 0, 20)
 	c.list(testKey(t), 10, 30)
 	c.list(testKey(t), 25, 36)
-	resp, err := c.cli.Chain(context.Background(), testMan(), "", nil)
+	resp, err := c.cli.Chain(context.Background(), testMan(), "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +442,7 @@ func TestHeldDonorIsHeldForEveryModel(t *testing.T) {
 		}
 	}
 	c.askRoute("10.0.0.1", "")
-	resp, err := c.cli.Chain(context.Background(), other.Manifest, "", nil)
+	resp, err := c.cli.Chain(context.Background(), other.Manifest, "", nil, nil)
 	if err != nil || resp.Position != 1 {
 		t.Fatalf("other model = %+v err=%v", resp, err)
 	}
@@ -1047,5 +1048,51 @@ func TestChainPrefersNearDonors(t *testing.T) {
 	c.leave(first.Ticket)
 	if got := c.ask("10.0.0.3", "", near[0]); len(got.Stages) != 0 {
 		t.Fatalf("got %v", stageIDs(got))
+	}
+}
+
+func TestChainGivesAChatItsDonorsAgain(t *testing.T) {
+	c := newChainTest(t)
+	first, second := c.route(), c.route()
+	ids := func(keys [2]ed25519.PrivateKey) []string {
+		return []string{identity.NodeID(keys[0].Public().(ed25519.PublicKey)), identity.NodeID(keys[1].Public().(ed25519.PublicKey))}
+	}
+	ask := func(want, exclude []string) []string {
+		t.Helper()
+		again := []chainplan.Stage{{DonorID: want[0], Start: 0, End: 18}, {DonorID: want[1], Start: 18, End: 36}}
+		resp, err := c.cli.Chain(context.Background(), testMan(), "", exclude, again)
+		if err != nil || len(resp.Stages) != 2 {
+			t.Fatalf("%+v, %v", resp, err)
+		}
+		if err := c.cli.LeaveChain(context.Background(), testMan(), resp.Ticket); err != nil {
+			t.Fatal(err)
+		}
+		return stageIDs(resp)
+	}
+	for _, want := range [][]string{ids(first), ids(second)} {
+		if got := ask(want, nil); !slices.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+	}
+	if got := ask(ids(first), ids(first)[:1]); slices.Contains(got, ids(first)[0]) {
+		t.Errorf("an excluded donor was used again: %v", got)
+	}
+	c.withdraw(first[0], true)
+	if got := ask(ids(first), nil); slices.Contains(got, ids(first)[0]) {
+		t.Errorf("a busy donor was given out: %v", got)
+	}
+}
+
+func TestEarlierRoutesAreChecked(t *testing.T) {
+	id := identity.NodeID(testKey(t).Public().(ed25519.PublicKey))
+	stages := []chainplan.Stage{{DonorID: id, Start: 0, End: 4}, {DonorID: id, Start: 4, End: 8}}
+	if got, err := parseStages(formatStages(stages)); err != nil || !slices.Equal(got, stages) {
+		t.Errorf("%v, %v", got, err)
+	}
+	for _, bad := range []string{id, id + ":4", id + ":a-4", id + ":0--4", id + ":0-70000", "x:0-4", ":0-4", ",",
+		strings.Repeat(","+id+":0-4", chainplan.MaxStages+1)[1:]} {
+		if got, err := parseStages(bad); err == nil {
+			t.Errorf("%q gave %v", bad, got)
+		}
 	}
 }

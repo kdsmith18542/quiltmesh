@@ -736,10 +736,11 @@ export const daemonApi = {
     messages: ApiChatMessage[],
     signal?: AbortSignal,
     handlers: SharedChatHandlers = {},
+    chat?: string,
   ): Promise<ApiSharedChatStreamResult> => {
     const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/shared-chat`, {
       method: 'POST',
-      body: JSON.stringify({ messages, stream: true }),
+      body: JSON.stringify({ messages, stream: true, chat }),
       signal,
     });
     const contentType = res.headers?.get?.('content-type') ?? '';
