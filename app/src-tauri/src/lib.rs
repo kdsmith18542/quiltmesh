@@ -1334,7 +1334,7 @@ mod tests {
         assert!(has_pair("-shared-relay", "https://relay1.quiltmesh.com"));
         assert!(has_pair(
             "-skippy",
-            &dir.join("skippy").to_string_lossy()
+            &dir.join(skippy_binary_name()).to_string_lossy()
         ));
         assert!(has_pair(
             "-skippy-runtime",
@@ -1350,7 +1350,7 @@ mod tests {
         let gpu = Path::new("/opt/quiltmesh/skippy-vulkan");
         let args = shared_args(true, Some(dir), Some(gpu));
         assert!(args.windows(2).any(|pair| {
-            pair[0] == "-skippy" && pair[1] == dir.join("skippy").to_string_lossy()
+            pair[0] == "-skippy" && pair[1] == dir.join(skippy_binary_name()).to_string_lossy()
         }));
         assert!(args.windows(2).any(|pair| {
             pair[0] == "-skippy-runtime" && pair[1] == dir.join("runtime").to_string_lossy()
