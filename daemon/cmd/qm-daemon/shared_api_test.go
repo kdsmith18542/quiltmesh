@@ -531,25 +531,40 @@ func TestRealDaemonSharedRequesterRelayReceiptLedgerAndDenylist(t *testing.T) {
 		reqMeter.Peers[0].Balance <= 0 || reqMeter.VoidedLeaseCount != 0 {
 		t.Fatalf("requester reciprocity meter = %+v", reqMeter)
 	}
-	resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/reciprocity", "", nil)
-	var donorMeter struct {
+	type meterStatus struct {
 		PeerCount int `json:"peerCount"`
 	}
-	decodeJSON(t, resp, &donorMeter)
+	var donorMeter meterStatus
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		donorMeter = meterStatus{}
+		resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/reciprocity", "", nil)
+		decodeJSON(t, resp, &donorMeter)
+		if donorMeter.PeerCount >= 2 || time.Now().After(deadline) {
+			break
+		}
+	}
 	if donorMeter.PeerCount != 2 {
 		t.Fatalf("donor reciprocity meter = %+v, want 2 ephemeral conversation peers", donorMeter)
 	}
 	// The donor's earned metadata-only receipts are collected in its portable
 	// wallet across both sessions, exposed as counts only, and redemption
 	// fails closed when no issuer URL is configured.
-	resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/reciprocity/portable", "", nil)
-	var donorPortable struct {
+	// The donor stores a receipt after it has answered, so allow it a moment.
+	type portableStatus struct {
 		ReceiptCount     int               `json:"receiptCount"`
 		UnitsByKind      map[string]uint64 `json:"unitsByKind"`
 		Persistent       bool              `json:"persistent"`
 		IssuerConfigured bool              `json:"issuerConfigured"`
 	}
-	decodeJSON(t, resp, &donorPortable)
+	var donorPortable portableStatus
+	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		donorPortable = portableStatus{}
+		resp = daemonRequest(t, client, donorDaemon.cfg, http.MethodGet, "/api/reciprocity/portable", "", nil)
+		decodeJSON(t, resp, &donorPortable)
+		if donorPortable.ReceiptCount >= 2 || time.Now().After(deadline) {
+			break
+		}
+	}
 	if donorPortable.ReceiptCount != 2 || donorPortable.UnitsByKind["gen_steps"] == 0 ||
 		!donorPortable.Persistent || donorPortable.IssuerConfigured {
 		t.Fatalf("donor portable wallet = %+v", donorPortable)
