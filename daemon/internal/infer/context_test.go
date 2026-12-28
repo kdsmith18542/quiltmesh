@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -155,18 +156,24 @@ func TestShortenedChatKeepsItsStart(t *testing.T) {
 // On a card llama-server picks the context. A PC whose card cannot be used
 // gets what the processor allows.
 func TestCardContext(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("no card check on macOS")
+	}
 	model := headerModel(t, 32768)
 	for _, c := range []struct {
 		name, chosen, noCard string
+		card                 uint64
 		want                 int
 	}{
-		{"fits", "21504", "", 21504},
-		{"model does not fit", "4096", "", 4096},
-		{"unexpected size", "65536", "", 4096},
-		{"no driver", "32768", "1", 8192},
+		{"fits", "21504", "", 12, 21504},
+		{"model does not fit", "4096", "", 12, 4096},
+		{"unexpected size", "65536", "", 12, 4096},
+		{"no driver", "32768", "1", 12, 8192},
+		{"unknown card", "32768", "", 0, 4096},
+		{"unknown card, no driver", "32768", "1", 0, 8192},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m := newFakeManager(t, Config{GPUAuto: true, CardBytes: 12 << 30, FreeMemory: func() uint64 { return 16 << 30 }})
+			m := newFakeManager(t, Config{GPUAuto: true, CardBytes: c.card << 30, FreeMemory: func() uint64 { return 16 << 30 }})
 			m.cfg.ContextSize = defaultContext
 			t.Setenv("QM_FAKE_LLAMA_FIT_CONTEXT", c.chosen)
 			t.Setenv("QM_FAKE_LLAMA_NO_CARD", c.noCard)

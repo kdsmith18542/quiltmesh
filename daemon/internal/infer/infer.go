@@ -542,13 +542,13 @@ func firstLine(s string) string {
 func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bool, mode offload) (*serverProc, error) {
 	size := contextPlan{size: m.cfg.ContextSize}
 	if local && !embedding {
-		size = m.contextFor(modelPath, mode)
-		if size.fitArch != "" && !m.cardChecked {
+		if mode == offloadAuto && !m.cardChecked {
 			if err := m.cardUsable(); err != nil {
 				return nil, fmt.Errorf("no usable graphics card: %w", err)
 			}
 			m.cardChecked = true
 		}
+		size = m.contextFor(modelPath, mode)
 	}
 	proc, err := m.startContextLocked(modelID, modelPath, local, embedding, mode, size)
 	if err == nil && size.fitArch != "" {

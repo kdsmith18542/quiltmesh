@@ -588,9 +588,9 @@ type ModelView struct {
 // 4,096 tokens depends on the free memory.
 func chatContextText(tokens int) string {
 	if tokens > 4096 {
-		return fmt.Sprintf("Up to %dK tokens on this PC", tokens/1024)
+		return fmt.Sprintf("Up to %dK tokens", tokens/1024)
 	}
-	return fmt.Sprintf("%dK tokens on this PC", tokens/1024)
+	return fmt.Sprintf("%dK tokens", tokens/1024)
 }
 
 func (s *Server) modelView(e catalog.Entry) ModelView {

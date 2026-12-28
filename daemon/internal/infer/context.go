@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
@@ -145,6 +146,9 @@ func (m *Manager) contextFor(modelPath string, mode offload) contextPlan {
 // cardUsable asks llama-server whether it can use a graphics card. Without a
 // working driver it would start anyway and run on the processor.
 func (m *Manager) cardUsable() error {
+	if runtime.GOOS == "darwin" {
+		return nil // Metal is part of llama-server there
+	}
 	llamaPath, err := m.llamaPath()
 	if err != nil {
 		return err
