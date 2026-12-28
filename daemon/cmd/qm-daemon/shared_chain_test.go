@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
@@ -58,6 +61,54 @@ func TestChainRequestRefusesWhatTheDonorDidNotOffer(t *testing.T) {
 			t.Errorf("%s: code %q, want %q", name, code, c.code)
 		}
 	}
+}
+
+func TestChainRequestRefusesStagesThatDoNotCoverTheModel(t *testing.T) {
+	for name, c := range map[string]struct {
+		index, count, start, end uint64
+		splits                   []uint64
+		ok                       bool
+	}{
+		"first":              {0, 3, 0, 4, []uint64{4, 12}, true},
+		"middle":             {1, 3, 4, 12, []uint64{4, 12}, true},
+		"last":               {2, 3, 12, 16, []uint64{4, 12}, true},
+		"last ends early":    {1, 2, 4, 12, []uint64{4}, false},
+		"middle ends it":     {1, 3, 4, 16, []uint64{4, 16}, false},
+		"split past the end": {1, 4, 4, 12, []uint64{4, 12, 20}, false},
+	} {
+		offer := &sharedproto.Message{StageIndex: c.index, StageCount: c.count, LayerStart: c.start, LayerEnd: c.end,
+			ChainSplits: c.splits, ContextLen: 512, MaxSteps: 16}
+		want := sharedproto.ErrCodeUnsupportedOp
+		if c.ok {
+			want = ""
+		}
+		if _, code := testChainPlan().chainRequest("lease-1", offer); code != want {
+			t.Errorf("%s: code %q, want %q", name, code, want)
+		}
+	}
+}
+
+func TestOnlyADonorsOwnLoadFailuresCount(t *testing.T) {
+	bad, gpu := errors.New("no"), fmt.Errorf("%w: driver", skippy.ErrGPU)
+	for name, c := range map[string]struct {
+		stage, context uint64
+		err            error
+		told           bool
+	}{
+		"later stage":              {1, 512, bad, true},
+		"first stage":              {0, 512, bad, false},
+		"first stage, card failed": {0, 512, gpu, true},
+		"tiny context":             {1, 1, bad, false},
+		"loaded":                   {0, 512, nil, true},
+	} {
+		told := false
+		plan := &chainPlan{loaded: func(err error) { told = err == c.err }}
+		plan.loadReport(&sharedproto.Message{StageIndex: c.stage, ContextLen: c.context})(c.err)
+		if told != c.told {
+			t.Errorf("%s: told %v", name, told)
+		}
+	}
+	(&chainPlan{}).loadReport(&sharedproto.Message{StageIndex: 1, ContextLen: 512})(bad)
 }
 
 func TestChainDonorNeedsNoMaintainerRole(t *testing.T) {

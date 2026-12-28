@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -684,25 +685,27 @@ func TestVulkanIsDeclaredToSkippy(t *testing.T) {
 
 func TestStageLoadsAgainAfterTheGraphicsDriverFails(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		model           string
-		gpu             bool
-		starts, gpuFail int
-		loads           bool
+		name      string
+		model     string
+		gpu       bool
+		starts    int
+		gpuFailed bool
+		loads     bool
 	}{
-		{"once", "fails-1", true, 2, 0, true},
-		{"twice", "fails-2", true, 2, 1, false},
-		{"another error", "fails-1-other", true, 1, 0, false},
-		{"on the processor", "fails-1", false, 1, 0, false},
+		{"once", "fails-1", true, 2, false, true},
+		{"twice", "fails-2", true, 2, true, false},
+		{"another error", "fails-1-other", true, 1, false, false},
+		{"on the processor", "fails-1", false, 1, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var seen []supervisor.Config
 			opts := testOptions(t, &seen)
 			opts.GPU, opts.Model = tc.gpu, "/models/"+tc.model+".gguf"
-			var starts, released, failed int
+			var starts, released int
+			var reports []error
 			job := Job{Chain: "chain-1", Stage: 1, Count: 2, Splits: []uint64{4}, LayerStart: 4, LayerEnd: 8, Context: 512, MaxTokens: 16,
-				Started:   func(int) (func(), error) { starts++; return func() { released++ }, nil },
-				GPUFailed: func() { failed++ }}
+				Started: func(int) (func(), error) { starts++; return func() { released++ }, nil },
+				Loaded:  func(err error) { reports = append(reports, err) }}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			w, err := Start(ctx, opts, job)
@@ -717,29 +720,32 @@ func TestStageLoadsAgainAfterTheGraphicsDriverFails(t *testing.T) {
 				t.Error("a stage that did not load counts as running")
 			}
 			w.Close()
-			if starts != tc.starts || released != starts || failed != tc.gpuFail {
-				t.Errorf("%d starts, %d released, %d reports of a failed card", starts, released, failed)
+			if starts != tc.starts || released != starts {
+				t.Errorf("%d starts, %d released", starts, released)
+			}
+			if len(reports) != 1 || (reports[0] == nil) != tc.loads || errors.Is(reports[0], ErrGPU) != tc.gpuFailed {
+				t.Errorf("reported %v", reports)
 			}
 		})
 	}
 }
 
-func TestClosingDuringTheSecondLoadIsNotAFailedCard(t *testing.T) {
+func TestClosingDuringTheSecondLoadIsNotAFailedLoad(t *testing.T) {
 	var seen []supervisor.Config
 	opts := testOptions(t, &seen)
 	opts.GPU, opts.Model = true, "/models/fails-9.gguf"
-	released, failed := make(chan struct{}, 2), false
+	released, told := make(chan struct{}, 2), false
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	w, err := Start(ctx, opts, Job{Chain: "chain-1", Stage: 1, Count: 2, Splits: []uint64{4}, LayerStart: 4, LayerEnd: 8, Context: 512, MaxTokens: 16,
-		Started:   func(int) (func(), error) { return func() { released <- struct{}{} }, nil },
-		GPUFailed: func() { failed = true }})
+		Started: func(int) (func(), error) { return func() { released <- struct{}{} }, nil },
+		Loaded:  func(error) { told = true }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-released
 	w.Close()
-	if failed || w.Ready(ctx) == nil {
-		t.Fatalf("failed card %v, ready %v", failed, w.Ready(ctx))
+	if told || w.Ready(ctx) == nil {
+		t.Fatalf("reported %v, ready %v", told, w.Ready(ctx))
 	}
 }

@@ -84,8 +84,8 @@ type chainPlan struct {
 	// offerWait is how long a requester that joined has to send its offer; 0
 	// uses the default.
 	offerWait time.Duration
-	// gpuFailed, if set, is called when the graphics card cannot load a stage.
-	gpuFailed func()
+	// loaded, if set, is told whether each stage loaded.
+	loaded func(error)
 	// warm keeps a loaded Skippy stage alive between chain replies.
 	warm *skippy.WarmPool
 }
@@ -215,6 +215,12 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 	if count == layers {
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeCap // never the whole model
 	}
+	// The stages have to cover the model exactly, or none of them can load.
+	last := offer.StageIndex+1 == offer.StageCount
+	if last != (offer.LayerEnd == layers) ||
+		(len(offer.ChainSplits) > 0 && offer.ChainSplits[len(offer.ChainSplits)-1] >= layers) {
+		return governor.AdmissionRequest{}, sharedproto.ErrCodeUnsupportedOp
+	}
 	req := p.specFor(lease, offer.MaxSteps).Request
 	req.WeightsBytes = p.Chain.TotalWeights / layers * count
 	if p.Chain.RangeWeights > 0 {
@@ -225,6 +231,25 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 	req.BatchTokens = min(req.BatchTokens, offer.ContextLen)
 	return req, ""
 }
+
+// loadReport is what to tell about the load of an offered stage. Only failures
+// that are this PC's own count, so that nobody can make a donor leave: the first
+// stage's start also waits for the next donor, and a tiny context is the
+// requester's choice.
+func (c *chainPlan) loadReport(offer *sharedproto.Message) func(error) {
+	return func(err error) {
+		if c.loaded == nil {
+			return
+		}
+		if err != nil && !errors.Is(err, skippy.ErrGPU) && (offer.StageIndex == 0 || offer.ContextLen < minLoadContext) {
+			return
+		}
+		c.loaded(err)
+	}
+}
+
+// minLoadContext is the smallest context a stage is expected to load with.
+const minLoadContext = 512
 
 // chainLease is the governor lease of the one chain a session serves. It is
 // renewed until released, and losing it ends the session.
@@ -367,7 +392,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 				Context: offer.ContextLen, MaxTokens: offer.MaxSteps,
 				TemperatureMilli: offer.Sampling.TemperatureMilli, TopPMilli: offer.Sampling.TopPMilli,
 				TopK: offer.Sampling.TopK, Seed: offer.Sampling.Seed,
-				GPUFailed: plan.Chain.gpuFailed,
+				Loaded: plan.Chain.loadReport(offer),
 				Started: func(pid int) (func(), error) {
 					lease.setPID(pid)
 					meter := plan.Chain.tracker

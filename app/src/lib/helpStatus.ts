@@ -51,6 +51,12 @@ export function describeHelp(
   if (!help || help.state === 'off') return null;
   switch (help.state) {
     case 'waiting':
+      if (help.reason === 'load_failed') {
+        return {
+          title: "This PC couldn't load its model piece",
+          detail: 'Trying again in a few minutes.',
+        };
+      }
       return { title: 'Shared mode on · waiting for work' };
     case 'fetching': {
       const name = modelName(help.model);
@@ -67,6 +73,9 @@ export function describeHelp(
           ? `, layers ${help.layerStart}–${help.layerEnd}`
           : '';
       const title = `Helping with ${name}${layers}`;
+      if (help.reason === 'gpu_failed') {
+        return { title, detail: "Using the processor: the graphics card couldn't load this piece." };
+      }
       const seen = ago(help.seenAt, now);
       return seen ? { title, detail: `Seen by the network ${seen}` } : { title };
     }

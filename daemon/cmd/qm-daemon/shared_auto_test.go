@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
@@ -41,7 +44,7 @@ type autoFixture struct {
 	clock time.Time
 	// started and live count donors.
 	started, live int
-	gpuFailed     func()
+	loaded        func(error)
 }
 
 type autoGov struct {
@@ -85,8 +88,8 @@ func newAutoFixture(t *testing.T) *autoFixture {
 			return f.mem, env.SharedMode && f.mem > 0
 		},
 		diskFree: func() uint64 { return math.MaxUint64 },
-		build: func(_ tracker.AssignRun, _ chainplan.Model, res governor.ResourceKind, gpuFailed func()) (*sharedDonorPlan, error) {
-			f.gpuFailed = gpuFailed
+		build: func(_ tracker.AssignRun, _ chainplan.Model, res governor.ResourceKind, loaded func(error)) (*sharedDonorPlan, error) {
+			f.loaded = loaded
 			return &sharedDonorPlan{Resource: res, Chain: &chainPlan{}}, nil
 		},
 		start: func(ctx context.Context, _ *sharedDonorPlan) <-chan struct{} {
@@ -247,11 +250,60 @@ func TestGPUFallsBackToCPU(t *testing.T) {
 	if f.last().Resource != "gpu" {
 		t.Fatal(f.last().Resource)
 	}
-	f.gpuFailed()
+	f.loaded(fmt.Errorf("%w: driver", skippy.ErrGPU))
 	f.step()
 	_, started, live := f.counts()
 	if f.last().Resource != "cpu" || started != 2 || live != 1 {
 		t.Fatal(f.last().Resource, started, live)
+	}
+	f.a.running.plan.Chain.state.set(phaseReady)
+	f.step()
+	if s := f.a.Status(); s.State != "helping" || s.Reason != "gpu_failed" {
+		t.Fatalf("status %+v", s)
+	}
+	// Turning the graphics card off and on gives it another try.
+	f.gov.env.Resources.GPU.Enabled = false
+	f.step()
+	f.gov.env.Resources.GPU.Enabled = true
+	f.step()
+	if f.last().Resource != "gpu" {
+		t.Fatal("the graphics card was not tried again")
+	}
+}
+
+func TestDonorRestsWhenItsStageDoesNotLoad(t *testing.T) {
+	f := newAutoFixture(t)
+	f.step()
+	bad := errors.New("no")
+	f.loaded(bad)
+	f.loaded(bad)
+	f.loaded(nil) // a load in between starts the count again
+	f.loaded(bad)
+	f.loaded(bad)
+	f.step()
+	if _, _, live := f.counts(); live != 1 {
+		t.Fatal("stopped before three failures in a row")
+	}
+	f.loaded(bad)
+	f.step()
+	asked, _, live := f.counts()
+	if s := f.a.Status(); live != 0 || s.State != "waiting" || s.Reason != "load_failed" {
+		t.Fatalf("live %d, status %+v", live, s)
+	}
+	f.clock = f.clock.Add(autoLoadRest - time.Second)
+	f.step()
+	if again, _, live := f.counts(); again != asked || live != 0 {
+		t.Fatal("came back during the rest")
+	}
+	f.clock = f.clock.Add(time.Second)
+	f.step()
+	if again, _, live := f.counts(); again != asked+1 || live != 1 || f.a.Status().Reason != "" {
+		t.Fatalf("did not come back after the rest: %+v", f.a.Status())
+	}
+	f.loaded(bad)
+	f.step()
+	if _, _, live := f.counts(); live != 0 {
+		t.Fatal("a failure right after the rest did not start another")
 	}
 }
 

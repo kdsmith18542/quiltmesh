@@ -16,6 +16,35 @@ describe('describeHelp', () => {
     });
   });
 
+  it('says when a model piece could not be loaded', () => {
+    expect(describeHelp({ state: 'waiting', reason: 'load_failed' }, now)).toEqual({
+      title: "This PC couldn't load its model piece",
+      detail: 'Trying again in a few minutes.',
+    });
+    expect(describeHelp({ state: 'waiting', reason: 'tracker' }, now)).toEqual({
+      title: 'Shared mode on · waiting for work',
+    });
+  });
+
+  it('says when the processor stands in for the graphics card', () => {
+    expect(
+      describeHelp(
+        {
+          state: 'helping',
+          model: 'qwen3-8b-q4km',
+          layerStart: 12,
+          layerEnd: 20,
+          reason: 'gpu_failed',
+          seenAt: '2026-12-23T11:59:00Z',
+        },
+        now,
+      ),
+    ).toEqual({
+      title: 'Helping with Qwen3 8B, layers 12–20',
+      detail: "Using the processor: the graphics card couldn't load this piece.",
+    });
+  });
+
   it('shows fetch progress for the assigned model piece', () => {
     expect(
       describeHelp(
