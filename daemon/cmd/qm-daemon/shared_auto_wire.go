@@ -110,7 +110,7 @@ func newAutoDonor(auto autoFlags, chain chainFlags, w autoWiring) (*autoDonor, e
 		}
 		plan.Cache = w.cache
 		if resource == governor.ResourceGPU {
-			plan.Chain.startFailed = gpuFailed
+			plan.Chain.gpuFailed = gpuFailed
 		}
 		return plan, nil
 	}

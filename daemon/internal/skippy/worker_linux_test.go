@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,14 +69,30 @@ func fakeSkippy(args []string) int {
 			}
 			list, _ := json.Marshal(names)
 			os.WriteFile(filepath.Join(out, fmt.Sprintf("stage-%d.json", i)), fmt.Appendf(nil,
-				`{"topology_id":"c","model_id":"m","stage_id":"stage-%d","stage_index":%d,"layer_start":%d,"layer_end":%d,"resident_tensor_names":%s,"load_mode":"runtime-slice","bind_addr":"x"}`,
-				i, i, bounds[i], bounds[i+1], list), 0o600)
+				`{"topology_id":"c","model_id":%q,"stage_id":"stage-%d","stage_index":%d,"layer_start":%d,"layer_end":%d,"resident_tensor_names":%s,"load_mode":"runtime-slice","bind_addr":"x"}`,
+				filepath.Base(flagValue(args, "--model-path")), i, i, bounds[i], bounds[i+1], list), 0o600)
 		}
 		return 0
 	}
 	raw, err := os.ReadFile(flagValue(args, "--config"))
 	if err != nil {
 		return 1
+	}
+	// A model named fails-N.gguf does not load the first N times, or prints
+	// another error than the driver's under the name fails-N-other.gguf.
+	if name, ok := strings.CutPrefix(string(regexp.MustCompile(`fails-\d+(-other)?`).Find(raw)), "fails-"); ok {
+		n, other := strings.CutSuffix(name, "-other")
+		tried, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), "tried"))
+		os.WriteFile(filepath.Join(os.Getenv("HOME"), "tried"), append(tried, 'x'), 0o600)
+		if times, _ := strconv.Atoi(n); len(tried) < times {
+			if other {
+				fmt.Fprintln(os.Stderr, "error: not a model")
+			} else {
+				fmt.Fprintln(os.Stderr, "ggml_vulkan: Found 1 Vulkan devices:")
+				fmt.Fprintln(os.Stderr, "  what():  vk::PhysicalDevice::createDevice: ErrorInitializationFailed")
+			}
+			return 134
+		}
 	}
 	var cfg struct {
 		Bind string `json:"bind_addr"`
@@ -659,5 +676,67 @@ func TestVulkanIsDeclaredToSkippy(t *testing.T) {
 		if !slices.Contains(cfg.Env, "SKIPPY_VULKAN_AVAILABLE=1") {
 			t.Errorf("%s: Vulkan is not declared: %v", selection, cfg.Env)
 		}
+	}
+}
+
+func TestStageLoadsAgainAfterTheGraphicsDriverFails(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		model           string
+		gpu             bool
+		starts, gpuFail int
+		loads           bool
+	}{
+		{"once", "fails-1", true, 2, 0, true},
+		{"twice", "fails-2", true, 2, 1, false},
+		{"another error", "fails-1-other", true, 1, 0, false},
+		{"on the processor", "fails-1", false, 1, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen []supervisor.Config
+			opts := testOptions(t, &seen)
+			opts.GPU, opts.Model = tc.gpu, "/models/"+tc.model+".gguf"
+			var starts, released, failed int
+			job := Job{Chain: "chain-1", Stage: 1, Count: 2, Splits: []uint64{4}, LayerStart: 4, LayerEnd: 8, Context: 512, MaxTokens: 16,
+				Started:   func(int) (func(), error) { starts++; return func() { released++ }, nil },
+				GPUFailed: func() { failed++ }}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			w, err := Start(ctx, opts, job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = w.Ready(ctx)
+			if (err == nil) != tc.loads {
+				t.Errorf("loaded: %v", err)
+			}
+			if !tc.loads && w.(*worker).alive() {
+				t.Error("a stage that did not load counts as running")
+			}
+			w.Close()
+			if starts != tc.starts || released != starts || failed != tc.gpuFail {
+				t.Errorf("%d starts, %d released, %d reports of a failed card", starts, released, failed)
+			}
+		})
+	}
+}
+
+func TestClosingDuringTheSecondLoadIsNotAFailedCard(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	opts.GPU, opts.Model = true, "/models/fails-9.gguf"
+	released, failed := make(chan struct{}, 2), false
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	w, err := Start(ctx, opts, Job{Chain: "chain-1", Stage: 1, Count: 2, Splits: []uint64{4}, LayerStart: 4, LayerEnd: 8, Context: 512, MaxTokens: 16,
+		Started:   func(int) (func(), error) { return func() { released <- struct{}{} }, nil },
+		GPUFailed: func() { failed = true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-released
+	w.Close()
+	if failed || w.Ready(ctx) == nil {
+		t.Fatalf("failed card %v, ready %v", failed, w.Ready(ctx))
 	}
 }

@@ -64,8 +64,8 @@ type autoDonor struct {
 	allowance func(governor.Envelope, governor.ResourceKind) (uint64, bool)
 	// diskFree is what a download may still take.
 	diskFree func() uint64
-	// build makes the plan for run; gpuFailed is called if its stage does not
-	// start on the GPU.
+	// build makes the plan for run; gpuFailed is called if the GPU
+	// cannot load its stage.
 	build func(run tracker.AssignRun, m chainplan.Model, resource governor.ResourceKind, gpuFailed func()) (*sharedDonorPlan, error)
 	// start runs the donor until ctx ends and closes the channel.
 	start func(ctx context.Context, plan *sharedDonorPlan) <-chan struct{}
