@@ -46,6 +46,7 @@ jobs:
           go test -p 8 -count=1 -v ./internal/cbor ./internal/sharedproto ./internal/sharedflow ./internal/relaywire ./internal/sharedsession ./internal/sharednet ./internal/sharednode ./internal/sharedrequester ./internal/sharedrun ./internal/reciprocity ./internal/tokenizer ./internal/warmroute ./internal/tracker ./internal/pipeline ./internal/relayconfig ./internal/attest ./internal/audit ./internal/update ./internal/transparency ./cmd/qm-relay
       - name: Shared requester real-daemon acceptance
         run: go test -p 8 -count=1 -v ./cmd/qm-daemon -run TestRealDaemonShared
+      - run: go build -p 8 -o /tmp/qm ./cmd/qm
       - run: go build -p 8 -o /tmp/qm-daemon ./cmd/qm-daemon
       - run: go build -p 8 -o /tmp/qm-governor ./cmd/qm-governor
       - run: go build -p 8 -o /tmp/qm-tracker ./cmd/qm-tracker
@@ -59,8 +60,8 @@ jobs:
       - run: go build -p 8 -o /tmp/qm-plan ./cmd/qm-plan
       - name: Cross-build Windows and macOS targets
         run: |
-          GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests ./cmd/qm-requests-admin ./cmd/qm-cache ./cmd/qm-route ./cmd/qm-relay ./cmd/qm-plan
-          GOOS=darwin GOARCH=arm64 go build -p 8 ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests ./cmd/qm-requests-admin ./cmd/qm-cache ./cmd/qm-route ./cmd/qm-relay ./cmd/qm-plan
+          GOOS=windows GOARCH=amd64 go build -p 8 ./cmd/qm ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests ./cmd/qm-requests-admin ./cmd/qm-cache ./cmd/qm-route ./cmd/qm-relay ./cmd/qm-plan
+          GOOS=darwin GOARCH=arm64 go build -p 8 ./cmd/qm ./cmd/qm-daemon ./cmd/qm-governor ./cmd/qm-tracker ./cmd/qm-sign ./cmd/qm-tile ./cmd/qm-requests ./cmd/qm-requests-admin ./cmd/qm-cache ./cmd/qm-route ./cmd/qm-relay ./cmd/qm-plan
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 

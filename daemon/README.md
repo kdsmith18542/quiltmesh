@@ -847,6 +847,33 @@ supervisor's AppContainer/Seatbelt confinement, while a separate helper-only
 wrapper there remains open. If the requested Linux sandbox cannot be enforced
 the helper exits fail-closed. See `spikes/results/P3d.md`.
 
+## Terminal commands (`qm`)
+
+`qm` shows what the running daemon is doing, on Linux, Windows and macOS. It
+only reads: no command changes a setting, starts a download or runs a model.
+Build it with `go build ./cmd/qm`; releases do not include it yet.
+
+```sh
+qm status            # mode, sharing, disk and downloads
+qm capacity          # how ready the shared models are
+qm doctor            # look for common problems
+qm models            # also: models search TEXT, models show ID
+qm downloads
+qm settings show
+qm cache list
+qm version           # the running daemon's version
+```
+
+- It finds the daemon through `daemon.json` in `--state-dir`,
+  `$QUILTMESH_STATE_DIR` or the default state directory. The file must be
+  private to you and name a loopback address. The token is never printed.
+- `--json` prints `{"v":1,"command":"...","data":{...}}`. `v` changes when a
+  field is removed or changes its meaning.
+- Exit codes: `0` ok, `1` failed (`doctor`: found a problem), `2` wrong usage or
+  a bad `daemon.json`, `3` the daemon is not running or not answering.
+
+The commands planned next are in [headless-cli](../docs/design/headless-cli.md).
+
 ## API (v0.1)
 
 - `GET /api/status` — daemon version, `mode` (`local` or `shared`), device
