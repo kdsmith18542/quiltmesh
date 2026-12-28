@@ -659,6 +659,8 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
     let shared = json_bool_at(env, &["sharedMode"])?;
     let net = json_bool_at(env, &["resources", "network", "enabled"])?;
     let up_pct = json_number_at(env, &["resources", "network", "upPct"])?;
+    let down_pct = json_number_at(env, &["resources", "network", "downPct"])?;
+    let month_bytes = json_number_at(env, &["resources", "uploadBytesMonth"])?;
     let cpu = json_bool_at(env, &["resources", "cpu", "enabled"])?;
     let cpu_pct = json_number_at(env, &["resources", "cpu", "dutyPct"])?;
     let gpu = json_bool_at(env, &["resources", "gpu", "enabled"])?;
@@ -700,6 +702,7 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
         }
         uses.push(format!("{:.1} GB of memory", ram_bytes / gib));
         uses.push(format!("{:.0} GB of disk", disk_bytes / gib));
+        uses.push(format!("{down_pct:.0}% of the download speed"));
         parts.push(format!(
             "This PC helps run models for others, with up to:\n\u{2022} {}\n{when}",
             uses.join("\n\u{2022} ")
@@ -707,8 +710,14 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
     }
     // Sharing exposes this PC's address, in either mode (06 #47).
     if net {
+        // 0 is a maintainer's "no limit" and 1 PiB the highest a user can set.
+        let month = if month_bytes <= 0.0 || month_bytes >= (1u64 << 50) as f64 {
+            "no monthly limit".to_string()
+        } else {
+            format!("{:.0} GB a month", month_bytes / 1e9)
+        };
         parts.push(format!(
-            "Models you downloaded are shared, with up to {up_pct:.0}% of your upload. The people downloading them and our servers can see your IP address and which models you share."
+            "Models you downloaded are shared, with up to {up_pct:.0}% of your upload speed and {month}. The people downloading them and our servers can see your IP address and which models you share."
         ));
     }
     if shared {
@@ -1173,7 +1182,10 @@ mod tests {
     #[test]
     fn summary_contains_expected_fields_and_rejects_malformed() {
         let summary = governor_confirmation_text(&sample_envelope()).unwrap();
-        assert!(summary.contains("shared, with up to 10% of your upload"));
+        assert!(summary.contains("shared, with up to 10% of your upload speed and 54 GB a month."));
+        let mut unlimited = sample_envelope();
+        unlimited["resources"]["uploadBytesMonth"] = json!(1u64 << 50);
+        assert!(governor_confirmation_text(&unlimited).unwrap().contains("upload speed and no monthly limit."));
         assert!(summary.contains("see your IP address"));
         assert!(summary.contains("The PCs that help with a Shared chat can read it."));
         assert!(!summary.contains("helps run models"));
@@ -1193,6 +1205,7 @@ mod tests {
         assert!(summary.contains("25% of the graphics card and 1.0 GB of its memory"));
         assert!(summary.contains("2.0 GB of memory"));
         assert!(summary.contains("50 GB of disk"));
+        assert!(summary.contains("10% of the download speed"));
         assert!(summary.contains("Only while you are not using this PC."));
         shared["guards"]["idleOnly"] = json!(false);
         let summary = governor_confirmation_text(&shared).unwrap();

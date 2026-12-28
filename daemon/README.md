@@ -126,15 +126,12 @@ Go daemon behind the Tauri UI.
 - **Opt-in seeding (Shared mode only):** with Shared mode and **Share models
   I downloaded** enabled, the daemon starts seeding only local library files
   already chosen by the user. The
-  upload cap is `uploadCapPct` × `-uplink-mbit` (conservative default
-  20 Mbit/s assumption -> 2 Mbit/s at 10%; real uplink measurement is
-  pending), and peer-fetch downloads are capped separately by `downCapPct` ×
-  `-downlink-mbit` (also 20 Mbit/s assumed -> 2 Mbit/s at 10%) or the
-  envelope's Kbit/s overrides; HTTPS fallback tile and shared-piece range
-  downloads are paced by a 250 ms-burst limiter derived from the same
-  Shared-mode envelope down cap, while Local mode leaves the sidecar stopped
-  and unlimited. Uploaded bytes are reported by the sidecar, persisted per UTC
-  calendar month, and seeding stops at the 50 GiB/month hard ceiling (it
+  upload limit is `uploadCapPct` (0–100) of the measured upload speed, or the
+  envelope's Kbit/s override. Slices fetched for Shared mode are paced by a
+  250 ms-burst limiter at `downCapPct` of the measured download speed; the
+  user's own downloads, from peers or over HTTPS, have no limit (06 #64).
+  Uploaded bytes are reported by the sidecar, persisted per UTC
+  calendar month, and seeding stops at the user's monthly limit, 50 GiB by default (it
   resumes automatically in the next month). Pausing/removing a model stops
   its seeder; no other files are served. Multi-file models seed each file's
   tiles through the same shared sidecar endpoint/port. The stable port is
@@ -479,12 +476,11 @@ Wiring in this build:
   2 s lease and revokes it/stops seeds on foreground, battery/unknown power,
   metered, idle-required, Shared-mode-off, monthly-cap, lease or watchdog
   failure conditions. Leaving Shared mode stops the sidecar and clears mode
-  state. Separate upload/download caps (`upPct`/`downPct` or lower Kbit/s
-  overrides using `-uplink-mbit`/`-downlink-mbit`, default 20 Mbit/s) are
-  pushed to the sidecar `set_rate` on updates and restored after sidecar
-  restart; the sidecar throttles seed uploads and peer-fetch downloads with
-  separate shared token buckets (Local mode stops the sidecar and clears both
-  caps). Existing monthly upload byte accounting remains authoritative.
+  state. Separate upload/download caps (`upPct`/`downPct` or Kbit/s
+  overrides) are percentages of the speed that `internal/linkspeed` measures.
+  The upload cap is pushed to the sidecar `set_rate` on updates and after each
+  measurement, and restored after a sidecar restart; the sidecar throttles
+  seed uploads with a shared token bucket. The download cap paces slices only. Existing monthly upload byte accounting remains authoritative.
 - `infer.Manager.ChatShared` and `ChatSharedTokens` are the Shared donor
   execution paths: admission (memory/KV/policy/lease/guards/duty) plus
   per-delta `CanStartQuantum`/`Debit` preemption with content-free errors;
@@ -768,9 +764,9 @@ mode. Useful env vars: `QUILTMESH_GOVERNOR_STATE_DIR`,
 
 Useful P2P flags: `-sidecar /path/to/qm-transfer`, `-tracker URL`,
 `-relay-url URL` (repeatable; or `QUILTMESH_RELAYS`),
-`-p2p-port 41641` (stable UDP port for seeding and fetching), `-uplink-mbit 20`
-(assumed uplink for the 10% upload cap) and `-downlink-mbit 20` (assumed
-downlink for the separate 10% peer-fetch/HTTPS-fallback download cap).
+`-p2p-port 41641` (stable UDP port for seeding and fetching), and
+`-uplink-mbit`/`-downlink-mbit` (the connection's speeds, if they should not
+be measured; without either, 20 Mbit/s is assumed until the first measurement).
 Pipeline stage donor flags: `-stage-executor FILE` (or
 `QUILTMESH_STAGE_EXECUTOR`, default `qm-stage-exec` on `PATH`) and
 `-stage-onnxruntime FILE` (or `QUILTMESH_ONNXRUNTIME`, optionally pinning the
@@ -990,6 +986,8 @@ The commands planned next are in [headless-cli](../docs/design/headless-cli.md).
   the local pause overlay; enabling Shared mode/seeding/CPU/GPU or raising caps
   returns 403 (native approval required) and persists nothing.
   `sharedMode:false` clears contribution flags.
+- `POST /api/link-speed` — measures the connection in the background, using at
+  most 200 MB. `/api/status` has the state and the result in `linkSpeed`.
 - `GET /api/governor` / `PUT /api/governor` — authoritative governor envelope
   (see `11-resource-governor-design.md`). In production this is forwarded to
   the separate `qm-governor` watchdog over authenticated loopback IPC; `PUT`

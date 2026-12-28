@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,7 @@ func TestSpeedMeasuresTheRangeBeingFetched(t *testing.T) {
 }
 
 // twoSources downloads a file whose first source answers ranges through first.
+// With a limit, it fetches the file as a slice for Shared mode.
 func twoSources(t *testing.T, limit uint64, first func(w http.ResponseWriter, r *http.Request, next http.Handler)) (job Job, second int64) {
 	t.Helper()
 	data := make([]byte, 360000)
@@ -65,6 +67,12 @@ func twoSources(t *testing.T, limit uint64, first func(w http.ResponseWriter, r 
 		t.Fatal(err)
 	}
 	m.quietLimit, m.slowWindow = 200*time.Millisecond, 100*time.Millisecond
+	if limit > 0 {
+		if err := m.FetchSliceTiles(t.Context(), "two", filepath.Join(t.TempDir(), "slice"), entry.Manifest.Tiles); err != nil {
+			t.Fatal(err)
+		}
+		return Job{Status: StatusDone}, other.Load()
+	}
 	if _, err := m.Start("two"); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +120,7 @@ func trickle(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	}
 }
 
-func TestDownloadStaysWithItsSourceUnderASpeedLimit(t *testing.T) {
+func TestSliceStaysWithItsSourceUnderASpeedLimit(t *testing.T) {
 	job, second := twoSources(t, 1<<30, trickle)
 	if job.Status != StatusDone || second != 0 {
 		t.Fatalf("job %+v, second source asked %d times", job, second)

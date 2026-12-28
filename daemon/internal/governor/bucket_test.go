@@ -231,7 +231,7 @@ func TestDutyBucketDebitRefillsDuringBusyInterval(t *testing.T) {
 	}
 
 	// Volunteer ceiling (10%): the same step earns 20 ms.
-	vol := mustBucket(t, MaxDutyPct, false, now)
+	vol := mustBucket(t, 10, false, now)
 	if res := vol.Debit(end, 200*time.Millisecond); res.Tokens != 70*time.Millisecond {
 		t.Fatalf("10%% duty busy debit tokens = %v, want 70ms", res.Tokens)
 	}

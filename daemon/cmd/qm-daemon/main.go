@@ -170,8 +170,8 @@ func main() {
 		}
 		return nil
 	})
-	uplinkMbit := flag.Float64("uplink-mbit", 20, "assumed/measured uplink capacity Mbit/s (upload cap = pct% of this)")
-	downlinkMbit := flag.Float64("downlink-mbit", 20, "assumed/measured downlink capacity Mbit/s (P2P download cap = pct% of this)")
+	uplinkMbit := flag.Float64("uplink-mbit", 0, "upload speed in Mbit/s that the upload limit is a percentage of (0 measures it)")
+	downlinkMbit := flag.Float64("downlink-mbit", 0, "download speed in Mbit/s that the download limit is a percentage of (0 measures it)")
 	p2pPort := flag.Int("p2p-port", 41641, "stable UDP port for seeding (0 = random; keep one port open/mapped while sharing)")
 	contextSize := flag.Int("context", 4096, "llama-server context size (max 4096 in this MVP)")
 	gpu := flag.Bool("gpu", false, "strict GPU mode: full offload for every executor, failing closed if the GPU does not take the model (developers)")
@@ -265,39 +265,16 @@ func (b *localOnlyGovernorBackend) UpdateNative(governor.Envelope, string) (gove
 	return governor.Envelope{}, fmt.Errorf("%w: Shared mode unavailable without the governor watchdog", governor.ErrGovernorUnavailable)
 }
 
-// httpsRateBytesPerSec resolves the envelope's Shared-mode network down cap
-// into bytes/s for the daemon HTTPS fallback; Local mode and disabled/
-// zero-percent network resource return 0 (unlimited). Kbit/s overrides win.
-func httpsRateBytesPerSec(env governor.Envelope, downlinkMbit float64) uint64 {
+// donatedRateBytesPerSec is the limit on fetching slices for Shared mode, in
+// bytes a second; 0 means none. The user's own downloads never have one. At 0%
+// a fetch under way is stopped within a second, and until then all but stands
+// still.
+func donatedRateBytesPerSec(env governor.Envelope, downlinkMbit float64) uint64 {
 	if !env.SharedMode {
 		return 0
 	}
 	net := env.Resources.Network
-	if !net.Enabled {
-		return 0
-	}
-	var mbit float64
-	if net.DownKbpsOverride != nil && *net.DownKbpsOverride > 0 {
-		mbit = float64(*net.DownKbpsOverride) / 1000.0
-	} else {
-		pct := net.DownPct
-		if pct <= 0 || downlinkMbit <= 0 {
-			return 0
-		}
-		maxPct := governor.MaxDutyPct
-		if env.Operator {
-			maxPct = governor.MaxOperatorDutyPct
-		}
-		if pct > maxPct {
-			pct = maxPct
-		}
-		mbit = downlinkMbit * pct / 100.0
-	}
-	bytes := mbit * 1e6 / 8
-	if bytes <= 0 {
-		return 0
-	}
-	return uint64(bytes)
+	return max(1, uint64(transfer.RateMbit(net.DownPct, net.DownKbpsOverride, downlinkMbit)*1e6/8))
 }
 
 type watchdogGovernorBackend struct {
@@ -867,6 +844,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		}
 		return g
 	}
+	link := newLinkMeter(*mirrorBaseFlag, stateDir, uplinkMbit, downlinkMbit)
 	xfer := transfer.New(transfer.Config{
 		Entries:       entries,
 		Store:         st,
@@ -874,8 +852,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		TrackerURLs:   trackerURLs,
 		RelayURLs:     relayURLs,
 		SidecarPath:   sidecarPath,
-		UplinkMbps:    uplinkMbit,
-		DownlinkMbps:  downlinkMbit,
+		UplinkMbps:    link.uplink,
 		P2PPort:       p2pPort,
 		OnIdle:        idle.IsIdle,
 		OnBattery:     power.OnBattery,
@@ -888,6 +865,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		OperatorTrust: operatorVerifier,
 	})
 	defer xfer.Close()
+	link.OnChange(xfer.RefreshRate)
 	if xfer.Enabled() {
 		log.Printf("transfer sidecar: %s", xfer.SidecarPath())
 	} else {
@@ -922,7 +900,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		AllowHost:  allowHost,
 		P2P:        xfer,
 		Activity:   activityLog,
-		RateLimit:  func() uint64 { return httpsRateBytesPerSec(govController.Envelope(), downlinkMbit) },
+		RateLimit:  func() uint64 { return donatedRateBytesPerSec(govController.Envelope(), link.downlink()) },
 		MirrorBase: *mirrorBaseFlag,
 	})
 	if err != nil {
@@ -1055,6 +1033,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		Activity:         mergedActivityReader{local: activityLog, client: governorClient},
 		SystemSample:     func() hardware.SystemSample { return hardware.SampleSystem(stateDir) },
 		DownloadMeter:    xfer,
+		LinkSpeed:        link,
 		Cache:            cacheMgr,
 		RouteLabels:      routeLabels,
 		Reciprocity:      ledger,
@@ -1097,6 +1076,10 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	apiSrv.ResumeProgressive()
 	if sharedDonor != nil {
 		startSharedDonor(ctx, sharedDonor, exec, govController, guardState, nodeKey, ledger, portableSvc, sharedClient, trackerURLs, operatorVerifier)
+	}
+	// Maintainer nodes keep the speeds they are given.
+	if !initialEnv.Operator {
+		go link.keepMeasured(ctx, linkTick, func() bool { return mayMeasureLink(govController, guardState(), dl) })
 	}
 	if autoD != nil {
 		done := make(chan struct{})

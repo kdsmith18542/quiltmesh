@@ -18,24 +18,23 @@ import (
 const (
 	EnvelopeVersion = 0
 
-	// MaxDutyPct is the hard 10% volunteer network ceiling (06 #4/#33/#34).
-	// CPU and GPU time follow the donor's chosen share instead (06 #60).
-	MaxDutyPct = 10.0
 	// MaxSharePct bounds the donor's chosen share of CPU time, GPU time,
 	// RAM and VRAM (the donation slider, 06 #60).
 	MaxSharePct = 100.0
-	// MaxOperatorDutyPct is the maintainer (operator) node network ceiling.
-	// Maintainer nodes are project-run bootstrap capacity (seeding, relay,
-	// tracker) whose bandwidth is theirs to give; it still has a finite
-	// 0-100% hard bound.
-	MaxOperatorDutyPct = 100.0
+	// MaxNetworkPct bounds the chosen share of the measured connection speed,
+	// for donors and maintainer nodes alike (06 #64).
+	MaxNetworkPct = 100.0
 	// MaxOperatorCPUDutyPct caps maintainer CPU inference so a maintainer
 	// node stays a fallback/gap-filler, never a primary inference server.
 	MaxOperatorCPUDutyPct = 25.0
 	// MaxOperatorMemoryPct is the maintainer node memory ceiling.
 	MaxOperatorMemoryPct = 25.0
-	// MaxMonthlyUploadBytes is the 50 GiB volunteer monthly upload ceiling.
-	MaxMonthlyUploadBytes uint64 = 50 << 30
+	// DefaultMonthlyUploadBytes is the monthly upload limit until the user
+	// chooses another (06 #47, #64).
+	DefaultMonthlyUploadBytes uint64 = 50 << 30
+	// MaxMonthlyUploadBytes is the most a volunteer may choose. The app offers
+	// it as "no limit".
+	MaxMonthlyUploadBytes uint64 = 1 << 50
 	// MaxOperatorMonthlyUploadBytes bounds positive operator monthly caps;
 	// zero means no monthly upload cap for an operator envelope.
 	MaxOperatorMonthlyUploadBytes uint64 = 1 << 50
@@ -62,7 +61,7 @@ type Envelope struct {
 	// serve the user's own downloads and nothing else.
 	ShareDownloads bool `json:"shareDownloads,omitempty"`
 	// Operator marks an operator/boost node envelope governed by its own
-	// explicit caps rather than the volunteer 10%/50 GiB profile. The profile
+	// explicit caps rather than the volunteer profile. The profile
 	// is set in the governor-owned state file at startup and cannot be changed
 	// through UI or native updates.
 	Operator bool `json:"operator,omitempty"`
@@ -144,7 +143,7 @@ func (e Envelope) Clone() Envelope {
 }
 
 // DefaultEnvelope returns the safe Local-inference default envelope: Shared
-// mode off, every contribution resource off, the 10%/50 GiB ceilings,
+// mode off, every contribution resource off, the starting limits,
 // idle/battery/metered/foreground guards on, 2 s leases.
 func DefaultEnvelope() Envelope {
 	return Envelope{
@@ -158,9 +157,9 @@ func DefaultEnvelope() Envelope {
 			Network: NetworkResource{
 				Enabled: false,
 				UpPct:   10,
-				DownPct: 10,
+				DownPct: 50,
 			},
-			UploadBytesMonth: MaxMonthlyUploadBytes,
+			UploadBytesMonth: DefaultMonthlyUploadBytes,
 		},
 		Guards: Guards{
 			IdleOnly:         true,
@@ -198,13 +197,6 @@ func finiteInRange(name string, v, lo, hi float64) error {
 		return fmt.Errorf("%s must be between %g and %g", name, lo, hi)
 	}
 	return nil
-}
-
-func maxDutyPctFor(operator bool) float64 {
-	if operator {
-		return MaxOperatorDutyPct
-	}
-	return MaxDutyPct
 }
 
 // maxCPUDutyPctFor is the CPU duty setting's upper bound: 25% for
@@ -320,11 +312,10 @@ func (e Envelope) Validate() error {
 	if e.Resources.Disk.MaxFreePct < 0 || e.Resources.Disk.MaxFreePct > 100 {
 		return errors.New("disk.maxFreePct must be between 0 and 100")
 	}
-	maxNetPct := maxDutyPctFor(e.Operator)
-	if err := finiteInRange("network.upPct", e.Resources.Network.UpPct, 0, maxNetPct); err != nil {
+	if err := finiteInRange("network.upPct", e.Resources.Network.UpPct, 0, MaxNetworkPct); err != nil {
 		return err
 	}
-	if err := finiteInRange("network.downPct", e.Resources.Network.DownPct, 0, maxNetPct); err != nil {
+	if err := finiteInRange("network.downPct", e.Resources.Network.DownPct, 0, MaxNetworkPct); err != nil {
 		return err
 	}
 	if o := e.Resources.Network.UpKbpsOverride; o != nil && *o <= 0 {

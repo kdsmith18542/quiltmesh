@@ -12,22 +12,22 @@ import (
 )
 
 func TestEffectiveRateMbit(t *testing.T) {
-	if got := effectiveRateMbit(10, nil, 20); got != 2 {
+	if got := RateMbit(10, nil, 20); got != 2 {
 		t.Fatalf("10%% of 20 = %v, want 2", got)
 	}
-	if got := effectiveRateMbit(50, nil, 100); got != 10 {
-		t.Fatalf("above ceiling = %v, want 10", got)
+	if got := RateMbit(100, nil, 100); got != 100 {
+		t.Fatalf("100%% of 100 = %v, want 100", got)
 	}
-	if got := effectiveRateMbit(0, nil, 20); got != 0 {
+	if got := RateMbit(0, nil, 20); got != 0 {
 		t.Fatalf("zero pct = %v, want 0", got)
 	}
 	override := int64(500)
-	if got := effectiveRateMbit(10, &override, 100); got != 0.5 {
+	if got := RateMbit(10, &override, 100); got != 0.5 {
 		t.Fatalf("500 kbit/s override = %v, want 0.5 Mbit/s", got)
 	}
 }
 
-func TestSidecarReceivesSeparateUploadAndDownloadCaps(t *testing.T) {
+func TestSidecarLimitsUploadsOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script fake sidecar test is Unix-only")
 	}
@@ -50,12 +50,12 @@ done
 	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	uplink := 20.0
 	svc := New(Config{
-		Store:        st,
-		SidecarPath:  scriptPath,
-		UplinkMbps:   20,
-		DownlinkMbps: 100,
-		Logf:         func(string, ...any) {},
+		Store:       st,
+		SidecarPath: scriptPath,
+		UplinkMbps:  func() float64 { return uplink },
+		Logf:        func(string, ...any) {},
 	})
 	defer svc.Close()
 
@@ -82,16 +82,15 @@ done
 		return cmd
 	}
 	cmd := lastRate()
-	if cmd["cmd"] != "set_rate" || cmd["up_mbit"] != 1.0 || cmd["down_mbit"] != 4.0 {
-		t.Fatalf("initial rates = %v, want up=1 down=4", cmd)
+	if cmd["cmd"] != "set_rate" || cmd["up_mbit"] != 1.0 || cmd["down_mbit"] != 0.0 {
+		t.Fatalf("initial rates = %v, want up=1 and no download limit", cmd)
 	}
 
-	// Separate toggles: lowering only the download cap changes only down_mbit.
-	settings.DownCapPct = 2
-	svc.ApplySettings(settings)
-	cmd = lastRate()
-	if cmd["up_mbit"] != 1.0 || cmd["down_mbit"] != 2.0 {
-		t.Fatalf("lowered download rates = %v, want up=1 down=2", cmd)
+	// A new measurement changes what the percentage means.
+	uplink = 60
+	svc.RefreshRate()
+	if cmd = lastRate(); cmd["up_mbit"] != 3.0 || cmd["down_mbit"] != 0.0 {
+		t.Fatalf("rates after measuring = %v, want up=3 and no download limit", cmd)
 	}
 
 	// Envelope Kbit/s overrides take precedence over percentages per direction.
@@ -102,7 +101,7 @@ done
 	env.Resources.Network.DownKbpsOverride = &downKbps
 	svc.ApplyGovernorEnvelope(env, settings)
 	cmd = lastRate()
-	if cmd["up_mbit"] != 0.25 || cmd["down_mbit"] != 0.5 {
-		t.Fatalf("override rates = %v, want up=0.25 down=0.5", cmd)
+	if cmd["up_mbit"] != 0.25 || cmd["down_mbit"] != 0.0 {
+		t.Fatalf("override rates = %v, want up=0.25 and no download limit", cmd)
 	}
 }

@@ -219,7 +219,7 @@ func (m *Manager) sliceSources(e catalog.Entry, modelID, parts string) []*runSta
 		// Without a content hash, sourcesFor adds no mirror of its own.
 		file.SHA256, file.Sources = "", slices.Concat(all[i:], all[:i])
 		one.Manifest.Files = []manifest.File{file}
-		out = append(out, &runState{entry: one, modelID: modelID, modelDir: parts})
+		out = append(out, &runState{entry: one, modelID: modelID, modelDir: parts, donated: true})
 	}
 	return out
 }

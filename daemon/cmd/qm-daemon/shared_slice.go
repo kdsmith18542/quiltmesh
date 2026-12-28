@@ -23,6 +23,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/slice"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
 )
 
 // The waits between attempts to prepare a slice that failed, doubling.
@@ -121,13 +122,14 @@ func (p *sharedDonorPlan) prepareRange(ctx context.Context, deps sliceDeps) erro
 	if deps.fetch == nil || deps.verify == nil || deps.tensors == nil || deps.gov == nil || deps.guards == nil || deps.disk == nil {
 		return errors.New("slice preparation misconfigured")
 	}
-	return whileSliceAllowed(ctx, deps, func(ctx context.Context) error { return p.fillSlice(ctx, deps) })
+	return whileAllowed(ctx, deps.allowed, func(ctx context.Context) error { return p.fillSlice(ctx, deps) })
 }
 
-// whileSliceAllowed runs fetch until it ends or downloading for Shared mode is
-// no longer allowed.
-func whileSliceAllowed(ctx context.Context, deps sliceDeps, fetch func(context.Context) error) error {
-	if err := sliceAllowed(deps.gov, deps.guards); err != nil {
+func (d sliceDeps) allowed() error { return sliceAllowed(d.gov, d.guards) }
+
+// whileAllowed runs do until it ends or allowed gives a reason to pause.
+func whileAllowed(ctx context.Context, allowed func() error, do func(context.Context) error) error {
+	if err := allowed(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -143,14 +145,14 @@ func whileSliceAllowed(ctx context.Context, deps sliceDeps, fetch func(context.C
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := sliceAllowed(deps.gov, deps.guards); err != nil {
+				if err := allowed(); err != nil {
 					cancel(err)
 					return
 				}
 			}
 		}
 	}()
-	err := fetch(ctx)
+	err := do(ctx)
 	if cause := context.Cause(ctx); err != nil && errors.Is(cause, errSlicePaused) {
 		return cause
 	}
@@ -169,9 +171,22 @@ func sliceAllowed(gov governor.Controller, guards func() governor.GuardState) er
 	return nil
 }
 
-// waitForSliceGuards waits until downloading is allowed again. It returns false
+// errDownloadOff means that something is missing and the download limit is 0%.
+var errDownloadOff = fmt.Errorf("%w: the download limit is 0%%", errSlicePaused)
+
+// donatedDownloadOn reports errDownloadOff if the user allows no downloads for
+// Shared mode. A slice that is complete works without them.
+func donatedDownloadOn(gov governor.Controller) error {
+	net := gov.Envelope().Resources.Network
+	if transfer.RateMbit(net.DownPct, net.DownKbpsOverride, 1) <= 0 {
+		return errDownloadOff
+	}
+	return nil
+}
+
+// waitForSliceGuards waits until what paused a slice is over. It returns false
 // if ctx ends first.
-func waitForSliceGuards(ctx context.Context, gov governor.Controller, guards func() governor.GuardState) bool {
+func waitForSliceGuards(ctx context.Context, gov governor.Controller, guards func() governor.GuardState, paused error) bool {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -179,6 +194,9 @@ func waitForSliceGuards(ctx context.Context, gov governor.Controller, guards fun
 		case <-ctx.Done():
 			return false
 		case <-ticker.C:
+			if errors.Is(paused, errDownloadOff) && donatedDownloadOn(gov) != nil {
+				continue
+			}
 			if sliceAllowed(gov, guards) == nil {
 				return true
 			}
@@ -299,7 +317,13 @@ func (f *tileFile) fetchVerified(ctx context.Context, deps sliceDeps, tiles []ma
 		if err := checkFreeSpace(deps, f.dir, missing); err != nil {
 			return err
 		}
-		if err := deps.fetch(ctx, f.modelID, f.path, tiles); err != nil {
+		on := func() error { return nil }
+		if missing > 0 {
+			on = func() error { return donatedDownloadOn(deps.gov) }
+		}
+		if err := whileAllowed(ctx, on, func(ctx context.Context) error {
+			return deps.fetch(ctx, f.modelID, f.path, tiles)
+		}); err != nil {
 			return err
 		}
 		// Taken before hashing, so that a write during it is noticed later.

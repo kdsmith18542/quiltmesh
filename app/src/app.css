@@ -1870,6 +1870,8 @@ h3 {
   accent-color: var(--accent);
 }
 
+.link-speed { justify-content: space-between; font-size: 13px; }
+
 .range-value {
   font-size: 12px;
   font-weight: 700;

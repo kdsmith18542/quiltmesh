@@ -21,8 +21,8 @@ import (
 )
 
 // TestFiveSeedersGate is the Phase 0 "peers help" lab gate: five seeders
-// under the user-facing default 10% cap (with the MVP's conservative
-// 20 Mbit/s uplink assumption -> 2 Mbit/s each), HTTPS disabled. The download
+// at the starting 10% upload limit (of an assumed
+// 20 Mbit/s uplink, so 2 Mbit/s each), HTTPS disabled. The download
 // must reach at least 80% of the seeders' total allowed supply.
 //
 // Run with:
@@ -115,7 +115,7 @@ func TestFiveSeedersGate(t *testing.T) {
 			Entries:     []catalog.Entry{entry},
 			Store:       st,
 			SidecarPath: sidecarBin,
-			UplinkMbps:  uplinkMbit,
+			UplinkMbps:  func() float64 { return uplinkMbit },
 			Logf:        t.Logf,
 		})
 		services = append(services, svc)
@@ -169,7 +169,7 @@ func TestFiveSeedersGate(t *testing.T) {
 		Entries:     []catalog.Entry{entry},
 		Store:       fetchStore,
 		SidecarPath: sidecarBin,
-		UplinkMbps:  uplinkMbit,
+		UplinkMbps:  func() float64 { return uplinkMbit },
 		Logf:        t.Logf,
 	})
 	defer fetcher.Close()
@@ -211,7 +211,7 @@ func TestFiveSeedersGate(t *testing.T) {
 	if sha256.Sum256(got) != sum {
 		t.Fatal("downloaded file SHA-256 mismatch")
 	}
-	allowedBytesPerSec := float64(seeders) * uploadRateMbit(capPct, uplinkMbit) * 1e6 / 8
+	allowedBytesPerSec := float64(seeders) * RateMbit(capPct, nil, uplinkMbit) * 1e6 / 8
 	achieved := float64(peerBytes) / elapsed.Seconds()
 	ratio := achieved / allowedBytesPerSec
 	t.Logf("5 seeders, HTTPS off: %d bytes in %s = %.2f Mbit/s (allowed supply %.2f Mbit/s, %.1f%%)",

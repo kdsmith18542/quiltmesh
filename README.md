@@ -11,7 +11,7 @@ models on ordinary home PCs and laptops. It has no token and no paywall.
 - **Shared mode** is opt-in. It has its own chat that runs on the network
   without a full download. Donors run small **slices** of a model, never
   a whole model, within a share of their CPU, GPU, RAM and VRAM that they
-  choose on a slider from 0 to 100%, and at most 10% of their bandwidth.
+  choose on a slider from 0 to 100%. Upload and download have sliders too.
   Capped, CPU-only maintainer nodes fill gaps while
   the network is small.
 - **Reciprocity credits** reward donors with priority instead of a

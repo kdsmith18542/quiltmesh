@@ -1,7 +1,8 @@
 // qm-mirror: the project's HTTPS mirror backend (06 #12).
 //
 // Serves upstream model files stored as <sha256> from one read-only
-// directory: GET/HEAD /m/<sha256>, with byte ranges. It binds to loopback;
+// directory: GET/HEAD /m/<sha256>, with byte ranges. /speed measures a
+// connection (speed.go). It binds to loopback;
 // A reverse proxy terminates TLS in front of it. Nothing is written, nothing about
 // clients is logged (no IPs; only hourly totals).
 //
@@ -91,9 +92,11 @@ func (w limitedWriter) Write(p []byte) (int, error) {
 }
 
 type server struct {
-	b        *bucket
+	b        *bucket // everything sent
+	in       *bucket // speed test uploads received
 	mu       sync.Mutex
 	inflight map[string]int
+	speed    speedMeter
 	served   atomic.Int64
 	reqs     atomic.Int64
 	refused  atomic.Int64
@@ -112,10 +115,37 @@ func (s *server) clientIP(r *http.Request) string {
 	return host
 }
 
+// enter counts a request against the address's limit and answers it if there
+// are too many. Each true needs a leave.
+func (s *server) enter(w http.ResponseWriter, ip string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inflight[ip] >= *perIP {
+		s.refused.Add(1)
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "too many parallel requests", http.StatusTooManyRequests)
+		return false
+	}
+	s.inflight[ip]++
+	return true
+}
+
+func (s *server) leave(ip string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inflight[ip]--; s.inflight[ip] == 0 {
+		delete(s.inflight, ip)
+	}
+}
+
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Path == "/healthz" {
 		fmt.Fprintln(w, "ok")
+		return
+	}
+	if r.URL.Path == speedPath {
+		s.serveSpeed(w, r)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -128,23 +158,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := s.clientIP(r)
-	s.mu.Lock()
-	if s.inflight[ip] >= *perIP {
-		s.mu.Unlock()
-		s.refused.Add(1)
-		w.Header().Set("Retry-After", "2")
-		http.Error(w, "too many parallel requests", http.StatusTooManyRequests)
+	if !s.enter(w, ip) {
 		return
 	}
-	s.inflight[ip]++
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if s.inflight[ip]--; s.inflight[ip] == 0 {
-			delete(s.inflight, ip)
-		}
-		s.mu.Unlock()
-	}()
+	defer s.leave(ip)
 	f, err := os.Open(filepath.Join(*dir, m[1]))
 	if err != nil {
 		http.NotFound(w, r)
@@ -180,6 +197,7 @@ func main() {
 	flag.Parse()
 	s := &server{
 		b:        &bucket{rate: *upMbit * 1e6 / 8, last: time.Now()},
+		in:       &bucket{rate: *upMbit * 1e6 / 8, last: time.Now()},
 		inflight: map[string]int{},
 	}
 	go func() {

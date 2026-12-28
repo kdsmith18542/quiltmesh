@@ -59,42 +59,29 @@ func TestLocalOnlyGovernorBackendFailsClosed(t *testing.T) {
 	}
 }
 
-func TestHTTPSRateBytesPerSecResolution(t *testing.T) {
+func TestDonatedRateBytesPerSec(t *testing.T) {
 	env := governor.DefaultEnvelope()
-	if got := httpsRateBytesPerSec(env, 20); got != 0 {
+	if got := donatedRateBytesPerSec(env, 20); got != 0 {
 		t.Fatalf("local mode rate = %d, want 0", got)
 	}
 	env.SharedMode = true
-	if got := httpsRateBytesPerSec(env, 20); got != 0 {
-		t.Fatalf("network-disabled rate = %d, want 0", got)
-	}
-	env.Resources.Network.Enabled = true
-	env.Resources.Network.DownPct = 10
-	if got := httpsRateBytesPerSec(env, 20); got != 250_000 {
-		t.Fatalf("10%% of 20 Mbit/s = %d, want 250000 B/s", got)
-	}
-	override := int64(500)
-	env.Resources.Network.DownKbpsOverride = &override
-	if got := httpsRateBytesPerSec(env, 100); got != 62_500 {
-		t.Fatalf("500 kbit/s override = %d, want 62500 B/s", got)
-	}
-	env.Resources.Network.DownKbpsOverride = nil
-	env.Resources.Network.DownPct = 50
-	if got := httpsRateBytesPerSec(env, 100); got != 1_250_000 {
-		t.Fatalf("clamped 50%% = %d, want 1250000 B/s", got)
-	}
-	env.Resources.Network.DownPct = 0
-	if got := httpsRateBytesPerSec(env, 100); got != 0 {
-		t.Fatalf("zero pct rate = %d, want 0", got)
-	}
-	// Operator profile can use its explicit 100% cap and override.
-	op := governor.DefaultEnvelope()
-	op.Operator = true
-	op.SharedMode = true
-	op.Resources.Network.Enabled = true
-	op.Resources.Network.DownPct = 100
-	if got := httpsRateBytesPerSec(op, 100); got != 12_500_000 {
-		t.Fatalf("operator 100%% of 100 Mbit/s = %d, want 12500000 B/s", got)
+	kbps := int64(500)
+	for _, c := range []struct {
+		pct      float64
+		override *int64
+		mbit     float64
+		want     uint64
+	}{
+		{10, nil, 20, 250_000},
+		{50, nil, 100, 6_250_000},
+		{100, nil, 100, 12_500_000},
+		{50, &kbps, 100, 62_500},
+		{0, nil, 100, 1}, // never unlimited
+	} {
+		env.Resources.Network.DownPct, env.Resources.Network.DownKbpsOverride = c.pct, c.override
+		if got := donatedRateBytesPerSec(env, c.mbit); got != c.want {
+			t.Errorf("%v%% of %v Mbit/s = %d B/s, want %d", c.pct, c.mbit, got, c.want)
+		}
 	}
 }
 

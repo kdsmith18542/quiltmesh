@@ -297,6 +297,7 @@ export interface ApiStatus {
   uploadBytes: number;
   uploadCapBytes: number;
   downloadBytes?: number;
+  linkSpeed?: ApiLinkSpeed | null;
   idle?: ApiIdleState | null;
   power?: ApiPowerState | null;
   sandbox?: ApiSandboxReport | null;
@@ -308,6 +309,16 @@ export interface ApiStatus {
   portable?: ApiPortableStatus | null;
   seedStatus?: ApiSeedStatus | null;
   help?: ApiHelpStatus | null;
+}
+
+/** The connection that the internet limits are a percentage of. */
+export interface ApiLinkSpeed {
+  /** Mbit/s; assumed values until measuredAt is set. */
+  upMbit: number;
+  downMbit: number;
+  measuredAt?: string;
+  measuring: boolean;
+  failed: boolean;
 }
 
 /** What the daemon is really seeding (not just the settings). */
@@ -335,6 +346,8 @@ export interface ApiDonationSettings {
   sharePct: number;
   uploadCapPct: number;
   downCapPct: number;
+  /** Monthly upload limit; absent from older daemons. */
+  uploadCapBytes?: number;
   diskCapGb: number;
   idleOnly: boolean;
   paused: boolean;
@@ -624,6 +637,10 @@ export const daemonApi = {
   updateSettings: async (settings: ApiDonationSettings): Promise<ApiDonationSettings> => {
     const res = await apiFetch('/api/settings', { method: 'PUT', body: JSON.stringify(settings) });
     return (await res.json()) as ApiDonationSettings;
+  },
+  measureLink: async (): Promise<ApiLinkSpeed> => {
+    const res = await apiFetch('/api/link-speed', { method: 'POST' });
+    return (await res.json()) as ApiLinkSpeed;
   },
   startDownload: async (id: string): Promise<ApiJob> => {
     const res = await apiFetch(`/api/models/${encodeURIComponent(id)}/download`, { method: 'POST' });

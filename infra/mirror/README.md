@@ -24,6 +24,10 @@ headers:
   upstream host);
 - `Cache-Control: immutable`.
 
+`/speed` lets the app measure a connection: `GET /speed?bytes=N` answers
+with N random bytes, and `POST /speed` reads a body and drops it. One request
+moves at most 16 MiB, and one address at most 512 MiB an hour each way.
+
 Every other path returns `404`. `/healthz` returns `ok`.
 
 ## Build and run

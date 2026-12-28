@@ -6,8 +6,8 @@ clients as an AI/crypto farm. Donation exists only in **Shared mode**
 swarm traffic, no tracker announce, no listener or port mapping. In
 Shared mode donation is opt-in per resource type, with hard caps the
 user can lower; when enabled, even a hijacked client loses at most the
-capped slice (the share the user chose of CPU, GPU and memory, 06 #60, and
-at most 10% of bandwidth) over the metering window,
+capped slice (the shares the user chose of CPU, GPU and memory, 06 #60, and
+of bandwidth, 06 #64) over the metering window,
 never the whole machine. The caps are sliding-window duty/throughput
 ceilings with bounded bursts and foreground eviction, not an
 instantaneous per-moment claim (06 #34); they are ceilings, not usage
@@ -283,8 +283,8 @@ work packages are specified in
   sandbox all apply the lower of the byte limit and the share of the
   machine; tile cache for others ≤10% of free disk (max
   50 GiB, only when storage/cache donation is opted in); bandwidth
-  ≤10% of measured up/down with separate upload/download speed toggles
-  (BitTorrent-style, user-lowerable); upload 50 GiB/month, 0 on
+  at the chosen 0–100% of the measured upload and download speed (06 #64);
+  upload 50 GiB/month unless the user picks another limit, 0 on
   connections the OS marks metered; nothing on battery; idle-only by
   default. Local inference is excluded and uses the user's own machine
   at whatever rate/settings they choose.

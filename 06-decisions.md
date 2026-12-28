@@ -75,7 +75,7 @@ only behind passed gates.
    - VRAM: ≤10% of VRAM, max 1 GiB. RAM: ≤10% of physical, max 2 GiB.
    - Disk (tile cache for others, only if storage/cache donation is
      opted in): ≤10% of free space, max 50 GiB.
-   - Bandwidth: ≤10% of measured up and down capacity;
+   - Bandwidth: ≤10% of measured up and down capacity (replaced by #64);
      data/month 50 GiB upload default, 0 on connections Windows/macOS
      mark as metered.
    - Battery: zero donation. Default hours: idle-only.
@@ -707,8 +707,8 @@ only behind passed gates.
       VRAM. The envelope carries `sharePct`; volunteer duty is the lower
       of the duty setting and the share, and the memory ceiling is the
       lower of the byte limit and the share of the machine. Operator
-      envelopes ignore it. Bandwidth (at most 10%) and the monthly data
-      cap keep their own limits.
+      envelopes ignore it. Bandwidth and the monthly data
+      cap keep their own limits (#64).
     - When donated work may run is #62, which also replaces the idle boost.
     - Full-screen and game detection are not built. Public builds keep Shared
       inference off, so the slider lends nothing in them; only seeding
@@ -726,8 +726,7 @@ only behind passed gates.
     idle" is the default: donated work waits for 5 minutes without input and
     stops when the user comes back. "Always" goes on while the PC is in use.
     - The switch sets only when work runs. How much is up to the governor in
-      both: the chosen share (#60), at most 10% of bandwidth and the monthly
-      cap.
+      both: the chosen share (#60) and the internet limits (#64).
     - Battery and metered connections pause everything in both.
     - Choosing "Always" goes through the governor's native approval dialog;
       going back to "When idle" does not.
@@ -739,6 +738,24 @@ only behind passed gates.
     20 MB transfer to a firewalled server went from no connection to a direct
     one at about 107 Mbit/s. Two homes, and providers that change the port for
     each destination, are not measured.
+64. **Internet limits are the user's choice** (28 Dec 2026; replaces the 10%
+    bandwidth ceiling of #4). Upload and download each get a slider from 0 to
+    100%, and the monthly upload limit can be changed or lifted.
+    - Sharing stays off until the user turns it on. The sliders then start at
+      10% up, 50% down and 50 GiB a month.
+    - The percentages are of the measured connection. The app times random
+      data to and from the project's download server, using at most 200 MB. It
+      does so while the PC shares and the guards allow it, again after a week,
+      and when the user asks. Until then it assumes 20 Mbit/s each way.
+    - The upload limit covers sharing downloaded models. The download limit
+      covers model pieces fetched to help others. The user's own downloads are
+      never slowed.
+    - At 0% nothing is uploaded, or no pieces are fetched. A donor that
+      already has its piece keeps helping.
+    - Raising a limit goes through the native approval dialog; lowering does
+      not.
+    - The prompts and answers of Shared chats are small and count towards
+      neither limit.
 
 ## Still open
 

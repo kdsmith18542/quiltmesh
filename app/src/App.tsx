@@ -41,7 +41,7 @@ const defaultSettings: ApiDonationSettings = {
   gpu: false,
   sharePct: 0,
   uploadCapPct: 10,
-  downCapPct: 10,
+  downCapPct: 50,
   diskCapGb: 50,
   idleOnly: true,
   paused: false,
@@ -135,6 +135,15 @@ export default function App() {
     // Without an answer chats go on without memories.
     daemonApi.memories().then((memories) => setMemoryOn(memories.enabled), () => setMemoryOn(false));
   }, [loading, bootError]);
+
+  const measureLink = useCallback(async () => {
+    try {
+      const linkSpeed = await daemonApi.measureLink();
+      setStatus((current) => (current ? { ...current, linkSpeed } : current));
+    } catch (err) {
+      setNotice(errorMessage(err));
+    }
+  }, []);
 
   const redeemPortable = useCallback(async () => {
     try {
@@ -852,6 +861,8 @@ export default function App() {
             activity={status?.activity}
             device={status?.device}
             downloadBytes={status?.downloadBytes}
+            linkSpeed={status?.linkSpeed}
+            onMeasureLink={() => void measureLink()}
             cache={status?.cache}
             reciprocity={status?.reciprocity}
             portable={status?.portable}

@@ -94,7 +94,7 @@ func (m *Manager) getRange(ctx context.Context, rs *runState, url string, start,
 	resp.Body = &watchedBody{
 		ReadCloser: resp.Body, cancel: cancel, quiet: m.quietLimit, window: m.slowWindow, since: time.Now(),
 		total:  &rs.received,
-		capped: func() bool { return m.rateLimit != nil && m.rateLimit() > 0 },
+		capped: func() bool { return rs.limited(m) },
 		change: func() bool { return m.changeSource(ctx, rs, url, num, start, end) },
 	}
 	return resp, nil
