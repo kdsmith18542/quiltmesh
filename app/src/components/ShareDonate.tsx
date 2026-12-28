@@ -14,6 +14,7 @@ import type {
   DeviceProfile,
 } from '../lib/daemon';
 import type { DonationSettings } from '../types';
+import { hasGraphicsCard } from '../data/catalog';
 import { formatBytes } from '../lib/format';
 import { describeHelp } from '../lib/helpStatus';
 import { describeSeedStatus } from '../lib/seedStatus';
@@ -130,9 +131,13 @@ export function ShareDonate({
       : 'Local inference'
     : settings.paused
       ? 'Shared mode paused'
-      : seedStatus?.state === 'seeding'
-        ? `Shared mode on · sharing ${seedStatus.seeding}`
-        : 'Shared mode on · not sharing';
+      : help?.state === 'helping'
+        ? 'Shared mode on · helping'
+        : seedStatus?.state === 'seeding'
+          ? `Shared mode on · sharing ${seedStatus.seeding}`
+          : anyEnabled
+            ? 'Shared mode on'
+            : 'Shared mode on · not sharing';
 
   const update = (patch: Partial<DonationSettings>) => onChange({ ...settings, ...patch });
   const setSharedMode = (next: boolean) =>
@@ -153,11 +158,12 @@ export function ShareDonate({
   const gpuUsedPct = dutyWindowPercent(governor?.gpu);
   const resources = governor?.resources;
   const recentActivity = activity ?? [];
+  const hasGpu = !device || hasGraphicsCard(device) || Boolean(resources?.available);
   const gpuUnavailable = Boolean(resources && !resources.available);
   const gpuNote = resources
     ? resources.available
       ? `VRAM ${formatBytes(resources.vramTrackedBytes ?? 0)} / ${formatBytes(resources.vramLimitBytes ?? governor?.envelope.resources.gpu.vramBytes ?? 0)}${resources.killCount ? ` · ${resources.killCount} limit kill${resources.killCount === 1 ? '' : 's'}` : ''}`
-      : `GPU meter unavailable${resources.reason ? ` (${resources.reason.replace(/_/g, ' ')})` : ''}`
+      : `Graphics card meter unavailable${resources.reason && resources.reason !== 'gpu_meter_unavailable' ? ` (${resources.reason.replace(/_/g, ' ')})` : ''}`
     : null;
   const ramTotal = device?.ramTotalBytes ?? 0;
   const ramAvailable = Math.min(ramTotal, device?.ramAvailableBytes ?? 0);
@@ -393,7 +399,7 @@ export function ShareDonate({
             <h2 className="card-title">Most it can use</h2>
             <ul className="cap-list">
               <li><span><Icon name="cpu" size={15} /> Processor</span><strong>{envShare}%</strong></li>
-              <li><span><Icon name="zap" size={15} /> Graphics card</span><strong>{envShare}%</strong></li>
+              {hasGpu && <li><span><Icon name="zap" size={15} /> Graphics card</span><strong>{envShare}%</strong></li>}
               <li><span><Icon name="wifi" size={15} /> Internet</span><strong>10%, 54 GB upload a month</strong></li>
               <li><span><Icon name="clock" size={15} /> Hours</span><strong>{settings.idleOnly ? 'When idle' : 'Always'}</strong></li>
             </ul>
@@ -418,7 +424,7 @@ export function ShareDonate({
                   <span style={{ width: `${capRelativeWidth(cpuUsedPct, cpuCapPct)}%` }} />
                 </div>
               </div>
-              <div>
+              {hasGpu && <div>
                 <div className="meter-head">
                   <span>Graphics card</span>
                   <span>
@@ -433,7 +439,7 @@ export function ShareDonate({
                   <span style={{ width: `${gpuUnavailable ? 0 : capRelativeWidth(gpuUsedPct, gpuCapPct)}%` }} />
                 </div>
                 {gpuNote && <p className="meter-note">{gpuNote}</p>}
-              </div>
+              </div>}
               <div>
                 <div className="meter-head">
                   <span>Downloaded from others</span>

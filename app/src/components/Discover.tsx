@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { filterCatalogue, getFit, type CatalogueFilter } from '../data/catalog';
+import { filterCatalogue, getFit, type CatalogueFilter, hasGraphicsCard } from '../data/catalog';
 import type { DownloadJob, Model } from '../types';
 import type { ApiCapacity, DeviceProfile } from '../lib/daemon';
 import { formatBytes } from '../lib/format';
@@ -52,7 +52,7 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
             <strong>This PC</strong>
             <span>
               {device
-                ? `${device.gpu}${device.vramGb ? ` · ${Math.round(device.vramGb)} GB VRAM` : ''} · ${formatBytes(device.ramTotalBytes)} RAM`
+                ? `${hasGraphicsCard(device) ? device.gpu : 'No graphics card'}${device.vramGb ? ` · ${Math.round(device.vramGb)} GB VRAM` : ''} · ${formatBytes(device.ramTotalBytes)} RAM`
                 : 'Detecting hardware…'}
             </span>
           </div>
@@ -172,7 +172,7 @@ export function Discover({ models, downloadedIds, jobs, device, onOpenModel, onO
                     )
                   ) : sharedChatAvailable ? (
                     <button type="button" className="btn btn-primary" onClick={() => onOpenChat(model.id)}>
-                      Open Shared chat <Icon name="arrow-right" size={16} />
+                      Chat using Shared mode <Icon name="arrow-right" size={16} />
                     </button>
                   ) : job && job.status !== 'done' ? (
                     <button type="button" className="btn btn-secondary" onClick={() => onOpenModel(model.id)}>

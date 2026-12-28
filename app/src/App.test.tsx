@@ -1218,9 +1218,9 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
-    fireEvent.click(await screen.findByRole('button', { name: /Open Shared chat/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Chat using Shared mode/ }));
     await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
-    expect(screen.getByText('Shared mode · donor-readable · relay-only')).toBeTruthy();
+    expect(screen.getByText('Shared mode · helping PCs can read it')).toBeTruthy();
     expect(screen.queryByText(/isn’t on this PC yet/)).toBeNull();
 
     const sensitivePrompt = 'My password is hunter2. Contact alice@example.com from Alice Smith';
@@ -1330,7 +1330,7 @@ describe('Quiltmesh app with daemon API', () => {
       return jsonResponse({ reply: 'shared reply', requestId: 'r', receipt: null });
     });
     await enterApp();
-    fireEvent.click(await screen.findByRole('button', { name: /Open Shared chat/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Chat using Shared mode/ }));
     await screen.findByText(/Your saved memories are not used in Shared mode/);
     expect(screen.queryByRole('button', { name: /Suggest memories/ })).toBeNull();
     say('Dinner ideas?');
@@ -1399,7 +1399,7 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
-    fireEvent.click(await screen.findByRole('button', { name: /Open Shared chat/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Chat using Shared mode/ }));
     await screen.findByRole('heading', { name: 'Qwen3 0.6B is ready.' });
     fireEvent.change(screen.getByLabelText('Message Qwen3 0.6B'), { target: { value: 'Email alice@example.com' } });
     fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
@@ -1453,12 +1453,12 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
     expect(await screen.findByText('Needs 4 more donors')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Open Shared chat/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Chat using Shared mode/ })).toBeNull();
     const card = screen.getByRole('heading', { name: 'Qwen3 8B' }).closest('article');
     expect(card).toBeTruthy();
     fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /View model/ }));
     expect(await screen.findByText('Needs 4 more donors')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Open Shared chat/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Chat using Shared mode/ })).toBeNull();
   });
 
   it('marks a fully covered Shared mode model ready with a speed caveat', async () => {
@@ -1474,7 +1474,7 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
     expect(await screen.findByText('Ready in Shared mode · may be slow')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Open Shared chat/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Chat using Shared mode/ })).toBeTruthy();
   });
 
   it('tells people when a model they asked about is ready', async () => {
@@ -1535,7 +1535,7 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
-    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Chat using Shared mode/ }));
     await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
     fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), {
       target: { value: 'Email alice@example.com' },
@@ -1570,6 +1570,48 @@ describe('Quiltmesh app with daemon API', () => {
     expect(sharedBodies[0]).not.toContain('alice@example.com');
   });
 
+  it('opens Chat on a Shared model that can answer now', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    models.push({ ...models[1], id: 'qwen4-35b-a3b-q4km', name: 'Qwen4 35B' });
+    const manifest = `man:${'ab'.repeat(32)}`;
+    capacity = {
+      models: [
+        { manifest, layers: 36, covered: 36, free: true, waiting: 0, needed: 0 },
+        { manifest, layers: 40, covered: 0, free: false, waiting: 0, needed: 8 },
+      ],
+      donors: { helping: 3, busy: 0, fetching: 0, waiting: 0 },
+    };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Needs 8 more donors');
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /^Chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
+  });
+
+  it('opens Chat on a Shared model that lacks the fewest donors', async () => {
+    settings = { ...baseSettings, sharedMode: true };
+    models[1].sharedReady = true;
+    models.push({ ...models[1], id: 'qwen4-35b-a3b-q4km', name: 'Qwen4 35B' });
+    const manifest = `man:${'ab'.repeat(32)}`;
+    capacity = {
+      models: [
+        { manifest, layers: 36, covered: 16, free: false, waiting: 0, needed: 4 },
+        { manifest, layers: 40, covered: 0, free: false, waiting: 0, needed: 8 },
+      ],
+      donors: { helping: 3, busy: 0, fetching: 0, waiting: 0 },
+    };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Needs 8 more donors');
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: /^Chat/ }));
+    await screen.findByRole('heading', { name: 'Qwen3 8B: needs 4 more donors' });
+  });
+
   it('names a Shared chat by a random ID that New chat changes', async () => {
     settings = { ...baseSettings, sharedMode: true };
     models[1].sharedReady = true;
@@ -1591,7 +1633,7 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
-    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Chat using Shared mode/ }));
     await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
     const send = async (n: number) => {
       fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: `Question ${n}` } });
@@ -1622,7 +1664,7 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
-    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Chat using Shared mode/ }));
     await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
     fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: 'hello' } });
     fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
@@ -1647,7 +1689,7 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
-    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Chat using Shared mode/ }));
     await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
     fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: 'hello' } });
     fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
@@ -1677,7 +1719,7 @@ describe('Quiltmesh app with daemon API', () => {
     fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
     fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
     await screen.findByText('Qwen3 0.6B');
-    fireEvent.click(screen.getByRole('button', { name: /Open Shared chat/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Chat using Shared mode/ }));
     await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
     fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: 'hello' } });
     fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
@@ -1758,7 +1800,7 @@ describe('Quiltmesh app with daemon API', () => {
       url: '/api/models/nomic-embed/shared-embeddings',
       body: JSON.stringify({ input: ['my password is hunter2'] }),
     });
-    expect(screen.getByText('Shared mode · donor-readable · relay-only')).toBeTruthy();
+    expect(screen.getByText('Shared mode · helping PCs can read it')).toBeTruthy();
 
     noRoute = true;
     fireEvent.click(screen.getByRole('button', { name: /^Embed$/ }));

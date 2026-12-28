@@ -182,11 +182,12 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 		}
 		o.RuntimeDir = gpuBundle
 		o.Selection, o.GPU, o.GPULayers = "vulkan", true, -1
+		p.Chain.tracker = tracker
 	}
 	if o.Keeps, err = skippy.CanKeep(context.Background(), o); err != nil {
 		log.Printf("shared chain donor: chats are not kept warm: %v", err)
 	}
-	p.Chain.options, p.Chain.tracker = o, tracker
+	p.Chain.options = o
 	p.Chain.warm = skippy.NewWarmPool(skippy.KeepIdle)
 	return nil
 }

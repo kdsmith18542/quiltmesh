@@ -725,6 +725,13 @@ func buildRules(cfg innerConfig, daemonPath, selfPath string) ([]landlock.Rule, 
 	return pathRules, netRules, nil
 }
 
+// kernelMemoryMax is what memory.max reads after a limit of n bytes is set: the
+// kernel rounds it down to a whole page.
+func kernelMemoryMax(n uint64) string {
+	page := uint64(os.Getpagesize())
+	return strconv.FormatUint(n/page*page, 10)
+}
+
 func checkCgroupLimits(cfg innerConfig) (LayerStatus, string) {
 	raw, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
@@ -758,7 +765,7 @@ func checkCgroupLimits(cfg innerConfig) (LayerStatus, string) {
 	}
 	if cfg.MemoryBytes > 0 {
 		checked++
-		want := strconv.FormatUint(cfg.MemoryBytes, 10)
+		want := kernelMemoryMax(cfg.MemoryBytes)
 		memMax, err := os.ReadFile(filepath.Join(dir, "memory.max"))
 		if err != nil {
 			failures = append(failures, "cannot read memory.max: "+err.Error())

@@ -52,21 +52,21 @@ func (m *LeaseManager) TTL() time.Duration {
 	return m.ttl
 }
 
-// SetTTL updates the TTL for new grants/renewals. Existing leases are capped
-// to the new (shorter) TTL when it shrinks.
+// SetTTL updates the TTL for new grants/renewals. When it shrinks, existing
+// leases are cut to the new TTL counted from their last renewal.
 func (m *LeaseManager) SetTTL(ttl time.Duration) error {
 	if ttl <= 0 {
 		return errors.New("lease ttl must be positive")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.ttl = ttl
-	for id, e := range m.leases {
-		if max := e.grantedAt.Add(ttl); max.Before(e.expiresAt) {
-			e.expiresAt = max
+	if cut := m.ttl - ttl; cut > 0 {
+		for id, e := range m.leases {
+			e.expiresAt = e.expiresAt.Add(-cut)
 			m.leases[id] = e
 		}
 	}
+	m.ttl = ttl
 	return nil
 }
 
