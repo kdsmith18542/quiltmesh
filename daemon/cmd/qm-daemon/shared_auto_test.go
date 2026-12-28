@@ -187,6 +187,21 @@ func TestTrackerLossKeepsTheRun(t *testing.T) {
 	}
 }
 
+func TestStatusSaysThatNoTrackerAnswers(t *testing.T) {
+	f := newAutoFixture(t)
+	f.down = true
+	f.step()
+	if s := f.a.Status(); s.State != "waiting" || s.Reason != "tracker" {
+		t.Fatalf("status %+v", s)
+	}
+	f.down = false
+	f.clock = f.clock.Add(autoAskRetry)
+	f.step()
+	if s := f.a.Status(); s.Reason != "" || f.a.running == nil {
+		t.Fatalf("status once it answers %+v", s)
+	}
+}
+
 func TestMovesAtMostOnceADay(t *testing.T) {
 	f := newAutoFixture(t)
 	f.step()

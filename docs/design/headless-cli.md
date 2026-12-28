@@ -32,7 +32,7 @@ governor limits and the same security checks.
 - Not a replacement for `qm-sign`, `qm-plan`, `qm-tile`, the stage tools or
   the embedded requests console. Operator commands call or validate their
   existing outputs instead of reimplementing them.
-- Headless chain donation remains Linux-only for now, matching the daemon.
+- Headless chain donation works on Linux and Windows, matching the daemon.
   The client itself can work wherever the daemon runs.
 
 ## Principles

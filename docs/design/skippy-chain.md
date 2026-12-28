@@ -1,7 +1,7 @@
 # Skippy donor chain
 
-Status: built for Linux development builds, lab-tested on CPU, Vulkan GPU and
-warm-stage runs ([P6](../../spikes/results/P6.md), 23 Dec 2026), and exercised
+Status: built for Linux and Windows development builds, lab-tested on CPU,
+Vulkan GPU and warm-stage runs ([P6](../../spikes/results/P6.md), 23 Dec 2026), and exercised
 in the live development rollout. Implements
 [06 #50](../../06-decisions.md) with the fork of Skippy evaluated in
 [t1-skippy-evaluation](t1-skippy-evaluation.md).
@@ -24,7 +24,7 @@ relay. Speed is the reason for this shape.
 ## Non-goals (first version)
 
 - Hedging and backup donors (06 #55).
-- Expert-group (MoE) splits, or platforms other than Linux.
+- Expert-group (MoE) splits, or donors on macOS.
 - Keeping the donor from reading the text. The first and last stages handle
   tokens, so the Shared mode warning is unchanged.
 - Removing the ONNX stage path, which stays until this one reaches parity.
@@ -260,7 +260,7 @@ received a greedy Qwen3 8B reply through the public relay from two ordinary
 volunteer stages (ordinary-donor labels, `projectServers` false), and
 maintainer fallback stages also served replies with project-server labels.
 
-Cross-host GPU test (27 Dec 2026): two rented consumer GPUs on different
+Cross-host GPU test (27 Dec 2026): two consumer GPUs on different
 hosts (RTX 3090 and RTX 5060 Ti) ran Qwen3 8B split into two automatic sparse
 slices through the daemon's Shared chat path, a test tracker and the public
 relay with Skippy `-13` (Vulkan). Both donors reached helping with coverage
@@ -268,6 +268,13 @@ relay with Skippy `-13` (Vulkan). Both donors reached helping with coverage
 draft guessing cut decode time 1.3–2.2 times, at 1.9–2.8 tokens per pass
 against 1.0–1.1. Cold setup with the draft took 27 s; warm setup was under
 1.1 s.
+
+Windows donors (27 Dec 2026): three PCs with the installed app (Windows 10 and
+11, development build) downloaded their slices and covered all 36 layers
+of Qwen3 8B through the public tracker and relay. A Linux requester got a
+correct reply in 95 s, 67 s of it loading, and the next one in 29 s with the
+stages warm. The installed Windows app has also been the requester. On a
+GTX 1050 Ti, a two-stage chain of Qwen3 0.6B passed with Vulkan.
 
 ## Decided during building
 

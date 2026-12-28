@@ -1,7 +1,7 @@
 # Shared mode speed and capacity review
 
 Status: review and plan, 21 Dec 2026; assignment and capacity status updated
-23 Dec 2026 ([P6](../../spikes/results/P6.md)). Covers the pipeline (3b) path
+27 Dec 2026 ([P6](../../spikes/results/P6.md)). Covers the pipeline (3b) path
 in [09](../../09-shared-inference-routing.md), the relay transport, the donor
 executor and discovery. MoE specifics are in [moe-pipeline](moe-pipeline.md);
 longer-running research is in [rnd-tracks](rnd-tracks.md); open
@@ -267,7 +267,7 @@ follow-up passed the same P6 checks on one Linux host with one Vulkan donor
 and two CPU donors (GPU maximum 35 °C); cross-host GPU stages have since run
 through the public relay ([P7](../../spikes/results/P7-chain-guessing.md)) and
 MoE models in the lab ([moe-pipeline](moe-pipeline.md)). A Qwen3 8B chain also
-ran through the daemon's Shared chat path with two rented GPUs on different
+ran through the daemon's Shared chat path with two GPUs on different
 hosts, automatic slices, a test tracker and the public relay; draft guessing
 matched text with it off and cut decode time 1.3–2.2 times. MoE models
 through the whole app,
@@ -301,7 +301,7 @@ keep Shared inference off.
 - **Home links emulated.** The S1 network lab (`tc netem` profiles N1–N6)
   gives each donor process its own RTT, bandwidth and loss on one host.
 - **GPUs only for GPU checks.** The local GTX 1080 and GTX 1050, plus at
-  most one rented GPU, cover GPU slices, overhead and VRAM caps.
+  most one remote GPU, cover GPU slices, overhead and VRAM caps.
 - **Real homes last.** Volunteers come after S1–S5 and C1–C2 land, to
   measure what emulation cannot.
 

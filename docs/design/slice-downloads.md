@@ -54,7 +54,7 @@ chain matched the full model, taking 18.7–20.6 s to first text and about
 killed donor with unique layers left capacity in 45 s. Slices came from an
 HTTPS range mirror with tile verification.
 
-**Cross-host GPU test (27 Dec 2026):** two rented GPUs on different hosts
+**Cross-host GPU test (27 Dec 2026):** two GPUs on different hosts
 (RTX 3090 and RTX 5060 Ti) downloaded and served two automatic Qwen3 8B
 slices through the daemon's Shared chat path and the public relay.
 
@@ -89,7 +89,8 @@ Still not verified:
   did not use slices downloaded by the daemon.
 - Models split across several GGUF files, MoE expert groups, and wider
   home-network or NAT chains.
-- Windows or macOS donors, and long contexts or speed targets.
+- macOS donors, and long contexts or speed targets. Windows donors have
+  downloaded and served slices ([skippy-chain](skippy-chain.md)).
 - Failure paths over real connections (retries, source changes and
   re-verification after a damaged or changing slice).
 

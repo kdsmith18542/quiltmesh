@@ -8,7 +8,7 @@ separate network. Implements [06 #46](../../06-decisions.md) (assigned
 slices), #52 (the tracker plans) and #59 (availability) for the donor chain
 in [skippy-chain](skippy-chain.md) and the downloads in
 [slice-downloads](slice-downloads.md). Covers C1 and C2 of
-[speed-and-capacity](speed-and-capacity.md). Linux packaging and the app
+[speed-and-capacity](speed-and-capacity.md). Linux and Windows packaging and the app
 screens are built for development builds; public builds keep Shared inference
 off.
 
@@ -274,11 +274,13 @@ GLM-4.7 Flash  Needs 4 more donors
 | State | Text |
 |---|---|
 | Asking or no need | "Shared mode on · waiting for work" |
+| No tracker answers | "Can't reach the tracker" · "Trying again every minute." |
+| The assigned layers do not fit this PC | "This PC can't use the model piece it was offered" · "Asking again within half an hour." |
 | Downloading | "Getting a piece of Qwen3 8B · 40%" |
 | Verified and announced | "Helping with Qwen3 8B, layers 12–20" · "Seen by the network 1 minute ago" |
 | Graphics card could not load the layers twice in a row | the same title · "Using the processor: the graphics card couldn't load this piece." |
 | Layers did not load three times in a row; the donor leaves for 10 minutes | "This PC couldn't load its model piece" · "Trying again in a few minutes." |
-| Announced but not found | "The network can't see this PC yet" and the reason |
+| Announced but not found | "The network can't see this PC yet", and "Couldn't reach the tracker." if so |
 | Guard active | "Paused while you use your PC" (or on battery, or metered) |
 | `too_small` | "At this level your PC can't hold a model piece yet" |
 | Disk limit | "Not enough free disk for a model piece" |
@@ -297,7 +299,7 @@ Vulkan runtime, checked by hash. The app passes them and the tracker address to 
 daemon. The governor opens the donor sandbox only while Shared mode is on. GPU
 donation uses Vulkan, chosen from the bundled `skippy-vulkan/runtime` through
 `-skippy-gpu-runtime`, and falls back to asking for a CPU assignment when the
-GPU cannot be used.
+GPU cannot be used or twice fails to load the stage.
 
 ## Constraints
 
@@ -336,7 +338,8 @@ GPU cannot be used.
   greedy sampling.
 - **Relay outage:** in the same setup with two relays, the first is stopped and
   started again; the donors move and return, and replies stay right.
-- **By hand:** the same from the installed app, with a second PC asking.
+- **By hand:** the same from the installed app, with a second PC asking. Done
+  with three Windows donors ([skippy-chain](skippy-chain.md)).
 
 ## Order of work
 
@@ -353,7 +356,7 @@ pass them automatically.
    and live.
 4. App: donor status, model availability and Shared mode chat. Built for
    development builds.
-5. Maintainer nodes and Linux installers. Packaging built for development
+5. Maintainer nodes and the Linux and Windows installers. Packaging built for development
    builds; public builds keep Shared inference off. Maintainer fallback and
    ordinary volunteer chain donors served live development chats and a
    cross-network requester.

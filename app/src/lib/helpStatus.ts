@@ -27,9 +27,16 @@ function ago(iso: string | undefined, now: Date): string | undefined {
   return `${plural(Math.round(minutes / 60), 'hour')} ago`;
 }
 
-const UNSEEN_REASONS: Record<string, string> = {
-  tracker: "The tracker didn't list this PC yet.",
-  refused: "The tracker refused this PC's layers.",
+const WAITING_REASONS: Record<string, HelpStatusView> = {
+  load_failed: {
+    title: "This PC couldn't load its model piece",
+    detail: 'Trying again in a few minutes.',
+  },
+  tracker: { title: "Can't reach the tracker", detail: 'Trying again every minute.' },
+  refused: {
+    title: "This PC can't use the model piece it was offered",
+    detail: 'Asking again within half an hour.',
+  },
 };
 
 const PAUSED_REASONS: Record<string, string> = {
@@ -51,13 +58,7 @@ export function describeHelp(
   if (!help || help.state === 'off') return null;
   switch (help.state) {
     case 'waiting':
-      if (help.reason === 'load_failed') {
-        return {
-          title: "This PC couldn't load its model piece",
-          detail: 'Trying again in a few minutes.',
-        };
-      }
-      return { title: 'Shared mode on · waiting for work' };
+      return WAITING_REASONS[help.reason ?? ''] ?? { title: 'Shared mode on · waiting for work' };
     case 'fetching': {
       const name = modelName(help.model);
       const percent =
@@ -82,9 +83,7 @@ export function describeHelp(
     case 'unseen':
       return {
         title: "The network can't see this PC yet",
-        detail: help.reason
-          ? UNSEEN_REASONS[help.reason] ?? `Reason: ${help.reason}.`
-          : undefined,
+        detail: help.reason === 'tracker' ? "Couldn't reach the tracker." : undefined,
       };
     case 'paused':
       return { title: PAUSED_REASONS[help.reason ?? ''] ?? 'Paused while you use your PC' };
