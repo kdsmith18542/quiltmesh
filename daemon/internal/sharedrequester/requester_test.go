@@ -553,3 +553,21 @@ func TestRequestSharedRelayPolicyFiltersRoutes(t *testing.T) {
 		t.Fatalf("unapproved relay request error = %v, want ErrNoRoute", err)
 	}
 }
+
+func TestRequestSharedCanceledContextFailsClosed(t *testing.T) {
+	svc := testService(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	svc.Now = func() time.Time { return now }
+	manifest := "man:" + strings.Repeat("a", 64)
+	donorID := testNodeID(testKey(2))
+	req := Request{
+		Manifest: manifest, TemplateHash: "sha256:" + strings.Repeat("b", 64),
+		PromptTokens: []uint64{1}, MaxTokens: 32, MaxContext: 1024, DeadlineMs: 10000,
+		Routes: []warmroute.RouteEntry{testRoute(donorID, manifest, now)},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := svc.RequestShared(ctx, req); err == nil {
+		t.Fatal("cancelled request succeeded")
+	}
+}

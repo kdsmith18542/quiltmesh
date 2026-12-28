@@ -1,7 +1,8 @@
 # Headless CLI (`qm`)
 
-Date: 23 Dec 2026. Status: phase 1 (read-only commands) built,
-27 Dec 2026; the rest is a plan. Builds on:
+Date: 23 Dec 2026. Status: phases 1 to 4 built (28 Dec 2026); see the
+[daemon README](../../daemon/README.md#terminal-commands-qm) for the command
+surface and operator config. Builds on:
 [README](../../README.md),
 [governor design](../../11-resource-governor-design.md),
 [Shared mode assignment](shared-mode-assignment.md),

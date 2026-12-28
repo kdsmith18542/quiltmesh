@@ -23,6 +23,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"lukechampine.com/blake3"
 	"lukechampine.com/blake3/bao"
+	"runtime"
 )
 
 func makeEntry(t *testing.T, id string, data []byte, tileSizes []int, source string) catalog.Entry {
@@ -309,8 +310,10 @@ func TestDownloadRecordsMetadataActivity(t *testing.T) {
 		events[0].Bytes != uint64(len(data)) || events[0].Tiles != 1 || events[0].Manifest == "" {
 		t.Fatalf("download activity = %+v", events)
 	}
-	if st, err := os.Stat(logPath); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("activity file mode = %v err=%v", st.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(logPath); err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("activity file mode = %v err=%v", st.Mode().Perm(), err)
+		}
 	}
 	// Removing the local model records metadata-only removal.
 	digest, err := manifest.Digest(&entry.Manifest)

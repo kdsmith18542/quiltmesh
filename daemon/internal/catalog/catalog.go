@@ -60,38 +60,53 @@ var (
 	loadErr  error
 )
 
-// Load returns the valid built-in catalogue entries.
+func loadBuiltin() ([]Entry, error) {
+	entries, err := assetFS.ReadDir("assets")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, name := range entries {
+		if name.IsDir() {
+			continue
+		}
+		b, err := assetFS.ReadFile("assets/" + name.Name())
+		if err != nil {
+			return nil, fmt.Errorf("catalog asset %s: %w", name.Name(), err)
+		}
+		var e Entry
+		if err := json.Unmarshal(b, &e); err != nil {
+			return nil, fmt.Errorf("catalog asset %s: %w", name.Name(), err)
+		}
+		if e.ID == "" {
+			return nil, fmt.Errorf("catalog asset %s: missing id", name.Name())
+		}
+		if err := manifest.Validate(&e.Manifest); err != nil {
+			return nil, fmt.Errorf("catalog asset %s: invalid manifest: %w", name.Name(), err)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func loadConfigured(cfg startupCatalogueConfig) ([]Entry, error) {
+	builtin, err := loadBuiltin()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.stateDir != "" && len(cfg.keys) > 0 {
+		chosen, _ := LoadStartupCatalogue(builtin, BuiltinSerial, cfg.stateDir, cfg.keys, cfg.appVersion)
+		return chosen, nil
+	}
+	return builtin, nil
+}
+
+// Load returns the catalogue entries for this process: the built-in list, or
+// a higher-serial verified saved signed catalogue when ActivateSavedCatalogue
+// was called before the first Load.
 func Load() ([]Entry, error) {
 	loadOnce.Do(func() {
-		entries, err := assetFS.ReadDir("assets")
-		if err != nil {
-			loadErr = err
-			return
-		}
-		for _, name := range entries {
-			if name.IsDir() {
-				continue
-			}
-			b, err := assetFS.ReadFile("assets/" + name.Name())
-			if err != nil {
-				loadErr = fmt.Errorf("catalog asset %s: %w", name.Name(), err)
-				return
-			}
-			var e Entry
-			if err := json.Unmarshal(b, &e); err != nil {
-				loadErr = fmt.Errorf("catalog asset %s: %w", name.Name(), err)
-				return
-			}
-			if e.ID == "" {
-				loadErr = fmt.Errorf("catalog asset %s: missing id", name.Name())
-				return
-			}
-			if err := manifest.Validate(&e.Manifest); err != nil {
-				loadErr = fmt.Errorf("catalog asset %s: invalid manifest: %w", name.Name(), err)
-				return
-			}
-			loaded = append(loaded, e)
-		}
+		loaded, loadErr = loadConfigured(startupCatalogue)
 	})
 	return append([]Entry(nil), loaded...), loadErr
 }

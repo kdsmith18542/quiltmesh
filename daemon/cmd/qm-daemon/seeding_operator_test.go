@@ -11,12 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/fakesidecar"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
@@ -26,9 +26,6 @@ import (
 )
 
 func TestRealDaemonSeedingTrackerAnnounceCarriesVerifiedOperatorCredential(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fake sidecar shell script is Unix-only")
-	}
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	govStateDir := filepath.Join(dir, "governor-state")
@@ -130,21 +127,7 @@ func TestRealDaemonSeedingTrackerAnnounceCarriesVerifiedOperatorCredential(t *te
 	defer trackerSrv.Close()
 
 	// Fake sidecar returns a seeding ticket when the daemon starts donating.
-	scriptPath := filepath.Join(dir, "fake-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"ticket-real-seed","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{SeedTicket: `{"id":"ticket-real-seed","addrs":[]}`})
 
 	governorExe := buildGovernorBinary(t, dir)
 	gov, _ := startTestGovernor(t, governorExe, govStateDir)

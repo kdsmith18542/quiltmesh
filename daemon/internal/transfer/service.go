@@ -103,7 +103,7 @@ type Service struct {
 	p2pPort       int
 	onBattery     func() bool
 	userIdle      func() bool
-	userMetered   func() bool
+	userMetered   func() hardware.MeteredState
 	onForeground  func() bool
 	guardState    func() governor.GuardState
 	nodeKey       ed25519.PrivateKey
@@ -187,9 +187,15 @@ func New(cfg Config) *Service {
 	if userIdle == nil {
 		userIdle = hardware.IsIdle
 	}
-	userMetered := cfg.OnMetered
-	if userMetered == nil {
-		userMetered = hardware.IsMetered
+	userMetered := hardware.DetectMetered
+	if cfg.OnMetered != nil {
+		onMetered := cfg.OnMetered
+		userMetered = func() hardware.MeteredState {
+			if onMetered() {
+				return hardware.MeteredYes
+			}
+			return hardware.MeteredNo
+		}
 	}
 	nodeKey := cfg.NodeKey
 	if len(nodeKey) != ed25519.PrivateKeySize {
@@ -335,7 +341,7 @@ func (s *Service) guardNow() governor.GuardState {
 	if s.guardState != nil {
 		return s.guardState()
 	}
-	guard := governor.GuardState{IdleKnown: true, PowerKnown: true}
+	guard := governor.GuardState{IdleKnown: true, PowerKnown: true, MeteredKnown: true}
 	if s.onBattery != nil {
 		guard.OnBattery = s.onBattery()
 	}
@@ -347,7 +353,9 @@ func (s *Service) guardNow() governor.GuardState {
 		guard.IdleFor = hardware.IdleThreshold
 	}
 	if s.userMetered != nil {
-		guard.Metered = s.userMetered()
+		state := s.userMetered()
+		guard.Metered = state == hardware.MeteredYes
+		guard.MeteredKnown = state.Known()
 	}
 	if s.onForeground != nil {
 		guard.Foreground = s.onForeground()
@@ -620,6 +628,9 @@ func (s *Service) guardTick() {
 			case guard.Metered:
 				pauseReason = "metered"
 				s.logf("transfer: metered connection; pausing seeding")
+			case !guard.MeteredKnown:
+				pauseReason = "metered_unknown"
+				s.logf("transfer: connection metering unknown; pausing seeding")
 			case !guard.PowerKnown || guard.OnBattery:
 				pauseReason = "battery"
 				s.logf("transfer: on battery/unknown power; pausing seeding")

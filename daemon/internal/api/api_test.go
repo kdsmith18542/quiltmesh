@@ -82,12 +82,13 @@ func (f *fakeDownloads) Jobs() []download.Job {
 }
 
 type fakeExecutor struct {
-	mu       sync.Mutex
-	calls    int
-	messages []infer.Message
-	path     string
-	err      error
-	sampling *catalog.Sampling
+	mu        sync.Mutex
+	calls     int
+	messages  []infer.Message
+	path      string
+	err       error
+	sampling  *catalog.Sampling
+	maxTokens uint64
 }
 
 func (f *fakeExecutor) Embed(ctx context.Context, req infer.EmbedRequest) (*infer.EmbedResult, error) {
@@ -103,8 +104,17 @@ func (f *fakeExecutor) Embed(ctx context.Context, req infer.EmbedRequest) (*infe
 }
 
 func (f *fakeExecutor) Chat(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, notices infer.Notices, onDelta func(string) error) error {
+	return f.chat(0, modelID, modelPath, messages, sampling, notices, onDelta)
+}
+
+func (f *fakeExecutor) ChatLimited(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, notices infer.Notices, maxTokens uint64, onDelta func(string) error) error {
+	return f.chat(maxTokens, modelID, modelPath, messages, sampling, notices, onDelta)
+}
+
+func (f *fakeExecutor) chat(maxTokens uint64, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, notices infer.Notices, onDelta func(string) error) error {
 	f.mu.Lock()
 	f.sampling = sampling
+	f.maxTokens = maxTokens
 	f.calls++
 	f.messages = append([]infer.Message(nil), messages...)
 	f.path = modelPath
@@ -733,6 +743,42 @@ func TestChatStreaming(t *testing.T) {
 	w = request(env3.srv.Handler(), http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", body)
 	if !strings.Contains(w.Body.String(), `"error":"llama-server not found"`) {
 		t.Fatalf("SSE error body = %q", w.Body.String())
+	}
+}
+
+func TestChatLocalLimitsAndTemperature(t *testing.T) {
+	env := setup(t)
+	modelFile := filepath.Join(env.dir, "model.gguf")
+	if err := writeFile(modelFile, []byte("placeholder")); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.MarkDownloaded(store.LocalModel{ID: "qwen3-0.6b-q8", Path: modelFile, Size: 11}); err != nil {
+		t.Fatal(err)
+	}
+	h := env.srv.Handler()
+	w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", `{"messages":[{"role":"user","content":"hi"}],"maxTokens":9,"temperature":0.3}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("chat limits status = %d body=%s", w.Code, w.Body)
+	}
+	if env.ex.maxTokens != 9 || env.ex.sampling == nil || env.ex.sampling.Temperature != 0.3 {
+		t.Fatalf("executor limits maxTokens=%d sampling=%+v", env.ex.maxTokens, env.ex.sampling)
+	}
+	if env.ex.sampling.TopK == 0 || env.ex.sampling.TopP == 0 {
+		t.Fatalf("temperature override lost advice: %+v", env.ex.sampling)
+	}
+	for name, body := range map[string]string{
+		"bad temperature": `{"messages":[{"role":"user","content":"hi"}],"temperature":3}`,
+		"bad maxTokens":   `{"messages":[{"role":"user","content":"hi"}],"maxTokens":2097152}`,
+	} {
+		if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s status = %d body=%s", name, w.Code, w.Body)
+		}
+	}
+	// An executor without the optional limit method refuses only limited requests.
+	plain := struct{ Executor }{&fakeExecutor{}}
+	env.srv.executor = plain
+	if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", `{"messages":[{"role":"user","content":"hi"}],"maxTokens":2}`); w.Code != http.StatusNotImplemented {
+		t.Fatalf("unlimited executor status = %d body=%s", w.Code, w.Body)
 	}
 }
 

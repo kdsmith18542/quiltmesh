@@ -6,6 +6,7 @@ package logfile
 
 import (
 	"fmt"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"io"
 	"log"
 	"os"
@@ -70,6 +71,10 @@ func Open(path string, max int64) (*Writer, error) {
 func (w *Writer) openLocked() error {
 	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
+		return err
+	}
+	if err := securefile.Restrict(w.path); err != nil {
+		_ = f.Close()
 		return err
 	}
 	st, err := f.Stat()

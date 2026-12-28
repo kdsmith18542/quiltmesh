@@ -15,6 +15,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"runtime"
 )
 
 func testPortableReceipt(t *testing.T, donor, requester ed25519.PrivateKey, manifest string, units uint64, nonce string, now time.Time) reciprocity.SignedReceipt {
@@ -106,7 +107,7 @@ func TestPortableReceiptsCollectionRedemptionController(t *testing.T) {
 		t.Fatalf("wallet restart count = %+v", wallet2.Snapshot())
 	}
 	info, err := os.Stat(statePath)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("wallet state mode = %v err=%v", info, err)
 	}
 	// No issuer configured fails closed with a typed error.

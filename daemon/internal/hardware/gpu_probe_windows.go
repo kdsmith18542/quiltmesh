@@ -17,16 +17,24 @@ import (
 const displayClassKey = `SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`
 
 func detectPlatformGPU() (string, float64) {
-	root, err := registry.OpenKey(registry.LOCAL_MACHINE, displayClassKey, registry.ENUMERATE_SUB_KEYS)
+	adapters, err := windowsDisplayAdapters()
 	if err != nil {
 		return "", 0
+	}
+	return pickAdapter(adapters)
+}
+
+func windowsDisplayAdapters() ([]displayAdapter, error) {
+	root, err := registry.OpenKey(registry.LOCAL_MACHINE, displayClassKey, registry.ENUMERATE_SUB_KEYS)
+	if err != nil {
+		return nil, err
 	}
 	defer root.Close()
 	names, err := root.ReadSubKeyNames(64)
 	if err != nil && len(names) == 0 {
-		return "", 0
+		return nil, err
 	}
-	var adapters []displayAdapter
+	adapters := make([]displayAdapter, 0, len(names))
 	for _, sub := range names {
 		if len(sub) != 4 { // adapter instances are 0000, 0001, ...
 			continue
@@ -49,7 +57,7 @@ func detectPlatformGPU() (string, float64) {
 		k.Close()
 		adapters = append(adapters, displayAdapter{Name: desc, MemoryBytes: mem})
 	}
-	return pickAdapter(adapters)
+	return adapters, nil
 }
 
 func nvidiaSMIPath() string {

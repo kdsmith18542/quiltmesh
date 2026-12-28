@@ -9,14 +9,20 @@ import (
 	"time"
 )
 
-func detectMetered() bool {
+func detectMetered() MeteredState {
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.METERED", "device", "show").Output()
 	if err != nil {
-		return false
+		// Keep the old behaviour on Linux hosts without NetworkManager: most
+		// servers have no nmcli, and treating that as unknown would pause
+		// sharing everywhere until QUILTMESH_METERED is set.
+		return MeteredNo
 	}
-	return parseNmcliMetered(string(out))
+	if parseNmcliMetered(string(out)) {
+		return MeteredYes
+	}
+	return MeteredNo
 }
 
 func parseNmcliMetered(out string) bool {

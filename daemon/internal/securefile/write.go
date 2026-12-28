@@ -18,7 +18,7 @@ func Write(path string, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	err = tmp.Chmod(0o600)
+	err = Restrict(tmp.Name())
 	if err == nil {
 		_, err = tmp.Write(raw)
 	}

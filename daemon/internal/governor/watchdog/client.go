@@ -10,10 +10,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 )
 
 // updateTimeout is how long an envelope update may take. The watchdog saves it,
@@ -46,7 +48,13 @@ type Client struct {
 	updates *http.Client
 	now     func() time.Time
 	mirror  *governor.Governor
+
+	hostMeteredMu  sync.Mutex
+	hostMeteredAt  time.Time
+	hostMeteredVal hardware.MeteredState
 }
+
+const hostMeteredTTL = 30 * time.Second
 
 var _ governor.Controller = (*Client)(nil)
 
@@ -400,6 +408,36 @@ func (c *Client) Activity(limit int) ([]activity.Event, error) {
 		resp.Events = resp.Events[:limit]
 	}
 	return resp.Events, nil
+}
+
+// HostMetered returns the governor's out-of-sandbox metered measurement,
+// cached briefly because guard checks are frequent. IPC failure returns
+// Unknown, which fails closed when the metered guard is enabled.
+func (c *Client) HostMetered() hardware.MeteredState {
+	c.hostMeteredMu.Lock()
+	defer c.hostMeteredMu.Unlock()
+	now := c.now()
+	if !c.hostMeteredAt.IsZero() {
+		if age := now.Sub(c.hostMeteredAt); age >= 0 && age < hostMeteredTTL {
+			return c.hostMeteredVal
+		}
+	}
+	state := hardware.MeteredUnknown
+	status, raw, err := c.request(http.MethodGet, "/v1/host/metered", nil, nil)
+	if err == nil && status == http.StatusOK {
+		var resp struct {
+			Metered hardware.MeteredState `json:"metered"`
+		}
+		if json.Unmarshal(raw, &resp) == nil {
+			state = resp.Metered
+		}
+	}
+	if state != hardware.MeteredYes && state != hardware.MeteredNo {
+		state = hardware.MeteredUnknown
+	}
+	c.hostMeteredAt = now
+	c.hostMeteredVal = state
+	return state
 }
 
 // Close releases idle HTTP connections.

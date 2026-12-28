@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/fakesidecar"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
 
@@ -28,28 +28,13 @@ func TestEffectiveRateMbit(t *testing.T) {
 }
 
 func TestSidecarLimitsUploadsOnly(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "rates.log")
-	scriptPath := filepath.Join(dir, "fake-rate-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"cmd":"set_rate"'*) printf '%s\n' "$line" >> "` + logPath + `" ;;
-  esac
-  printf '{"ev":"ack","id":%s}\n' "$id"
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath, CmdLogOnly: []string{"set_rate"}})
 	uplink := 20.0
 	svc := New(Config{
 		Store:       st,

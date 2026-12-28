@@ -563,7 +563,35 @@ func (m *Manager) startModeLocked(modelID, modelPath string, local, embedding bo
 	return proc, err
 }
 
+var errExecutorPortTaken = errors.New("executor port taken")
+
+const maxExecutorPortRetries = 3
+
+func isPortBindFailure(logText string) bool {
+	lower := strings.ToLower(logText)
+	for _, phrase := range []string{
+		"couldn't bind", "could not bind", "failed to bind", "bind http server socket",
+		"address already in use", "only one usage of each socket address",
+		"eaddrinuse", "wsaeaddrinuse",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) startContextLocked(modelID, modelPath string, local, embedding bool, mode offload, size contextPlan) (*serverProc, error) {
+	for attempt := 0; ; attempt++ {
+		proc, err := m.startContextAttemptLocked(modelID, modelPath, local, embedding, mode, size)
+		if err == nil || !errors.Is(err, errExecutorPortTaken) || attempt+1 >= maxExecutorPortRetries {
+			return proc, err
+		}
+		log.Printf("infer: executor port was taken, trying another port")
+	}
+}
+
+func (m *Manager) startContextAttemptLocked(modelID, modelPath string, local, embedding bool, mode offload, size contextPlan) (*serverProc, error) {
 	llamaPath, err := m.llamaPath()
 	if err != nil {
 		return nil, err
@@ -677,7 +705,11 @@ func (m *Manager) startContextLocked(modelID, modelPath string, local, embedding
 		select {
 		case <-proc.done:
 			_ = os.RemoveAll(socketDir)
-			return nil, fmt.Errorf("llama-server exited during startup: %v: %s", proc.waitErr, strings.TrimSpace(logBuf.String()))
+			msg := strings.TrimSpace(logBuf.String())
+			if isPortBindFailure(msg) {
+				return nil, fmt.Errorf("%w: %v: %s", errExecutorPortTaken, proc.waitErr, msg)
+			}
+			return nil, fmt.Errorf("llama-server exited during startup: %v: %s", proc.waitErr, msg)
 		default:
 		}
 		req, _ := http.NewRequest(http.MethodGet, "http://llama/health", nil)
@@ -710,7 +742,11 @@ func (m *Manager) startContextLocked(modelID, modelPath string, local, embedding
 		if time.Now().After(deadline) {
 			proc.stop()
 			_ = os.RemoveAll(socketDir)
-			return nil, fmt.Errorf("llama-server did not become healthy in %s: %s", m.cfg.StartTimeout, strings.TrimSpace(logBuf.String()))
+			msg := strings.TrimSpace(logBuf.String())
+			if isPortBindFailure(msg) {
+				return nil, fmt.Errorf("%w: %s", errExecutorPortTaken, msg)
+			}
+			return nil, fmt.Errorf("llama-server did not become healthy in %s: %s", m.cfg.StartTimeout, msg)
 		}
 		time.Sleep(120 * time.Millisecond)
 	}
@@ -868,6 +904,16 @@ type Notices struct {
 // Local inference is never gated by donation caps/leases (11 §1); Shared donor
 // execution uses ChatShared.
 func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages []Message, sampling *catalog.Sampling, notices Notices, onDelta func(string) error) error {
+	return m.chatWithLimit(ctx, modelID, modelPath, messages, sampling, notices, 0, onDelta)
+}
+
+// ChatLimited is Chat with an optional reply length limit (0 uses the model's
+// normal local reply budget). It backs the headless CLI's --max-tokens.
+func (m *Manager) ChatLimited(ctx context.Context, modelID, modelPath string, messages []Message, sampling *catalog.Sampling, notices Notices, maxTokens uint64, onDelta func(string) error) error {
+	return m.chatWithLimit(ctx, modelID, modelPath, messages, sampling, notices, maxTokens, onDelta)
+}
+
+func (m *Manager) chatWithLimit(ctx context.Context, modelID, modelPath string, messages []Message, sampling *catalog.Sampling, notices Notices, maxTokens uint64, onDelta func(string) error) error {
 	if len(messages) == 0 {
 		return errors.New("no messages")
 	}
@@ -885,7 +931,11 @@ func (m *Manager) Chat(ctx context.Context, modelID, modelPath string, messages 
 			return err
 		}
 	}
-	return m.streamChatWithLogprobs(ctx, proc, fitted, sampling, uint64(replyTokens(proc.context)), false, notices.Thinking, onDelta, nil, false, nil)
+	limit := uint64(replyTokens(proc.context))
+	if maxTokens > 0 && maxTokens < limit {
+		limit = maxTokens
+	}
+	return m.streamChatWithLogprobs(ctx, proc, fitted, sampling, limit, false, notices.Thinking, onDelta, nil, false, nil)
 }
 
 func (m *Manager) recordActivity(e activity.Event) {

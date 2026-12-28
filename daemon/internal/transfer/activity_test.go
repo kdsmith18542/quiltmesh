@@ -11,13 +11,11 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/activity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/fakesidecar"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
 
 func TestTransferRecordsMetadataActivityForQuotaAndFetch(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
@@ -27,20 +25,7 @@ func TestTransferRecordsMetadataActivityForQuotaAndFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptPath := filepath.Join(dir, "fake-activity-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$cmd" in
-    fetch) printf '{"ev":"done","id":%s,"ok":true,"missing":[]}\n' "$id" ;;
-    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
-  esac
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{})
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	svc := New(Config{
 		OnMetered:      func() bool { return false },
@@ -87,7 +72,9 @@ done
 	if started == nil || completed == nil || completed.Tiles != 0 || completed.DurationMs < 0 {
 		t.Fatalf("fetch activity = %+v", events)
 	}
-	if st, err := os.Stat(actLog.Path()); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("activity file mode = %v err=%v", st.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(actLog.Path()); err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("activity file mode = %v err=%v", st.Mode().Perm(), err)
+		}
 	}
 }

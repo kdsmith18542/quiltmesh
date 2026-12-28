@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -78,13 +79,15 @@ func TestBlindTokenPersistentIssuerAndVerifierState(t *testing.T) {
 		t.Fatalf("cap error = %v", err)
 	}
 	srv1.Close()
-	info, err := os.Stat(issuerPath)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		t.Fatalf("issuer state file mode = %v err=%v", info, err)
-	}
-	dirInfo, err := os.Stat(filepath.Dir(issuerPath))
-	if err != nil || dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("issuer state dir mode = %v err=%v", dirInfo, err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(issuerPath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+			t.Fatalf("issuer state file mode = %v err=%v", info, err)
+		}
+		dirInfo, err := os.Stat(filepath.Dir(issuerPath))
+		if err != nil || dirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("issuer state dir mode = %v err=%v", dirInfo, err)
+		}
 	}
 	rawState, err := os.ReadFile(issuerPath)
 	if err != nil {
@@ -131,7 +134,12 @@ func TestBlindTokenPersistentIssuerAndVerifierState(t *testing.T) {
 		"unknown": func() error {
 			return os.WriteFile(issuerPath, []byte(`{"v":0,"devices":[],"prompt":"x"}`), 0o600)
 		},
-		"mode": func() error { return os.Chmod(issuerPath, 0o644) },
+		"mode": func() error {
+			if runtime.GOOS == "windows" {
+				return os.WriteFile(issuerPath, []byte(`{"v":0,"devices":[],"prompt":"x"}`), 0o600)
+			}
+			return os.Chmod(issuerPath, 0o644)
+		},
 	} {
 		backup, _ := os.ReadFile(issuerPath)
 		_ = os.Chmod(issuerPath, 0o600)
@@ -195,9 +203,11 @@ func TestBlindTokenPersistentIssuerAndVerifierState(t *testing.T) {
 	if _, _, err := v1.Redeem(proof1); !errors.Is(err, ErrTokenSpent) {
 		t.Fatalf("replay proof1 error = %v", err)
 	}
-	vInfo, err := os.Stat(verifierPath)
-	if err != nil || vInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("verifier state mode = %v err=%v", vInfo, err)
+	if runtime.GOOS != "windows" {
+		vInfo, err := os.Stat(verifierPath)
+		if err != nil || vInfo.Mode().Perm() != 0o600 {
+			t.Fatalf("verifier state mode = %v err=%v", vInfo, err)
+		}
 	}
 	vRaw, err := os.ReadFile(verifierPath)
 	if err != nil || bytes.Contains(vRaw, proof1) || bytes.Contains(vRaw, f.devicePub) {
@@ -221,7 +231,12 @@ func TestBlindTokenPersistentIssuerAndVerifierState(t *testing.T) {
 		"unknown": func() error {
 			return os.WriteFile(verifierPath, []byte(`{"v":0,"spent":[],"extra":1}`), 0o600)
 		},
-		"mode": func() error { return os.Chmod(verifierPath, 0o644) },
+		"mode": func() error {
+			if runtime.GOOS == "windows" {
+				return os.WriteFile(verifierPath, []byte(`{"v":0,"spent":[],"extra":1}`), 0o600)
+			}
+			return os.Chmod(verifierPath, 0o644)
+		},
 	} {
 		backup, _ := os.ReadFile(verifierPath)
 		_ = os.Chmod(verifierPath, 0o600)

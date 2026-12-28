@@ -22,6 +22,8 @@ type chainTestResult struct {
 	DaemonSecretErr string `json:"daemonSecretErr"`
 	HelperOutput    string `json:"helperOutput"`
 	SpawnErr        string `json:"spawnErr"`
+	PlannerExit     int    `json:"plannerExit"`
+	PlannerSpawnErr string `json:"plannerSpawnErr"`
 }
 
 func runFakeChainDaemon() int {
@@ -104,6 +106,27 @@ func runFakeChainDaemon() int {
 	case <-time.After(3 * time.Second):
 		res.HelperOutput += "\nloopback: timeout"
 	}
+	// A planner that allocates above its own job ceiling must die without
+	// taking down this daemon (which runs under a much smaller job cap).
+	planEnv := []string{
+		"SystemRoot=" + os.Getenv("SystemRoot"),
+		"QM_WIN_SUPERVISOR_HELPER=planner-over",
+	}
+	ph, err := client.SpawnChainStage(stagebroker.ChainSpawnRequest{
+		Args:         []string{"plan-split"},
+		Dir:          work,
+		Env:          planEnv,
+		ReadOnlyDirs: []string{filepath.Dir(os.Getenv("QM_CHAIN_EXE"))},
+	}, 20*time.Second)
+	if err != nil {
+		res.PlannerSpawnErr = err.Error()
+	} else {
+		if ph.Stdin != nil {
+			_ = ph.Stdin.Close()
+		}
+		<-ph.Done()
+		res.PlannerExit = ph.ExitCode()
+	}
 	writeResult(res)
 	return 0
 }
@@ -185,7 +208,7 @@ func TestChainStageBrokerConfinesAndConnects(t *testing.T) {
 		"QM_CHAIN_STATE="+state,
 		"QM_CHAIN_EXE="+exe,
 	)
-	cfg, err := BuildConfig(cmd, env, LaunchOptions{})
+	cfg, err := BuildConfig(cmd, env, LaunchOptions{MemoryBytes: 128 << 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +245,12 @@ func TestChainStageBrokerConfinesAndConnects(t *testing.T) {
 	}
 	if res.DaemonSecretErr != "" {
 		t.Fatalf("daemon could not read its own state: %s (helper output %q)", res.DaemonSecretErr, res.HelperOutput)
+	}
+	if res.PlannerSpawnErr != "" {
+		t.Fatalf("planner spawn: %s (helper output %q)", res.PlannerSpawnErr, res.HelperOutput)
+	}
+	if res.PlannerExit == 0 {
+		t.Fatalf("planner over its ceiling exited successfully; daemon result=%+v", res)
 	}
 	for _, want := range []string{`"capabilities":0`, `"model":"ok"`, `"work":"ok"`, `"loopback":"read=\"pong\" err=<nil>"`, `"secret":"blocked`, `"userfile":"blocked`} {
 		if !strings.Contains(res.HelperOutput, want) {

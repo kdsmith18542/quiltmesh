@@ -107,13 +107,20 @@ func writeDaemonConfig(stateDir, url, pipe, token string) error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
+	if err := securefile.Restrict(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := os.Rename(tmp, filepath.Join(stateDir, "daemon.json")); err != nil {
 		return err
 	}
-	return os.Chmod(filepath.Join(stateDir, "daemon.json"), 0o600)
+	return securefile.Restrict(filepath.Join(stateDir, "daemon.json"))
 }
 
 func main() {
+	if err := privacy.DisableCoreDumps(); err != nil {
+		log.Printf("privacy: core dumps could not be disabled: %v", err)
+	}
 	// A chain donor runs skippy through this binary to sandbox it.
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
 		os.Exit(supervisor.ExecInner(os.Args[2:]))
@@ -352,7 +359,7 @@ func writePendingGovernorEnvelope(stateDir string, env governor.Envelope) error 
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := securefile.Restrict(tmpName); err != nil {
 		cleanup()
 		return err
 	}
@@ -564,6 +571,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	if err != nil {
 		return fmt.Errorf("cache: %w", err)
 	}
+	catalog.ActivateSavedCatalogue(stateDir, catalog.PinnedKeys, version)
 	entries, err := catalog.Load()
 	if err != nil {
 		return err
@@ -861,17 +869,25 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			return fmt.Errorf("tile plan: %w", err)
 		}
 	}
+	meteredDetection := hardware.DetectMetered
+	if governorClient != nil {
+		// The governor runs outside the daemon's sandbox, where Windows
+		// connection metering can be read reliably.
+		meteredDetection = governorClient.HostMetered
+	}
 	guardState := func() governor.GuardState {
 		ist := idle.State()
 		pst := power.State()
+		metered := meteredDetection()
 		g := governor.GuardState{
-			IdleKnown:  ist.Known,
-			IdleFor:    time.Duration(ist.Seconds) * time.Second,
-			PowerKnown: pst.Known,
-			OnBattery:  pst.OnBattery,
-			Metered:    hardware.IsMetered(),
-			Foreground: ist.Known && ist.Seconds < 1,
-			Paused:     st.Donation().Paused,
+			IdleKnown:    ist.Known,
+			IdleFor:      time.Duration(ist.Seconds) * time.Second,
+			PowerKnown:   pst.Known,
+			OnBattery:    pst.OnBattery,
+			MeteredKnown: metered.Known(),
+			Metered:      metered == hardware.MeteredYes,
+			Foreground:   ist.Known && ist.Seconds < 1,
+			Paused:       st.Donation().Paused,
 		}
 		if !ist.Known && ist.Idle { // -assume-idle headless opt-in
 			g.IdleKnown = true
@@ -1086,6 +1102,14 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		StageSpotChecks:  stageSpotRuntime,
 		EmbedSpotChecks:  embedSpotRuntime,
 		Updates:          updateController,
+		RefreshCatalog: func(ctx context.Context) (catalog.RefreshResult, error) {
+			return catalog.RefreshCatalogue(ctx, catalog.RefreshConfig{
+				URL:        catalog.DefaultCatalogueURL,
+				Path:       catalog.CataloguePath(stateDir),
+				Keys:       catalog.PinnedKeys,
+				AppVersion: version,
+			})
+		},
 	})
 	if err != nil {
 		ln.Close()

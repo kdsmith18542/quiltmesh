@@ -12,7 +12,7 @@ passed from a laptop run.
 | queue_fairness | 3a queue fairness + per-identity rate limits | `internal/sharednode` |
 | spot_audits | 3a/3b spot audits catch garbage/wrong-model | `internal/sharedrequester` |
 | spot_audits_unit | spot runtime compare/void | `internal/audit` |
-| donor_privacy | 3a donor learns no IP / canary sweep | `internal/sharedrun` (P4/P5 class) |
+| donor_privacy | 3a donor learns no IP / canary sweep | `internal/sharednet` (P4/P5 class) |
 | mode_boundary | 3a private/Local never silent-fallback | `internal/transfer` |
 | canary_leak_donor | 3a canary audits catch a leaking donor | `cmd/qm-daemon` |
 

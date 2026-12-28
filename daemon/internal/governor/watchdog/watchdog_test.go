@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 )
 
 func sharedEnvelope() governor.Envelope {
@@ -29,7 +30,7 @@ func validGuards() governor.GuardState {
 	return governor.GuardState{
 		IdleKnown:  true,
 		IdleFor:    10 * time.Minute,
-		PowerKnown: true,
+		PowerKnown: true, MeteredKnown: true,
 		OnBattery:  false,
 		Metered:    false,
 		Foreground: false,
@@ -512,5 +513,61 @@ func TestClientAdmissionDutyAndQuantumThroughWatchdog(t *testing.T) {
 	}
 	if _, err := client.Debit(governor.ResourceCPU, time.Now(), time.Millisecond); !errors.Is(err, governor.ErrGovernorUnavailable) {
 		t.Fatalf("offline debit err = %v", err)
+	}
+}
+
+func TestHostMeteredEndpointAndClientCache(t *testing.T) {
+	store, err := OpenEnvelopeStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	state := hardware.MeteredNo
+	now := time.Unix(1_800_000_000, 0)
+	srv, err := NewServer(ServerConfig{
+		Store:       store,
+		APIToken:    "api-secret",
+		NativeToken: "native-secret",
+		GuardTTL:    time.Second,
+		HostMetered: func() hardware.MeteredState { calls++; return state },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	cli, err := NewClient(ClientConfig{
+		URL:   ts.URL,
+		Token: "api-secret",
+		Now:   func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cli.HostMetered(); got != hardware.MeteredNo || calls != 1 {
+		t.Fatalf("first HostMetered = %s calls=%d", got, calls)
+	}
+	now = now.Add(29 * time.Second)
+	if got := cli.HostMetered(); got != hardware.MeteredNo || calls != 1 {
+		t.Fatalf("cached HostMetered = %s calls=%d", got, calls)
+	}
+	state = hardware.MeteredYes
+	now = now.Add(2 * time.Second)
+	if got := cli.HostMetered(); got != hardware.MeteredYes || calls != 2 {
+		t.Fatalf("refreshed HostMetered = %s calls=%d", got, calls)
+	}
+	// A server with no host meter returns the explicit unknown state.
+	plain, err := NewServer(ServerConfig{Store: store, APIToken: "api-secret", NativeToken: "native-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pts := httptest.NewServer(plain.Handler())
+	defer pts.Close()
+	cli2, err := NewClient(ClientConfig{URL: pts.URL, Token: "api-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cli2.HostMetered(); got != hardware.MeteredUnknown {
+		t.Fatalf("default HostMetered = %s, want unknown", got)
 	}
 }

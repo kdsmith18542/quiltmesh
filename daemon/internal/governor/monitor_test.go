@@ -221,7 +221,7 @@ func TestResourceMonitorIntegratesUtilizationWhenNoBusyCounter(t *testing.T) {
 	}
 	// Measured GPU-busy debit feeds the same duty bucket that gates the next
 	// GPU quantum, so over-budget work stops at the quantum boundary.
-	guards := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true}
+	guards := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, MeteredKnown: true}
 	if ok, reason := f.gov.CanStartQuantum(lease.ID, ResourceGPU, guards, f.now, 50*time.Millisecond); ok || reason != DenyDutyBudget {
 		t.Fatalf("CanStartQuantum after measured GPU busy = %v (%s), want duty_budget denial", ok, reason)
 	}

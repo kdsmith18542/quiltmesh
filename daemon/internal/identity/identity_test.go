@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -18,9 +19,11 @@ func TestLoadOrCreatePersists(t *testing.T) {
 		t.Fatalf("key length = %d", len(k1))
 	}
 	path := filepath.Join(dir, "node.key")
-	st, err := os.Stat(path)
-	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("node key mode = %v err=%v", st, err)
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(path)
+		if err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("node key mode = %v err=%v", st, err)
+		}
 	}
 	k2, err := LoadOrCreate(dir)
 	if err != nil {

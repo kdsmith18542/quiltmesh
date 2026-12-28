@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"runtime"
 )
 
 type syntheticSpec struct {
@@ -227,9 +228,11 @@ func TestServiceFetchesVerifiesCachesAndRejectsBadHash(t *testing.T) {
 		t.Fatalf("asset fetch requests = %d, want 2", requests.Load())
 	}
 	// Cached files are 0600 in a 0700 cache directory and reused.
-	info, err := os.Stat(svc.CachePath(tokSpec.Files[0].SHA256))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("cached tokenizer mode=%v err=%v", info.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(svc.CachePath(tokSpec.Files[0].SHA256))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("cached tokenizer mode=%v err=%v", info.Mode().Perm(), err)
+		}
 	}
 	if _, err := svc.Encode(ctx, m, "hi"); err != nil {
 		t.Fatal(err)

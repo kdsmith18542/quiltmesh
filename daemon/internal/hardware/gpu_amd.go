@@ -13,13 +13,12 @@ import (
 )
 
 // AMDSysfsSampler reads aggregate GPU busy percent and VRAM usage from the
-// Linux amdgpu sysfs interface (/sys/class/drm/card*/device). It intentionally
-// reports ProcessesKnown=false because sysfs does not provide portable
-// per-process attribution; the resource monitor therefore fails closed for
-// active GPU donation on AMD hosts rather than overstating enforcement.
+// Linux amdgpu sysfs interface (/sys/class/drm/card*/device), and per-process
+// VRAM from /proc/<pid>/fdinfo/<fd> amdgpu DRM client counters.
 type AMDSysfsSampler struct {
-	Root string
-	Now  func() time.Time
+	Root     string
+	ProcRoot string
+	Now      func() time.Time
 }
 
 func readSysfsUint(path string, max uint64) (uint64, error) {
@@ -99,11 +98,13 @@ func (s *AMDSysfsSampler) Sample(ctx context.Context) (GPUSample, error) {
 	if cards == 0 {
 		return sample, fmt.Errorf("%w: no amdgpu sysfs cards found", ErrGPUMeteringUnavailable)
 	}
+	procEvents, known := scanAMDGPUProcesses(s.ProcRoot)
 	sample.Available = true
 	sample.BusyPct = maxBusy
 	sample.VRAMUsedBytes = usedTotal
 	sample.VRAMTotalBytes = vramTotal
-	sample.ProcessesKnown = false
+	sample.Processes = procEvents
+	sample.ProcessesKnown = known
 	return sample, nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -100,7 +101,7 @@ func (s *Store) saveLocked() error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
+	if err := securefile.Restrict(tmp); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -108,7 +109,7 @@ func (s *Store) saveLocked() error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Chmod(s.path, 0o600)
+	return securefile.Restrict(s.path)
 }
 
 func nextRequestIDLocked(reqs []Request, now time.Time) string {

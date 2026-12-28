@@ -116,7 +116,7 @@ func (s *EnvelopeStore) Save(env governor.Envelope) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := securefile.Restrict(tmpName); err != nil {
 		cleanup()
 		return err
 	}
@@ -134,6 +134,9 @@ func (s *EnvelopeStore) Save(env governor.Envelope) error {
 	}
 	if err := os.Rename(tmpName, s.path); err != nil {
 		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := securefile.Restrict(s.path); err != nil {
 		return err
 	}
 	if err := os.Chmod(s.path, 0o600); err != nil {

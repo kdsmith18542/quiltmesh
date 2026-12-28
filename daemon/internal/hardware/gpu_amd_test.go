@@ -35,10 +35,11 @@ func TestAMDSysfsSamplerParsesAndAggregatesCards(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixed := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	s := &AMDSysfsSampler{Root: root, Now: func() time.Time { return fixed }}
+	procRoot := t.TempDir()
+	s := &AMDSysfsSampler{Root: root, ProcRoot: procRoot, Now: func() time.Time { return fixed }}
 	sample, err := s.Sample(context.Background())
 	if err != nil || !sample.Available || sample.BusyPct != 60 || sample.VRAMUsedBytes != 3145728 ||
-		sample.VRAMTotalBytes != 6291456 || sample.ProcessesKnown || sample.Source != "amdgpu-sysfs" || !sample.At.Equal(fixed) {
+		sample.VRAMTotalBytes != 6291456 || !sample.ProcessesKnown || sample.Source != "amdgpu-sysfs" || !sample.At.Equal(fixed) {
 		t.Fatalf("amd sample = %+v err=%v", sample, err)
 	}
 	if err := writeCardValue(root, "card0", "gpu_busy_percent", "120"); err != nil {
@@ -91,5 +92,29 @@ func TestFallbackGPUSamplerOrderAndUnavailable(t *testing.T) {
 	}
 	if Got := DefaultGPUSampler(); Got == nil {
 		t.Fatal("default sampler nil")
+	}
+}
+
+func TestParseAMDGPUFDInfo(t *testing.T) {
+	raw := "drm-driver:\tamdgpu\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t42\ndrm-resident-vram:\t2 MiB\ndrm-total-vram:\t4 MiB\namd-evicted-vram:\t1 MiB\n"
+	info, isAMD, valid := parseAMDGPUFDInfo(raw)
+	if !isAMD || !valid || info.ClientID != "42" || info.Pdev != "0000:03:00.0" || info.VRAMBytes != 2<<20 {
+		t.Fatalf("parsed = %+v isAMD=%v valid=%v", info, isAMD, valid)
+	}
+	legacy := "drm-driver: amdgpu\ndrm-client-id: 7\ndrm-memory-vram: 64 KiB\n"
+	info, isAMD, valid = parseAMDGPUFDInfo(legacy)
+	if !isAMD || !valid || info.VRAMBytes != 64<<10 {
+		t.Fatalf("legacy = %+v isAMD=%v valid=%v", info, isAMD, valid)
+	}
+	totalOnly := "drm-driver: amdgpu\ndrm-client-id: 9\ndrm-total-vram: 10 MiB\namd-evicted-vram: 3 MiB\n"
+	info, isAMD, valid = parseAMDGPUFDInfo(totalOnly)
+	if !isAMD || !valid || info.VRAMBytes != 7<<20 {
+		t.Fatalf("total/evicted = %+v isAMD=%v valid=%v", info, isAMD, valid)
+	}
+	if _, isAMD, valid := parseAMDGPUFDInfo("drm-driver: i915\ndrm-memory-vram: 1 MiB\n"); isAMD || !valid {
+		t.Fatal("non-amdgpu fdinfo treated as amdgpu")
+	}
+	if _, isAMD, valid := parseAMDGPUFDInfo("drm-driver: amdgpu\ndrm-memory-vram: bogus\n"); !isAMD || valid {
+		t.Fatal("malformed amdgpu memory accepted")
 	}
 }

@@ -55,7 +55,7 @@ func (g *sliceGov) GuardsAllowed(guards governor.GuardState) (bool, governor.Den
 func (g *sliceGov) guards() governor.GuardState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return governor.GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, Metered: g.metered}
+	return governor.GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, MeteredKnown: true, Metered: g.metered}
 }
 
 // sliceFixture is a chain donor holding layers 1..3 of a four-layer model that
@@ -858,6 +858,12 @@ func TestLaterJoinRefetchesADamagedTile(t *testing.T) {
 	}
 	_, err = file.WriteAt([]byte{f.data[victim.Offset] ^ 0xff}, int64(victim.Offset))
 	if err := errors.Join(err, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	// Windows file timestamps have coarse clock ticks; force a distinct
+	// modification time so the join must notice the changed file.
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(f.plan.Chain.Slice, later, later); err != nil {
 		t.Fatal(err)
 	}
 	requests := len(f.requests)

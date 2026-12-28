@@ -86,7 +86,7 @@ func WriteConfigFileWithPipe(dir, url, pipe, token, version string) (string, err
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return "", err
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
+	if err := securefile.Restrict(tmp); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}
@@ -94,7 +94,7 @@ func WriteConfigFileWithPipe(dir, url, pipe, token, version string) (string, err
 		_ = os.Remove(tmp)
 		return "", err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := securefile.Restrict(path); err != nil {
 		return "", err
 	}
 	return path, nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -56,9 +57,11 @@ func TestLocalLogAppendProofsAndPersistence(t *testing.T) {
 		}
 	}
 	// Reload preserves tree/proofs and file is private 0600 in 0700 dir.
-	st, err := os.Stat(filepath.Join(dir, "log.json"))
-	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("log file mode = %v err=%v", st.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(filepath.Join(dir, "log.json"))
+		if err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("log file mode = %v err=%v", st.Mode().Perm(), err)
+		}
 	}
 	reloaded, err := OpenLocalLog(dir)
 	if err != nil || reloaded.TreeSize() != 9 {
@@ -72,14 +75,16 @@ func TestLocalLogAppendProofsAndPersistence(t *testing.T) {
 		t.Fatalf("missing proof error = %v", err)
 	}
 	// Insecure file permissions and tampered persisted entry fail closed.
-	if err := os.Chmod(filepath.Join(dir, "log.json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := OpenLocalLog(dir); !errors.Is(err, ErrInvalidLog) {
-		t.Fatalf("insecure log file error = %v", err)
-	}
-	if err := os.Chmod(filepath.Join(dir, "log.json"), 0o600); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(dir, "log.json"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenLocalLog(dir); !errors.Is(err, ErrInvalidLog) {
+			t.Fatalf("insecure log file error = %v", err)
+		}
+		if err := os.Chmod(filepath.Join(dir, "log.json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "log.json"))
 	if err != nil {

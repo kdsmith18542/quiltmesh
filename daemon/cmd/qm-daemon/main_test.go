@@ -17,6 +17,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"runtime"
 )
 
 func TestDefaultRequestsURLUsesProductionAndEnvOverride(t *testing.T) {
@@ -202,7 +203,7 @@ func TestOfflineLowerOnlyKillSwitchQueuesPendingAndReconciles(t *testing.T) {
 		t.Fatalf("offline controller mirror still Shared: %+v", got)
 	}
 	pendingInfo, err := os.Stat(pendingGovernorPath(stateDir))
-	if err != nil || pendingInfo.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && pendingInfo.Mode().Perm() != 0o600) {
 		t.Fatalf("pending file mode/err = %v/%v", pendingInfo, err)
 	}
 	pending, exists, err := readPendingGovernorEnvelope(stateDir)

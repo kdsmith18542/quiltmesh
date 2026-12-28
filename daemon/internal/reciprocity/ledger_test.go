@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -107,16 +108,18 @@ func TestLedgerCreditDecayCapsDedupeAndReset(t *testing.T) {
 		t.Fatalf("priority after duplicate = %v", got)
 	}
 	// Storage is private metadata-only; raw prompt canary never persists.
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o600 {
-		t.Fatalf("ledger file mode = %v", st.Mode().Perm())
-	}
-	dirSt, err := os.Stat(stateDir)
-	if err != nil || dirSt.Mode().Perm() != 0o700 {
-		t.Fatalf("ledger dir mode = %v err=%v", dirSt, err)
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("ledger file mode = %v", st.Mode().Perm())
+		}
+		dirSt, err := os.Stat(stateDir)
+		if err != nil || dirSt.Mode().Perm() != 0o700 {
+			t.Fatalf("ledger dir mode = %v err=%v", dirSt, err)
+		}
 	}
 	rawState, err := os.ReadFile(path)
 	if err != nil {

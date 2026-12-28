@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,11 @@ func LoadOrCreate(stateDir string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := securefile.Restrict(path); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
 	if _, err := f.WriteString(encoded); err != nil {
 		f.Close()
 		os.Remove(path)
@@ -53,7 +59,6 @@ func LoadOrCreate(stateDir string) (ed25519.PrivateKey, error) {
 		os.Remove(path)
 		return nil, err
 	}
-	_ = os.Chmod(path, 0o600)
 	return ed25519.NewKeyFromSeed(seed), nil
 }
 

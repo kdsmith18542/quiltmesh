@@ -103,7 +103,7 @@ func admissionSetup(t *testing.T) (*Governor, Envelope, time.Time, Lease, GuardS
 	guards := GuardState{
 		IdleKnown:  true,
 		IdleFor:    10 * time.Minute,
-		PowerKnown: true,
+		PowerKnown: true, MeteredKnown: true,
 		OnBattery:  false,
 		Metered:    false,
 		Foreground: false,
@@ -288,6 +288,7 @@ func TestGovernorGuardsResourceTogglesAndPreemption(t *testing.T) {
 		{"on battery", func(g *GuardState) { g.OnBattery = true }, DenyOnBattery},
 		{"power unknown", func(g *GuardState) { g.PowerKnown = false }, DenyPowerUnknown},
 		{"metered", func(g *GuardState) { g.Metered = true }, DenyMetered},
+		{"metered unknown", func(g *GuardState) { g.MeteredKnown = false }, DenyMeteredUnknown},
 		{"idle unknown", func(g *GuardState) { g.IdleKnown = false }, DenyIdleUnknown},
 		{"idle not met", func(g *GuardState) { g.IdleFor = time.Minute }, DenyIdleNotMet},
 	}

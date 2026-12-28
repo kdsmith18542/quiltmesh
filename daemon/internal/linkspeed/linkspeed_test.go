@@ -40,7 +40,7 @@ func speedServer(t *testing.T, upMbit, downMbit float64) *httptest.Server {
 		if r.ProtoMajor != 1 {
 			t.Errorf("request over %s", r.Proto)
 		}
-		buf := make([]byte, 16<<10)
+		buf := make([]byte, 64<<10)
 		if r.Method == http.MethodPost {
 			for {
 				n, err := r.Body.Read(buf)
@@ -80,7 +80,7 @@ func TestMeasureFindsEachDirection(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	m.client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots}
-	m.testTime, m.warmUp = 2*time.Second, 400*time.Millisecond
+	m.testTime, m.warmUp = 3*time.Second, 500*time.Millisecond
 	if up, down := m.Capacity(); up != Assumed || down != Assumed || !m.Due(time.Now()) {
 		t.Fatalf("before measuring: %v up, %v down", up, down)
 	}

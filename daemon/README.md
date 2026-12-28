@@ -649,6 +649,25 @@ manifests are accepted and downloaded/resumed file-by-file. Signed entries
 get digest-derived IDs (`qm-<hex>`) and show `Signed manifest · <tiler>` in
 the UI trust pill.
 
+### Project signed catalogue
+
+The project catalogue is one DSSE file (`application/vnd.quiltmesh.catalogue+json; v=0`)
+signed by a pinned catalogue key (hybrid Ed25519 + ML-DSA-65, separate from the
+update key). Its payload carries the same entries as the built-in list, plus
+`v`, `serial`, `date`, `minVersion` and `entries`; it never expires and a
+changed model must use a new id. `qm-sign catalogue -key KEY -in catalogue.json
+-out catalogue.dsse.json` signs one by hand. The daemon verifies size (8 MB
+limit), purpose label, signature, pinned key, canonical payload, serial not
+older than the newest seen, minimum app version, entry checks and same-id
+manifest consistency; entries missing from a newer list are kept with the
+retired mark. A verified file saved as `<state-dir>/catalog.json` is chosen at
+the next start when its serial is higher than the built-in serial, falling back
+to the built-in list when missing or damaged. `POST /api/catalog/refresh`
+fetches and verifies the file from the project mirror over HTTPS (no body,
+cookies or model information sent) for the next start; the app asks for it
+alongside the update check. Pinned catalogue keys are empty until release
+keys are built in, so this changes nothing for people yet.
+
 ### Operator tiling CLI (`qm-tile`)
 
 `qm-tile` validates a GGUF file with the strict validator, computes the
@@ -845,30 +864,72 @@ the helper exits fail-closed. See `spikes/results/P3d.md`.
 
 ## Terminal commands (`qm`)
 
-`qm` shows what the running daemon is doing, on Linux, Windows and macOS. It
-only reads: no command changes a setting, starts a download or runs a model.
-Build it with `go build ./cmd/qm`; releases do not include it yet.
+`qm` shows and controls the local Quiltmesh daemon from a terminal on Linux,
+Windows and macOS. It is a thin client for the loopback daemon API; it never
+creates a second model path, writes chat transcripts, or bypasses the
+governor's native approval rule. Build it with `go build ./cmd/qm`; releases do
+not include it yet. Design and open decisions: [headless-cli](../docs/design/headless-cli.md).
 
 ```sh
-qm status            # mode, sharing, disk and downloads
-qm capacity          # how ready the shared models are
-qm doctor            # look for common problems
-qm models            # also: models search TEXT, models show ID
+qm status | capacity | doctor | version
+qm models [list | search TEXT | show ID]
 qm downloads
-qm settings show
-qm cache list
-qm version           # the running daemon's version
+qm chat MODEL [TEXT] [--local|--shared] [--system TEXT] [--max-tokens N] [--temperature X] [--no-stream]
+qm embed MODEL [TEXT] [--local|--shared] [--truncate]
+qm requests list|show ID|submit|vote ID|report ID
+qm share status|on [--share N ...]|off
+qm settings show|set [--share N --seeding on|off --cache on|off --cpu on|off --gpu on|off ...]
+qm cache list|remove ID
+qm ops node status|health, ops capacity, ops trust verify, ops config validate
 ```
 
 - It finds the daemon through `daemon.json` in `--state-dir`,
   `$QUILTMESH_STATE_DIR` or the default state directory. The file must be
   private to you and name a loopback address. The token is never printed.
-- `--json` prints `{"v":1,"command":"...","data":{...}}`. `v` changes when a
-  field is removed or changes its meaning.
-- Exit codes: `0` ok, `1` failed (`doctor`: found a problem), `2` wrong usage or
-  a bad `daemon.json`, `3` the daemon is not running or not answering.
+- `chat` and `embed` read the prompt/text from arguments or stdin, keep it in
+  memory only, and stream chat deltas to stdout (progress such as waiting for
+  donors or connecting goes to stderr). Ctrl-C cancels the request. With
+  `--json`, streaming chat writes newline-delimited versioned events
+  (`{"v":1,"event":"delta","text":"..."}`, ending in `done`); other commands
+  print `{"v":1,"command":"...","data":{...}}`. `v` changes when a field is
+  removed or changes its meaning.
+- `requests submit`, `vote` and `report` send metadata only with a fresh
+  random anonymous rate bucket; prompts, replies, weights and accounts are
+  never sent. `share on` shows the exact resulting governor envelope, needs
+  an interactive terminal confirmation, and sends the governor-owned native
+  approval token from `QUILTMESH_NATIVE_APPROVAL_TOKEN_FILE` or the governor
+  state directory; without a TTY it exits `4` and changes nothing.
+  `share off` and `settings set` (lowering/disabling only) need no approval.
+- `qm ops` commands require an explicit owner-only (0600) operator config via
+  `--config FILE` or `QUILTMESH_OPS_CONFIG`. They are read-only checks:
+  `node status` reads the local daemon's `/api/status` and capacity,
+  `node health` checks configured public HTTPS health URLs and local systemd
+  units, `capacity` reads the tracker's aggregate `/v0/capacity`, `trust
+  verify` checks operator roots, role certificates, revocations, relay config,
+  update roots and transparency roots with the existing verifiers, and
+  `config validate` validates the config and referenced files without network
+  calls. No donor IDs, secrets or prompt/answer data are printed and no
+  inference workload is started. Config schema:
 
-The commands planned next are in [headless-cli](../docs/design/headless-cli.md).
+  ```json
+  {
+    "v": 0,
+    "trackerUrl": "https://tracker.example",
+    "healthUrls": ["https://tracker.example/health"],
+    "services": ["qm-daemon.service", "qm-governor.service"],
+    "trust": {
+      "operatorRoots": "/etc/quiltmesh/operator-roots.json",
+      "roleCertificate": "/etc/quiltmesh/role-cert.json",
+      "revocations": ["/etc/quiltmesh/revocations.json"],
+      "relayConfig": "/etc/quiltmesh/relay-config.json",
+      "updateRoots": "/etc/quiltmesh/update-roots.json",
+      "transparencyRoots": "/etc/quiltmesh/transparency-roots.json"
+    }
+  }
+  ```
+- Exit codes: `0` ok, `1` failed (`doctor`/ops checks found a problem),
+  `2` wrong usage or config, `3` the daemon is not running or not answering,
+  `4` approval required/denied, `5` no route or capacity.
 
 ## API (v0.1)
 

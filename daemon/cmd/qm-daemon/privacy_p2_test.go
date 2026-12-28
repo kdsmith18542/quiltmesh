@@ -15,6 +15,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"runtime"
 )
 
 // TestP2NoLocalPersistenceAcrossRestartAndCrash sweeps state, temp/crash and
@@ -165,6 +166,11 @@ func TestP2NoLocalPersistenceAcrossRestartAndCrash(t *testing.T) {
 	sendChat(second)
 	_ = second.cmd.Process.Kill()
 	_ = second.cmd.Wait()
+	if runtime.GOOS == "windows" {
+		// A killed daemon cannot stop its child on Windows without the
+		// supervisor job; stop the fake llama so t.TempDir can remove it.
+		_ = exec.Command("taskkill", "/F", "/T", "/IM", filepath.Base(fakeLlama)).Run()
+	}
 
 	texts := map[string]string{
 		"first daemon output":  first.output.String(),

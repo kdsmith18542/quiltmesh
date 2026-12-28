@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"net/http"
 	"os"
 	"os/exec"
@@ -27,7 +28,7 @@ func TestStartsWithDamagedFiles(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		if err := securefile.Write(path, []byte(raw)); err != nil {
 			t.Fatal(err)
 		}
 	}

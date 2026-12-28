@@ -22,6 +22,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
@@ -180,7 +181,15 @@ func (s *routeStamps) store(ts int64) error {
 	if err := os.WriteFile(tmp, []byte(strconv.FormatInt(ts, 10)+"\n"), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	if err := securefile.Restrict(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return securefile.Restrict(s.path)
 }
 
 // sharedRouteAnnouncer publishes signed metadata-only warm-route hints for a

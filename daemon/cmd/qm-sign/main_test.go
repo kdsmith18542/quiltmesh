@@ -21,6 +21,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/transparency"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/update"
+	"runtime"
 )
 
 func TestSignWorkflow(t *testing.T) {
@@ -38,8 +39,10 @@ func TestSignWorkflow(t *testing.T) {
 	if err != nil || len(roots) != 1 {
 		t.Fatalf("roots = %v err=%v", roots, err)
 	}
-	if st, err := os.Stat(keyPath); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("key mode = %v err=%v", st, err)
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(keyPath); err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("key mode = %v err=%v", st, err)
+		}
 	}
 	// Refuse to overwrite an existing private key.
 	if err := run([]string{"keygen", "-out", keyPath}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
@@ -103,11 +106,13 @@ func TestSignWorkflow(t *testing.T) {
 	}
 
 	// A world-readable key file is rejected by signing commands.
-	if err := os.Chmod(keyPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := run([]string{"manifest", "-key", keyPath, "-in", manifestPath, "-out", filepath.Join(dir, "x.json")}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
-		t.Fatal("signed with world-readable key file")
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(keyPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := run([]string{"manifest", "-key", keyPath, "-in", manifestPath, "-out", filepath.Join(dir, "x.json")}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+			t.Fatal("signed with world-readable key file")
+		}
 	}
 }
 

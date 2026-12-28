@@ -70,7 +70,7 @@ func TestAdmitDeniesWorkAboveTenPercentOfMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guards := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true}
+	guards := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, MeteredKnown: true}
 	limits := AdmissionLimits{MaxContextTokens: 512, MaxBatchTokens: 64, MaxOutputTokens: 16, MaxFirstQuantum: 50 * time.Millisecond}
 	req := AdmissionRequest{
 		Resource: ResourceCPU, LeaseID: lease.ID, ContextTokens: 256, BatchTokens: 32, MaxOutputTokens: 8,

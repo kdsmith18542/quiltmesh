@@ -30,7 +30,7 @@ func TestShareDownloadsInLocalModeAllowsNetworkOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lease for sharing downloads: %v", err)
 	}
-	guards := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true}
+	guards := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, MeteredKnown: true}
 	if ok, reason := g.NetworkWorkAllowed(lease.ID, guards, now); !ok {
 		t.Fatalf("network work denied: %s", reason)
 	}

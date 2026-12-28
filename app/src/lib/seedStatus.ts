@@ -19,6 +19,7 @@ const reasonText: Record<string, string> = {
   on_battery: 'Paused while this PC runs on battery.',
   power_unknown: 'The power source can\'t be read.',
   metered: 'Paused on a metered connection.',
+  metered_unknown: "Paused: the connection's metering can't be read.",
   foreground: 'Paused while you are using this PC.',
   resource_disabled: 'Network sharing is turned off.',
   no_complete_models: 'No downloaded model to share yet. Only finished downloads are shared.',

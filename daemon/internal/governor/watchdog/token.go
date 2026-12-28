@@ -73,6 +73,11 @@ func writeNewToken(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := securefile.Restrict(path); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
 	if _, err := f.WriteString(tok + "\n"); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
@@ -85,9 +90,6 @@ func writeNewToken(path string) (string, error) {
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(path)
-		return "", err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
 		return "", err
 	}
 	return tok, nil

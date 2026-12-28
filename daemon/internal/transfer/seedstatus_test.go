@@ -7,35 +7,20 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/fakesidecar"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
-
-const fakeSeedSidecar = `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"ticket-a","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
 
 // newSeedStatusService builds a service with a fake sidecar and the given
 // tracker handler; withModel marks one complete catalog model as downloaded.
 func newSeedStatusService(t *testing.T, tracker http.HandlerFunc, withModel bool) (*Service, *store.Store) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -64,10 +49,7 @@ func newSeedStatusService(t *testing.T, tracker http.HandlerFunc, withModel bool
 			t.Fatal(err)
 		}
 	}
-	scriptPath := filepath.Join(dir, "fake-sidecar.sh")
-	if err := os.WriteFile(scriptPath, []byte(fakeSeedSidecar), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{SeedTicket: `{"id":"ticket-a","addrs":[]}`})
 	srv := httptest.NewServer(tracker)
 	t.Cleanup(srv.Close)
 	_, key, err := ed25519.GenerateKey(rand.Reader)

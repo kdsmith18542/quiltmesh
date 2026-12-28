@@ -756,6 +756,18 @@ only behind passed gates.
       not.
     - The prompts and answers of Shared chats are small and count towards
       neither limit.
+65. **Windows firewall: no installer rule** (28 Dec 2026; corrects the S5
+    note that the installer adds an inbound rule for the container SID).
+    Measured on a Windows 10 PC with Windows Firewall on and allow-all
+    rules disabled: an unsolicited incoming connection from another machine
+    to a listener inside the daemon's AppContainer is blocked; an inbound
+    allow rule for the container SID lets it through. Hole punching works
+    without a rule because the sandboxed peer also sends outbound first
+    (S5). The normal installer is per-user; adding the rule would require
+    administrator rights and a UAC prompt, so it is not added. Direct
+    transfers rely on hole punching. A user who wants unsolicited direct
+    connections (public address or router port mapping) can add an inbound
+    rule for the Quiltmesh AppContainer SID.
 
 ## Still open
 
@@ -770,12 +782,10 @@ list keeps the open decisions and work.
   product path; capped multi-seeder behaviour beyond N1.
 - **S2:** week-long CDN allowlist re-check; N1–N3 and volunteer
   connections; Hugging Face's anonymous egress allowance.
-- **S5:** installer firewall rule for the Windows container SID
-  (unsolicited inbound untested); GPU inside the AppContainer; macOS
-  lease behaviour when the governor crashes, sandboxed seeding speed and
-  Metal on real hardware, entitlements on a signed build; UDP port
-  limits on newer Landlock ABIs; distributions without user cgroup
-  delegation.
+- **S5:** GPU inside the AppContainer; macOS lease behaviour when the
+  governor crashes, sandboxed seeding speed and Metal on real hardware,
+  entitlements on a signed build; UDP port limits on newer Landlock ABIs;
+  distributions without user cgroup delegation.
 - **S6:** Windows socket path and lifecycle; browsers beyond Chromium.
 - **S8:** 24 CPU-hour fuzz run; split GGUF files; per-model expert
   group-size tuning.
