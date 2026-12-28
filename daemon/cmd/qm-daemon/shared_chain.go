@@ -84,8 +84,8 @@ type chainPlan struct {
 	// offerWait is how long a requester that joined has to send its offer; 0
 	// uses the default.
 	offerWait time.Duration
-	// startFailed, if set, is called when a stage does not start.
-	startFailed func()
+	// gpuFailed, if set, is called when the graphics card cannot load a stage.
+	gpuFailed func()
 	// warm keeps a loaded Skippy stage alive between chain replies.
 	warm *skippy.WarmPool
 }
@@ -367,6 +367,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 				Context: offer.ContextLen, MaxTokens: offer.MaxSteps,
 				TemperatureMilli: offer.Sampling.TemperatureMilli, TopPMilli: offer.Sampling.TopPMilli,
 				TopK: offer.Sampling.TopK, Seed: offer.Sampling.Seed,
+				GPUFailed: plan.Chain.gpuFailed,
 				Started: func(pid int) (func(), error) {
 					lease.setPID(pid)
 					meter := plan.Chain.tracker
@@ -398,9 +399,6 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 				worker, err = skippy.Start(runCtx, o, job)
 			}
 			if err != nil {
-				if plan.Chain.startFailed != nil && runCtx.Err() == nil {
-					plan.Chain.startFailed()
-				}
 				return nil, err
 			}
 			started = true

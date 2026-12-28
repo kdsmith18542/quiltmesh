@@ -29,6 +29,8 @@ import (
 const (
 	planTimeout    = 2 * time.Minute
 	maxErrorOutput = 2 << 10
+	// gpuRetryWait gives the driver a moment after a failed load.
+	gpuRetryWait = time.Second
 )
 
 type worker struct {
@@ -51,8 +53,9 @@ type worker struct {
 
 	cancel context.CancelFunc
 	pid    atomic.Int64
-	// loaded is closed once the stage is listening or has failed to; err and
-	// exited are set before that.
+	// loaded is closed once the stage is listening or has failed to, and exited
+	// when it has gone for good. If it failed, err is set and exited is closed
+	// before that.
 	loaded chan struct{}
 	err    error
 	exited chan struct{}
@@ -267,53 +270,78 @@ func (w *worker) launch(ctx context.Context) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	var release func()
-	defer func() {
-		if release != nil {
-			release()
-		}
-	}()
-	stderr, crash := &tail{max: maxErrorOutput}, &crashLine{}
 	ps, err := w.prepare(ctx)
-	var proc stageProc
 	if err == nil {
-		both := io.MultiWriter(stderr, crash)
-		proc, err = w.startStage(ctx, ps, both)
-	}
-	if err == nil {
-		pid := proc.pid()
-		w.pid.Store(int64(pid))
-		if w.job.Started != nil {
-			if release, err = w.job.Started(pid); err != nil {
-				w.cancel()
-				_ = proc.wait()
-			}
-		}
-	}
-	if err != nil {
-		w.err = err
-		close(w.exited)
-		close(w.loaded)
-		return
-	}
-	go func() {
-		err := w.listening(ctx)
-		if err != nil {
+		var gpuError string
+		gpuError, err = w.serve(ctx, ps)
+		if gpuError != "" {
+			log.Printf("skippy: stage %d did not load on the graphics card, trying again: %s", w.job.Stage, gpuError)
 			select {
-			case <-w.exited:
-				err = fmt.Errorf("skippy: stage stopped while loading: %s", stderr)
-			default:
+			case <-time.After(gpuRetryWait):
+				gpuError, err = w.serve(ctx, ps)
+			case <-ctx.Done():
+				gpuError = ""
 			}
 		}
-		w.err = err
+		if gpuError != "" {
+			log.Printf("skippy: stage %d did not load on the graphics card: %s", w.job.Stage, gpuError)
+			if w.job.GPUFailed != nil {
+				w.job.GPUFailed()
+			}
+		}
+	}
+	w.err = err
+	close(w.exited)
+	if err != nil {
 		close(w.loaded)
+	}
+}
+
+// serve runs the stage until it exits and closes w.loaded once it listens. The
+// error is that of a stage that did not get so far, and gpuError what the
+// graphics driver said if that was why.
+func (w *worker) serve(ctx context.Context, ps *preparedStage) (gpuError string, err error) {
+	stderr, crash, gpu := &tail{max: maxErrorOutput}, &crashLine{re: crashRE}, &crashLine{re: gpuErrorRE}
+	proc, err := w.startStage(ctx, ps, io.MultiWriter(stderr, crash, gpu))
+	if err != nil {
+		return "", err
+	}
+	pid := proc.pid()
+	w.pid.Store(int64(pid))
+	if w.job.Started != nil {
+		release, err := w.job.Started(pid)
+		if err != nil {
+			w.cancel()
+			_ = proc.wait()
+			return "", err
+		}
+		if release != nil {
+			defer release()
+		}
+	}
+	gone, listening := make(chan struct{}), make(chan error, 1)
+	go func() {
+		err := w.listening(ctx, gone)
+		if err == nil {
+			close(w.loaded)
+		}
+		listening <- err
 	}()
 	waitErr := proc.wait()
-	close(w.exited)
-	<-w.loaded
-	if w.err == nil && ctx.Err() == nil {
-		log.Printf("skippy: stage %d stopped after loading: %v %s", w.job.Stage, waitErr, crash)
+	close(gone)
+	switch err := <-listening; {
+	case err == nil:
+		if ctx.Err() == nil {
+			log.Printf("skippy: stage %d stopped after loading: %v %s", w.job.Stage, waitErr, crash)
+		}
+		return "", nil
+	case ctx.Err() != nil:
+		return "", err
 	}
+	if w.opts.GPU {
+		gpuError = gpu.String()
+	}
+	return gpuError, fmt.Errorf("skippy: stage stopped while loading: %s", stderr)
 }
 
 // plan runs the planner for the job and returns each stage's config.
@@ -436,7 +464,7 @@ func (w *worker) prepare(ctx context.Context) (*preparedStage, error) {
 }
 
 // listening waits until the stage accepts on its ports.
-func (w *worker) listening(ctx context.Context) error {
+func (w *worker) listening(ctx context.Context, gone <-chan struct{}) error {
 	ports := []int{stagePort}
 	if w.job.Stage == 0 {
 		ports = append(ports, apiPort)
@@ -452,7 +480,7 @@ func (w *worker) listening(ctx context.Context) error {
 			}
 			select {
 			case <-tick.C:
-			case <-w.exited:
+			case <-gone:
 				return errors.New("skippy: stage stopped while loading")
 			case <-ctx.Done():
 				return ctx.Err()
@@ -636,9 +664,14 @@ func (t *tail) String() string {
 // It holds source text and no value, so nothing of a conversation.
 var crashRE = regexp.MustCompile(`GGML_ASSERT\([^\n]*\) failed|panicked at [\w./-]+:\d+:\d+`)
 
-// crashLine keeps the first match of crashRE in what is written to it. The
+// gpuErrorRE matches a call to the graphics driver that failed. It names the
+// call and the error only.
+var gpuErrorRE = regexp.MustCompile(`vk::[\w:]+: Error\w+`)
+
+// crashLine keeps the first match of re in what is written to it. The
 // other output of a stage that served somebody's reply is not for a log.
 type crashLine struct {
+	re    *regexp.Regexp
 	mu    sync.Mutex
 	line  []byte
 	found string
@@ -657,7 +690,7 @@ func (c *crashLine) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		c.found = string(crashRE.Find(c.line))
+		c.found = string(c.re.Find(c.line))
 		c.line = c.line[:0]
 	}
 	return len(p), nil

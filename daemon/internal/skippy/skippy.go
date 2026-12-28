@@ -70,6 +70,9 @@ type Job struct {
 	// Started is told the serving process's ID so it can be metered; the
 	// returned function is called once the process has gone.
 	Started func(pid int) (func(), error)
+	// GPUFailed is called when the stage did not load because the graphics
+	// driver failed, twice in a row.
+	GPUFailed func()
 }
 
 // completionRequest is what stage 0 asks Skippy for. Every filter is named,
