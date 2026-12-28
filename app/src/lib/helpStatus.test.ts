@@ -21,7 +21,18 @@ describe('describeHelp', () => {
       title: "This PC couldn't load its model piece",
       detail: 'Trying again in a few minutes.',
     });
+  });
+
+  it('says why this PC has no model piece to help with', () => {
     expect(describeHelp({ state: 'waiting', reason: 'tracker' }, now)).toEqual({
+      title: "Can't reach the tracker",
+      detail: 'Trying again every minute.',
+    });
+    expect(describeHelp({ state: 'waiting', reason: 'refused' }, now)).toEqual({
+      title: "This PC can't use the model piece it was offered",
+      detail: 'Asking again within half an hour.',
+    });
+    expect(describeHelp({ state: 'waiting', reason: 'something new' }, now)).toEqual({
       title: 'Shared mode on · waiting for work',
     });
   });
@@ -108,7 +119,8 @@ describe('describeHelp', () => {
       now,
     );
     expect(view?.title).toBe("The network can't see this PC yet");
-    expect(view?.detail).toBeTruthy();
+    expect(view?.detail).toBe("Couldn't reach the tracker.");
+    expect(describeHelp({ state: 'unseen', reason: 'refused' }, now)?.detail).toBeUndefined();
   });
 
   it('names each guard that pauses helping', () => {

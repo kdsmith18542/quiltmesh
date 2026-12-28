@@ -274,11 +274,13 @@ GLM-4.7 Flash  Needs 4 more donors
 | State | Text |
 |---|---|
 | Asking or no need | "Shared mode on · waiting for work" |
+| No tracker answers | "Can't reach the tracker" · "Trying again every minute." |
+| The assigned layers do not fit this PC | "This PC can't use the model piece it was offered" · "Asking again within half an hour." |
 | Downloading | "Getting a piece of Qwen3 8B · 40%" |
 | Verified and announced | "Helping with Qwen3 8B, layers 12–20" · "Seen by the network 1 minute ago" |
 | Graphics card could not load the layers twice in a row | the same title · "Using the processor: the graphics card couldn't load this piece." |
 | Layers did not load three times in a row; the donor leaves for 10 minutes | "This PC couldn't load its model piece" · "Trying again in a few minutes." |
-| Announced but not found | "The network can't see this PC yet" and the reason |
+| Announced but not found | "The network can't see this PC yet", and "Couldn't reach the tracker." if so |
 | Guard active | "Paused while you use your PC" (or on battery, or metered) |
 | `too_small` | "At this level your PC can't hold a model piece yet" |
 | Disk limit | "Not enough free disk for a model piece" |
