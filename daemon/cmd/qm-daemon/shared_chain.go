@@ -407,10 +407,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			return worker, nil
 		},
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
-			if ledger != nil {
-				_, _ = ledger.Apply(sr, time.Now())
-			}
-			portable.Add(sr)
+			recordServed(ledger, portable, sr, time.Now())
 		},
 	})
 	if started && err != nil && !errors.Is(err, sharednode.ErrNoOffer) && plan.Chain.warm != nil {

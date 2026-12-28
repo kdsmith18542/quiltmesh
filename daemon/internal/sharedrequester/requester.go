@@ -339,6 +339,17 @@ func sharedFailureActivity(err error) (outcome, reason string) {
 	}
 }
 
+// newRequesterKey makes the key that signs one request. The ledger remembers it
+// so that this PC's own donor does not count the work as done for others.
+func (s *Service) newRequesterKey() (ed25519.PrivateKey, error) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	s.Ledger.AddOwnRequester(identity.NodeID(pub))
+	return key, nil
+}
+
 // applyReceipt records a donor's receipt in the local ledger. A route may run
 // through this PC's own donor: its receipt is checked but earns nothing, and
 // the ledger, which refuses receipts from itself, is left as it is.
@@ -506,7 +517,7 @@ func (s *Service) requestShared(ctx context.Context, req Request, opts requestOp
 	}); err != nil {
 		return nil, ErrInvalidRequest
 	}
-	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
+	reqKey, err := s.newRequesterKey()
 	if err != nil {
 		return nil, ErrInvalidRequest
 	}

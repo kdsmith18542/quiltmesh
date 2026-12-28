@@ -115,3 +115,36 @@ func TestPortableReceiptsCollectionRedemptionController(t *testing.T) {
 		t.Fatalf("unconfigured issuer error = %v", err)
 	}
 }
+
+func TestRecordServedSkipsThisPCsOwnRequests(t *testing.T) {
+	key := func() ed25519.PrivateKey {
+		_, k, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	donor, own, other, now := key(), key(), key(), time.Now()
+	id := func(k ed25519.PrivateKey) string { return identity.NodeID(k.Public().(ed25519.PublicKey)) }
+	wallet, err := reciprocity.OpenReceiptWallet(reciprocity.ReceiptWalletConfig{
+		DeviceID: id(donor), StatePath: filepath.Join(t.TempDir(), "receipts.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "ledger.json"), id(donor), reciprocity.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	portable := newPortableReceipts(wallet, donor, nil)
+	ledger.AddOwnRequester(id(own))
+	manifest := "man:" + strings.Repeat("e", 64)
+	recordServed(ledger, portable, testPortableReceipt(t, donor, own, manifest, 7, "own", now), now)
+	if n, peers := portable.PortableStatus().ReceiptCount, ledger.Peers(now); n != 0 || len(peers) != 0 {
+		t.Fatalf("own request recorded: %d receipts, peers %+v", n, peers)
+	}
+	recordServed(ledger, portable, testPortableReceipt(t, donor, other, manifest, 3, "other", now), now)
+	if n, peers := portable.PortableStatus().ReceiptCount, ledger.Peers(now); n != 1 || len(peers) != 1 || peers[0].NodeID != id(other) {
+		t.Fatalf("another person's request: %d receipts, peers %+v", n, peers)
+	}
+}

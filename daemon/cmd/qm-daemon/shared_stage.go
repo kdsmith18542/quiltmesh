@@ -172,10 +172,7 @@ func runSharedStageDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			return outputs, nil
 		}),
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
-			if ledger != nil {
-				_, _ = ledger.Apply(sr, nowFn())
-			}
-			portable.Add(sr)
+			recordServed(ledger, portable, sr, nowFn())
 		},
 	})
 	return err

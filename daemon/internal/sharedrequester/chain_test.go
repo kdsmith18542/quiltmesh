@@ -51,7 +51,10 @@ type chainTest struct {
 	receiptWait time.Duration
 	// silent is a relay session whose requests are never answered.
 	silent atomic.Value
-	hung   atomic.Int64
+	// receipts counts what the donors were paid for, and own how many of those
+	// the requester's ledger knew as its own request at that moment.
+	receipts, own atomic.Int64
+	hung          atomic.Int64
 }
 
 func newChainTest(t *testing.T, count int) *chainTest {
@@ -132,6 +135,12 @@ func (c *chainTest) serve() context.Context {
 				Manifest: c.req.Manifest, LayerCount: c.req.LayerCount, DonorKey: d.linkKey,
 				RelayURL: c.url, HTTP: c.client, LinkWait: 20 * time.Millisecond, ReceiptWait: max(c.receiptWait, time.Second),
 				Start: func(context.Context, *sharedproto.Message) (sharednode.ChainWorker, error) { return d.worker, nil },
+				OnReceipt: func(sr reciprocity.SignedReceipt) {
+					c.receipts.Add(1)
+					if c.svc.Ledger.IsOwnRequester(sr.Receipt.Requester) {
+						c.own.Add(1)
+					}
+				},
 			})
 		}()
 	}
@@ -523,6 +532,9 @@ func TestRequestChainThroughTheOwnDonor(t *testing.T) {
 			if err != nil {
 				t.Errorf("own stage %d: donor %d: %v", own, i, err)
 			}
+		}
+		if c.receipts.Load() != 3 || c.own.Load() != 3 {
+			t.Errorf("own stage %d: %d receipts, %d known as own requests", own, c.receipts.Load(), c.own.Load())
 		}
 	}
 }

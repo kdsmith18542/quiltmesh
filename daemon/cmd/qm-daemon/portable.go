@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"sync"
+	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/api"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
@@ -36,6 +37,18 @@ func (p *portableReceipts) Add(sr reciprocity.SignedReceipt) {
 		return
 	}
 	_, _ = p.wallet.Add(sr)
+}
+
+// recordServed records work this PC's donor did, unless it did it for a request
+// of this PC: that is not work for others and earns nothing.
+func recordServed(ledger *reciprocity.Ledger, portable *portableReceipts, sr reciprocity.SignedReceipt, now time.Time) {
+	if ledger != nil {
+		if ledger.IsOwnRequester(sr.Receipt.Requester) {
+			return
+		}
+		_, _ = ledger.Apply(sr, now)
+	}
+	portable.Add(sr)
 }
 
 func (p *portableReceipts) PortableStatus() api.PortableCollectionStatus {

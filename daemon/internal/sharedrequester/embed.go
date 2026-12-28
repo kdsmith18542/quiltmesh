@@ -3,7 +3,6 @@ package sharedrequester
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"fmt"
 	"math"
 	"time"
@@ -202,7 +201,7 @@ func (s *Service) requestEmbedSharedOpts(ctx context.Context, req EmbedRequest, 
 	}); err != nil {
 		return nil, ErrInvalidRequest
 	}
-	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
+	reqKey, err := s.newRequesterKey()
 	if err != nil {
 		return nil, ErrInvalidRequest
 	}
