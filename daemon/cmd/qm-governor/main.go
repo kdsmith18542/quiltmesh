@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,9 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/watchdog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/logfile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
 const version = "0.1.0"
@@ -57,6 +60,13 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, monitor
 	}
 	if err := os.Chmod(stateDir, 0o700); err != nil {
 		return err
+	}
+	// Damaged settings start again from the default, which shares nothing.
+	envelopePath := filepath.Join(stateDir, watchdog.EnvelopeFileName)
+	if damaged, err := securefile.SetAsideIfDamaged(envelopePath); err != nil {
+		return err
+	} else if damaged {
+		log.Printf("sharing settings were damaged; kept as %s%s, sharing is off", watchdog.EnvelopeFileName, securefile.DamagedSuffix)
 	}
 	store, err := watchdog.OpenEnvelopeStore(stateDir)
 	if err != nil {
@@ -305,12 +315,14 @@ func main() {
 		}
 		return nil
 	})
+	logFile := flag.String("log-file", "", "governor log file (default <state-dir>/logs/governor.log; \"off\" disables)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("qm-governor", version)
 		return
 	}
+	logfile.Setup("qm-governor "+version, *stateDir, "governor.log", *logFile)
 	opts := supervisor.LaunchOptions{
 		CPUPct:            *sandboxCPUPct,
 		MemoryMiB:         *sandboxMemoryMiB,

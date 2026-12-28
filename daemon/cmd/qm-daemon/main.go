@@ -40,6 +40,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/logfile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/memory"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/privacy"
@@ -210,7 +211,7 @@ func main() {
 		fmt.Println("qm-daemon", version)
 		return
 	}
-	if closeLog := setupLogFile(*stateDir, *logFile); closeLog != nil {
+	if closeLog := logfile.Setup("qm-daemon "+version, *stateDir, "daemon.log", *logFile); closeLog != nil {
 		defer closeLog()
 	}
 	if *localGPUFlag != "auto" && *localGPUFlag != "off" {
@@ -408,6 +409,13 @@ func removePendingGovernorEnvelope(stateDir string) error {
 	return err
 }
 
+// voidLease takes back the credit of a reply that failed its check.
+func voidLease(ledger *reciprocity.Ledger, lease string) {
+	if err := ledger.VoidLease(lease); err != nil {
+		log.Printf("spot check: could not take back credit: %v", err)
+	}
+}
+
 func openDenyStore(stateDir, denylistState, auditorKeys string, ledger *reciprocity.Ledger) (*audit.DenyStore, error) {
 	auditorKeys = strings.TrimSpace(auditorKeys)
 	denylistState = strings.TrimSpace(denylistState)
@@ -523,6 +531,18 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	}
 	if err := os.Chmod(stateDir, 0o700); err != nil {
 		return err
+	}
+	// A file damaged by a power cut must not keep the app from starting. These
+	// hold local history and credit; each starts afresh and the damaged one is
+	// kept beside it.
+	for _, name := range []string{"activity.json", "reciprocity.json", "portable-receipts.json"} {
+		damaged, err := securefile.SetAsideIfDamaged(filepath.Join(stateDir, name))
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if damaged {
+			log.Printf("%s was damaged; kept as %s%s and started afresh", name, name, securefile.DamagedSuffix)
+		}
 	}
 	activityLog, err := activity.Open(filepath.Join(stateDir, "activity.json"))
 	if err != nil {
@@ -651,6 +671,14 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	if err != nil {
 		return err
 	}
+	if st.Recovered() {
+		log.Printf("state.json was damaged; kept as state.json%s, models restored from the backup, sharing paused", securefile.DamagedSuffix)
+	}
+	defer func() {
+		if err := st.Flush(); err != nil {
+			log.Printf("save upload counter: %v", err)
+		}
+	}()
 	govConfigPath := strings.TrimSpace(governorConfig)
 	govConfigExplicit := govConfigPath != ""
 	if !govConfigExplicit {
@@ -700,6 +728,12 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		govController = local.gov
 	}
 	initialEnv := govController.Envelope()
+	if st.Recovered() && governorClient != nil {
+		// The governor still has the sharing settings.
+		if err := st.MirrorGovernorEnvelope(initialEnv, true); err != nil {
+			return err
+		}
+	}
 	_ = cacheMgr.SetLimits(initialEnv.Resources.Disk.MaxBytes, initialEnv.Resources.Disk.MaxFreePct)
 	_, _ = cacheMgr.Enforce()
 	nodeKey, err := identity.LoadOrCreate(stateDir)
@@ -762,7 +796,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			Replay: sharedService.ReplaySpot,
 			OnResult: func(res audit.SpotResult) {
 				if res.Outcome == "failed" {
-					_ = ledger.VoidLease(res.Lease)
+					voidLease(ledger, res.Lease)
 				}
 				if activityLog != nil {
 					_ = activityLog.Add(activity.Event{
@@ -782,7 +816,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			Replay: sharedService.ReplayStageSpot,
 			OnResult: func(res audit.StageSpotResult) {
 				if res.Outcome == "failed" {
-					_ = ledger.VoidLease(res.Lease)
+					voidLease(ledger, res.Lease)
 				}
 				if activityLog != nil {
 					_ = activityLog.Add(activity.Event{
@@ -802,7 +836,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 			Replay: sharedService.ReplayEmbedSpot,
 			OnResult: func(res audit.EmbedSpotResult) {
 				if res.Outcome == "failed" {
-					_ = ledger.VoidLease(res.Lease)
+					voidLease(ledger, res.Lease)
 				}
 				if activityLog != nil {
 					// Metadata only: never the input or vector.

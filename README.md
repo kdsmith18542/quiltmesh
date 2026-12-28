@@ -3,9 +3,9 @@
 Quiltmesh is a desktop app and peer-to-peer network for running open AI
 models on ordinary home PCs and laptops. It has no token and no paywall.
 
-- **Find and download models** from a signed catalogue. Downloads come
+- **Find and download models** from a built-in catalogue. Downloads come
   from other users, BitTorrent-style, with an HTTPS mirror as fallback.
-  Every piece is verified against a signed manifest.
+  Every piece is checked against the catalogue's checksums.
 - **Local mode** runs a downloaded model privately on your own machine at
   full speed. Nothing is shared or donated while Local mode is on.
 - **Shared mode** is opt-in. It has its own chat that runs on the network
@@ -47,7 +47,7 @@ second donor to catch wrong results. See
 
 Pre-release. Working today:
 
-- Signed catalogue, verified peer + HTTPS downloads, resume and seeding.
+- Built-in catalogue, verified peer + HTTPS downloads, resume and seeding.
 - Local chat and local embeddings (`POST /api/models/{id}/embeddings`).
 - Governor caps with OS enforcement on Linux, Windows and macOS.
 - Shared mode chat and embeddings over relays, with signed receipts,
@@ -74,7 +74,8 @@ Still open:
   slices and draft guessing; longer contexts and wider real-home
   donor/network tests remain.
 - macOS donor stage chains.
-- Signed installers and production signing-key custody.
+- A signed catalogue in the app, signed installers and production
+  signing-key custody.
 - Public transparency log deployment.
 - A second independent iroh relay.
 - Cross-OS and IPv6 privacy capture tests.

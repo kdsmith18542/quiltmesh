@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
 const (
@@ -298,19 +299,7 @@ func (l *Ledger) saveLocked() error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, l.path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Chmod(l.path, 0o600)
+	return securefile.Write(l.path, raw)
 }
 
 func decayValue(value float64, elapsed, halfLife time.Duration) float64 {

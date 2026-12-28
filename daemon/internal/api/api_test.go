@@ -722,6 +722,10 @@ func TestChatStreaming(t *testing.T) {
 	if w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("chat bad validation = %d %s", w.Code, w.Body)
 	}
+	w = request(env2.srv.Handler(), http.MethodPost, "/api/models/qwen3-0.6b-q8/embeddings", `{"input":["hi"]}`)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("embeddings bad validation = %d %s", w.Code, w.Body)
+	}
 	// Executor error is surfaced in SSE
 	env3 := setup(t)
 	env3.st.MarkDownloaded(store.LocalModel{ID: "qwen3-0.6b-q8", Path: modelFile})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 
@@ -158,6 +159,9 @@ func (s *Server) memoryEmbedder() memory.Embedder {
 		label := "search_document: "
 		if query {
 			label = "search_query: "
+		}
+		if err := s.validateModel(local.Path); err != nil {
+			return nil, fmt.Errorf("model failed GGUF validation: %w", err)
 		}
 		in := make([]string, len(texts))
 		for i, t := range texts {

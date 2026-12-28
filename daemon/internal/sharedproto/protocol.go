@@ -1,8 +1,8 @@
 // Package sharedproto implements the Phase 3 Shared-mode inference wire
 // message schemas from 09-shared-inference-routing.md §5: deterministic CBOR
 // framing ({v:0,t:<type>,...}), bounded control/data frames, strict field
-// validation and content-free errors. It is a protocol primitive; the actual
-// Shared-mode executor/transport is not implemented here.
+// validation and content-free errors. It is a protocol primitive; the
+// executor and transport are in the sharednode, sharednet and stagelink packages.
 package sharedproto
 
 import (

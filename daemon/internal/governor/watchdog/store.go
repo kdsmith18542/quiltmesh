@@ -18,7 +18,8 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
-const envelopeFileName = "envelope.json"
+// EnvelopeFileName is the settings file in the governor state directory.
+const EnvelopeFileName = "envelope.json"
 
 // EnvelopeStore persists the authoritative envelope in the governor-owned
 // state directory (outside the daemon's writable state files).
@@ -39,7 +40,7 @@ func OpenEnvelopeStore(dir string) (*EnvelopeStore, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &EnvelopeStore{path: filepath.Join(dir, envelopeFileName)}, nil
+	return &EnvelopeStore{path: filepath.Join(dir, EnvelopeFileName)}, nil
 }
 
 // Path returns the envelope file path (useful for diagnostics/tests).
