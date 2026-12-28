@@ -1,8 +1,8 @@
 # Keeping chats warm
 
-Status: built, not released (27 Dec 2026). Stages 1 to 4 are written and
-measured on processors. Donors keep nothing until a Skippy release has stages
-1 and 2.
+Status: built (28 Dec 2026), not yet in an app release. Stages 1 to 4 are
+written and measured on processors. Skippy `qm-v0.80.18-14`, which has stages 1
+and 2, is the pinned build, so donors on a processor keep chats warm.
 
 ## Intent
 
@@ -159,7 +159,7 @@ Qwen3 8B on Vulkan, one RTX 3060 for each of two stages:
 - A chat's state stayed in the card's work memory after the limit: 12 MiB per
   card. With clearing added for Vulkan nothing was found.
 - Long chats were refused with reuse on, because the prompt was counted twice.
-  Fixed, not yet in a release.
+  Fixed in `qm-v0.80.18-14`.
 
 Not measured: larger models, other cards, and real links.
 
