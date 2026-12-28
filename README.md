@@ -73,7 +73,7 @@ Still open:
   rented GPUs with a test tracker and the public relay, including automatic
   slices and draft guessing; longer contexts and wider real-home
   donor/network tests remain.
-- Windows and macOS donor stage chains.
+- macOS donor stage chains.
 - Signed installers and production signing-key custody.
 - Public transparency log deployment.
 - A second independent iroh relay.

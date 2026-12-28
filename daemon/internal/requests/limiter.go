@@ -11,16 +11,23 @@ import (
 )
 
 const (
-	maxOpenPerBucketPerDay    = 20
+	maxOpenPerBucketPerDay    = 10
 	maxVotesPerBucketPerDay   = 200
 	maxReportsPerBucketPerDay = 20
 
-	// Clients pick their own bucket, so each address has limits too. They are
-	// higher because a household or a mobile network can share one address.
-	maxOpenPerAddressPerDay          = 40
+	// Clients pick their own bucket, so each address has limits too. Those for
+	// votes and reports are higher because a household or a mobile network can
+	// share one address. New requests are not, so that a few addresses cannot
+	// use up maxCreatesPerDay.
+	maxOpenPerAddressPerDay          = 10
 	maxVotesPerAddressPerDay         = 400
 	maxReportsPerAddressPerDay       = 40
 	maxVotesPerAddressPerRequestADay = 5
+
+	// maxCreatesPerDay bounds new requests from every address together, so
+	// many addresses cannot fill the board in a day. It is global and does
+	// not depend on any bucket or address.
+	maxCreatesPerDay = 200
 
 	maxLimiterStates = 50000
 )
@@ -44,14 +51,16 @@ type limits struct{ creates, votes, reports, votesPerRequest int }
 // addresses are keyed by an HMAC, never stored, logged or persisted, and
 // forgotten when the day ends.
 type anonymousLimiter struct {
-	mu        sync.Mutex
-	secret    []byte
-	day       string
-	buckets   map[limiterKey]*counts
-	addresses map[limiterKey]*counts
-	perBucket limits
-	perAddr   limits
-	maxStates int
+	mu         sync.Mutex
+	secret     []byte
+	day        string
+	buckets    map[limiterKey]*counts
+	addresses  map[limiterKey]*counts
+	all        counts // new requests from every client this UTC day
+	perBucket  limits
+	perAddr    limits
+	maxCreates int
+	maxStates  int
 }
 
 func newLimiter(secret []byte) (*anonymousLimiter, error) {
@@ -64,12 +73,13 @@ func newLimiter(secret []byte) (*anonymousLimiter, error) {
 		secret = append([]byte(nil), secret...)
 	}
 	return &anonymousLimiter{
-		secret:    secret,
-		buckets:   map[limiterKey]*counts{},
-		addresses: map[limiterKey]*counts{},
-		perBucket: limits{maxOpenPerBucketPerDay, maxVotesPerBucketPerDay, maxReportsPerBucketPerDay, 1},
-		perAddr:   limits{maxOpenPerAddressPerDay, maxVotesPerAddressPerDay, maxReportsPerAddressPerDay, maxVotesPerAddressPerRequestADay},
-		maxStates: maxLimiterStates,
+		secret:     secret,
+		buckets:    map[limiterKey]*counts{},
+		addresses:  map[limiterKey]*counts{},
+		perBucket:  limits{maxOpenPerBucketPerDay, maxVotesPerBucketPerDay, maxReportsPerBucketPerDay, 1},
+		perAddr:    limits{maxOpenPerAddressPerDay, maxVotesPerAddressPerDay, maxReportsPerAddressPerDay, maxVotesPerAddressPerRequestADay},
+		maxCreates: maxCreatesPerDay,
+		maxStates:  maxLimiterStates,
 	}, nil
 }
 
@@ -103,6 +113,7 @@ func (l *anonymousLimiter) forgetPastDaysLocked(now time.Time) {
 		l.day = day
 		clear(l.buckets)
 		clear(l.addresses)
+		l.all = counts{}
 	}
 }
 
@@ -143,10 +154,15 @@ func (l *anonymousLimiter) bothLocked(c client, now time.Time, allowed func(*cou
 func (l *anonymousLimiter) allowCreate(c client, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.forgetPastDaysLocked(now)
+	if l.maxCreates > 0 && l.all.creates >= l.maxCreates {
+		return false
+	}
 	address, bucket, ok := l.bothLocked(c, now, func(n *counts, max limits) bool { return n.creates < max.creates })
 	if !ok {
 		return false
 	}
+	l.all.creates++
 	address.creates++
 	bucket.creates++
 	return true

@@ -123,9 +123,10 @@ HTTPS index endpoints (versioned; exact URL configured by the app/index):
   — public list, aggregate fields only; no voter identity/IP data.
 - `POST /v0/requests` — create request body: model name, upstream host/repo/
   commit/file/url, license SPDX/evidence, wanted variants, notes. No auth
-  required; metadata only; caps: max field lengths, ≤20 open requests per
-  anonymous rate token/day, duplicate detection by normalized upstream URL/
-  repo/variant; rejected raw weight/file/multipart uploads.
+  required; metadata only; caps: max field lengths, ≤10 new requests per
+  anonymous rate token and per address a day, a global daily create cap (200),
+  duplicate detection by normalized upstream URL/repo/variant; rejected raw
+  weight/file/multipart uploads.
 - `GET /v0/requests/{id}` — detail/status/history.
 - `POST /v0/requests/{id}/vote` — body carries an anonymous per-request rate
   token/bucket proof; server stores only an aggregate counter and per-bucket
@@ -310,9 +311,11 @@ Implemented in `daemon/internal/requests` (served by `daemon/cmd/qm-requests`):
 - **Privacy (C2/P8):** no accounts, device keys, IPs or voter identities are
   accepted or stored with requests, votes or reports. Write routes require a
   client-generated anonymous `bucket` token. Limits apply per bucket and per
-  client address (IPv6: per /56), because clients choose their own bucket. Only
-  an HMAC of each is kept, in memory, until the UTC day ends (never persisted,
-  logged or returned). `-trust-proxy` reads the address from a reverse proxy. Votes are aggregate
+  client address (IPv6: per /56), because clients choose their own bucket, and a
+  global daily cap stops many addresses filling the board together. Only an
+  HMAC of each bucket/address is kept, in memory, until the UTC day ends (never
+  persisted, logged or returned). `-trust-proxy` reads the address from a
+  reverse proxy. Votes are aggregate
   counts only; tests scan the 0600 data file and logs for raw bucket/canary
   values. Reports and contacts are private to the admin-token report endpoint.
 - **Dedupe/merge (C3):** normalized host/repo (or URL)/file/license keys merge

@@ -39,8 +39,8 @@ type sliceFixture struct {
 // mirror makes the server the mirror too.
 func newSliceFixture(t *testing.T, handler func(data []byte) http.Handler, mirror bool, edit func(*manifest.Manifest)) sliceFixture {
 	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("slices are written on Linux only")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("slices are written on Linux and Windows only")
 	}
 	data, m := slicetest.Model(2)
 	f, err := gguf.Parse(bytes.NewReader(data), uint64(len(data)))
@@ -348,8 +348,8 @@ func TestFetchSliceRefusesMultiFileModels(t *testing.T) {
 }
 
 func TestSparseSupported(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("slices are written on Linux only")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("slices are written on Linux and Windows only")
 	}
 	const size = 1 << 20
 	f, err := os.Create(filepath.Join(t.TempDir(), "f"))
@@ -357,6 +357,9 @@ func TestSparseSupported(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
+	if err := markSparse(f); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.Truncate(size); err != nil {
 		t.Fatal(err)
 	}

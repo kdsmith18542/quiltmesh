@@ -18,6 +18,17 @@ type SpawnRequest struct {
 	GPU           bool
 }
 
+// ChainSpawnRequest describes one chain stage launch. The broker fixes the
+// executable; Args are passed to it, Dir is the stage work directory, Env the
+// stage environment, and the path lists must lie inside the broker's policy.
+type ChainSpawnRequest struct {
+	Args          []string
+	Dir           string
+	Env           []string
+	ReadOnlyDirs  []string
+	ReadOnlyFiles []string
+}
+
 // RemoteHelper is a broker-launched helper as seen by the daemon.
 type RemoteHelper struct {
 	Stdin  *os.File
@@ -28,6 +39,7 @@ type RemoteHelper struct {
 	id       uint64
 	done     chan struct{}
 	doneOnce sync.Once
+	exitCode int
 }
 
 // Done is closed when the broker reports the helper exited or the broker
@@ -35,6 +47,9 @@ type RemoteHelper struct {
 func (h *RemoteHelper) Done() <-chan struct{} { return h.done }
 
 func (h *RemoteHelper) markDone() { h.doneOnce.Do(func() { close(h.done) }) }
+
+// ExitCode is valid after Done is closed when the broker reports one.
+func (h *RemoteHelper) ExitCode() int { return h.exitCode }
 
 // Kill asks the broker to terminate the helper and closes the daemon's
 // stdio ends.
@@ -96,6 +111,7 @@ func (c *Client) readLoop() {
 			delete(c.helpers, msg.ID)
 			c.mu.Unlock()
 			if h != nil {
+				h.exitCode = msg.ExitCode
 				h.markDone()
 			}
 		default:
@@ -131,6 +147,18 @@ func closeFiles(files []*os.File) {
 // Spawn asks the broker for a confined helper. Any failure is returned; the
 // caller must not fall back to an unconfined launch.
 func (c *Client) Spawn(req SpawnRequest, timeout time.Duration) (*RemoteHelper, error) {
+	msg := &wireMsg{Type: "spawn", OnnxRuntime: req.OnnxRuntime, ReadOnlyDirs: req.ReadOnlyDirs, ReadOnlyFiles: req.ReadOnlyFiles, GPU: req.GPU}
+	return c.spawn(msg, timeout, 0)
+}
+
+// SpawnChainStage asks the broker for a confined Skippy stage process.
+func (c *Client) SpawnChainStage(req ChainSpawnRequest, timeout time.Duration) (*RemoteHelper, error) {
+	msg := &wireMsg{Type: "spawn", Kind: "chain", Args: req.Args, Dir: req.Dir, Env: req.Env,
+		ReadOnlyDirs: req.ReadOnlyDirs, ReadOnlyFiles: req.ReadOnlyFiles}
+	return c.spawn(msg, timeout, 2)
+}
+
+func (c *Client) spawn(msg *wireMsg, timeout time.Duration, wantFiles int) (*RemoteHelper, error) {
 	c.mu.Lock()
 	if c.broken {
 		c.mu.Unlock()
@@ -141,7 +169,8 @@ func (c *Client) Spawn(req SpawnRequest, timeout time.Duration) (*RemoteHelper, 
 	ch := make(chan spawnResult, 1)
 	c.pending[id] = ch
 	c.mu.Unlock()
-	msg := &wireMsg{Type: "spawn", ID: id, OnnxRuntime: req.OnnxRuntime, ReadOnlyDirs: req.ReadOnlyDirs, ReadOnlyFiles: req.ReadOnlyFiles, GPU: req.GPU}
+	msg.Type = "spawn"
+	msg.ID = id
 	if err := c.t.send(msg, nil); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
@@ -174,7 +203,8 @@ func (c *Client) Spawn(req SpawnRequest, timeout time.Duration) (*RemoteHelper, 
 		}
 		return nil, errors.New("stagebroker: " + strings.TrimSpace(reason))
 	}
-	if res.msg.Files != len(res.files) || (len(res.files) != 1 && len(res.files) != 2) {
+	if res.msg.Files != len(res.files) || (len(res.files) != 1 && len(res.files) != 2) ||
+		(wantFiles != 0 && len(res.files) != wantFiles) {
 		closeFiles(res.files)
 		_ = c.t.send(&wireMsg{Type: "kill", ID: id}, nil)
 		return nil, fmt.Errorf("stagebroker: bad stdio handoff")

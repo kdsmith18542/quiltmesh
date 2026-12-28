@@ -882,6 +882,33 @@ func TestNewBucketsDoNotAvoidTheAddressLimits(t *testing.T) {
 	}
 }
 
+func TestManyAddressesCannotFillTheBoardInOneDay(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.srv.trustProxy = true
+	env.srv.limiter.maxCreates = 5
+	for i := range 5 {
+		address := fmt.Sprintf("192.0.2.%d", i+1)
+		body := validCreate(freshBucket(100+i), fmt.Sprintf("Model %d", i))
+		if code := env.from(address, "/v0/requests", body); code != http.StatusCreated {
+			t.Fatalf("address %d create = %d", i+1, code)
+		}
+	}
+	blocked := validCreate(freshBucket(200), "One More Model")
+	if code := env.from("192.0.2.99", "/v0/requests", blocked); code != http.StatusTooManyRequests {
+		t.Fatalf("new address over global cap = %d", code)
+	}
+	if got := len(env.srv.limiter.addresses); got != 5 {
+		t.Fatalf("%d address states after global refusal, want 5", got)
+	}
+	if got := len(env.store.List()); got != 5 {
+		t.Fatalf("%d requests stored, want 5", got)
+	}
+	*env.clock = env.clock.Add(24 * time.Hour)
+	if code := env.from("192.0.2.99", "/v0/requests", blocked); code != http.StatusCreated {
+		t.Fatalf("next-day create = %d", code)
+	}
+}
+
 func TestForwardedAddressIsIgnoredWithoutAProxy(t *testing.T) {
 	env := newTestEnv(t, "")
 	env.srv.limiter.perAddr.creates = 1

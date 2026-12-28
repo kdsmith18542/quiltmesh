@@ -32,9 +32,10 @@ import (
 // chainFlags are the daemon flags a chain donor needs. They are flags, not
 // donor config fields, because qm-governor reads them to open the sandbox.
 type chainFlags struct {
-	Skippy   string // the fork's skippy binary
-	Runtime  string // its native runtime bundle
-	PortBase int    // first of the skippy.Ports loopback ports
+	Skippy     string // the fork's skippy binary
+	Runtime    string // its native runtime bundle (CPU)
+	GPURuntime string // its native runtime bundle for GPU stages, empty to reuse Runtime
+	PortBase   int    // first of the skippy.Ports loopback ports
 	// Draft lets a chain's first donor guess with a small model. It needs a
 	// Skippy with commit 60fb721f: before it, the time between passes shows how
 	// many guesses were right.
@@ -126,6 +127,16 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 	if info, err := os.Stat(bundle); err != nil || !info.IsDir() {
 		return errors.New("chain mode: -skippy-runtime is not a directory")
 	}
+	gpuBundle := bundle
+	if f.GPURuntime != "" {
+		gpuBundle, err = filepath.Abs(f.GPURuntime)
+		if err != nil {
+			return err
+		}
+		if info, err := os.Stat(gpuBundle); err != nil || !info.IsDir() {
+			return errors.New("chain mode: -skippy-gpu-runtime is not a directory")
+		}
+	}
 	state, err := filepath.Abs(stateDir)
 	if err != nil {
 		return err
@@ -133,12 +144,12 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 	tracker, _ := ctl.(processMeter)
 	// Without the full model, the range is served from a partial file.
 	p.Chain.sliceDir = filepath.Join(state, "slices", strings.TrimPrefix(p.Manifest, "man:"))
-	if p.Chain.file != "" && runtime.GOOS == "linux" {
+	if p.Chain.file != "" && (runtime.GOOS == "linux" || runtime.GOOS == "windows") {
 		p.Chain.slicePath = filepath.Join(p.Chain.sliceDir, p.Chain.file)
 	}
 	if p.ModelPath == "" {
-		if runtime.GOOS != "linux" {
-			return errors.New("chain mode: a slice of a model needs Linux")
+		if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+			return errors.New("chain mode: a slice of a model needs Linux or Windows")
 		}
 		p.Chain.Slice = p.Chain.slicePath
 		p.ModelPath = p.Chain.Slice
@@ -169,6 +180,7 @@ func (p *sharedDonorPlan) setupChain(f chainFlags, stateDir string, ctl governor
 		if tracker == nil {
 			return errors.New("shared GPU chain donor requires the governor resource monitor")
 		}
+		o.RuntimeDir = gpuBundle
 		o.Selection, o.GPU, o.GPULayers = "vulkan", true, -1
 	}
 	p.Chain.options, p.Chain.tracker = o, tracker

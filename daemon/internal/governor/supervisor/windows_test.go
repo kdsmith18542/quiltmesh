@@ -21,6 +21,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("QM_WIN_CHAIN_HELPER") == "1" {
+		os.Exit(runChainStageHelper())
+	}
+	if os.Getenv("QM_WIN_FAKE_DAEMON") == "1" {
+		os.Exit(runFakeChainDaemon())
+	}
 	if len(os.Args) > 1 && os.Args[1] == "local-executor-helper" {
 		os.Exit(localexec.RunHelper(os.Args[2:]))
 	}

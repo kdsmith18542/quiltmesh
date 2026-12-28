@@ -2,11 +2,13 @@ package stagebroker
 
 import (
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // Spec is one confined helper launch (mirrors Spec;
@@ -36,20 +38,39 @@ type Helper interface {
 // governor).
 type Launcher func(Spec) (Helper, error)
 
-// ServerConfig is the broker policy. Executor is fixed; requests cannot
-// name another program. Every requested path must be an AllowedFiles entry
-// or lie under an AllowedRoots directory: the paths the supervised daemon
-// itself may read, plus the configured ONNX Runtime directory.
+// ChainSpec is one confined Skippy stage launch. The executable is fixed by
+// the broker policy; the daemon supplies only the stage arguments, work
+// directory, environment and paths it may read.
+type ChainSpec struct {
+	Executable    string
+	Args          []string
+	Dir           string
+	Env           []string
+	ReadOnlyDirs  []string
+	ReadOnlyFiles []string
+	ParentJob     uintptr
+}
+
+// ChainLauncher starts one confined chain stage (Windows only in practice).
+type ChainLauncher func(ChainSpec) (Helper, error)
+
+// ServerConfig is the broker policy. Executor and ChainExecutable are fixed;
+// requests cannot name another program. Every requested path must be an
+// AllowedFiles entry or lie under an AllowedRoots directory: the paths the
+// supervised daemon itself may read, plus the configured ONNX Runtime
+// directory.
 type ServerConfig struct {
-	Executor     string
-	AllowedRoots []string
-	AllowedFiles []string
+	Executor        string
+	ChainExecutable string
+	AllowedRoots    []string
+	AllowedFiles    []string
 	// MemoryBytes is the per-helper job memory cap (Windows).
 	MemoryBytes uint64
 	// ParentJob nests helper jobs under the daemon's Job Object (Windows).
-	ParentJob uintptr
-	Env       []string
-	Launch    Launcher
+	ParentJob   uintptr
+	Env         []string
+	Launch      Launcher
+	ChainLaunch ChainLauncher
 	// OnSpawn lets the supervisor account helper processes (macOS watchdog).
 	OnSpawn func(pid int)
 }
@@ -167,14 +188,90 @@ func (s *server) specFor(req *wireMsg) (Spec, error) {
 	return spec, nil
 }
 
-func (s *server) handleSpawn(req *wireMsg) {
-	resp := &wireMsg{Type: "spawned", ID: req.ID}
-	spec, err := s.specFor(req)
-	if err != nil {
-		resp.Error = "rejected: " + err.Error()
-		_ = s.t.send(resp, nil)
-		return
+func badArg(arg string) bool {
+	if len(arg) > 4096 || strings.IndexByte(arg, 0) >= 0 {
+		return true
 	}
+	for _, r := range arg {
+		if unicode.IsControl(r) && r != '\t' {
+			return true
+		}
+	}
+	return false
+}
+
+func looksAbsolutePath(arg string) bool {
+	if filepath.IsAbs(arg) {
+		return true
+	}
+	if runtime.GOOS == "windows" && len(arg) >= 3 && arg[1] == ':' && (arg[2] == '\\' || arg[2] == '/') {
+		return true
+	}
+	if strings.HasPrefix(arg, `\\`) {
+		return true
+	}
+	return false
+}
+
+func (s *server) chainSpecFor(req *wireMsg) (ChainSpec, error) {
+	spec := ChainSpec{
+		Executable: s.cfg.ChainExecutable,
+		ParentJob:  s.cfg.ParentJob,
+	}
+	if spec.Executable == "" || s.cfg.ChainLaunch == nil {
+		return spec, errPolicy
+	}
+	dir, ok := cleanAbs(req.Dir)
+	if !ok || !s.allowed(dir) {
+		return spec, errPolicy
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return spec, errPolicy
+	}
+	spec.Dir = dir
+	if len(req.Args) > 96 || len(req.Env) > 96 {
+		return spec, errPolicy
+	}
+	for _, a := range req.Args {
+		if badArg(a) {
+			return spec, errPolicy
+		}
+		if looksAbsolutePath(a) {
+			c, ok := cleanAbs(a)
+			if !ok || !s.allowed(c) {
+				return spec, errPolicy
+			}
+		}
+		spec.Args = append(spec.Args, a)
+	}
+	for _, kv := range req.Env {
+		if len(kv) > 8192 || strings.IndexByte(kv, 0) >= 0 {
+			return spec, errPolicy
+		}
+		spec.Env = append(spec.Env, kv)
+	}
+	if len(req.ReadOnlyDirs) > 16 || len(req.ReadOnlyFiles) > 300 {
+		return spec, errPolicy
+	}
+	for _, d := range req.ReadOnlyDirs {
+		c, ok := cleanAbs(d)
+		if !ok || !s.allowed(c) {
+			return spec, errPolicy
+		}
+		spec.ReadOnlyDirs = append(spec.ReadOnlyDirs, c)
+	}
+	for _, f := range req.ReadOnlyFiles {
+		c, ok := cleanAbs(f)
+		if !ok || !s.allowed(c) {
+			return spec, errPolicy
+		}
+		spec.ReadOnlyFiles = append(spec.ReadOnlyFiles, c)
+	}
+	return spec, nil
+}
+
+func (s *server) handleSpawn(req *wireMsg) {
+	resp := &wireMsg{Type: "spawned", ID: req.ID, Kind: req.Kind}
 	s.mu.Lock()
 	_, dup := s.helpers[req.ID]
 	closed := s.closed
@@ -184,11 +281,42 @@ func (s *server) handleSpawn(req *wireMsg) {
 		_ = s.t.send(resp, nil)
 		return
 	}
-	h, err := s.cfg.Launch(spec)
+	var h Helper
+	var err error
+	if req.Kind == "chain" {
+		var spec ChainSpec
+		spec, err = s.chainSpecFor(req)
+		if err == nil {
+			h, err = s.cfg.ChainLaunch(spec)
+		}
+	} else if req.Kind == "" {
+		var spec Spec
+		spec, err = s.specFor(req)
+		if err == nil {
+			h, err = s.cfg.Launch(spec)
+		}
+	} else {
+		err = errPolicy
+	}
 	if err != nil {
-		resp.Error = "launch failed"
+		reason := "launch failed"
+		if errors.Is(err, errPolicy) {
+			reason = "rejected: path outside broker policy"
+		} else {
+			log.Printf("stage broker %s launch failed: %v", req.Kind, err)
+		}
+		resp.Error = reason
 		_ = s.t.send(resp, nil)
 		return
+	}
+	if req.Kind == "chain" {
+		if files := h.Files(); len(files) != 2 {
+			h.Kill()
+			h.CloseFiles()
+			resp.Error = "launch failed"
+			_ = s.t.send(resp, nil)
+			return
+		}
 	}
 	s.mu.Lock()
 	if s.closed {
@@ -223,7 +351,11 @@ func (s *server) handleSpawn(req *wireMsg) {
 		closed := s.closed
 		s.mu.Unlock()
 		if !closed {
-			_ = s.t.send(&wireMsg{Type: "exit", ID: id}, nil)
+			msg := &wireMsg{Type: "exit", ID: id}
+			if ec, ok := h.(interface{ ExitCode() int }); ok {
+				msg.ExitCode = ec.ExitCode()
+			}
+			_ = s.t.send(msg, nil)
 		}
 	}(req.ID, h)
 }
@@ -253,14 +385,35 @@ func (s *server) shutdown() {
 }
 
 func normalizeServerConfig(cfg ServerConfig) (ServerConfig, error) {
-	exe, ok := cleanAbs(cfg.Executor)
-	if !ok {
+	if cfg.Executor == "" && cfg.ChainExecutable == "" {
 		return cfg, errors.New("stagebroker: executor must be absolute")
 	}
-	if info, err := os.Stat(exe); err != nil || !info.Mode().IsRegular() {
-		return cfg, errors.New("stagebroker: executor unavailable")
+	if cfg.Executor != "" {
+		exe, ok := cleanAbs(cfg.Executor)
+		if !ok {
+			return cfg, errors.New("stagebroker: executor must be absolute")
+		}
+		if info, err := os.Stat(exe); err != nil || !info.Mode().IsRegular() {
+			return cfg, errors.New("stagebroker: executor unavailable")
+		}
+		cfg.Executor = exe
+		if cfg.Launch == nil {
+			return cfg, errors.New("stagebroker: missing launcher")
+		}
 	}
-	cfg.Executor = exe
+	if cfg.ChainExecutable != "" {
+		exe, ok := cleanAbs(cfg.ChainExecutable)
+		if !ok {
+			return cfg, errors.New("stagebroker: chain executor must be absolute")
+		}
+		if info, err := os.Stat(exe); err != nil || !info.Mode().IsRegular() {
+			return cfg, errors.New("stagebroker: chain executor unavailable")
+		}
+		cfg.ChainExecutable = exe
+		if cfg.ChainLaunch == nil {
+			return cfg, errors.New("stagebroker: missing chain launcher")
+		}
+	}
 	var roots []string
 	for _, r := range cfg.AllowedRoots {
 		if c, ok := cleanAbs(r); ok {
@@ -281,9 +434,6 @@ func normalizeServerConfig(cfg ServerConfig) (ServerConfig, error) {
 		}
 	}
 	cfg.AllowedFiles = files
-	if cfg.Launch == nil {
-		return cfg, errors.New("stagebroker: missing launcher")
-	}
 	return cfg, nil
 }
 

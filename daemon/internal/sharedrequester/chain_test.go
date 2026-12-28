@@ -496,6 +496,66 @@ func TestRequestChainTimesOutASilentReturnLink(t *testing.T) {
 	}
 }
 
+// A chain that runs partly on this PC's own donor completes and pays the other
+// donors, and the own stage earns nothing.
+func TestRequestChainThroughTheOwnDonor(t *testing.T) {
+	for own := range 3 {
+		c := newChainTest(t, 3)
+		ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "own-ledger.json"),
+			c.donors[own].route.DonorID, reciprocity.DefaultConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.svc.Ledger = ledger
+		resp, err := c.run()
+		if err != nil {
+			t.Fatalf("own stage %d: %v", own, err)
+		}
+		if !slices.Equal(resp.OutputTokens, c.req.PromptTokens) || len(resp.Stages) != 3 {
+			t.Fatalf("own stage %d: response %+v", own, resp)
+		}
+		for i, stage := range resp.Stages {
+			if stage.ReceiptID == "" || (stage.Receipt.Credited == 0) != (i == own) {
+				t.Errorf("own stage %d: stage %d receipt = %+v", own, i, stage.Receipt)
+			}
+		}
+		for i, err := range c.stopped() {
+			if err != nil {
+				t.Errorf("own stage %d: donor %d: %v", own, i, err)
+			}
+		}
+	}
+}
+
+func TestApplyReceiptChecksTheOwnDonorsReceipt(t *testing.T) {
+	svc, donor, requester := testService(t), testKey(1), testKey(2)
+	ledger, err := reciprocity.OpenLedger(filepath.Join(t.TempDir(), "own-ledger.json"), testNodeID(donor), reciprocity.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Ledger = ledger
+	now := time.Now()
+	hash := sharedproto.HashBytes([]byte("x"))
+	sr, err := reciprocity.MakeSignedReceipt(reciprocity.Receipt{
+		Kind: reciprocity.KindStageSteps, Manifest: "man:" + strings.Repeat("a", 64), Stage: sharednode.ChainStage,
+		Lease: "lease-own", Donor: testNodeID(donor), Requester: testNodeID(requester), Units: 1, Steps: &[2]uint64{0, 1},
+		InHash: hash, OutHash: hash, Start: now.UnixMilli(), End: now.UnixMilli(),
+	}, donor, requester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.applyReceipt(sr, testNodeID(requester), now); err != nil {
+		t.Fatalf("own receipt: %v", err)
+	}
+	if _, err := svc.applyReceipt(sr, testNodeID(testKey(3)), now); !errors.Is(err, reciprocity.ErrNotParty) {
+		t.Fatalf("another requester's receipt: %v", err)
+	}
+	sr.Receipt.Units++
+	if _, err := svc.applyReceipt(sr, testNodeID(requester), now); err == nil {
+		t.Fatal("changed receipt accepted")
+	}
+}
+
 type wrongDigest struct{ sharednode.Link }
 
 func (w wrongDigest) SendMessage(ctx context.Context, msg *sharedproto.Message) error {

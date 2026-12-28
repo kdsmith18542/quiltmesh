@@ -16,10 +16,21 @@ import (
 // ok is false when no stage executor is configured.
 func stageBrokerConfig(cfg Config) (stagebroker.ServerConfig, bool) {
 	exe := strings.TrimSpace(cfg.StageExecutorPath)
-	if exe == "" {
-		return stagebroker.ServerConfig{}, false
+	exeOK := false
+	if exe != "" {
+		if st, err := os.Stat(exe); err == nil && st.Mode().IsRegular() {
+			exeOK = true
+		}
 	}
-	if st, err := os.Stat(exe); err != nil || !st.Mode().IsRegular() {
+	chain := strings.TrimSpace(cfg.ChainSkippy)
+	chainOK := false
+	chainLaunch := chainStageLauncher()
+	if chain != "" && chainLaunch != nil {
+		if st, err := os.Stat(chain); err == nil && st.Mode().IsRegular() {
+			chainOK = true
+		}
+	}
+	if !exeOK && !chainOK {
 		return stagebroker.ServerConfig{}, false
 	}
 	roots := []string{cfg.DaemonStateDir}
@@ -34,11 +45,13 @@ func stageBrokerConfig(cfg Config) (stagebroker.ServerConfig, bool) {
 			roots = append(roots, filepath.Dir(rt))
 		}
 	}
-	return stagebroker.ServerConfig{
-		Executor:     exe,
+	scfg := stagebroker.ServerConfig{
 		AllowedRoots: uniqueStrings(roots),
 		AllowedFiles: uniqueStrings(files),
-		Launch: func(spec stagebroker.Spec) (stagebroker.Helper, error) {
+	}
+	if exeOK {
+		scfg.Executor = exe
+		scfg.Launch = func(spec stagebroker.Spec) (stagebroker.Helper, error) {
 			h, err := StartStageHelper(StageHelperSpec{
 				Executor:      spec.Executor,
 				Args:          spec.Args,
@@ -53,8 +66,13 @@ func stageBrokerConfig(cfg Config) (stagebroker.ServerConfig, bool) {
 				return nil, err
 			}
 			return h, nil
-		},
-	}, true
+		}
+	}
+	if chainOK {
+		scfg.ChainExecutable = chain
+		scfg.ChainLaunch = chainLaunch
+	}
+	return scfg, true
 }
 
 // pidSet collects broker-launched helper PIDs for the macOS watchdog.

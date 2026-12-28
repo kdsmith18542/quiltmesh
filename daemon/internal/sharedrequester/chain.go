@@ -431,7 +431,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 		if err != nil {
 			return nil, &DonorError{DonorID: d.route.DonorID, Err: fmt.Errorf("%w: donor %d: %w", ErrReceiptRejected, i, err)}
 		}
-		applied, err := s.Ledger.ApplyAsRequester(*signed, requester, now())
+		applied, err := s.applyReceipt(*signed, requester, now())
 		if err != nil {
 			return nil, &DonorError{DonorID: d.route.DonorID, Err: fmt.Errorf("%w: %w", ErrReceiptRejected, err)}
 		}

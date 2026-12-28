@@ -60,7 +60,7 @@ func newAutoDonor(auto autoFlags, chain chainFlags, w autoWiring) (*autoDonor, e
 		trackers: w.trackers, http: w.http, key: w.key, models: models, gov: w.gov,
 		guards: w.guards, stateDir: w.stateDir, allowance: sharedDonorMemoryAllowance, now: time.Now,
 	}
-	if runtime.GOOS == "linux" && chain.Skippy != "" && chain.Runtime != "" && chain.PortBase > 0 {
+	if (runtime.GOOS == "linux" || runtime.GOOS == "windows") && chain.Skippy != "" && chain.Runtime != "" && chain.PortBase > 0 {
 		a.runtime = chainRuntime
 	}
 	a.diskFree = func() uint64 {

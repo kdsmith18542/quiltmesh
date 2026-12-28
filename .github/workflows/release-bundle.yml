@@ -60,15 +60,15 @@ jobs:
       - name: Prepare Skippy resource directories
         run: |
           mkdir -p app/src-tauri/skippy app/src-tauri/skippy-vulkan
-          if [ "${{ inputs.label }}" != "linux" ]; then
+          if [ "${{ inputs.label }}" = "macos" ]; then
             touch app/src-tauri/skippy/.keep app/src-tauri/skippy-vulkan/.keep
           fi
       - name: Fetch pinned Skippy runtime
-        if: inputs.label == 'linux'
+        if: inputs.label != 'macos'
         run: |
-          infra/release/fetch-skippy.sh cpu app/src-tauri/skippy
+          infra/release/fetch-skippy.sh cpu app/src-tauri/skippy ${{ inputs.label }}
           if [ "${QUILTMESH_SHARED_INFERENCE:-}" = "1" ]; then
-            infra/release/fetch-skippy.sh vulkan app/src-tauri/skippy-vulkan
+            infra/release/fetch-skippy.sh vulkan app/src-tauri/skippy-vulkan ${{ inputs.label }}
           else
             touch app/src-tauri/skippy-vulkan/.keep
           fi

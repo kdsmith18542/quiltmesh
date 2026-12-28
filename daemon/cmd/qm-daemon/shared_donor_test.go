@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/onnx"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
@@ -400,6 +401,80 @@ func (f *chainDonorFixture) setup(t *testing.T, plan *sharedDonorPlan) {
 	flags := chainFlags{Skippy: binary, Runtime: f.dir, PortBase: 20000}
 	if err := plan.setupChain(flags, filepath.Join(f.dir, "state"), nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type chainMeterController struct{ governor.Controller }
+
+func (chainMeterController) TrackProcess(string, int) error { return nil }
+func (chainMeterController) UntrackProcess(int)             {}
+
+func TestChainDonorUsesGPURuntimeForGPUAssignments(t *testing.T) {
+	for name, tc := range map[string]struct {
+		resource governor.ResourceKind
+		gpuDir   bool
+		wantDir  string
+		sel      string
+	}{
+		"cpu uses cpu runtime":                  {governor.ResourceCPU, true, "cpu", "cpu"},
+		"gpu uses gpu runtime":                  {governor.ResourceGPU, true, "vulkan", "vulkan"},
+		"gpu without gpu runtime keeps default": {governor.ResourceGPU, false, "cpu", "vulkan"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newChainDonorFixture(t)
+			f.cfg["layer_start"], f.cfg["layer_end"] = 4, 12
+			plan, err := f.load(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.Resource = tc.resource
+			binary := filepath.Join(f.dir, "skippy")
+			if err := os.WriteFile(binary, nil, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cpuDir, gpuDir := filepath.Join(f.dir, "cpu"), filepath.Join(f.dir, "vulkan")
+			for _, d := range []string{cpuDir, gpuDir} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			flags := chainFlags{Skippy: binary, Runtime: cpuDir, PortBase: 20000}
+			if tc.gpuDir {
+				flags.GPURuntime = gpuDir
+			}
+			if err := plan.setupChain(flags, filepath.Join(f.dir, "state"), chainMeterController{}); err != nil {
+				t.Fatal(err)
+			}
+			o := plan.Chain.options
+			wantDir := cpuDir
+			if tc.wantDir == "vulkan" {
+				wantDir = gpuDir
+			}
+			if o.RuntimeDir != wantDir || o.Selection != tc.sel {
+				t.Fatalf("runtime %q selection %q, want %q / %q", o.RuntimeDir, o.Selection, wantDir, tc.sel)
+			}
+			if tc.resource == governor.ResourceGPU && (!o.GPU || o.GPULayers != -1) {
+				t.Fatalf("GPU options = %+v", o)
+			}
+		})
+	}
+}
+
+func TestChainDonorRejectsMissingGPURuntime(t *testing.T) {
+	f := newChainDonorFixture(t)
+	f.cfg["layer_start"], f.cfg["layer_end"] = 4, 12
+	plan, err := f.load(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(f.dir, "skippy")
+	if err := os.WriteFile(binary, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	flags := chainFlags{Skippy: binary, Runtime: f.dir, GPURuntime: filepath.Join(f.dir, "missing"), PortBase: 20000}
+	if err := plan.setupChain(flags, filepath.Join(f.dir, "state"), nil); err == nil ||
+		!strings.Contains(err.Error(), "skippy-gpu-runtime") {
+		t.Fatalf("missing GPU runtime error = %v", err)
 	}
 }
 

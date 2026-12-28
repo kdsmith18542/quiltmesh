@@ -60,8 +60,12 @@ type Config struct {
 	LocalExecutorPath string
 	// StageExecutorPath is the qm-stage-exec binary the governor's stage
 	// broker launches, confined, on the daemon's behalf (Windows/macOS).
-	// Empty disables the broker; a sandboxed daemon then refuses stages.
+	// Empty disables ONNX helper launches through the broker.
 	StageExecutorPath string
+	// ChainSkippy is the Skippy binary the stage broker may launch as a
+	// restricted chain stage on Windows, with no capabilities and no access
+	// to the daemon's private state.
+	ChainSkippy string
 	// StageOnnxRuntime is the ONNX Runtime library stage helpers may load.
 	StageOnnxRuntime string
 	InnerBinary      string
@@ -94,7 +98,7 @@ type parsedDaemonArgs struct {
 	stageRuntime   string
 	gpu            bool
 
-	skippy, skippyRuntime, chainPortBase string
+	skippy, skippyRuntime, skippyGPURuntime, chainPortBase string
 }
 
 func envMap(env []string) map[string]string {
@@ -130,7 +134,7 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 		"allow-origin": true, "native-approval-token-file": true,
 		"sandbox-cpu-pct": true, "sandbox-memory-mib": true, "sandbox-tasks": true,
 		"stage-executor": true, "stage-onnxruntime": true,
-		"skippy": true, "skippy-runtime": true, "chain-port-base": true,
+		"skippy": true, "skippy-runtime": true, "skippy-gpu-runtime": true, "chain-port-base": true,
 	}
 	boolFlags := map[string]bool{
 		"gpu": true, "shared-inference": true, "chain-draft": true, "watch-stdin": true, "assume-idle": true, "version": true,
@@ -193,6 +197,8 @@ func parseDaemonArgs(args []string) (parsedDaemonArgs, error) {
 			p.skippy = val
 		case "skippy-runtime":
 			p.skippyRuntime = val
+		case "skippy-gpu-runtime":
+			p.skippyGPURuntime = val
 		case "chain-port-base":
 			p.chainPortBase = val
 		case "signed-catalog":
@@ -469,13 +475,23 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		execDirs[filepath.Dir(sc)] = true
 	}
 	var chainDirs []string
+	chainSkippy := ""
 	if sk := resolveExistingPath(nil, parsed.skippy); sk != "" {
+		if abs, err := filepath.Abs(sk); err == nil {
+			sk = abs
+		}
+		if st, err := os.Stat(sk); err == nil && st.Mode().IsRegular() {
+			chainSkippy = sk
+		}
 		chainDirs = append(chainDirs, filepath.Dir(sk))
 	} else if parsed.skippy != "" {
 		chainDirs = append(chainDirs, filepath.Dir(parsed.skippy))
 	}
 	if parsed.skippyRuntime != "" {
 		chainDirs = append(chainDirs, parsed.skippyRuntime)
+	}
+	if parsed.skippyGPURuntime != "" {
+		chainDirs = append(chainDirs, parsed.skippyGPURuntime)
 	}
 	for _, d := range chainDirs {
 		if abs, err := filepath.Abs(d); err == nil {
@@ -550,6 +566,7 @@ func BuildConfig(command []string, env []string, opts LaunchOptions) (Config, er
 		ExtraROFiles:      roFiles,
 		LocalExecutorPath: llamaPath,
 		StageExecutorPath: stageExecPath,
+		ChainSkippy:       chainSkippy,
 		StageOnnxRuntime:  stageRuntime,
 		GPU:               parsed.gpu,
 		CPUPct:            opts.CPUPct,

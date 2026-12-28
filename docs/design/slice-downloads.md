@@ -23,8 +23,8 @@ layer range needs, so that a small share of an ordinary PC is useful.
 - Choosing which donor holds which layers automatically: see
   [shared-mode-assignment](shared-mode-assignment.md). A donor configuration
   file can still name the range for tests and maintainer nodes.
-- Models split across several GGUF files, MoE expert groups and Windows or
-  macOS donors (the chain worker is Linux only).
+- Models split across several GGUF files, MoE expert groups and macOS
+  donors (the chain worker runs on Linux and Windows).
 
 **Must not happen**
 
@@ -192,4 +192,4 @@ Not covered by unit tests:
 - Retry and re-verification timing on large slices after live cross-host
   downloads (the live development rollout downloaded and verified slices on
   remote donors).
-- Windows and macOS chain donors.
+- macOS chain donors.

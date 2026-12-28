@@ -260,6 +260,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
 		os.Exit(supervisor.ExecInner(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "prepare-stage-objects" {
+		if err := supervisor.EnsureChainStageObjectNamespace(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "local-holder" {
 		// Holds the separate uncapped Local-inference executor scope cgroup
 		// open until stdin closes or the scope is stopped, then reaps any

@@ -642,12 +642,9 @@ func TestResidentTensorsRefusesAPlanItCannotUse(t *testing.T) {
 func TestStageReplyTimeoutLastsAsLongAsALease(t *testing.T) {
 	var seen []supervisor.Config
 	w := &worker{opts: testOptions(t, &seen), dir: t.TempDir()}
-	cmd, err := w.command(t.Context(), []string{"serve"}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(cmd.Env, "SKIPPY_STAGE_REPLY_TIMEOUT_SECS=600") {
-		t.Errorf("environment: %q", cmd.Env)
+	cfg := stageConfigFor(w, &preparedStage{args: []string{"serve"}})
+	if !slices.Contains(cfg.Env, "SKIPPY_STAGE_REPLY_TIMEOUT_SECS=600") {
+		t.Errorf("environment: %q", cfg.Env)
 	}
 }
 
@@ -658,12 +655,9 @@ func TestVulkanIsDeclaredToSkippy(t *testing.T) {
 		opts := testOptions(t, &seen)
 		opts.Selection = selection
 		w := &worker{opts: opts, dir: t.TempDir()}
-		cmd, err := w.command(t.Context(), []string{"serve"}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(cmd.Env, "SKIPPY_VULKAN_AVAILABLE=1") {
-			t.Errorf("%s: Vulkan is not declared: %v", selection, cmd.Env)
+		cfg := stageConfigFor(w, &preparedStage{args: []string{"serve"}})
+		if !slices.Contains(cfg.Env, "SKIPPY_VULKAN_AVAILABLE=1") {
+			t.Errorf("%s: Vulkan is not declared: %v", selection, cfg.Env)
 		}
 	}
 }

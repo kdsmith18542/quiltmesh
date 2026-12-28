@@ -122,7 +122,19 @@ fn shared_inference_enabled() -> bool {
     cfg!(debug_assertions) || option_env!("QUILTMESH_SHARED_INFERENCE") == Some("1")
 }
 
-fn shared_args(enabled: bool, skippy_dir: Option<&Path>) -> Vec<String> {
+fn skippy_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "skippy.exe"
+    } else {
+        "skippy"
+    }
+}
+
+fn shared_args(
+    enabled: bool,
+    skippy_dir: Option<&Path>,
+    skippy_gpu_dir: Option<&Path>,
+) -> Vec<String> {
     if !enabled {
         return Vec::new();
     }
@@ -136,11 +148,15 @@ fn shared_args(enabled: bool, skippy_dir: Option<&Path>) -> Vec<String> {
     ];
     if let Some(dir) = skippy_dir {
         args.push("-skippy".to_string());
-        args.push(dir.join("skippy").to_string_lossy().into_owned());
+        args.push(dir.join(skippy_binary_name()).to_string_lossy().into_owned());
         args.push("-skippy-runtime".to_string());
         args.push(dir.join("runtime").to_string_lossy().into_owned());
         args.push("-chain-port-base".to_string());
         args.push("7300".to_string());
+    }
+    if let Some(dir) = skippy_gpu_dir {
+        args.push("-skippy-gpu-runtime".to_string());
+        args.push(dir.join("runtime").to_string_lossy().into_owned());
     }
     args
 }
@@ -167,7 +183,14 @@ fn daemon_args() -> Vec<String> {
     let skippy_dir = std::env::var_os("QUILTMESH_SKIPPY_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    args.extend(shared_args(shared_inference_enabled(), skippy_dir.as_deref()));
+    let skippy_gpu_dir = std::env::var_os("QUILTMESH_SKIPPY_GPU_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    args.extend(shared_args(
+        shared_inference_enabled(),
+        skippy_dir.as_deref(),
+        skippy_gpu_dir.as_deref(),
+    ));
     args
 }
 
@@ -222,19 +245,31 @@ fn use_bundled_llama_server(app: &tauri::App) {
     }
 }
 
-/// Linux release bundles ship the pinned Skippy install (binary and runtime)
-/// under `<resources>/skippy/`. Point the daemon at it unless the user chose
-/// one through QUILTMESH_SKIPPY_DIR.
+fn env_unset(name: &str) -> bool {
+    !std::env::var_os(name).is_some_and(|v| !v.is_empty())
+}
+
+/// Linux and Windows release bundles ship the pinned Skippy install (binary
+/// and CPU runtime) under `<resources>/skippy/`, and the Vulkan runtime under
+/// `<resources>/skippy-vulkan/`. Point the daemon at them unless the user
+/// chose directories through QUILTMESH_SKIPPY_DIR / QUILTMESH_SKIPPY_GPU_DIR.
 fn use_bundled_skippy(app: &tauri::App) {
-    if std::env::var_os("QUILTMESH_SKIPPY_DIR").is_some_and(|v| !v.is_empty()) {
-        return;
-    }
     let Ok(dir) = app.path().resource_dir() else {
         return;
     };
     let skippy = dir.join("skippy");
-    if skippy.join("skippy").is_file() && skippy.join("runtime").is_dir() {
-        std::env::set_var("QUILTMESH_SKIPPY_DIR", skippy);
+    if env_unset("QUILTMESH_SKIPPY_DIR")
+        && skippy.join(skippy_binary_name()).is_file()
+        && skippy.join("runtime").is_dir()
+    {
+        std::env::set_var("QUILTMESH_SKIPPY_DIR", &skippy);
+    }
+    let vulkan = dir.join("skippy-vulkan");
+    if env_unset("QUILTMESH_SKIPPY_GPU_DIR")
+        && vulkan.join(skippy_binary_name()).is_file()
+        && vulkan.join("runtime").is_dir()
+    {
+        std::env::set_var("QUILTMESH_SKIPPY_GPU_DIR", vulkan);
     }
 }
 
@@ -932,20 +967,67 @@ fn put_governor_native(
     parse_daemon_http_response(&raw)
 }
 
-fn approve_governor_envelope_impl<F>(
+fn approve_governor_envelope_impl<F, P>(
     envelope: &serde_json::Value,
     cfg: &DaemonConfig,
     native_token: &str,
     confirm: F,
+    prepare: P,
 ) -> Result<serde_json::Value, String>
 where
     F: FnOnce(&str) -> Result<bool, String>,
+    P: FnOnce() -> Result<(), String>,
 {
     let summary = governor_confirmation_text(envelope)?;
     if !confirm(&summary)? {
         return Err("native approval cancelled".to_string());
     }
+    prepare()?;
     put_governor_native(cfg, native_token, envelope)
+}
+
+/// On Windows 10 a chain stage's Skippy runtime needs the daemon package SID
+/// allowed on the object namespace for path canonicalization. Check with an
+/// unelevated helper, and only if that fails ask for elevation once (UAC).
+#[cfg(windows)]
+fn prepare_stage_objects(envelope: &serde_json::Value) -> Result<(), String> {
+    if envelope.get("sharedMode").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let helper = governor_binary().ok_or_else(|| "cannot locate qm-governor".to_string())?;
+    let mut check = service_command(&helper);
+    check.arg("prepare-stage-objects");
+    hide_child_console(&mut check);
+    if check
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return Ok(());
+    }
+    let script = "$p = Start-Process -FilePath $env:QM_PREPARE_HELPER -ArgumentList 'prepare-stage-objects' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode";
+    let mut elevate = service_command(Path::new("powershell.exe"));
+    elevate.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    elevate.env("QM_PREPARE_HELPER", &helper);
+    hide_child_console(&mut elevate);
+    let status = elevate
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("cannot prepare the chain sandbox: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Shared mode needs one-time permission to prepare the Windows 10 chain sandbox".to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn prepare_stage_objects(_envelope: &serde_json::Value) -> Result<(), String> {
+    Ok(())
 }
 
 /// Native-governor approval command. The webview cannot read the 0600 token
@@ -964,7 +1046,9 @@ fn approve_governor_envelope(envelope: serde_json::Value) -> Result<serde_json::
     let cfg = read_daemon_config()?;
     let token_path = native_token_path()?;
     let native_token = read_native_token(&token_path)?;
-    approve_governor_envelope_impl(&envelope, &cfg, &native_token, confirm_native_dialog)
+    approve_governor_envelope_impl(&envelope, &cfg, &native_token, confirm_native_dialog, || {
+        prepare_stage_objects(&envelope)
+    })
 }
 
 /// With NVIDIA's driver, WebKitGTK's DMA-BUF renderer crashes while the window
@@ -1142,11 +1226,22 @@ mod tests {
         };
         let env = sample_envelope();
         let mut shown = String::new();
-        let out = approve_governor_envelope_impl(&env, &cfg, "native-secret", |text| {
-            shown = text.to_string();
-            Ok(true)
-        })
+        let mut prepared = false;
+        let out = approve_governor_envelope_impl(
+            &env,
+            &cfg,
+            "native-secret",
+            |text| {
+                shown = text.to_string();
+                Ok(true)
+            },
+            || {
+                prepared = true;
+                Ok(())
+            },
+        )
         .unwrap();
+        assert!(prepared);
         assert_eq!(out["approved"], true);
         assert!(shown.contains("Shared mode: ON"));
         let req = handle.join().unwrap();
@@ -1168,14 +1263,22 @@ mod tests {
             token: "local-secret".to_string(),
             ..Default::default()
         };
-        let err = approve_governor_envelope_impl(&sample_envelope(), &cfg, "native-secret", |_| {
-            Ok(false)
-        })
+        let err = approve_governor_envelope_impl(
+            &sample_envelope(),
+            &cfg,
+            "native-secret",
+            |_| Ok(false),
+            || Ok(()),
+        )
         .unwrap_err();
         assert!(err.contains("cancelled"));
-        let err = approve_governor_envelope_impl(&sample_envelope(), &cfg, "native-secret", |_| {
-            Err("dialog unavailable".to_string())
-        })
+        let err = approve_governor_envelope_impl(
+            &sample_envelope(),
+            &cfg,
+            "native-secret",
+            |_| Err("dialog unavailable".to_string()),
+            || Ok(()),
+        )
         .unwrap_err();
         assert!(err.contains("dialog unavailable"));
     }
@@ -1196,13 +1299,18 @@ mod tests {
 
     #[test]
     fn shared_args_are_empty_when_disabled() {
-        assert!(shared_args(false, None).is_empty());
-        assert!(shared_args(false, Some(Path::new("/opt/quiltmesh/skippy"))).is_empty());
+        assert!(shared_args(false, None, None).is_empty());
+        assert!(shared_args(
+            false,
+            Some(Path::new("/opt/quiltmesh/skippy")),
+            Some(Path::new("/opt/quiltmesh/skippy-vulkan"))
+        )
+        .is_empty());
     }
 
     #[test]
     fn shared_args_add_relay_without_skippy() {
-        let args = shared_args(true, None);
+        let args = shared_args(true, None, None);
         let has_pair = |flag: &str, value: &str| {
             args.windows(2)
                 .any(|pair| pair[0] == flag && pair[1] == value)
@@ -1217,7 +1325,7 @@ mod tests {
     #[test]
     fn shared_args_add_bundled_skippy_paths() {
         let dir = Path::new("/opt/quiltmesh/skippy");
-        let args = shared_args(true, Some(dir));
+        let args = shared_args(true, Some(dir), None);
         let has_pair = |flag: &str, value: &str| {
             args.windows(2)
                 .any(|pair| pair[0] == flag && pair[1] == value)
@@ -1226,13 +1334,31 @@ mod tests {
         assert!(has_pair("-shared-relay", "https://relay1.quiltmesh.com"));
         assert!(has_pair(
             "-skippy",
-            &dir.join("skippy").to_string_lossy()
+            &dir.join(skippy_binary_name()).to_string_lossy()
         ));
         assert!(has_pair(
             "-skippy-runtime",
             &dir.join("runtime").to_string_lossy()
         ));
         assert!(has_pair("-chain-port-base", "7300"));
+        assert!(!args.iter().any(|arg| arg == "-skippy-gpu-runtime"));
+    }
+
+    #[test]
+    fn shared_args_add_bundled_gpu_runtime() {
+        let dir = Path::new("/opt/quiltmesh/skippy");
+        let gpu = Path::new("/opt/quiltmesh/skippy-vulkan");
+        let args = shared_args(true, Some(dir), Some(gpu));
+        assert!(args.windows(2).any(|pair| {
+            pair[0] == "-skippy" && pair[1] == dir.join(skippy_binary_name()).to_string_lossy()
+        }));
+        assert!(args.windows(2).any(|pair| {
+            pair[0] == "-skippy-runtime" && pair[1] == dir.join("runtime").to_string_lossy()
+        }));
+        assert!(args.windows(2).any(|pair| {
+            pair[0] == "-skippy-gpu-runtime"
+                && pair[1] == gpu.join("runtime").to_string_lossy()
+        }));
     }
 
     #[test]

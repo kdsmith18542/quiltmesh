@@ -181,16 +181,27 @@ func openSlice(path string, size int64) (file *os.File, fresh bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	err = f.Truncate(size)
+	tmp := f.Name()
+	err = markSparse(f)
+	if err == nil {
+		err = f.Truncate(size)
+	}
 	if err == nil {
 		err = sparseSupported(f, size)
 	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
 	if err == nil {
-		err = os.Rename(f.Name(), path)
+		// Windows cannot rename a file with an open handle.
+		err = os.Rename(tmp, path)
 	}
 	if err != nil {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
+		_ = os.Remove(tmp)
+		return nil, false, err
+	}
+	f, err = os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
 		return nil, false, err
 	}
 	return f, true, nil
