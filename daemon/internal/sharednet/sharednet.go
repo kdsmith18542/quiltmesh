@@ -340,10 +340,17 @@ func (r *Relay) reclaimLocked(to *usage, n int, size func(*usage) int, weight fu
 	return true
 }
 
-// roomForSessionLocked makes room for one more session of owner.
+// roomForSessionLocked makes room for one more session of owner. An address
+// with no session may replace the only session of another, or addresses holding
+// one each could keep everyone else out. Beyond the first session ties are
+// refused, so that equal addresses do not keep ending each other's sessions.
 func (r *Relay) roomForSessionLocked(owner *usage, now time.Time) bool {
+	n := 1
+	if owner != nil && owner.sessions == 0 {
+		n = 0
+	}
 	return len(r.boxes) < r.cfg.MaxSessions || r.evictLocked(nil, now) ||
-		r.reclaimLocked(owner, 1, func(u *usage) int { return u.sessions }, func(*mailbox) int { return 0 })
+		r.reclaimLocked(owner, n, func(u *usage) int { return u.sessions }, func(*mailbox) int { return 0 })
 }
 
 // roomForBytesLocked makes room for n more bytes of owner.

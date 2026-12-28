@@ -213,3 +213,70 @@ func TestFullRelayIsShared(t *testing.T) {
 		t.Fatalf("counted %d bytes, hold %d", relay.bytes, sum)
 	}
 }
+
+func TestFullRelayOneSessionEachStillAdmitsANewAddress(t *testing.T) {
+	now := time.Now()
+	relay := NewRelay(RelayConfig{Now: func() time.Time { now = now.Add(time.Millisecond); return now },
+		TTL: time.Hour, MaxSessions: 20, MaxAddressSessions: 8, MaxBytes: 1 << 20, TrustProxy: true})
+	defer relay.Close()
+	post := func(addr, session string) int {
+		r := httptest.NewRequest(http.MethodPost, RelayPath, bytes.NewReader([]byte{1}))
+		r.Header.Set("Content-Type", "application/octet-stream")
+		r.Header.Set("X-Forwarded-For", addr)
+		r.Header.Set(HeaderTicket, netTicket)
+		r.Header.Set(HeaderSession, "session-"+session)
+		r.Header.Set(HeaderRole, "donor")
+		w := httptest.NewRecorder()
+		relay.Handler().ServeHTTP(w, r)
+		return w.Code
+	}
+	const full = http.StatusServiceUnavailable
+	for i := range 20 {
+		addr := "198.51.100." + strconv.Itoa(i+1)
+		if code := post(addr, "flood-"+strconv.Itoa(i)); code != http.StatusAccepted {
+			t.Fatalf("flood session %d: HTTP %d", i, code)
+		}
+	}
+	if len(relay.usage) != 20 {
+		t.Fatalf("%d addresses, want 20", len(relay.usage))
+	}
+	// Every address holds exactly one session. A new address still gets one
+	// by replacing another one-session holder, but nobody can hold two.
+	if code := post("203.0.113.5", "visitor-0"); code != http.StatusAccepted {
+		t.Fatalf("new address: HTTP %d", code)
+	}
+	if code := post("203.0.113.5", "visitor-1"); code != full {
+		t.Fatalf("second session for new address: HTTP %d", code)
+	}
+	if code := post("203.0.113.6", "visitor-2"); code != http.StatusAccepted {
+		t.Fatalf("next new address: HTTP %d", code)
+	}
+	if got := relay.Sessions(); got != 20 {
+		t.Fatalf("%d sessions, want 20", got)
+	}
+}
+
+func TestEqualAddressesDoNotEndEachOthersSessions(t *testing.T) {
+	relay := NewRelay(RelayConfig{TTL: time.Hour, MaxSessions: 3, MaxAddressSessions: 8, TrustProxy: true})
+	defer relay.Close()
+	open := func(addr, session string) int {
+		r := httptest.NewRequest(http.MethodPost, RelayPath, bytes.NewReader([]byte{1}))
+		r.Header.Set("Content-Type", "application/octet-stream")
+		r.Header.Set("X-Forwarded-For", addr)
+		r.Header.Set(HeaderTicket, netTicket)
+		r.Header.Set(HeaderSession, "session-"+session)
+		r.Header.Set(HeaderRole, "donor")
+		w := httptest.NewRecorder()
+		relay.Handler().ServeHTTP(w, r)
+		return w.Code
+	}
+	for _, s := range [][2]string{{"192.0.2.1", "one-a"}, {"192.0.2.1", "one-b"}, {"192.0.2.2", "two-a"}} {
+		if code := open(s[0], s[1]); code != http.StatusAccepted {
+			t.Fatalf("%s: HTTP %d", s[1], code)
+		}
+	}
+	// One more would only swap which address holds two.
+	if code := open("192.0.2.2", "two-b"); code != http.StatusServiceUnavailable {
+		t.Fatalf("second session taken from an address with two: HTTP %d", code)
+	}
+}

@@ -80,7 +80,8 @@ Recommended starting topology (06 #12: two relays, more regional later):
   it drops sessions left unused for 30 seconds first. A relay full of sessions
   in use (`-max-sessions`, default 4096, or 1 GiB of waiting frames) drops one
   of the address that holds the most when an address that holds less needs
-  room, so many addresses together cannot keep others out. Behind a proxy, run it
+  room. When every address holds one, an address with none replaces one of
+  them, so many addresses together cannot keep others out. Behind a proxy, run it
   with `-trust-proxy` and have the proxy set `X-Forwarded-For`, or every client
   counts as local and is not limited. It keeps addresses in memory only, as
   digests under a random key, for as long as their sessions last.
