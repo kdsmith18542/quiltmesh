@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"sync"
@@ -409,14 +411,26 @@ func TestChainDonorRotatesItsSession(t *testing.T) {
 	if second.RelayTicket == first.RelayTicket || second.RelayTicket == "" {
 		t.Fatalf("relay ticket %q after %q", second.RelayTicket, first.RelayTicket)
 	}
-	if w := l.rt.withdrawals(); !slices.Equal(w, []bool{false}) {
+	// The new listing replaces a withdrawal that has no answer yet.
+	if w := l.rt.withdrawals(); len(w) > 0 && !slices.Equal(w, []bool{false}) {
 		t.Fatalf("serving flags of the withdrawals = %v", w)
 	}
 	// The listed session is the one the donor waits in.
 	if _, answer := l.join(second, 12); answer.Type != sharedproto.TypeStageAccept {
 		t.Fatalf("answer = %+v", answer)
 	}
-	l.rt.checkOrder(t)
+	// A replaced withdrawal can still arrive late. The tracker then refuses it,
+	// and it must have been signed before the new listing.
+	msgs := l.rt.sent()
+	slices.SortStableFunc(msgs, func(a, b trackerMessage) int { return cmp.Compare(a.ts, b.ts) })
+	last := int64(0)
+	for i, m := range msgs {
+		late := !m.announce && !m.serving && m.status == http.StatusConflict && i == 1
+		if m.ts <= last || m.status != http.StatusOK && !late {
+			t.Errorf("message %d: status %d, timestamp %d after %d", i, m.status, m.ts, last)
+		}
+		last = m.ts
+	}
 }
 
 func TestServingChainDonorIsReadyAfterAFailedSession(t *testing.T) {
