@@ -57,11 +57,11 @@ func TestLeaseManagerExpiryRenewAndFailClosed(t *testing.T) {
 	if err := m.Validate(l2.ID, t0.Add(2500*time.Millisecond)); err != nil {
 		t.Fatalf("renewed lease invalid at 2.5s: %v", err)
 	}
-	// Shorter TTL caps existing leases and removes the ability to keep old expiry.
+	// Shorter TTL cuts existing leases to it, from their last renewal.
 	if err := m.SetTTL(time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Validate(l2.ID, t0.Add(1500*time.Millisecond)); !errors.Is(err, ErrLeaseExpired) {
+	if err := m.Validate(l2.ID, t0.Add(2*time.Second)); !errors.Is(err, ErrLeaseExpired) {
 		t.Fatalf("shortened lease error = %v", err)
 	}
 	if err := m.SetTTL(0); err == nil {
@@ -495,5 +495,61 @@ func TestNetworkGateQuantumBudgetAndSnapshot(t *testing.T) {
 	if !snap.Envelope.SharedMode || snap.ActiveLeases != 1 || snap.CPU.WindowSpent != 250*time.Millisecond ||
 		snap.Envelope.Resources.Network.Enabled {
 		t.Fatalf("snapshot = %+v", snap)
+	}
+}
+
+// A share changed in the middle of a reply must not end the reply.
+func TestSettingsChangeKeepsARenewedLease(t *testing.T) {
+	now := time.Now()
+	env := DefaultEnvelope()
+	env.SharedMode = true
+	env.Resources.CPU.Enabled = true
+	g, err := New(env, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := g.GrantLease(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ttl := time.Duration(env.LeaseMs) * time.Millisecond
+	for range 10 {
+		now = now.Add(ttl / 2)
+		if _, err := g.RenewLease(l.ID, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := g.Envelope()
+	next.Resources.CPU.DutyPct /= 2
+	if _, err := g.ApplyNativeUpdate(next, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.RenewLease(l.ID, now.Add(ttl/2)); err != nil {
+		t.Fatalf("lease lost to a changed share: %v", err)
+	}
+}
+
+func TestShorterTTLCutsLeasesFromTheirLastRenewal(t *testing.T) {
+	now := time.Now()
+	m, err := NewLeaseManager(2 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := m.Grant(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if _, err := m.Renew(l.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetTTL(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(l.ID, now.Add(900*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(l.ID, now.Add(time.Second)); err == nil {
+		t.Fatal("lease outlived the shorter TTL")
 	}
 }

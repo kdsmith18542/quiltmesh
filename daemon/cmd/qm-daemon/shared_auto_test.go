@@ -286,6 +286,24 @@ func TestGPUFallsBackToCPU(t *testing.T) {
 	}
 }
 
+// The app's share covers both, also on a PC without a graphics card.
+func TestPCWithoutAGraphicsCardHelpsWithItsCPU(t *testing.T) {
+	f := newAutoFixture(t)
+	f.gov.env.Resources.GPU.Enabled, f.gov.env.Resources.GPU.VRAMBytes = true, autoGiB
+	f.a.allowance = func(_ governor.Envelope, r governor.ResourceKind) (uint64, bool) {
+		return f.mem, r == governor.ResourceCPU
+	}
+	f.step()
+	if _, started, _ := f.counts(); started != 1 || f.last().Resource != "cpu" {
+		t.Fatal(started, f.a.Status())
+	}
+	f.a.running.plan.Chain.state.set(phaseReady)
+	f.step()
+	if s := f.a.Status(); s.State != "helping" || s.Reason != "" {
+		t.Fatalf("status %+v", s)
+	}
+}
+
 func TestDonorRestsWhenItsStageDoesNotLoad(t *testing.T) {
 	f := newAutoFixture(t)
 	f.step()

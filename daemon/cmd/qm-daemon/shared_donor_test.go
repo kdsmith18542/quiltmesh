@@ -453,6 +453,10 @@ func TestChainDonorUsesGPURuntimeForGPUAssignments(t *testing.T) {
 			if o.RuntimeDir != wantDir || o.Selection != tc.sel {
 				t.Fatalf("runtime %q selection %q, want %q / %q", o.RuntimeDir, o.Selection, wantDir, tc.sel)
 			}
+			// The meter stops what it cannot measure, so only GPU work goes there.
+			if metered := plan.Chain.tracker != nil; metered != (tc.resource == governor.ResourceGPU) {
+				t.Fatalf("metered = %v", metered)
+			}
 			if tc.resource == governor.ResourceGPU && (!o.GPU || o.GPULayers != -1) {
 				t.Fatalf("GPU options = %+v", o)
 			}

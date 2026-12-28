@@ -726,3 +726,12 @@ func TestLinuxSandboxExtraBindPorts(t *testing.T) {
 		t.Fatalf("binds = %q, want %q (stderr %q)", got, want, stderr.String())
 	}
 }
+
+func TestMemoryLimitIsReadBackInWholePages(t *testing.T) {
+	page := uint64(os.Getpagesize())
+	for n, want := range map[uint64]uint64{3 * page: 3 * page, 3*page + 1: 3 * page, 4*page - 1: 3 * page} {
+		if got := kernelMemoryMax(n); got != strconv.FormatUint(want, 10) {
+			t.Errorf("kernelMemoryMax(%d) = %s, want %d", n, got, want)
+		}
+	}
+}

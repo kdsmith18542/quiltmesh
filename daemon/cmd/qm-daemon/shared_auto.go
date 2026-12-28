@@ -162,7 +162,10 @@ func (a *autoDonor) step(ctx context.Context) {
 		a.gpuBad.Store(false)
 	}
 	if env.Resources.GPU.Enabled && env.Resources.GPU.VRAMBytes > 0 && !a.gpuBad.Load() {
-		resource = governor.ResourceGPU
+		// The share covers both, so a PC without a usable card comes here too.
+		if _, ok := a.allowance(env, governor.ResourceGPU); ok {
+			resource = governor.ResourceGPU
+		}
 	}
 	if r := a.running; r != nil && a.gpuBad.Load() && r.plan.Resource == governor.ResourceGPU {
 		a.stop()
