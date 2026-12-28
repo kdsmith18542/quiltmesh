@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stagebroker"
@@ -145,12 +146,36 @@ func startChainStage(spec stagebroker.ChainSpec) (stagebroker.Helper, error) {
 	}
 	_ = stdinR.Close()
 	_ = stdoutW.Close()
-	// The planner is a short-lived, read-only process that builds the model
-	// graph and peaks well above a small donor share (about 1.6 GiB for
-	// Qwen3 8B). Assigning it to the daemon's capped job kills the whole
-	// daemon as soon as planning starts, so only serving stages stay under
-	// the donation job limits.
-	if spec.ParentJob != 0 && !isChainPlanner(spec.Args) {
+	// Serving stages stay under the daemon's donation job limits. The planner
+	// is a short-lived, read-only process that peaks above a small donor
+	// share (about 1.65 GiB for Qwen3 8B), so it gets its own fixed-ceiling,
+	// time-limited job: hitting either limit ends only the planner.
+	var cleanup func()
+	if isChainPlanner(spec.Args) {
+		plannerJob, port, watchDone, err := newChainPlannerJob(chainPlannerMemoryLimit, chainPlannerTimeLimit)
+		if err != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+			_ = stdinW.Close()
+			_ = stdoutR.Close()
+			return nil, fmt.Errorf("chain stage: planner job: %w", err)
+		}
+		if err := assignChainStageJob(uintptr(plannerJob), cmd.Process.Pid); err != nil {
+			destroyWindowsJob(plannerJob, port, watchDone)
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+			_ = stdinW.Close()
+			_ = stdoutR.Close()
+			return nil, fmt.Errorf("chain stage: planner job: %w", err)
+		}
+		timer := time.AfterFunc(chainPlannerTimeLimit, func() {
+			_ = windows.TerminateJobObject(plannerJob, 3)
+		})
+		cleanup = func() {
+			timer.Stop()
+			destroyWindowsJob(plannerJob, port, watchDone)
+		}
+	} else if spec.ParentJob != 0 {
 		if err := assignChainStageJob(spec.ParentJob, cmd.Process.Pid); err != nil {
 			_ = cmd.Process.Kill()
 			_, _ = cmd.Process.Wait()
@@ -159,7 +184,7 @@ func startChainStage(spec stagebroker.ChainSpec) (stagebroker.Helper, error) {
 			return nil, fmt.Errorf("chain stage: daemon job: %w", err)
 		}
 	}
-	h := &chainStageHelper{cmd: cmd, pid: cmd.Process.Pid, stdin: stdinW, stdout: stdoutR, done: make(chan struct{})}
+	h := &chainStageHelper{cmd: cmd, pid: cmd.Process.Pid, stdin: stdinW, stdout: stdoutR, done: make(chan struct{}), cleanup: cleanup}
 	go func() {
 		err := cmd.Wait()
 		if cmd.ProcessState != nil {
@@ -168,9 +193,54 @@ func startChainStage(spec stagebroker.ChainSpec) (stagebroker.Helper, error) {
 		if err != nil && h.exitCode == 0 {
 			h.exitCode = 1
 		}
+		if h.cleanup != nil {
+			h.cleanup()
+		}
 		close(h.done)
 	}()
 	return h, nil
+}
+
+const (
+	// chainPlannerMemoryLimit is a fixed ceiling for Skippy's read-only
+	// planner, independent of the donor's share. Qwen3 8B needs about 1.65
+	// GiB; 3 GiB leaves headroom while containing a runaway or hostile plan.
+	chainPlannerMemoryLimit = uint64(3 << 30)
+	// chainPlannerTimeLimit matches the daemon's planner timeout.
+	chainPlannerTimeLimit = 2 * time.Minute
+)
+
+// newChainPlannerJob creates a dedicated Job Object for the planner with a
+// job-memory ceiling, an active-process limit of one, a job user-time limit and
+// the supervisor's memory-limit completion-port watchdog. wallTime also arms a
+// wall-clock termination in callers.
+func newChainPlannerJob(memoryBytes uint64, wallTime time.Duration) (windows.Handle, windows.Handle, chan struct{}, error) {
+	job, port, watchDone, err := newWindowsJob(Config{MemoryBytes: memoryBytes})
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	var ext windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&ext)), uint32(unsafe.Sizeof(ext)), nil); err != nil {
+		destroyWindowsJob(job, port, watchDone)
+		return 0, 0, nil, fmt.Errorf("planner job limits: %w", err)
+	}
+	ext.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_TIME | windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+	ext.BasicLimitInformation.ActiveProcessLimit = 1
+	if wallTime <= 0 {
+		wallTime = time.Second
+	}
+	ticks := int64(wallTime / (100 * time.Nanosecond))
+	if ticks <= 0 {
+		ticks = 1
+	}
+	ext.BasicLimitInformation.PerJobUserTimeLimit = ticks
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&ext)), uint32(unsafe.Sizeof(ext))); err != nil {
+		destroyWindowsJob(job, port, watchDone)
+		return 0, 0, nil, fmt.Errorf("planner job time limit: %w", err)
+	}
+	return job, port, watchDone, nil
 }
 
 func isChainPlanner(args []string) bool {
@@ -419,6 +489,7 @@ type chainStageHelper struct {
 	exitCode int
 	filesOne sync.Once
 	killOne  sync.Once
+	cleanup  func()
 }
 
 func (h *chainStageHelper) PID() int              { return h.pid }

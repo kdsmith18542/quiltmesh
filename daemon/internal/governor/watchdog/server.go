@@ -33,6 +33,9 @@ type ServerConfig struct {
 	// defaults to nvidia-smi sampling and OS process kill).
 	GPUSampler  hardware.GPUSampler
 	KillProcess func(pid int) error
+	// HostMetered measures the connection outside the daemon sandbox so a
+	// sandboxed daemon can use the answer even when its own probe fails.
+	HostMetered func() hardware.MeteredState
 }
 
 // Server is the authoritative watchdog governor. It owns envelope persistence,
@@ -57,6 +60,7 @@ type Server struct {
 	guardLogged  bool
 	sandbox      any
 	onEnvelope   func(governor.Envelope)
+	hostMetered  func() hardware.MeteredState
 }
 
 // NewServer opens the persisted envelope and creates the watchdog server.
@@ -92,14 +96,15 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		store:      cfg.Store,
-		gov:        gov,
-		activity:   act,
-		apiToken:   cfg.APIToken,
-		nativeTok:  cfg.NativeToken,
-		guardTTL:   ttl,
-		now:        now,
-		instanceID: id,
+		store:       cfg.Store,
+		gov:         gov,
+		activity:    act,
+		apiToken:    cfg.APIToken,
+		nativeTok:   cfg.NativeToken,
+		guardTTL:    ttl,
+		now:         now,
+		instanceID:  id,
+		hostMetered: cfg.HostMetered,
 	}
 	monitor, err := governor.NewResourceMonitor(governor.ResourceMonitorConfig{
 		Governor: gov,
@@ -178,6 +183,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/envelope/native", s.handleEnvelopeNative)
 	mux.HandleFunc("PUT /v1/guards", s.handleGuardsPut)
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
+	mux.HandleFunc("GET /v1/host/metered", s.handleHostMetered)
 	mux.HandleFunc("POST /v1/admit", s.handleAdmit)
 	mux.HandleFunc("POST /v1/quantum", s.handleQuantum)
 	mux.HandleFunc("POST /v1/preempt", s.handlePreempt)
@@ -367,6 +373,17 @@ func (s *Server) handleGuardsPut(w http.ResponseWriter, r *http.Request) {
 		"allowed": allowed,
 		"reason":  reason,
 	})
+}
+
+func (s *Server) handleHostMetered(w http.ResponseWriter, r *http.Request) {
+	state := hardware.MeteredUnknown
+	if s.hostMetered != nil {
+		state = s.hostMetered()
+	}
+	if state != hardware.MeteredYes && state != hardware.MeteredNo {
+		state = hardware.MeteredUnknown
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"metered": state})
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {

@@ -353,7 +353,7 @@ func (m *Manager) saveLocked() error {
 		_ = tmp.Close()
 		_ = os.Remove(name)
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := securefile.Restrict(name); err != nil {
 		cleanup()
 		return err
 	}
@@ -373,7 +373,7 @@ func (m *Manager) saveLocked() error {
 		_ = os.Remove(name)
 		return err
 	}
-	return os.Chmod(m.indexPath, 0o600)
+	return securefile.Restrict(m.indexPath)
 }
 
 // SetLimits updates the envelope disk policy; call Enforce to evict excess.
@@ -510,6 +510,11 @@ func copyVerifiedFile(src SourceFile, dst string) (File, error) {
 	defer in.Close()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
+		return File{}, err
+	}
+	if err := securefile.Restrict(dst); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
 		return File{}, err
 	}
 	h := sha256.New()

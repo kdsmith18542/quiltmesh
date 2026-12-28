@@ -1,7 +1,7 @@
 // Package sharednode implements production requester/donor protocol drivers
 // over any sharednet-style encrypted relay link. It separates the requester
-// and donor roles (unlike the in-process sharedrun harness) so they can run in
-// different processes/machines: the donor admits requests, runs a token
+// and donor roles so they can run in different processes/machines: the donor
+// admits requests, runs a token
 // executor (wired to infer.Manager in the daemon), and streams encrypted
 // output batches; the requester needs no model file.
 package sharednode

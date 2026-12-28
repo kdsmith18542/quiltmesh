@@ -51,13 +51,25 @@ type sliceSelection struct {
 	file fs.FileInfo
 }
 
+// sliceFileInfo stats path through an open handle so Windows snapshots the
+// file identity. os.Stat alone reads the ID lazily from the path later, which
+// makes os.SameFile wrong after a file is replaced at the same path.
+func sliceFileInfo(path string) (fs.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
+}
+
 // current reports whether the selection is for this range and the slice it was
 // made for is still at path.
 func (s *sliceSelection) current(path string, start, end uint64) bool {
 	if s == nil || s.start != start || s.end != end {
 		return false
 	}
-	info, err := os.Stat(path)
+	info, err := sliceFileInfo(path)
 	return err == nil && os.SameFile(info, s.file) && info.Size() == s.file.Size()
 }
 
@@ -287,7 +299,7 @@ func (p *sharedDonorPlan) selectSlice(ctx context.Context, deps sliceDeps) error
 		}
 	}
 
-	info, err := os.Stat(c.Slice)
+	info, err := sliceFileInfo(c.Slice)
 	if err != nil {
 		return err
 	}
@@ -327,7 +339,7 @@ func (f *tileFile) fetchVerified(ctx context.Context, deps sliceDeps, tiles []ma
 			return err
 		}
 		// Taken before hashing, so that a write during it is noticed later.
-		info, err := os.Stat(f.path)
+		info, err := sliceFileInfo(f.path)
 		if err != nil {
 			return err
 		}

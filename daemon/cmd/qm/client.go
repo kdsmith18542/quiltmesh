@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,8 @@ const (
 	exitFailed      = 1
 	exitUsage       = 2
 	exitUnavailable = 3
+	exitApproval    = 4
+	exitNoRoute     = 5
 )
 
 const (
@@ -45,6 +48,10 @@ func exitCode(err error) int {
 	var e *exitError
 	if errors.As(err, &e) {
 		return e.code
+	}
+	var ae *apiError
+	if errors.As(err, &ae) && ae.status == http.StatusForbidden {
+		return exitApproval
 	}
 	return exitFailed
 }
@@ -165,4 +172,121 @@ func (e *apiError) Error() string { return e.msg }
 func isNotFound(err error) bool {
 	var e *apiError
 	return errors.As(err, &e) && e.status == http.StatusNotFound
+}
+
+// stdinReader and stdinTerminal are package variables so tests can drive
+// prompts and approval checks without a real terminal.
+var (
+	stdinReader   io.Reader = os.Stdin
+	stdinTerminal           = func() bool {
+		info, err := os.Stdin.Stat()
+		return err == nil && info.Mode()&os.ModeCharDevice != 0
+	}
+)
+
+func (c *client) newRequest(ctx context.Context, method, path string, in any, headers map[string]string) (*http.Request, error) {
+	var body io.Reader
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return nil, failf(exitUsage, "could not prepare the request")
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return nil, failf(exitUsage, "the daemon's address is not valid")
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return req, nil
+}
+
+func (c *client) clientFor(stream bool) *http.Client {
+	if !stream {
+		return c.http
+	}
+	cp := *c.http
+	cp.Timeout = 0
+	return &cp
+}
+
+// do sends one request and returns a successful response with its body open.
+func (c *client) do(ctx context.Context, stream bool, method, path string, in any, headers map[string]string) (*http.Response, error) {
+	req, err := c.newRequest(ctx, method, path, in, headers)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.clientFor(stream).Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, failf(exitFailed, "stopped")
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			if ctx.Err() != nil {
+				return nil, failf(exitFailed, "stopped")
+			}
+			return nil, failf(exitUnavailable, "Quiltmesh took too long to answer")
+		}
+		return nil, failf(exitUnavailable, "Quiltmesh isn't answering; is it still running?")
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		return nil, failf(exitUnavailable, "Quiltmesh refused the saved access token; restart it")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		var body struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &body) != nil || body.Error == "" {
+			body.Error = http.StatusText(resp.StatusCode)
+		}
+		return nil, &apiError{resp.StatusCode, body.Error}
+	}
+	return resp, nil
+}
+
+func (c *client) decodeResponse(resp *http.Response, out any) error {
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil || len(raw) > maxResponseBytes {
+		return failf(exitUnavailable, "Quiltmesh's answer could not be read")
+	}
+	if out != nil && json.Unmarshal(raw, out) != nil {
+		return failf(exitUnavailable, "Quiltmesh's answer was not understood")
+	}
+	return nil
+}
+
+func (c *client) doJSON(ctx context.Context, method, path string, in, out any) error {
+	resp, err := c.do(ctx, false, method, path, in, nil)
+	if err != nil {
+		return err
+	}
+	return c.decodeResponse(resp, out)
+}
+
+func (c *client) doJSONStatus(ctx context.Context, method, path string, in, out any) (int, error) {
+	resp, err := c.do(ctx, false, method, path, in, nil)
+	if err != nil {
+		return 0, err
+	}
+	status := resp.StatusCode
+	return status, c.decodeResponse(resp, out)
+}
+
+func (c *client) doNative(ctx context.Context, method, path string, in, out any, token string) error {
+	resp, err := c.do(ctx, false, method, path, in, map[string]string{"X-QM-Native-Approval": token})
+	if err != nil {
+		return err
+	}
+	return c.decodeResponse(resp, out)
 }

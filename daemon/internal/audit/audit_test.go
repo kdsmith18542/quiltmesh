@@ -14,6 +14,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/cbor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"runtime"
 )
 
 func testKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, string) {
@@ -117,9 +118,11 @@ func TestDenyRecordSignVerifyAndStore(t *testing.T) {
 		t.Fatalf("future record error = %v", err)
 	}
 	// File is private 0600 and reload verifies signatures again.
-	info, err := os.Stat(storePath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("denylist mode = %v err=%v", info.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(storePath)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("denylist mode = %v err=%v", info.Mode().Perm(), err)
+		}
 	}
 	reopened, err := OpenDenyStore(DenyStoreConfig{Path: storePath, TrustedAuditors: []string{auditorID}, Now: func() time.Time { return now }})
 	if err != nil || !reopened.IsDenied(donorID) || len(reopened.Entries()) != 1 {

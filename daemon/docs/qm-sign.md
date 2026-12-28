@@ -8,6 +8,7 @@ go build -p 8 -o qm-sign ./cmd/qm-sign
 ./qm-sign keygen -out log.key.json -transparency-roots log-roots.json
 ./qm-sign manifest  -key tiler.key.json -in manifest.json  -out signed/manifests/model.json
 ./qm-sign tiler-list -key index.key.json -in tiler-list.json -out signed/tiler-list.json
+./qm-sign catalogue -key catalog.key.json -in catalogue.json -out catalogue.dsse.json
 ./qm-sign tombstone -key tiler.key.json -in tombstone.json -out signed/tombstones/t.json
 ./qm-sign role-cert -key operator-root.key.json -in role-cert.json -out signed/role-cert.dsse.json
 ./qm-sign role-revoke -key operator-root.key.json -in revocation.json -out signed/revocation.dsse.json

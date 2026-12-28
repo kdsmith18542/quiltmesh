@@ -15,6 +15,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/warmroute"
+	"runtime"
 )
 
 func testDonor(t *testing.T) string {
@@ -73,9 +74,11 @@ func TestQMRouteCLIPlanAndReplan(t *testing.T) {
 	if !strings.Contains(out.String(), "wrote "+planPath) {
 		t.Fatalf("plan output = %s", out.String())
 	}
-	info, err := os.Stat(planPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("plan file mode = %v err=%v", info.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(planPath)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("plan file mode = %v err=%v", info.Mode().Perm(), err)
+		}
 	}
 	raw, err := os.ReadFile(planPath)
 	if err != nil {

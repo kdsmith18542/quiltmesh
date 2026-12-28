@@ -323,7 +323,7 @@ func (c *testClock) now() time.Time          { return time.Unix(0, c.ns.Load()).
 func (c *testClock) advance(d time.Duration) { c.ns.Add(int64(d)) }
 
 func activeGuards() governor.GuardState {
-	return governor.GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true}
+	return governor.GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, MeteredKnown: true}
 }
 
 // chainEnvelope lets a chain donor run on the CPU.

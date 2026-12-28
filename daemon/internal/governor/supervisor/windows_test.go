@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/localexec"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/stageprobe"
 	"golang.org/x/sys/windows"
@@ -99,6 +100,11 @@ func runWindowsHelper(mode string) int {
 		}
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return 0
+	case "metered":
+		if p := os.Getenv("QM_WIN_STATE"); p != "" {
+			_ = os.WriteFile(filepath.Join(p, "metered.txt"), []byte(hardware.DetectMetered()), 0o600)
+		}
+		return 0
 	case "probe":
 		var res winHelperResult
 		if p := os.Getenv("QM_WIN_SECRET"); p != "" {
@@ -125,6 +131,23 @@ func runWindowsHelper(mode string) int {
 		}
 		raw, _ := json.Marshal(res)
 		_, _ = os.Stdout.Write(append(raw, '\n'))
+		return 0
+	case "planner-over":
+		// Touch memory above the planner job ceiling; the job watchdog should
+		// end only this process.
+		var held [][]byte
+		const chunk = 32 << 20
+		for i := 0; i < 120; i++ { // 3.75 GiB, above the 3 GiB ceiling
+			buf := make([]byte, chunk)
+			for j := 0; j < len(buf); j += 4096 {
+				buf[j] = byte(i)
+			}
+			held = append(held, buf)
+		}
+		runtime.KeepAlive(held)
+		return 3
+	case "planner-sleep":
+		time.Sleep(30 * time.Second)
 		return 0
 	case "spawn":
 		child := exec.Command(os.Args[0])

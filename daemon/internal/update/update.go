@@ -395,7 +395,7 @@ func (m *Manager) saveLocked() error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
+	if err := securefile.Restrict(tmp); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -403,7 +403,7 @@ func (m *Manager) saveLocked() error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Chmod(m.path, 0o600)
+	return securefile.Restrict(m.path)
 }
 
 // Observe verifies a release and records its first-seen time. It returns

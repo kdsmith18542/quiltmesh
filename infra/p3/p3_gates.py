@@ -54,8 +54,8 @@ SUITE = [
     {
         "name": "donor_privacy",
         "gate": "3a donor learns no IP / canary sweep",
-        "pkg": "./internal/sharedrun",
-        "run": "TestP4P5WholeModelEncryptedFlowReceiptAuditAndCanary",
+        "pkg": "./internal/sharednet",
+        "run": "TestP4P5LoopbackTLSRelayOnlyEncryptedPeersAndCanary",
     },
     {
         "name": "mode_boundary",

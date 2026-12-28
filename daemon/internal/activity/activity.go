@@ -299,9 +299,9 @@ func (l *Log) saveLocked(events []Event) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := securefile.Restrict(tmpName); err != nil {
 		cleanup()
-		return fmt.Errorf("activity: chmod temp: %w", err)
+		return fmt.Errorf("activity: restrict temp: %w", err)
 	}
 	if _, err := tmp.Write(raw); err != nil {
 		cleanup()
@@ -319,8 +319,8 @@ func (l *Log) saveLocked(events []Event) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("activity: replace log: %w", err)
 	}
-	if err := os.Chmod(l.path, 0o600); err != nil {
-		return fmt.Errorf("activity: chmod log: %w", err)
+	if err := securefile.Restrict(l.path); err != nil {
+		return fmt.Errorf("activity: restrict log: %w", err)
 	}
 	return nil
 }

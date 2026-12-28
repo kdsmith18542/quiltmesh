@@ -123,7 +123,7 @@ func (l *LocalLog) saveLocked() error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
+	if err := securefile.Restrict(tmp); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -131,7 +131,7 @@ func (l *LocalLog) saveLocked() error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Chmod(l.path, 0o600)
+	return securefile.Restrict(l.path)
 }
 
 // Append adds one manifest digest at the end of the log and persists it.

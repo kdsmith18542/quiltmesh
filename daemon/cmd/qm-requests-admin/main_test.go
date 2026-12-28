@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/requests"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
+	"runtime"
 )
 
 func TestRequestsAdminCLIWorkflow(t *testing.T) {
@@ -34,7 +36,7 @@ func TestRequestsAdminCLIWorkflow(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 	tokenPath := filepath.Join(dir, "admin.token")
-	if err := os.WriteFile(tokenPath, []byte("admin-secret\n"), 0o600); err != nil {
+	if err := securefile.Write(tokenPath, []byte("admin-secret\n")); err != nil {
 		t.Fatal(err)
 	}
 	manifest := "man:" + strings.Repeat("ab", 32)
@@ -72,15 +74,17 @@ func TestRequestsAdminCLIWorkflow(t *testing.T) {
 
 func TestRequestsAdminCLISecurityValidation(t *testing.T) {
 	dir := t.TempDir()
-	badToken := filepath.Join(dir, "open.token")
-	if err := os.WriteFile(badToken, []byte("secret"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := newAdminCLI("http://127.0.0.1:8788", badToken); err == nil {
-		t.Fatal("accepted group/world-readable admin token")
+	if runtime.GOOS != "windows" {
+		badToken := filepath.Join(dir, "open.token")
+		if err := os.WriteFile(badToken, []byte("secret"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newAdminCLI("http://127.0.0.1:8788", badToken); err == nil {
+			t.Fatal("accepted group/world-readable admin token")
+		}
 	}
 	goodToken := filepath.Join(dir, "good.token")
-	if err := os.WriteFile(goodToken, []byte("secret"), 0o600); err != nil {
+	if err := securefile.Write(goodToken, []byte("secret")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := newAdminCLI("http://requests.example:8788", goodToken); err == nil {

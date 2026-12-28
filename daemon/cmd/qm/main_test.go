@@ -18,6 +18,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
@@ -91,6 +92,12 @@ func (d *fakeDaemon) config(t *testing.T, cfg any, mode os.FileMode) {
 	t.Helper()
 	raw, _ := json.Marshal(cfg)
 	path := filepath.Join(d.dir, "daemon.json")
+	if mode == 0o600 {
+		if err := securefile.Write(path, raw); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if err := os.WriteFile(path, raw, mode); err != nil {
 		t.Fatal(err)
 	}

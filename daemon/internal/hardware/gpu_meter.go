@@ -62,13 +62,16 @@ type NVIDIASampler struct {
 	Now func() time.Time
 }
 
-// DefaultGPUSampler returns the production sampler chain: NVIDIA nvidia-smi
-// first, then Linux amdgpu sysfs busy/VRAM metrics (no per-process attribution,
-// so active GPU donation fails closed there). On hosts with neither it reports
-// ErrGPUMeteringUnavailable, and the resource monitor reports that honestly/
-// fails closed for active GPU donation.
+// DefaultGPUSampler returns the production sampler chain. On Linux and macOS
+// it uses NVIDIA nvidia-smi first, then Linux amdgpu sysfs busy/VRAM metrics
+// (no per-process attribution, so active GPU donation fails closed there). On
+// Windows it uses the Windows GPU performance counters, which cover NVIDIA,
+// AMD and Intel adapters and provide per-process dedicated memory. On hosts
+// with no supported sampler it reports ErrGPUMeteringUnavailable, and the
+// resource monitor reports that honestly and fails closed for active GPU
+// donation.
 func DefaultGPUSampler() GPUSampler {
-	return &FallbackGPUSampler{Samplers: []GPUSampler{&NVIDIASampler{}, &AMDSysfsSampler{}}}
+	return defaultGPUSampler()
 }
 
 func (s *NVIDIASampler) Sample(ctx context.Context) (GPUSample, error) {

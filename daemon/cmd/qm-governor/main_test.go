@@ -128,8 +128,8 @@ func TestGovernorProcessPersistenceAndFailClosedLeases(t *testing.T) {
 	if strings.Contains(string(cfgRaw), nativeToken) {
 		t.Fatal("governor config leaked native approval token")
 	}
-	if st, err := os.Stat(nativePath); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("native token mode = %v err=%v", st.Mode().Perm(), err)
+	if st, err := os.Stat(nativePath); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
+		t.Fatalf("native token mode = %v err=%v", st, err)
 	}
 	if _, err := os.Stat(filepath.Join(daemonStateDir, "native-approval.token")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("governor wrote native token into daemon state dir")
@@ -154,11 +154,11 @@ func TestGovernorProcessPersistenceAndFailClosedLeases(t *testing.T) {
 		t.Fatalf("native Shared enable = %+v err=%v", updated, err)
 	}
 	envPath := filepath.Join(stateDir, "envelope.json")
-	if st, err := os.Stat(envPath); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("governor envelope file mode = %v err=%v", st.Mode().Perm(), err)
+	if st, err := os.Stat(envPath); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
+		t.Fatalf("governor envelope file mode = %v err=%v", st, err)
 	}
 
-	guards := governor.GuardState{IdleKnown: true, IdleFor: 10 * time.Minute, PowerKnown: true}
+	guards := governor.GuardState{IdleKnown: true, IdleFor: 10 * time.Minute, PowerKnown: true, MeteredKnown: true}
 	if err := client.ReportGuards(guards); err != nil {
 		t.Fatal(err)
 	}

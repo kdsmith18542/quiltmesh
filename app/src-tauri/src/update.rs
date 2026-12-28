@@ -63,6 +63,9 @@ pub async fn update_check(app: AppHandle) -> Result<UpdateCheck, String> {
     if !supported(&app) {
         return Ok(UpdateCheck { version: None });
     }
+    // Fetch the signed model catalogue alongside the update check; it is off
+    // when update checks are off and failures never affect this result.
+    crate::refresh_catalogue_in_background();
     let found = tokio::time::timeout(CHECK_TIMEOUT, newer(&app))
         .await
         .map_err(|_| "the update server did not answer".to_string())??;

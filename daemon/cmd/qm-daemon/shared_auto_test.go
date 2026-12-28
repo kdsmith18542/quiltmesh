@@ -387,7 +387,7 @@ func TestAutoDonorPausedByUser(t *testing.T) {
 	f := newAutoFixture(t)
 	paused := false
 	f.a.guards = func() governor.GuardState {
-		return governor.GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, Paused: paused}
+		return governor.GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, MeteredKnown: true, Paused: paused}
 	}
 	if why := f.a.pausedBy(); why != "" {
 		t.Fatalf("paused by %q, want nothing", why)

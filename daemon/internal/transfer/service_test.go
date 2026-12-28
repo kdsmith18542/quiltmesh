@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/fakesidecar"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
@@ -35,9 +35,6 @@ import (
 )
 
 func TestSidecarCrashReseedsOptedInModels(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -56,33 +53,7 @@ func TestSidecarCrashReseedsOptedInModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "fake.log")
-	scriptPath := filepath.Join(dir, "fake-sidecar.sh")
-	// First process answers seed, then crashes after a second. Later
-	// processes stay alive and answer IPC until stdin closes.
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$cmd" in
-    seed)
-      printf 'seed\n' >> "` + logPath + `"
-      printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-      if [ ! -f "` + dir + `/crashed" ]; then
-        : > "` + dir + `/crashed"
-        sleep 1
-        exit 1
-      fi
-      ;;
-    set_rate) printf 'set_rate\n' >> "` + logPath + `"; printf '{"ev":"ack","id":%s}\n' "$id" ;;
-    stop_seed) printf '{"ev":"ack","id":%s}\n' "$id" ;;
-    discover) printf '{"ev":"peers","id":%s,"peers":[]}\n' "$id" ;;
-    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
-  esac
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CrashMarker: filepath.Join(dir, "crashed"), NameLog: logPath, NameLogOnly: []string{"seed", "set_rate"}})
 	svc := New(Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
@@ -192,32 +163,12 @@ func TestMonthlyUploadQuotaStopsSeedingAndResets(t *testing.T) {
 }
 
 func TestSidecarUploadEventsRecorded(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptPath := filepath.Join(dir, "fake-upload-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$cmd" in
-    set_rate)
-      printf '{"ev":"ack","id":%s}\n' "$id"
-      printf '{"ev":"upload","bytes":12345}\n'
-      printf '{"ev":"download","bytes":4321}\n'
-      ;;
-    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
-  esac
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{UploadOnRate: true})
 	svc := New(Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
@@ -245,26 +196,13 @@ done
 }
 
 func TestSidecarReceivesRelayURLs(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	envPath := filepath.Join(dir, "relays.txt")
-	scriptPath := filepath.Join(dir, "fake-relay-sidecar.sh")
-	script := `#!/bin/sh
-printf '%s' "$QUILTMESH_RELAYS" > "` + envPath + `"
-while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  printf '{"ev":"ack","id":%s}\n' "$id"
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{EnvOut: map[string]string{"QUILTMESH_RELAYS": envPath}})
 	svc := New(Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
@@ -292,9 +230,6 @@ done
 }
 
 func TestSeedingUsesConfiguredPeerPort(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -313,22 +248,7 @@ func TestSeedingUsesConfiguredPeerPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmdsPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-port-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "` + cmdsPath + `"
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: cmdsPath})
 	svc := New(Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
@@ -360,9 +280,6 @@ done
 }
 
 func TestBatteryPausesAndResumesSeeding(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -381,22 +298,7 @@ func TestBatteryPausesAndResumesSeeding(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-battery-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  printf '%s\n' "$cmd" >> "` + logPath + `"
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{NameLog: logPath})
 	var battery atomic.Bool
 	svc := New(Config{
 		OnMetered:   func() bool { return false },
@@ -451,9 +353,6 @@ done
 }
 
 func TestSeedingAnnouncesSignedTrackerTicket(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -471,21 +370,7 @@ func TestSeedingAnnouncesSignedTrackerTicket(t *testing.T) {
 	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
 		t.Fatal(err)
 	}
-	scriptPath := filepath.Join(dir, "fake-announce-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"ticket-a","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{SeedTicket: `{"id":"ticket-a","addrs":[]}`})
 	got := make(chan tracker.AnnounceRequest, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v0/announce" && r.Method == http.MethodPost {
@@ -678,9 +563,6 @@ func TestSeedingAnnounceAttachesVerifiedOperatorCredential(t *testing.T) {
 }
 
 func TestSeedingReannouncesAtTrackerIntervalAndStops(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -698,21 +580,7 @@ func TestSeedingReannouncesAtTrackerIntervalAndStops(t *testing.T) {
 	if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: 16}); err != nil {
 		t.Fatal(err)
 	}
-	scriptPath := filepath.Join(dir, "fake-reannounce-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"ticket-a","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{SeedTicket: `{"id":"ticket-a","addrs":[]}`})
 	announces := make(chan tracker.AnnounceRequest, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v0/announce" && r.Method == http.MethodPost {
@@ -819,31 +687,13 @@ func TestTrackerAnnounceInterval(t *testing.T) {
 }
 
 func TestFetchTilesSharedAndOutboardCommands(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-shared-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  printf '%s\n' "$line" >> "` + logPath + `"
-  case "$cmd" in
-    outboard) printf '{"ev":"outboard","id":%s,"outboard":"AQID"}\n' "$id" ;;
-    fetch) printf '{"ev":"done","id":%s,"ok":true,"missing":[]}\n' "$id" ;;
-    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
-  esac
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath})
 	svc := New(Config{
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -903,32 +753,13 @@ done
 }
 
 func TestDiscoverPeersMergesPeerExchange(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "peers.log")
-	scriptPath := filepath.Join(dir, "fake-peers-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$cmd" in
-    peers)
-      printf '%s\n' "$line" >> "` + logPath + `"
-      printf '{"ev":"peers","id":%s,"peers":[{"id":"peer-a","addrs":[]},{"id":"peer-b","addrs":[]}]}\n' "$id"
-      ;;
-    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
-  esac
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath, CmdLogOnly: []string{"peers"}, PeersExchange: `[{"id":"peer-a","addrs":[]},{"id":"peer-b","addrs":[]}]`})
 	trackerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"peers":[{"ticket":{"id":"peer-a","addrs":[]}},{"ticket":{"id":"peer-c","addrs":[]}}],"interval":1800}`))
@@ -1032,9 +863,6 @@ func TestReciprocityPrioritiesExposeLedgerPeers(t *testing.T) {
 }
 
 func TestFetchTilesSyncsReciprocityAndManifestToSidecar(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	ledger, localKey, peerHex := newServedByPeerLedger(t, now, 2<<30)
 	dir := t.TempDir()
@@ -1043,21 +871,7 @@ func TestFetchTilesSyncsReciprocityAndManifestToSidecar(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-schedule-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  printf '%s\n' "$line" >> "` + logPath + `"
-  case "$cmd" in
-    fetch) printf '{"ev":"done","id":%s,"ok":true,"missing":[]}\n' "$id" ;;
-    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
-  esac
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath})
 	man := "man:" + strings.Repeat("ab", 32)
 	svc := New(Config{
 		Store:       st,
@@ -1146,9 +960,6 @@ func TestMergePeerTicketsCapsExchangeAtTwenty(t *testing.T) {
 }
 
 func TestIdleOnlyPausesAndResumesSeeding(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -1167,22 +978,7 @@ func TestIdleOnlyPausesAndResumesSeeding(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-idle-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  printf '%s\n' "$cmd" >> "` + logPath + `"
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{NameLog: logPath})
 	var idle atomic.Bool
 	idle.Store(true)
 	svc := New(Config{
@@ -1241,9 +1037,6 @@ done
 }
 
 func TestCacheBackedSeedingRequiresStorageConsentAndStopsWhenDisabled(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
@@ -1285,22 +1078,7 @@ func TestCacheBackedSeedingRequiresStorageConsentAndStopsWhenDisabled(t *testing
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "seed-cmds.log")
-	scriptPath := filepath.Join(dir, "fake-cache-seed-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "` + logPath + `"
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath})
 	svc := New(Config{
 		OnMetered: func() bool { return false }, OnIdle: func() bool { return true }, OnBattery: func() bool { return false },
 		Entries: []catalog.Entry{entry}, Store: st, SidecarPath: scriptPath, Cache: cacheMgr,
@@ -1316,7 +1094,14 @@ done
 	for {
 		raw, _ := os.ReadFile(logPath)
 		if strings.Contains(string(raw), `"cmd":"seed"`) {
-			if !strings.Contains(string(raw), filepath.Join("cache", "cached-model-1", manifestFile.Path)) ||
+			var seedFile string
+			for _, line := range strings.Split(string(raw), "\n") {
+				var cmd map[string]any
+				if json.Unmarshal([]byte(line), &cmd) == nil && cmd["cmd"] == "seed" {
+					seedFile, _ = cmd["file"].(string)
+				}
+			}
+			if !strings.Contains(filepath.ToSlash(seedFile), "cache/cached-model-1/"+manifestFile.Path) ||
 				!strings.Contains(string(raw), digest) {
 				t.Fatalf("cache seed command wrong path/digest: %s", raw)
 			}
@@ -1396,9 +1181,6 @@ func TestSeedFilesForMultiFileModel(t *testing.T) {
 }
 
 func TestSeedingMultiFileModelStartsSeederPerFile(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "state"))
 	if err != nil {
@@ -1436,22 +1218,7 @@ func TestSeedingMultiFileModelStartsSeederPerFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "seed-cmds.log")
-	scriptPath := filepath.Join(dir, "fake-multi-seed-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  if [ "$cmd" = "seed" ]; then
-    printf '%s\n' "$line" >> "` + logPath + `"
-    printf '{"ev":"seeding","id":%s,"seed_id":%s,"ticket":{"id":"fake","addrs":[]}}\n' "$id" "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath, CmdLogOnly: []string{"seed"}, SeedIDFromID: true})
 	svc := New(Config{
 		OnMetered:   func() bool { return false },
 		Entries:     []catalog.Entry{e},
@@ -1494,9 +1261,6 @@ done
 }
 
 func TestApplySettingsWhileGuardPausedSetsRateAndResumes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -1515,22 +1279,7 @@ func TestApplySettingsWhileGuardPausedSetsRateAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmdsPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-paused-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "` + cmdsPath + `"
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: cmdsPath})
 	var battery atomic.Bool
 	battery.Store(true)
 	svc := New(Config{
@@ -1573,9 +1322,6 @@ done
 }
 
 func TestMeteredConnectionPausesAndResumesSeeding(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -1594,22 +1340,7 @@ func TestMeteredConnectionPausesAndResumesSeeding(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-metered-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  printf '%s\n' "$cmd" >> "` + logPath + `"
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{NameLog: logPath})
 	var metered atomic.Bool
 	svc := New(Config{
 		Entries:     entries,
@@ -1663,9 +1394,6 @@ done
 }
 
 func TestLocalModeBoundaryAndLeavingSharedStopsSidecar(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -1684,24 +1412,7 @@ func TestLocalModeBoundaryAndLeavingSharedStopsSidecar(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-mode-sidecar.sh")
-	script := `#!/bin/sh
-printf 'start\n' >> "` + logPath + `"
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  printf '%s\n' "$cmd" >> "` + logPath + `"
-  if [ "$cmd" = "seed" ]; then
-    printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-  else
-    printf '{"ev":"ack","id":%s}\n' "$id"
-  fi
-done
-printf 'exit\n' >> "` + logPath + `"
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{StartLog: logPath, StartText: "start\n", ExitLog: logPath, ExitText: "exit\n", NameLog: logPath})
 	var trackerHits int64
 	trackerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(&trackerHits, 1)
@@ -1822,9 +1533,6 @@ func TestEnvelopeFromDonationMapsGovernorPolicy(t *testing.T) {
 }
 
 func TestGovernorLeaseForegroundPreemptionAndModeBoundary(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake sidecar test is Unix-only")
-	}
 	entries, err := catalog.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -1843,30 +1551,9 @@ func TestGovernorLeaseForegroundPreemptionAndModeBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "cmds.log")
-	scriptPath := filepath.Join(dir, "fake-governor-sidecar.sh")
-	script := `#!/bin/sh
-while IFS= read -r line; do
-  cmd=$(printf '%s\n' "$line" | sed -n 's/.*"cmd":"\([a-z_]*\)".*/\1/p')
-  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$cmd" in
-    seed)
-      printf 'seed\n' >> "` + logPath + `"
-      printf '{"ev":"seeding","id":%s,"seed_id":1,"ticket":{"id":"fake","addrs":[]}}\n' "$id"
-      ;;
-    stop_seed)
-      printf 'stop_seed\n' >> "` + logPath + `"
-      printf '{"ev":"ack","id":%s}\n' "$id"
-      ;;
-    *) printf '{"ev":"ack","id":%s}\n' "$id" ;;
-  esac
-done
-printf 'exit\n' >> "` + logPath + `"
-`
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{NameLog: logPath, ExitLog: logPath, ExitText: "exit\n"})
 	var guardMu sync.Mutex
-	guard := governor.GuardState{IdleKnown: true, IdleFor: 10 * time.Minute, PowerKnown: true}
+	guard := governor.GuardState{IdleKnown: true, IdleFor: 10 * time.Minute, PowerKnown: true, MeteredKnown: true}
 	setGuard := func(fn func(*governor.GuardState)) {
 		guardMu.Lock()
 		defer guardMu.Unlock()

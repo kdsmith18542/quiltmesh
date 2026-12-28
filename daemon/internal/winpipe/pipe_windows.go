@@ -18,9 +18,8 @@ import (
 )
 
 // DaemonContainerName is the stable AppContainer profile name for the daemon.
-// Using a stable name keeps the container SID stable so the installer's
-// inbound firewall rule (if added later) and named-pipe ACLs keep working
-// across launches.
+// Using a stable name keeps the container SID stable so an optional inbound
+// firewall rule and named-pipe ACLs keep working across launches.
 const DaemonContainerName = "quiltmesh.daemon"
 
 var (

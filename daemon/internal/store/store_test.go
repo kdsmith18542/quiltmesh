@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"runtime"
 )
 
 func TestOpenAndPersist(t *testing.T) {
@@ -18,8 +19,10 @@ func TestOpenAndPersist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
-		t.Fatalf("state dir mode = %v err=%v", st, err)
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
+			t.Fatalf("state dir mode = %v err=%v", st, err)
+		}
 	}
 	m := LocalModel{ID: "test-model", Path: "/tmp/file.gguf", Size: 42, SHA256: "abc"}
 	if err := s.MarkDownloaded(m); err != nil {

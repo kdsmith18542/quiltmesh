@@ -32,6 +32,7 @@ const (
 	DenyPowerUnknown           DenyReason = "power_unknown"
 	DenyOnBattery              DenyReason = "on_battery"
 	DenyMetered                DenyReason = "metered"
+	DenyMeteredUnknown         DenyReason = "metered_unknown"
 	DenyPaused                 DenyReason = "paused"
 	DenyForeground             DenyReason = "foreground"
 	DenyInvalidRequest         DenyReason = "invalid_request"
@@ -49,15 +50,16 @@ const (
 	DenyGovernorUnavailable    DenyReason = "governor_unavailable"
 )
 
-// GuardState is the supervisor/OS input to fail-closed guards. Unknown idle
-// or power state fails closed when the corresponding guard is enabled.
+// GuardState is the supervisor/OS input to fail-closed guards. Unknown idle,
+// power or metered state fails closed when the corresponding guard is enabled.
 type GuardState struct {
-	IdleKnown  bool          `json:"idleKnown"`
-	IdleFor    time.Duration `json:"idleFor"`
-	PowerKnown bool          `json:"powerKnown"`
-	OnBattery  bool          `json:"onBattery"`
-	Metered    bool          `json:"metered"`
-	Foreground bool          `json:"foreground"`
+	IdleKnown    bool          `json:"idleKnown"`
+	IdleFor      time.Duration `json:"idleFor"`
+	PowerKnown   bool          `json:"powerKnown"`
+	OnBattery    bool          `json:"onBattery"`
+	MeteredKnown bool          `json:"meteredKnown"`
+	Metered      bool          `json:"metered"`
+	Foreground   bool          `json:"foreground"`
 	// Paused is the person's own pause of all sharing.
 	Paused bool `json:"paused,omitempty"`
 }
@@ -88,8 +90,13 @@ func EvaluateGuards(env Envelope, guards GuardState) (bool, DenyReason) {
 			return false, DenyOnBattery
 		}
 	}
-	if env.Guards.PauseOnMetered && guards.Metered {
-		return false, DenyMetered
+	if env.Guards.PauseOnMetered {
+		if !guards.MeteredKnown {
+			return false, DenyMeteredUnknown
+		}
+		if guards.Metered {
+			return false, DenyMetered
+		}
 	}
 	if env.Guards.ForegroundEvict && guards.Foreground {
 		return false, DenyForeground

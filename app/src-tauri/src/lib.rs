@@ -811,9 +811,12 @@ end run"#;
 #[cfg(target_os = "windows")]
 fn confirm_native_dialog(summary: &str) -> Result<bool, String> {
     let script = "Add-Type -AssemblyName PresentationFramework; $r=[System.Windows.MessageBox]::Show($env:QUILTMESH_DIALOG_TEXT,'Quiltmesh',[System.Windows.MessageBoxButton]::YesNo,[System.Windows.MessageBoxImage]::Warning); if ($r -eq [System.Windows.MessageBoxResult]::Yes) { Write-Output 'Yes' } else { Write-Output 'No' }";
-    let out = Command::new("powershell.exe")
+    let mut command = Command::new("powershell.exe");
+    command
         .args(["-NoProfile", "-Sta", "-Command", script])
-        .env("QUILTMESH_DIALOG_TEXT", summary)
+        .env("QUILTMESH_DIALOG_TEXT", summary);
+    hide_child_console(&mut command);
+    let out = command
         .output()
         .map_err(|e| format!("failed to run native confirmation dialog: {e}"))?;
     if !out.status.success() {
@@ -970,6 +973,76 @@ fn put_governor_native(
     stream
         .read_to_end(&mut raw)
         .map_err(|e| format!("failed to read native approval response: {e}"))?;
+    parse_daemon_http_response(&raw)
+}
+
+/// Asks the daemon to refresh the signed model catalogue when the user runs
+/// an update check. Failures are ignored and never affect the update check;
+/// no user, model or prompt information is sent (the daemon does its own GET
+/// of the fixed project catalogue URL when keys are pinned).
+pub(crate) fn refresh_catalogue_in_background() {
+    let Ok(cfg) = read_daemon_config() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let _ = post_catalogue_refresh(&cfg);
+    });
+}
+
+fn post_catalogue_refresh(cfg: &DaemonConfig) -> Result<serde_json::Value, String> {
+    let mut raw = Vec::new();
+    if !cfg.pipe.is_empty() {
+        let mut stream = connect_daemon_pipe(&cfg.pipe, Duration::from_secs(5))?;
+        let request = format!(
+            "POST /api/catalog/refresh HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            cfg.token
+        );
+        stream
+            .write_all(request.as_bytes())
+            .map_err(|e| format!("failed to send catalogue refresh: {e}"))?;
+        let _ = stream.flush();
+        stream
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("failed to read catalogue refresh response: {e}"))?;
+        return parse_daemon_http_response(&raw);
+    }
+    let url = url::Url::parse(&cfg.url).map_err(|_| "invalid daemon URL".to_string())?;
+    if url.scheme() != "http" {
+        return Err("daemon URL must use loopback http".to_string());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "invalid daemon URL".to_string())?;
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err("daemon URL must be loopback".to_string());
+    }
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "invalid daemon URL port".to_string())?;
+    let mut addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve daemon address: {e}"))?;
+    let addr = addrs
+        .next()
+        .ok_or_else(|| "cannot resolve daemon address".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("cannot reach daemon: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let base = url.path().trim_end_matches('/');
+    let path = format!("{base}/api/catalog/refresh");
+    let host_header = format!("{host}:{port}");
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        cfg.token
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("failed to send catalogue refresh: {e}"))?;
+    let _ = stream.flush();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to read catalogue refresh response: {e}"))?;
     parse_daemon_http_response(&raw)
 }
 
@@ -1274,6 +1347,38 @@ mod tests {
         let body = req.split("\r\n\r\n").nth(1).unwrap();
         let sent: Value = serde_json::from_str(body).unwrap();
         assert_eq!(sent, env);
+    }
+
+    #[test]
+    fn catalogue_refresh_posts_to_daemon_with_token_and_no_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_request(&mut stream);
+            let body = r#"{"updated":true,"serial":2,"entries":13}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            req
+        });
+        let cfg = DaemonConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            token: "local-secret".to_string(),
+            ..Default::default()
+        };
+        let out = post_catalogue_refresh(&cfg).unwrap();
+        assert_eq!(out["updated"], true);
+        assert_eq!(out["serial"], 2);
+        let req = handle.join().unwrap();
+        assert!(req.starts_with("POST /api/catalog/refresh HTTP/1.1\r\n"));
+        assert!(req.contains("Authorization: Bearer local-secret\r\n"));
+        assert!(req.contains("Content-Length: 0\r\n"));
+        assert_eq!(req.split("\r\n\r\n").nth(1).unwrap(), "");
     }
 
     #[test]

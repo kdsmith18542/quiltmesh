@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 )
 
 // Config configures the verified tokenizer asset cache/service.
@@ -182,7 +183,7 @@ func (s *Service) fetchAsset(ctx context.Context, f manifest.File) ([]byte, erro
 			_ = tmp.Close()
 			_ = os.Remove(name)
 		}
-		if err := tmp.Chmod(0o600); err != nil {
+		if err := securefile.Restrict(name); err != nil {
 			cleanup()
 			return nil, ErrAssetUnavailable
 		}
@@ -202,7 +203,7 @@ func (s *Service) fetchAsset(ctx context.Context, f manifest.File) ([]byte, erro
 			_ = os.Remove(name)
 			return nil, ErrAssetUnavailable
 		}
-		_ = os.Chmod(s.CachePath(f.SHA256), 0o600)
+		_ = securefile.Restrict(s.CachePath(f.SHA256))
 		return raw, nil
 	}
 	return nil, fmt.Errorf("%w: no allowed source succeeded", ErrAssetUnavailable)

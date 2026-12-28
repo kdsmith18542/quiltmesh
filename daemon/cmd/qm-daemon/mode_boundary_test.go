@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/fakesidecar"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"io"
 	"net/http"
@@ -24,10 +25,14 @@ import (
 // test below, so the test exercises the real daemon process/socket/wiring
 // without building a separate binary first.
 func TestMain(m *testing.M) {
+	fakesidecar.RunAsHelper()
 	// The sandbox starts this binary again to set itself up inside.
 	if os.Getenv("QM_DAEMON_TEST_SUBPROCESS") == "1" || len(os.Args) > 1 && os.Args[1] == "sandbox-exec" {
 		main()
 		os.Exit(0)
+	}
+	if err := fakesidecar.Setup(); err != nil {
+		panic(err)
 	}
 	// Pin machine totals so the 10%-of-machine memory ceiling does not
 	// depend on the test host's RAM or GPU.
@@ -35,6 +40,7 @@ func TestMain(m *testing.M) {
 	// The daemons that tests start must not measure against the real server.
 	os.Setenv("QUILTMESH_MIRROR", "")
 	code := m.Run()
+	fakesidecar.Cleanup()
 	restore()
 	os.Exit(code)
 }
@@ -200,6 +206,7 @@ func startTestGovernor(t *testing.T, exe, stateDir string) (*runningTestGovernor
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
+	cmd.Env = append(os.Environ(), "QUILTMESH_METERED=0")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -230,17 +237,7 @@ func TestLocalModeBoundaryNetworkCaptureAndSharedToLocalStop(t *testing.T) {
 	gov, govCfg := startTestGovernor(t, governorExe, governorStateDir)
 	defer func() { gov.stop(true) }()
 	logPath := filepath.Join(dir, "sidecar.log")
-	scriptPath := filepath.Join(dir, "fake-sidecar.sh")
-	script := "#!/bin/sh\n" +
-		"printf 'start\\n' >> \"" + logPath + "\"\n" +
-		"while IFS= read -r line; do\n" +
-		"  id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n" +
-		"  printf '{\"ev\":\"ack\",\"id\":%s}\\n' \"$id\"\n" +
-		"done\n" +
-		"printf 'exit\\n' >> \"" + logPath + "\"\n"
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{AckSeed: true, StartLog: logPath, StartText: "start\n", ExitLog: logPath, ExitText: "exit\n"})
 	var trackerHits atomic.Int64
 	tracker := makeTestTracker(&trackerHits)
 	defer tracker.Close()

@@ -85,6 +85,7 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, monitor
 		APIToken:    apiToken,
 		NativeToken: nativeToken,
 		GuardTTL:    guardTTL,
+		HostMetered: hardware.DetectMetered,
 	})
 	if err != nil {
 		return err
@@ -264,6 +265,9 @@ func run(stateDir, addr, nativeTokenFile string, guardTTL time.Duration, monitor
 }
 
 func main() {
+	if err := privacy.DisableCoreDumps(); err != nil {
+		log.Printf("privacy: core dumps could not be disabled: %v", err)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "local-executor-helper" {
 		os.Exit(localexec.RunHelper(os.Args[2:]))
 	}

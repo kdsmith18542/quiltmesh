@@ -32,3 +32,15 @@ func TestNoGPUUnder(t *testing.T) {
 		}
 	}
 }
+
+func TestHasRealAdapterIgnoresBasicDisplay(t *testing.T) {
+	if hasRealAdapter(nil) || hasRealAdapter([]displayAdapter{{Name: "Microsoft Basic Display Adapter", MemoryBytes: 8 << 30}}) {
+		t.Fatal("basic display adapter counted as a GPU")
+	}
+	if !hasRealAdapter([]displayAdapter{{Name: "NVIDIA GeForce GTX 1050 Ti", MemoryBytes: 4 << 30}}) {
+		t.Fatal("real GPU not counted")
+	}
+	if !hasRealAdapter([]displayAdapter{{Name: "Intel(R) UHD Graphics 630", MemoryBytes: 0}}) {
+		t.Fatal("real adapter with unknown memory not counted")
+	}
+}

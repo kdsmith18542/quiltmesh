@@ -11,6 +11,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
+	"runtime"
 )
 
 func testSigners(t *testing.T, n int) ([]*provenance.Signer, []provenance.SignerKeys) {
@@ -222,15 +223,17 @@ func TestManagerDelayRollbackEmergencyAndPersistence(t *testing.T) {
 		t.Fatalf("clock rollback error = %v", err)
 	}
 	// State file is 0600; insecure permissions fail closed.
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("state mode = %v err=%v", info.Mode().Perm(), err)
-	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := OpenManager(ManagerConfig{Path: path, PinnedKeys: pinned}); !errors.Is(err, ErrInvalidStateFile) {
-		t.Fatalf("insecure state file error = %v", err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("state mode = %v err=%v", info.Mode().Perm(), err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenManager(ManagerConfig{Path: path, PinnedKeys: pinned}); !errors.Is(err, ErrInvalidStateFile) {
+			t.Fatalf("insecure state file error = %v", err)
+		}
 	}
 }
 

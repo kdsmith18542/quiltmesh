@@ -641,9 +641,9 @@ type EndpointConfig struct {
 	Claim string
 }
 
-// Endpoint is a relay-only HTTP(S) courier for one session/role. It implements
-// sharedrun.Courier and is safe for concurrent Send or Recv calls (one sender
-// and one receiver are expected per session side).
+// Endpoint is a relay-only HTTP(S) courier for one session/role. It is safe
+// for concurrent Send or Recv calls (one sender and one receiver are expected
+// per session side).
 type Endpoint struct {
 	frameURL  string
 	ticket    string

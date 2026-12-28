@@ -44,6 +44,7 @@ const PAUSED_REASONS: Record<string, string> = {
   idle: 'Paused while you use your PC',
   battery: 'Paused while on battery',
   metered: 'Paused while on a metered connection',
+  metered_unknown: "Paused: this connection's metering could not be checked",
 };
 
 export interface HelpStatusView {

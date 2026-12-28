@@ -85,6 +85,13 @@ func runFakeLlama() {
 		fmt.Fprintln(os.Stderr, "fake llama: GPU driver crashed")
 		os.Exit(3)
 	}
+	if marker := os.Getenv("QM_FAKE_LLAMA_BIND_FAIL_ONCE"); marker != "" {
+		if f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Close()
+			fmt.Fprintln(os.Stderr, "couldn't bind HTTP server socket: address already in use")
+			os.Exit(1)
+		}
+	}
 	var ln net.Listener
 	var err error
 	if port != "" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {

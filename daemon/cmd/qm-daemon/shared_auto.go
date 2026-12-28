@@ -18,6 +18,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/api"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/securefile"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
@@ -418,6 +419,8 @@ func (a *autoDonor) pausedBy() string {
 		return "battery"
 	case g.Metered:
 		return "metered"
+	case !g.MeteredKnown:
+		return "metered_unknown"
 	default:
 		return "idle"
 	}
@@ -445,7 +448,12 @@ func (a *autoDonor) save() {
 	}
 	path := filepath.Join(a.stateDir, autoFile)
 	if err := os.WriteFile(path+".tmp", raw, 0o600); err == nil {
-		err = os.Rename(path+".tmp", path)
+		if err = securefile.Restrict(path + ".tmp"); err == nil {
+			err = os.Rename(path+".tmp", path)
+		}
+		if err == nil {
+			err = securefile.Restrict(path)
+		}
 		if err != nil {
 			log.Printf("shared donor: the assignment was not saved")
 		}

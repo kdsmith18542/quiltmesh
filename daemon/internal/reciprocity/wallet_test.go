@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -67,13 +68,15 @@ func TestReceiptWalletCollectBundleRedeemAndPersistence(t *testing.T) {
 		snap.UnitsByKind[KindSeedBytes] != 19 || snap.TotalSignedBytes == 0 {
 		t.Fatalf("wallet snapshot = %+v", snap)
 	}
-	info, err := os.Stat(statePath)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		t.Fatalf("wallet state mode = %v err=%v", info, err)
-	}
-	dirInfo, err := os.Stat(filepath.Dir(statePath))
-	if err != nil || dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("wallet state dir mode = %v err=%v", dirInfo, err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(statePath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+			t.Fatalf("wallet state mode = %v err=%v", info, err)
+		}
+		dirInfo, err := os.Stat(filepath.Dir(statePath))
+		if err != nil || dirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("wallet state dir mode = %v err=%v", dirInfo, err)
+		}
 	}
 	// Wrong device key cannot export a redemption request.
 	_, wrongKey, _ := ed25519.GenerateKey(nil)
@@ -136,9 +139,14 @@ func TestReceiptWalletCollectBundleRedeemAndPersistence(t *testing.T) {
 	// Tampered, unknown-field and insecure state files fail closed.
 	backup, _ := os.ReadFile(statePath)
 	for name, mutate := range map[string]func() error{
-		"bad json":  func() error { return os.WriteFile(statePath, []byte("{bad"), 0o600) },
-		"unknown":   func() error { return os.WriteFile(statePath, []byte(`{"v":0,"receipts":[],"prompt":"canary"}`), 0o600) },
-		"mode":      func() error { return os.Chmod(statePath, 0o644) },
+		"bad json": func() error { return os.WriteFile(statePath, []byte("{bad"), 0o600) },
+		"unknown":  func() error { return os.WriteFile(statePath, []byte(`{"v":0,"receipts":[],"prompt":"canary"}`), 0o600) },
+		"mode": func() error {
+			if runtime.GOOS == "windows" {
+				return os.WriteFile(statePath, []byte(`{"v":0,"receipts":[{"raw":"!!!"}]}`), 0o600)
+			}
+			return os.Chmod(statePath, 0o644)
+		},
 		"nonbinary": func() error { return os.WriteFile(statePath, []byte(`{"v":0,"receipts":[{"raw":"!!!"}]}`), 0o600) },
 	} {
 		_ = os.WriteFile(statePath, backup, 0o600)

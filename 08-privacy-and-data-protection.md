@@ -566,9 +566,8 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   double-counted credit and metadata-only results/activity/state. Loopback TLS
   tests cover real network sockets, encrypted/padded frames, ciphertext
   canaries, tamper/plain-HTTP/oversize/queue-bound fail-closed behavior and the
-  full governor+infer executor path. `internal/sharedrun` remains the
-  in-process two-party harness (padded frames, receipts/ledger/spot-check
-  wiring). These are loopback/primitive-level evidence. Cross-host P4 passed
+  full governor+infer executor path. These are loopback/primitive-level
+  evidence. Cross-host P4 passed
   on 20 Dec 2026 with a real donor (`llama-server`, Qwen3 0.6B) behind the
   public relay and a header-only donor capture (`spikes/results/P4.md`,
   `infra/p4/p4_crosshost.py`). Cross-host P5 was measured on 20 Dec 2026

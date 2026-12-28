@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -630,13 +631,15 @@ func TestPortableIssuerPersistentStateRestartTamperAndRollback(t *testing.T) {
 	if err != nil || !closeFloat(res1.Credited, 40) {
 		t.Fatalf("persistent redeem 1 = %+v err=%v", res1, err)
 	}
-	info, err := os.Stat(statePath)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		t.Fatalf("portable state file mode = %v err=%v", info, err)
-	}
-	dirInfo, err := os.Stat(filepath.Dir(statePath))
-	if err != nil || dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("portable state dir mode = %v err=%v", dirInfo, err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(statePath)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+			t.Fatalf("portable state file mode = %v err=%v", info, err)
+		}
+		dirInfo, err := os.Stat(filepath.Dir(statePath))
+		if err != nil || dirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("portable state dir mode = %v err=%v", dirInfo, err)
+		}
 	}
 	raw, err := os.ReadFile(statePath)
 	if err != nil {
@@ -687,7 +690,12 @@ func TestPortableIssuerPersistentStateRestartTamperAndRollback(t *testing.T) {
 		"unknown": func() error {
 			return os.WriteFile(statePath, []byte(`{"v":0,"spent":[],"devices":[],"prompt":"x"}`), 0o600)
 		},
-		"mode": func() error { return os.Chmod(statePath, 0o644) },
+		"mode": func() error {
+			if runtime.GOOS == "windows" {
+				return os.WriteFile(statePath, []byte(`{"v":0,"spent":[],"devices":[],"prompt":"x"}`), 0o600)
+			}
+			return os.Chmod(statePath, 0o644)
+		},
 	} {
 		backup, _ := os.ReadFile(statePath)
 		_ = os.Chmod(statePath, 0o600)

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/provenance"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
@@ -45,6 +46,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runManifest(args[1:])
 	case "tiler-list":
 		return runTilerList(args[1:])
+	case "catalogue":
+		return runCatalogue(args[1:])
 	case "tombstone":
 		return runTombstone(args[1:])
 	case "role-cert":
@@ -95,7 +98,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 func usageError() error {
-	return errors.New("usage: qm-sign <keygen|manifest|tiler-list|tombstone|role-cert|role-revoke|verify-role-cert|verify-inclusion|release|verify-update|denylist|verify-denylist|denylist-bundle|verify-denylist-bundle|log-append|log-proof|update-roots|update-observe|update-install|update-status|catalog-publish|verify-index-policy|verify-relay-config|image-record|verify-image-policy|version> [flags]")
+	return errors.New("usage: qm-sign <keygen|manifest|tiler-list|catalogue|tombstone|role-cert|role-revoke|verify-role-cert|verify-inclusion|release|verify-update|denylist|verify-denylist|denylist-bundle|verify-denylist-bundle|log-append|log-proof|update-roots|update-observe|update-install|update-status|catalog-publish|verify-index-policy|verify-relay-config|image-record|verify-image-policy|version> [flags]")
 }
 
 func runKeygen(args []string, stdout io.Writer) error {
@@ -220,6 +223,26 @@ func runTilerList(args []string) error {
 		return fmt.Errorf("parse tiler list: %w", err)
 	}
 	env, err := provenance.SignTilerList(signer, &list)
+	if err != nil {
+		return err
+	}
+	return writeEnvelope(outPath, env)
+}
+
+func runCatalogue(args []string) error {
+	keyPath, inPath, outPath, err := parseSignFlags("catalogue", args)
+	if err != nil {
+		return err
+	}
+	signer, err := loadSigner(keyPath)
+	if err != nil {
+		return err
+	}
+	var c catalog.Catalogue
+	if err := decodeStrictFile(inPath, &c); err != nil {
+		return fmt.Errorf("parse catalogue: %w", err)
+	}
+	env, err := catalog.SignCatalogue(signer, &c)
 	if err != nil {
 		return err
 	}
@@ -455,6 +478,13 @@ func writeNew(path string, raw []byte, mode os.FileMode) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
 		return err
+	}
+	if mode&0o077 == 0 {
+		if err := securefile.Restrict(path); err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return err
+		}
 	}
 	if _, err := f.Write(raw); err != nil {
 		f.Close()

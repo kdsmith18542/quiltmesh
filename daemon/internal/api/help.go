@@ -12,7 +12,7 @@ type HelpStatus struct {
 	LayerEnd     int    `json:"layerEnd,omitempty"`
 	Bytes        uint64 `json:"bytes,omitempty"`
 	FetchedBytes uint64 `json:"fetchedBytes,omitempty"`
-	// Reason is idle, battery, metered, tracker, refused, load_failed (the
+	// Reason is idle, battery, metered, metered_unknown, tracker, refused, load_failed (the
 	// model piece did not load; waiting to try again) or gpu_failed (helping
 	// with the CPU because the graphics card could not load it).
 	Reason string     `json:"reason,omitempty"`

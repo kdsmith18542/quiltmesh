@@ -57,19 +57,7 @@ func writePrivateState(path string, v any) error {
 	if len(raw) == 0 || len(raw) > maxStateFileBytes {
 		return errors.New("blindtoken: state too large")
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	return securefile.Write(path, raw)
 }
 
 func decodeStateDigest(s string) ([32]byte, error) {

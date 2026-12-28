@@ -3,17 +3,15 @@ package hardware
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 )
 
 // NoGPU reports whether this PC surely has no graphics device a model could
-// run on. It is false when that is unknown, and for now everywhere but on
-// Linux.
+// run on. It is false when that is unknown.
 func NoGPU() bool {
-	if _, _, ok := HostGPUFromEnv(); ok || runtime.GOOS != "linux" {
+	if _, _, ok := HostGPUFromEnv(); ok {
 		return false
 	}
-	return noGPUUnder("/")
+	return noGPUPlatform()
 }
 
 func noGPUUnder(root string) bool {

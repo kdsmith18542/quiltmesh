@@ -299,6 +299,9 @@ type Config struct {
 	EmbedSpotChecks EmbedSpotCheckReporter
 	// Updates is the optional update verification state controller.
 	Updates UpdateController
+	// RefreshCatalog downloads and verifies the signed model catalogue for use
+	// at the next daemon start. Nil disables POST /api/catalog/refresh.
+	RefreshCatalog func(ctx context.Context) (catalog.RefreshResult, error)
 	// Memory holds the facts the user wants Local chats to know.
 	Memory *memory.Store
 }
@@ -348,6 +351,7 @@ type Server struct {
 	stageSpotChecks StageSpotCheckReporter
 	embedSpotChecks EmbedSpotCheckReporter
 	updates         UpdateController
+	refreshCatalog  func(ctx context.Context) (catalog.RefreshResult, error)
 	memory          *memory.Store
 	prog            progressiveState
 }
@@ -398,6 +402,7 @@ func New(cfg Config) (*Server, error) {
 		stageSpotChecks: cfg.StageSpotChecks,
 		embedSpotChecks: cfg.EmbedSpotChecks,
 		updates:         cfg.Updates,
+		refreshCatalog:  cfg.RefreshCatalog,
 		memory:          cfg.Memory,
 	}
 	if strings.TrimSpace(cfg.RequestsURL) != "" {
@@ -453,6 +458,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/update/observe", s.handleUpdateObserve)
 	mux.HandleFunc("POST /api/update/install", s.handleUpdateInstall)
 	mux.HandleFunc("GET /api/catalog", s.handleCatalog)
+	mux.HandleFunc("POST /api/catalog/refresh", s.handleCatalogRefresh)
 	mux.HandleFunc("GET /api/models/{id}", s.handleModel)
 	mux.HandleFunc("POST /api/models/{id}/download", s.handleDownloadStart)
 	mux.HandleFunc("POST /api/models/{id}/pause", s.handleDownloadPause)
@@ -2256,7 +2262,13 @@ const (
 )
 
 type chatRequest struct {
-	Messages []infer.Message `json:"messages"`
+	Messages    []infer.Message `json:"messages"`
+	MaxTokens   uint64          `json:"maxTokens,omitempty"`
+	Temperature *float64        `json:"temperature,omitempty"`
+}
+
+type limitedChatExecutor interface {
+	ChatLimited(ctx context.Context, modelID, modelPath string, messages []infer.Message, sampling *catalog.Sampling, notices infer.Notices, maxTokens uint64, onDelta func(string) error) error
 }
 
 type embeddingsRequest struct {
@@ -2404,9 +2416,32 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "messages too large")
 		return
 	}
+	if req.MaxTokens > 1<<20 {
+		writeError(w, http.StatusBadRequest, "maxTokens too large")
+		return
+	}
+	if req.Temperature != nil && (*req.Temperature < 0 || *req.Temperature > 2) {
+		writeError(w, http.StatusBadRequest, "temperature must be between 0 and 2")
+		return
+	}
 	if err := s.validateModel(local.Path); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "model failed GGUF validation: "+err.Error())
 		return
+	}
+	limited, canLimit := s.executor.(limitedChatExecutor)
+	if req.MaxTokens > 0 && !canLimit {
+		writeError(w, http.StatusNotImplemented, "maxTokens is not supported by this executor")
+		return
+	}
+	sampling := s.entries[answerID].Sampling
+	if req.Temperature != nil {
+		if sampling == nil {
+			writeError(w, http.StatusBadRequest, "model has no sampling advice to adjust")
+			return
+		}
+		cp := *sampling
+		cp.Temperature = *req.Temperature
+		sampling = &cp
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -2448,9 +2483,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		Thinking:  func() error { return send(map[string]bool{"thinking": true}) },
 		Shortened: func() error { return send(map[string]bool{"shortened": true}) },
 	}
-	err := s.executor.Chat(r.Context(), answerID, local.Path, req.Messages, s.entries[answerID].Sampling, notices, func(delta string) error {
+	onDelta := func(delta string) error {
 		return send(map[string]string{"delta": delta})
-	})
+	}
+	var err error
+	if req.MaxTokens > 0 {
+		err = limited.ChatLimited(r.Context(), answerID, local.Path, req.Messages, sampling, notices, req.MaxTokens, onDelta)
+	} else {
+		err = s.executor.Chat(r.Context(), answerID, local.Path, req.Messages, sampling, notices, onDelta)
+	}
 	if err != nil {
 		_ = send(map[string]string{"error": err.Error()})
 		return

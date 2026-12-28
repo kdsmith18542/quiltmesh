@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -154,19 +155,21 @@ func TestCreateListVotePrivacyAndPersistence(t *testing.T) {
 	}
 
 	// Storage is private and never contains the raw anonymous bucket.
-	st, err := os.Stat(env.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o600 {
-		t.Fatalf("data file mode = %v", st.Mode().Perm())
-	}
-	dirSt, err := os.Stat(filepath.Dir(env.path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dirSt.Mode().Perm() != 0o700 {
-		t.Fatalf("data dir mode = %v", dirSt.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(env.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("data file mode = %v", st.Mode().Perm())
+		}
+		dirSt, err := os.Stat(filepath.Dir(env.path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dirSt.Mode().Perm() != 0o700 {
+			t.Fatalf("data dir mode = %v", dirSt.Mode().Perm())
+		}
 	}
 	raw, err := os.ReadFile(env.path)
 	if err != nil {

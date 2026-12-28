@@ -3,7 +3,7 @@
 // op-allowlist checks (no control-flow/custom ops), fixed tensor specs,
 // compression allowlist, acyclic stage edges with tensor compatibility,
 // MoE expert-slice coverage metadata and per-stage file-size footprints.
-// The actual ONNX executor is not implemented here.
+// The ONNX executor lives in internal/stageexec.
 package pipeline
 
 import (

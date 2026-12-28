@@ -103,8 +103,8 @@ func TestEvaluateGuardsFailClosed(t *testing.T) {
 	base := GuardState{
 		IdleKnown:  true,
 		IdleFor:    10 * time.Minute,
-		PowerKnown: true,
-		OnBattery:  false,
+		PowerKnown: true, MeteredKnown: true,
+		OnBattery: false,
 	}
 	if ok, reason := EvaluateGuards(env, base); !ok || reason != DenyNone {
 		t.Fatalf("baseline guards denied: %v %s", ok, reason)
@@ -119,6 +119,7 @@ func TestEvaluateGuardsFailClosed(t *testing.T) {
 		{"power unknown", func(g *GuardState) { g.PowerKnown = false }, DenyPowerUnknown},
 		{"on battery", func(g *GuardState) { g.OnBattery = true }, DenyOnBattery},
 		{"metered", func(g *GuardState) { g.Metered = true }, DenyMetered},
+		{"metered unknown", func(g *GuardState) { g.MeteredKnown = false }, DenyMeteredUnknown},
 		{"paused", func(g *GuardState) { g.Paused = true }, DenyPaused},
 		{"foreground", func(g *GuardState) { g.Foreground = true }, DenyForeground},
 	}
@@ -154,6 +155,11 @@ func TestEvaluateGuardsFailClosed(t *testing.T) {
 	if ok, reason := EvaluateGuards(noMetered, g); !ok {
 		t.Fatalf("pauseOnMetered=false still blocked: %s", reason)
 	}
+	g = base
+	g.MeteredKnown = false
+	if ok, reason := EvaluateGuards(noMetered, g); !ok {
+		t.Fatalf("pauseOnMetered=false blocked unknown state: %s", reason)
+	}
 	noForeground := env
 	noForeground.Guards.ForegroundEvict = false
 	g = base
@@ -172,8 +178,8 @@ func TestEvaluateGuardsFailClosed(t *testing.T) {
 // share still limits it, and battery power still pauses it.
 func TestAlwaysShareWhileInUse(t *testing.T) {
 	now := time.Now()
-	inUse := GuardState{IdleKnown: true, PowerKnown: true, Foreground: true}
-	idle := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true}
+	inUse := GuardState{IdleKnown: true, PowerKnown: true, MeteredKnown: true, Foreground: true}
+	idle := GuardState{IdleKnown: true, IdleFor: time.Hour, PowerKnown: true, MeteredKnown: true}
 	battery := inUse
 	battery.OnBattery = true
 	for _, tc := range []struct {

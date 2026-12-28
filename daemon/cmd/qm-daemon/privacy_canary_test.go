@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/fakesidecar"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
 )
 
@@ -44,13 +45,15 @@ func buildFakeLlamaBinary(t *testing.T, dir string) string {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build fake llama: %v\n%s", err, out)
 	}
+	if runtime.GOOS == "windows" {
+		t.Cleanup(func() {
+			_ = exec.Command("taskkill", "/F", "/T", "/IM", filepath.Base(exe)).Run()
+		})
+	}
 	return exe
 }
 
 func TestP3P6RealProcessCanarySweepAcrossDaemonGovernorSidecarShared(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fake sidecar shell script is Unix-only")
-	}
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	governorStateDir := filepath.Join(dir, "governor-state")
@@ -91,23 +94,7 @@ func TestP3P6RealProcessCanarySweepAcrossDaemonGovernorSidecarShared(t *testing.
 	governorExe := buildGovernorBinary(t, dir)
 	sidecarLog := filepath.Join(dir, "sidecar.log")
 	sidecarCmds := filepath.Join(dir, "sidecar.cmds")
-	scriptPath := filepath.Join(dir, "fake-sidecar.sh")
-	script := "#!/bin/sh\n" +
-		"printf 'started\\n' >> \"" + sidecarLog + "\"\n" +
-		"while IFS= read -r line; do\n" +
-		"  printf '%s\\n' \"$line\" >> \"" + sidecarCmds + "\"\n" +
-		"  cmd=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"cmd\":\"\\([a-z_]*\\)\".*/\\1/p')\n" +
-		"  id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n" +
-		"  if [ \"$cmd\" = \"seed\" ]; then\n" +
-		"    printf '{\"ev\":\"seeding\",\"id\":%s,\"seed_id\":1,\"ticket\":{\"id\":\"fake\",\"addrs\":[]}}\\n' \"$id\"\n" +
-		"  else\n" +
-		"    printf '{\"ev\":\"ack\",\"id\":%s}\\n' \"$id\"\n" +
-		"  fi\n" +
-		"done\n" +
-		"printf 'exited\\n' >> \"" + sidecarLog + "\"\n"
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{StartLog: sidecarLog, StartText: "started\n", ExitLog: sidecarLog, ExitText: "exited\n", CmdLog: sidecarCmds})
 
 	gov, govCfg := startTestGovernor(t, governorExe, governorStateDir)
 	defer gov.stop(true)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -54,9 +55,11 @@ func TestActivityLogPersistsOrdersAndBounds(t *testing.T) {
 	if got := log.List(1); len(got) != 1 || got[0].Kind != "inference" {
 		t.Fatalf("limited list = %+v", got)
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("activity file mode = %v err=%v", info.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("activity file mode = %v err=%v", info.Mode().Perm(), err)
+		}
 	}
 
 	// A reopen loads the exact persisted events and can keep appending.
@@ -170,14 +173,16 @@ func TestActivityLogRejectsContentAndMalformedFiles(t *testing.T) {
 	if _, err := Open(path); err == nil {
 		t.Fatal("loaded malformed JSON")
 	}
-	if err := os.WriteFile(path, raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(path); err == nil {
-		t.Fatal("loaded group/world-readable activity log")
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path); err == nil {
+			t.Fatal("loaded group/world-readable activity log")
+		}
 	}
 }
 

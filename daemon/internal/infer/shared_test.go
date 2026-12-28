@@ -73,7 +73,7 @@ func newSharedFixture(t *testing.T, delayMS string, mutate func(*governor.Envelo
 	gb := &guardBox{state: governor.GuardState{
 		IdleKnown:  true,
 		IdleFor:    10 * time.Minute,
-		PowerKnown: true,
+		PowerKnown: true, MeteredKnown: true,
 	}}
 	stateDir := t.TempDir()
 	modelPath := filepath.Join(t.TempDir(), "model.gguf")
@@ -153,7 +153,7 @@ func TestChatSharedFailsClosedWithoutGovernorOrGuards(t *testing.T) {
 		StartTimeout:    5 * time.Second,
 		Governor:        localGov,
 		SharedGuards: func() governor.GuardState {
-			return governor.GuardState{PowerKnown: true, OnBattery: true, Foreground: true}
+			return governor.GuardState{PowerKnown: true, MeteredKnown: true, OnBattery: true, Foreground: true}
 		},
 	})
 	if err != nil {

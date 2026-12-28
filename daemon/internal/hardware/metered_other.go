@@ -2,4 +2,4 @@
 
 package hardware
 
-func detectMetered() bool { return false }
+func detectMetered() MeteredState { return MeteredNo }

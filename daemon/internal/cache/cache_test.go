@@ -14,6 +14,7 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
+	"runtime"
 )
 
 func shaHex(data []byte) string {
@@ -129,9 +130,11 @@ func TestCacheQuotaLRUEvictionAndTouch(t *testing.T) {
 		t.Fatal("oversize entry committed")
 	}
 	// Persistence and 0600 index.
-	info, err := os.Stat(filepath.Join(root, "index.json"))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("index mode = %v err=%v", info.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(root, "index.json"))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("index mode = %v err=%v", info.Mode().Perm(), err)
+		}
 	}
 	reopened, err := Open(Config{Root: root, MaxBytes: 100, MaxFreePct: 0, Now: func() time.Time { return now }, StatFS: disk.stat})
 	if err != nil {
@@ -338,14 +341,16 @@ func TestCacheValidationHashesAndCorruptIndex(t *testing.T) {
 		t.Fatal("loaded index with duplicate entry ids")
 	}
 	// Group/world-readable index fails closed.
-	if err := os.WriteFile(idx, []byte(`{"schema":0,"entries":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(idx, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(Config{Root: root}); err == nil {
-		t.Fatal("loaded group/world-readable cache index")
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(idx, []byte(`{"schema":0,"entries":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(idx, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(Config{Root: root}); err == nil {
+			t.Fatal("loaded group/world-readable cache index")
+		}
 	}
 }
 
