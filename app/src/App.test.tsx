@@ -7,7 +7,7 @@ import {
   type ApiActivityEvent,
   type ApiCapacity,
   type ApiDonationSettings,
-  type ApiGovernorEnvelope,
+  type ApiGovernorEnvelope, ApiLinkSpeed,
   type ApiGovernorSnapshot,
   type ApiHelpStatus,
   type ApiIdleState,
@@ -19,6 +19,8 @@ import {
 import { envelopeForSettings, requiresNativeApproval } from './lib/governor';
 import { anonymousBucket, resetAnonymousBucketForTest } from './lib/anonymous';
 
+let linkSpeed: ApiLinkSpeed = { upMbit: 20, downMbit: 20, measuring: false, failed: false };
+
 const baseSettings: ApiDonationSettings = {
   sharedMode: false,
   seeding: false,
@@ -28,6 +30,7 @@ const baseSettings: ApiDonationSettings = {
   sharePct: 0,
   uploadCapPct: 10,
   downCapPct: 10,
+  uploadCapBytes: 50 * 1024 ** 3,
   diskCapGb: 50,
   idleOnly: true,
   paused: false,
@@ -64,6 +67,7 @@ function settingsFromEnvelope(env: ApiGovernorEnvelope, previousPaused: boolean)
     sharePct: Math.floor(env.sharePct ?? 0),
     uploadCapPct: Math.floor(env.resources.network.upPct),
     downCapPct: Math.floor(env.resources.network.downPct),
+    uploadCapBytes: env.resources.uploadBytesMonth,
     diskCapGb: Math.floor(env.resources.disk.maxBytes / 1024 ** 3),
     idleOnly: env.guards.idleOnly,
     paused: previousPaused && env.sharedMode && (seeding || storageCache || cpu || gpu),
@@ -265,6 +269,7 @@ beforeEach(() => {
         uploadBytes: 1_500_000_000,
         uploadCapBytes: 50 * 1024 ** 3,
         downloadBytes: 3_000_000,
+        linkSpeed,
         cache: {
           cacheBytes: 100_000_000,
           entries: 1,
@@ -282,6 +287,10 @@ beforeEach(() => {
         governor: governorSnapshot,
         activity: activityEvents,
       });
+    }
+    if (url.endsWith('/api/link-speed') && init?.method === 'POST') {
+      linkSpeed = { ...linkSpeed, measuring: true };
+      return jsonResponse(linkSpeed, 202);
     }
     if (url.endsWith('/api/reciprocity/portable/redeem')) {
       if (init?.method !== 'POST') return jsonResponse({ error: 'method not allowed' }, 405);
@@ -530,7 +539,7 @@ describe('Quiltmesh app with daemon API', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
     expect(screen.getByRole('heading', { name: 'Local by default. Shared only if you choose.' })).toBeTruthy();
-    expect(screen.getByText(/1\.50 GB of 53\.69 GB this month/)).toBeTruthy();
+    expect(screen.getByText(/1\.50 GB of 54 GB this month/)).toBeTruthy();
 
     const sharedSwitch = screen.getByRole('switch', { name: 'Enable Shared mode' });
     expect(sharedSwitch.getAttribute('aria-checked')).toBe('false');
@@ -547,6 +556,7 @@ describe('Quiltmesh app with daemon API', () => {
     await waitFor(() => expect(settings.seeding).toBe(true));
     const range = await screen.findByLabelText('Upload limit');
     fireEvent.change(range, { target: { value: '5' } });
+    fireEvent.pointerUp(range);
     await waitFor(() => {
       expect(settings.sharedMode).toBe(true);
       expect(settings.seeding).toBe(true);
@@ -554,6 +564,7 @@ describe('Quiltmesh app with daemon API', () => {
     });
     const downRange = await screen.findByLabelText('Download limit');
     fireEvent.change(downRange, { target: { value: '4' } });
+    fireEvent.pointerUp(downRange);
     await waitFor(() => {
       expect(settings.downCapPct).toBe(4);
       expect(envelope.resources.network.downPct).toBe(4);
@@ -603,6 +614,42 @@ describe('Quiltmesh app with daemon API', () => {
     await waitFor(() => expect(settings.sharePct).toBe(20));
     expect(envelope.sharePct).toBe(20);
     expect(tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope').length).toBe(before + 1);
+  });
+
+  it('internet limits go to 100% of the measured speed, asking once per raise', async () => {
+    linkSpeed = { upMbit: 40, downMbit: 300, measuredAt: '2026-12-28T12:00:00Z', measuring: false, failed: false };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    expect(screen.getByText('40.0 Mbit/s up, 300 Mbit/s down')).toBeTruthy();
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    await waitFor(() => expect(settings.sharedMode).toBe(true));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Share models I downloaded' }));
+    await waitFor(() => expect(settings.seeding).toBe(true));
+    const upload = (await screen.findByLabelText('Upload limit')) as HTMLInputElement;
+    expect([upload.min, upload.max]).toEqual(['0', '100']);
+    expect(screen.getByText('10% · 4.0 Mbit/s')).toBeTruthy();
+
+    const approvals = () => tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope');
+    const before = approvals().length;
+    fireEvent.change(upload, { target: { value: '50' } });
+    fireEvent.change(upload, { target: { value: '80' } });
+    expect(approvals().length).toBe(before);
+    fireEvent.pointerUp(upload);
+    await waitFor(() => expect(envelope.resources.network.upPct).toBe(80));
+    expect(approvals().length).toBe(before + 1);
+
+    fireEvent.change(await screen.findByLabelText('Upload a month'), { target: { value: String(2 ** 50) } });
+    await waitFor(() => expect(envelope.resources.uploadBytesMonth).toBe(2 ** 50));
+    expect(approvals().length).toBe(before + 2);
+    expect(await screen.findByText(/^80% up, \d+% down$/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Measure again' }));
+    expect(await screen.findByText('Measuring…')).toBeTruthy();
+    linkSpeed = { upMbit: 20, downMbit: 20, measuring: false, failed: false };
   });
 
   it('envelopeForSettings raises byte limits to the share of the machine, never lowering them', () => {

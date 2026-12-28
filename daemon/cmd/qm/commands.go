@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 )
 
 // The structs below are both the parts of the daemon's answers that qm uses and
@@ -67,7 +68,7 @@ func runStatus(ctx context.Context, c *client, _ []string) (*result, error) {
 				row("Helping", text)
 			}
 			row("Downloads", fmt.Sprintf("%d active, %s on this computer", s.ActiveDownloads, count(s.Downloaded, "model")))
-			row("Uploaded", fmt.Sprintf("%s of %s in %s", size(s.UploadBytes), size(s.UploadCapBytes), s.UploadMonth))
+			row("Uploaded", fmt.Sprintf("%s of %s in %s", size(s.UploadBytes), monthlyLimit(uint64(s.UploadCapBytes)), s.UploadMonth))
 			row("Memory", fmt.Sprintf("%s free of %s", size(float64(s.Device.RAMAvailableBytes)), size(float64(s.Device.RAMTotalBytes))))
 			row("Disk", size(float64(s.Device.DiskFreeBytes))+" free")
 			gpu := s.Device.GPU
@@ -347,17 +348,18 @@ func describeJob(j job) string {
 }
 
 type settings struct {
-	SharedMode   bool `json:"sharedMode"`
-	Seeding      bool `json:"seeding"`
-	StorageCache bool `json:"storageCache"`
-	CPU          bool `json:"cpu"`
-	GPU          bool `json:"gpu"`
-	SharePct     int  `json:"sharePct"`
-	UploadCapPct int  `json:"uploadCapPct"`
-	DownCapPct   int  `json:"downCapPct"`
-	DiskCapGb    int  `json:"diskCapGb"`
-	IdleOnly     bool `json:"idleOnly"`
-	Paused       bool `json:"paused"`
+	SharedMode     bool   `json:"sharedMode"`
+	Seeding        bool   `json:"seeding"`
+	StorageCache   bool   `json:"storageCache"`
+	CPU            bool   `json:"cpu"`
+	GPU            bool   `json:"gpu"`
+	SharePct       int    `json:"sharePct"`
+	UploadCapPct   int    `json:"uploadCapPct"`
+	DownCapPct     int    `json:"downCapPct"`
+	UploadCapBytes uint64 `json:"uploadCapBytes,omitempty"`
+	DiskCapGb      int    `json:"diskCapGb"`
+	IdleOnly       bool   `json:"idleOnly"`
+	Paused         bool   `json:"paused"`
 }
 
 func runSettings(ctx context.Context, c *client, _ []string) (*result, error) {
@@ -375,6 +377,9 @@ func runSettings(ctx context.Context, c *client, _ []string) (*result, error) {
 			row("Keep model pieces", onOff(s.StorageCache))
 			row("Disk limit", fmt.Sprintf("%d GB", s.DiskCapGb))
 			row("Internet limit", fmt.Sprintf("%d%% up, %d%% down", s.UploadCapPct, s.DownCapPct))
+			if s.UploadCapBytes > 0 {
+				row("Upload a month", monthlyLimit(s.UploadCapBytes))
+			}
 			row("Only when idle", onOff(s.IdleOnly))
 			row("Paused", onOff(s.Paused))
 		})
@@ -440,6 +445,15 @@ func table(w io.Writer, fill func(row func(...string))) {
 		fmt.Fprintln(tw, strings.Join(cells, "\t"))
 	})
 	_ = tw.Flush()
+}
+
+// monthlyLimit names an upload limit; the highest one a user can set stands for
+// having none.
+func monthlyLimit(bytes uint64) string {
+	if bytes >= governor.MaxMonthlyUploadBytes {
+		return "no limit"
+	}
+	return size(float64(bytes))
 }
 
 func size(bytes float64) string {

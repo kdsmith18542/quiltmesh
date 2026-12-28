@@ -143,7 +143,7 @@ func TestChatSharedTokensLogprobsTopKAndPrivacy(t *testing.T) {
 func TestChatSharedTokensSlowPrefillWithinBurst(t *testing.T) {
 	t.Setenv("QM_FAKE_LLAMA_PREFILL_MS", "450")
 	f := newSharedFixture(t, "0", func(env *governor.Envelope) {
-		env.Resources.GPU.DutyPct = governor.MaxDutyPct
+		env.Resources.GPU.DutyPct = 10
 		env.Resources.GPU.BurstMs = 2000
 	})
 	f.spec.Request.MaxOutputTokens = 64
@@ -201,7 +201,7 @@ func TestChatSharedGatesReasoningDeltas(t *testing.T) {
 // pacing never pauses them, at the volunteer 10% ceiling.
 func fullDutyFixture(t *testing.T, delayMS string) *sharedFixture {
 	f := newSharedFixture(t, delayMS, func(env *governor.Envelope) {
-		env.Resources.GPU.DutyPct = governor.MaxDutyPct
+		env.Resources.GPU.DutyPct = 10
 		env.Resources.GPU.BurstMs = 5000
 	})
 	f.spec.Request.MaxOutputTokens = 64

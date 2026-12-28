@@ -29,6 +29,7 @@ func newTestServer(t *testing.T, perIPLimit int) (*server, string, []byte) {
 	})
 	s := &server{
 		b:        &bucket{rate: 100 << 20, last: time.Now()},
+		in:       &bucket{rate: 100 << 20, last: time.Now()},
 		inflight: map[string]int{},
 	}
 	return s, name, data

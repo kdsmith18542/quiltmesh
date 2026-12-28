@@ -32,6 +32,8 @@ func TestMain(m *testing.M) {
 	// Pin machine totals so the 10%-of-machine memory ceiling does not
 	// depend on the test host's RAM or GPU.
 	restore := governor.OverrideMachineMemory(governor.MachineMemory{RAMBytes: 64 << 30, VRAMBytes: 16 << 30})
+	// The daemons that tests start must not measure against the real server.
+	os.Setenv("QUILTMESH_MIRROR", "")
 	code := m.Run()
 	restore()
 	os.Exit(code)

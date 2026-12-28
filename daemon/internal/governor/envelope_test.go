@@ -31,7 +31,7 @@ func TestEnvelopeDefaultAndValidation(t *testing.T) {
 	if e.SharedMode || e.Resources.CPU.Enabled || e.Resources.GPU.Enabled || e.Resources.RAM.Enabled || e.Resources.Disk.Enabled || e.Resources.Network.Enabled {
 		t.Fatalf("default envelope must be Local inference with all contribution toggles off: %+v", e)
 	}
-	if e.V != EnvelopeVersion || e.LeaseMs != 2000 || e.Resources.UploadBytesMonth != MaxMonthlyUploadBytes ||
+	if e.V != EnvelopeVersion || e.LeaseMs != 2000 || e.Resources.UploadBytesMonth != DefaultMonthlyUploadBytes ||
 		!e.Guards.IdleOnly || !e.Guards.PauseOnBattery || !e.Guards.PauseOnMetered || !e.Guards.ForegroundEvict ||
 		e.Resources.CPU.DutyPct != 10 || e.Resources.CPU.WindowMs != 10000 || e.Resources.CPU.BurstMs != 250 {
 		t.Fatalf("unexpected defaults: %+v", e)
@@ -96,7 +96,7 @@ func TestEnvelopeValidationRejectsBadValues(t *testing.T) {
 		{"disk zero", func(e *Envelope) { e.Resources.Disk.MaxBytes = 0 }},
 		{"disk over max", func(e *Envelope) { e.Resources.Disk.MaxBytes = MaxDiskBytes + 1 }},
 		{"disk free pct", func(e *Envelope) { e.Resources.Disk.MaxFreePct = 101 }},
-		{"network up pct high", func(e *Envelope) { e.Resources.Network.UpPct = 10.5 }},
+		{"network up pct high", func(e *Envelope) { e.Resources.Network.UpPct = 100.5 }},
 		{"network down pct negative", func(e *Envelope) { e.Resources.Network.DownPct = -0.1 }},
 		{"network down NaN", func(e *Envelope) { e.Resources.Network.DownPct = math.NaN() }},
 		{"up override zero", func(e *Envelope) { e.Resources.Network.UpKbpsOverride = i64(0) }},

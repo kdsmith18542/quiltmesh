@@ -34,21 +34,6 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
 )
 
-func TestUploadRateMbit(t *testing.T) {
-	if got := uploadRateMbit(10, 20); got != 2 {
-		t.Fatalf("10%% of 20 Mbit = %v, want 2", got)
-	}
-	if got := uploadRateMbit(5, 100); got != 5 {
-		t.Fatalf("5%% of 100 Mbit = %v, want 5", got)
-	}
-	if got := uploadRateMbit(0, 100); got != 0 {
-		t.Fatalf("0%% upload cap = %v, want 0", got)
-	}
-	if got := uploadRateMbit(50, 100); got != 10 {
-		t.Fatalf("above 10%% must clamp: %v", got)
-	}
-}
-
 func TestSidecarCrashReseedsOptedInModels(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script fake sidecar test is Unix-only")
@@ -1831,7 +1816,7 @@ func TestEnvelopeFromDonationMapsGovernorPolicy(t *testing.T) {
 		env.Resources.Disk.Enabled || env.Resources.RAM.Enabled {
 		t.Fatalf("Local inference envelope kept Shared resources: %+v", env)
 	}
-	if env.Resources.UploadBytesMonth != governor.MaxMonthlyUploadBytes {
+	if env.Resources.UploadBytesMonth != governor.DefaultMonthlyUploadBytes {
 		t.Fatalf("zero cap should keep default monthly limit: %d", env.Resources.UploadBytesMonth)
 	}
 }
@@ -2106,18 +2091,9 @@ func TestCacheSeedFilesSupportsVerifiedDonorSliceSubset(t *testing.T) {
 }
 
 func TestOperatorEffectiveCapsAndUnlimitedMonthlyUpload(t *testing.T) {
-	if got := effectiveRateMbitFor(100, nil, 1000, false); got != 100 {
-		t.Fatalf("volunteer 100%% of 1000 Mbit = %v, want clamp 100", got)
-	}
-	if got := effectiveRateMbitFor(100, nil, 1000, true); got != 1000 {
-		t.Fatalf("operator 100%% of 1000 Mbit = %v, want 1000", got)
-	}
 	override := int64(400000)
-	if got := effectiveRateMbitFor(10, &override, 1000, true); got != 400 {
-		t.Fatalf("operator override = %v, want 400", got)
-	}
 	env := governor.DefaultEnvelope()
-	if got := effectiveUploadCapBytes(env, 0); got != governor.MaxMonthlyUploadBytes {
+	if got := effectiveUploadCapBytes(env, 0); got != governor.DefaultMonthlyUploadBytes {
 		t.Fatalf("volunteer fallback cap = %d", got)
 	}
 	env.Resources.UploadBytesMonth = 1000

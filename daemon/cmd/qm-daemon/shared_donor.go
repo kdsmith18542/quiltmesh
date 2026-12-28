@@ -919,7 +919,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				}
 				if errors.Is(err, errSlicePaused) {
 					log.Printf("shared donor: %v", err)
-					if !waitForSliceGuards(ctx, gov, guards) {
+					if !waitForSliceGuards(ctx, gov, guards, err) {
 						return
 					}
 					continue

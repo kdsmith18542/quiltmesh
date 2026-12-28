@@ -45,33 +45,36 @@ type DonationSettings struct {
 	GPU          bool `json:"gpu"`
 	// SharePct is the donation slider: the share (0-100) of CPU time, GPU
 	// time, RAM and VRAM this PC gives in Shared mode (06 #60).
-	SharePct     int  `json:"sharePct"`
-	UploadCapPct int  `json:"uploadCapPct"`
-	DownCapPct   int  `json:"downCapPct"`
-	DiskCapGb    int  `json:"diskCapGb"`
-	IdleOnly     bool `json:"idleOnly"`
-	Paused       bool `json:"paused"`
+	SharePct     int `json:"sharePct"`
+	UploadCapPct int `json:"uploadCapPct"`
+	DownCapPct   int `json:"downCapPct"`
+	// UploadCapBytes is the monthly upload limit; 0 in an update keeps the
+	// current one.
+	UploadCapBytes uint64 `json:"uploadCapBytes,omitempty"`
+	DiskCapGb      int    `json:"diskCapGb"`
+	IdleOnly       bool   `json:"idleOnly"`
+	Paused         bool   `json:"paused"`
 }
 
 func DefaultDonation() DonationSettings {
 	return DonationSettings{
-		SharedMode:   false,
-		Seeding:      false,
-		StorageCache: false,
-		CPU:          false,
-		GPU:          false,
-		UploadCapPct: 10,
-		DownCapPct:   10,
-		DiskCapGb:    50,
-		IdleOnly:     true,
-		Paused:       false,
+		SharedMode:     false,
+		Seeding:        false,
+		StorageCache:   false,
+		CPU:            false,
+		GPU:            false,
+		UploadCapPct:   10,
+		DownCapPct:     50,
+		UploadCapBytes: MonthlyUploadLimitBytes,
+		DiskCapGb:      50,
+		IdleOnly:       true,
+		Paused:         false,
 	}
 }
 
-// MonthlyUploadLimitBytes is the default hard monthly upload ceiling
-// (50 GiB, 06 #4). The daemon enforces it before starting or continuing
-// seeding.
-const MonthlyUploadLimitBytes uint64 = 50 << 30
+// MonthlyUploadLimitBytes is the default monthly upload limit. The daemon
+// enforces the limit before starting or continuing seeding.
+const MonthlyUploadLimitBytes = governor.DefaultMonthlyUploadBytes
 
 // UploadUsage is the seeding upload counter for one UTC calendar month.
 type UploadUsage struct {
@@ -183,22 +186,8 @@ func (s *Store) saveLocked() error {
 func EnvelopeFromDonation(settings DonationSettings, uploadCapBytes uint64) governor.Envelope {
 	env := governor.DefaultEnvelope()
 	env.SharedMode = settings.SharedMode
-	pct := settings.UploadCapPct
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 10 {
-		pct = 10
-	}
-	env.Resources.Network.UpPct = float64(pct)
-	downPct := settings.DownCapPct
-	if downPct < 0 {
-		downPct = 0
-	}
-	if downPct > 10 {
-		downPct = 10
-	}
-	env.Resources.Network.DownPct = float64(downPct)
+	env.Resources.Network.UpPct = float64(clampPct(settings.UploadCapPct))
+	env.Resources.Network.DownPct = float64(clampPct(settings.DownCapPct))
 	env.Resources.Network.Enabled = settings.Seeding
 	env.ShareDownloads = settings.Seeding
 	env.Guards.IdleOnly = settings.IdleOnly
@@ -215,10 +204,18 @@ func EnvelopeFromDonation(settings DonationSettings, uploadCapBytes uint64) gove
 		}
 		env.Resources.Disk.MaxBytes = gb << 30
 	}
+	if uploadCapBytes == 0 {
+		uploadCapBytes = settings.UploadCapBytes
+	}
 	if uploadCapBytes > 0 && uploadCapBytes <= governor.MaxMonthlyUploadBytes {
 		env.Resources.UploadBytesMonth = uploadCapBytes
 	}
 	return env.Normalized()
+}
+
+// clampPct keeps a percentage of the connection within 0-100.
+func clampPct(pct int) int {
+	return max(0, min(pct, int(governor.MaxNetworkPct)))
 }
 
 // applyShare sets the donation slider value and the CPU/GPU duty that
@@ -240,24 +237,8 @@ func applyShare(env *governor.Envelope, pct int) {
 // displayed cap never exceeds the real envelope.
 func DonationFromEnvelope(env governor.Envelope, paused bool) DonationSettings {
 	shared := env.SharedMode
-	maxPct := 10
-	if env.Operator {
-		maxPct = 100
-	}
-	pct := int(math.Floor(env.Resources.Network.UpPct))
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > maxPct {
-		pct = maxPct
-	}
-	downPct := int(math.Floor(env.Resources.Network.DownPct))
-	if downPct < 0 {
-		downPct = 0
-	}
-	if downPct > maxPct {
-		downPct = maxPct
-	}
+	pct := clampPct(int(math.Floor(env.Resources.Network.UpPct)))
+	downPct := clampPct(int(math.Floor(env.Resources.Network.DownPct)))
 	diskGb := int(env.Resources.Disk.MaxBytes >> 30)
 	maxDiskGb := int(governor.MaxDiskBytes >> 30)
 	if env.Operator {
@@ -272,17 +253,18 @@ func DonationFromEnvelope(env governor.Envelope, paused bool) DonationSettings {
 	gpu := shared && env.Resources.GPU.Enabled
 	pausedOut := paused && (seeding || storage || cpu || gpu)
 	return DonationSettings{
-		SharedMode:   shared,
-		Seeding:      seeding,
-		StorageCache: storage,
-		CPU:          cpu,
-		GPU:          gpu,
-		SharePct:     int(math.Floor(env.SharePct)),
-		UploadCapPct: pct,
-		DownCapPct:   downPct,
-		DiskCapGb:    diskGb,
-		IdleOnly:     env.Guards.IdleOnly,
-		Paused:       pausedOut,
+		SharedMode:     shared,
+		Seeding:        seeding,
+		StorageCache:   storage,
+		CPU:            cpu,
+		GPU:            gpu,
+		SharePct:       int(math.Floor(env.SharePct)),
+		UploadCapPct:   pct,
+		DownCapPct:     downPct,
+		UploadCapBytes: env.Resources.UploadBytesMonth,
+		DiskCapGb:      diskGb,
+		IdleOnly:       env.Guards.IdleOnly,
+		Paused:         pausedOut,
 	}
 }
 
@@ -470,7 +452,8 @@ var ErrCapRaise = errors.New("caps can only be lowered through this API")
 // embedded store path and the external watchdog-backed API path share the
 // exact same limits/validation.
 func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) (governor.Envelope, error) {
-	if next.UploadCapPct < 0 || next.UploadCapPct > 10 || next.DownCapPct < 0 || next.DownCapPct > 10 || next.DiskCapGb < 0 || next.DiskCapGb > 50 ||
+	if next.UploadCapPct != clampPct(next.UploadCapPct) || next.DownCapPct != clampPct(next.DownCapPct) ||
+		next.UploadCapBytes > governor.MaxMonthlyUploadBytes || next.DiskCapGb < 0 || next.DiskCapGb > 50 ||
 		next.SharePct < 0 || next.SharePct > int(governor.MaxSharePct) {
 		return governor.Envelope{}, ErrCapRaise
 	}
@@ -484,6 +467,9 @@ func EnvelopeForDonationUpdate(curEnv governor.Envelope, next DonationSettings) 
 	req.ShareDownloads = seeding
 	req.Resources.Network.UpPct = float64(next.UploadCapPct)
 	req.Resources.Network.DownPct = float64(next.DownCapPct)
+	if next.UploadCapBytes > 0 {
+		req.Resources.UploadBytesMonth = next.UploadCapBytes
+	}
 	req.Resources.Disk.Enabled = next.SharedMode && next.StorageCache
 	if next.DiskCapGb > 0 {
 		req.Resources.Disk.MaxBytes = uint64(next.DiskCapGb) << 30

@@ -10,6 +10,7 @@ export function requiresNativeApproval(current: ApiDonationSettings, next: ApiDo
   if ((next.sharePct ?? 0) > (current.sharePct ?? 0)) return true;
   if (next.uploadCapPct > current.uploadCapPct) return true;
   if (next.downCapPct > current.downCapPct) return true;
+  if ((next.uploadCapBytes ?? 0) > (current.uploadCapBytes ?? 0)) return true;
   if (next.diskCapGb > current.diskCapGb) return true;
   if (current.idleOnly && !next.idleOnly) return true;
   return false;
@@ -35,6 +36,7 @@ export function envelopeForSettings(
   out.shareDownloads = next.seeding;
   out.resources.network.upPct = next.uploadCapPct;
   out.resources.network.downPct = next.downCapPct;
+  if (next.uploadCapBytes) out.resources.uploadBytesMonth = next.uploadCapBytes;
   out.resources.disk.enabled = next.sharedMode && next.storageCache;
   out.resources.disk.maxBytes = next.diskCapGb > 0 ? next.diskCapGb * 1024 ** 3 : 1;
   out.resources.cpu.enabled = next.sharedMode && next.cpu;

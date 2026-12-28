@@ -50,7 +50,7 @@ func TestDonationCannotRaiseCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur := s.Donation()
-	if cur.SharedMode || cur.Seeding || cur.UploadCapPct != 10 || cur.DownCapPct != 10 || cur.DiskCapGb != 50 {
+	if cur.SharedMode || cur.Seeding || cur.UploadCapPct != 10 || cur.DownCapPct != 50 || cur.UploadCapBytes != MonthlyUploadLimitBytes || cur.DiskCapGb != 50 {
 		t.Fatalf("unexpected defaults: %+v", cur)
 	}
 	// UI path cannot enable Shared mode/seeding from Local.
@@ -346,11 +346,12 @@ func TestStoreMigratesLegacyDonationToEnvelope(t *testing.T) {
 	}
 	env := s.GovernorEnvelope()
 	if !env.SharedMode || !env.Resources.Network.Enabled || env.Resources.Network.UpPct != 4 ||
-		env.Resources.Network.DownPct != 10 || env.Resources.Disk.MaxBytes != 20<<30 || !env.Guards.IdleOnly {
+		env.Resources.Network.DownPct != 50 || env.Resources.UploadBytesMonth != MonthlyUploadLimitBytes ||
+		env.Resources.Disk.MaxBytes != 20<<30 || !env.Guards.IdleOnly {
 		t.Fatalf("migrated envelope = %+v", env)
 	}
 	proj := s.Donation()
-	if !proj.SharedMode || !proj.Seeding || proj.UploadCapPct != 4 || proj.DownCapPct != 10 || proj.DiskCapGb != 20 {
+	if !proj.SharedMode || !proj.Seeding || proj.UploadCapPct != 4 || proj.DownCapPct != 50 || proj.DiskCapGb != 20 {
 		t.Fatalf("migrated projection = %+v", proj)
 	}
 	// Invalid persisted envelope fails closed on open.
@@ -445,5 +446,44 @@ func TestDonationSharePctRoundTripAndLowerOnly(t *testing.T) {
 	over.SharePct = 101
 	if _, err := EnvelopeForDonationUpdate(env, over); !errors.Is(err, ErrCapRaise) {
 		t.Fatalf("share over 100 error = %v", err)
+	}
+}
+
+// The internet limits go up to the whole connection, a raise needs approval,
+// and a client that sends no monthly limit leaves it alone (06 #64).
+func TestInternetLimitsAreTheUsersChoice(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := s.Donation()
+	want.UploadCapPct, want.DownCapPct, want.UploadCapBytes = 100, 80, 500e9
+	if _, err := s.UpdateDonation(want); !errors.Is(err, governor.ErrNativeApprovalRequired) {
+		t.Fatalf("raise without approval: %v", err)
+	}
+	env := s.GovernorEnvelope()
+	env.Resources.Network.UpPct, env.Resources.Network.DownPct, env.Resources.UploadBytesMonth = 100, 80, 500e9
+	if _, err := s.UpdateGovernorEnvelopeNative(env); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Donation(); got != want {
+		t.Fatalf("after a restart = %+v, want %+v", got, want)
+	}
+	older := want
+	older.UploadCapPct, older.UploadCapBytes = 0, 0
+	got, err := s.UpdateDonation(older)
+	if err != nil || got.UploadCapPct != 0 || got.UploadCapBytes != 500e9 {
+		t.Fatalf("lowered = %+v, %v", got, err)
+	}
+	for _, bad := range []int{-1, 101} {
+		next := got
+		next.DownCapPct = bad
+		if _, err := s.UpdateDonation(next); err == nil {
+			t.Errorf("accepted %d%%", bad)
+		}
 	}
 }

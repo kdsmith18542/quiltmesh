@@ -332,6 +332,52 @@ func TestPrepareSliceCancelsWhenSharedModeIsSwitchedOff(t *testing.T) {
 	}
 }
 
+// At 0% nothing is fetched, but a slice that is complete still works.
+func TestDownloadLimitOfZeroPausesFetchingOnly(t *testing.T) {
+	f := newSliceFixture(t)
+	limit := func(pct float64) {
+		f.gov.change(func(g *sliceGov) { g.env.Resources.Network.DownPct = pct })
+	}
+	limit(0)
+	err := f.prepare()
+	if !errors.Is(err, errSlicePaused) || !errors.Is(err, errDownloadOff) || len(f.calls()) != 0 {
+		t.Fatalf("err = %v, fetches = %v", err, f.calls())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	if waitForSliceGuards(ctx, f.gov, f.gov.guards, err) {
+		t.Fatal("waiting ended at 0%")
+	}
+	limit(5)
+	if !waitForSliceGuards(context.Background(), f.gov, f.gov.guards, err) {
+		t.Fatal("waiting did not end")
+	}
+
+	fetch := f.deps.fetch
+	f.deps.fetch = func(ctx context.Context, _, _ string, _ []manifest.Tile) error {
+		limit(0)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return errors.New("the fetch was not cancelled")
+		}
+	}
+	if err := f.prepare(); !errors.Is(err, errDownloadOff) {
+		t.Fatalf("lowered during a fetch: %v", err)
+	}
+
+	f.deps.fetch = fetch
+	limit(5)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	limit(0)
+	if err := f.prepare(); err != nil {
+		t.Fatalf("complete slice at 0%%: %v", err)
+	}
+}
+
 func TestSliceIsRemovedOnceTheFullModelIsDownloaded(t *testing.T) {
 	f := newSliceFixture(t)
 	if err := f.prepare(); err != nil {

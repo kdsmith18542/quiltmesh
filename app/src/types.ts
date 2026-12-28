@@ -85,6 +85,8 @@ export interface DonationSettings {
   sharePct: number;
   uploadCapPct: number;
   downCapPct: number;
+  /** Monthly upload limit; absent from older daemons. */
+  uploadCapBytes?: number;
   diskCapGb: number;
   idleOnly: boolean;
   paused: boolean;

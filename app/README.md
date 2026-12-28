@@ -151,7 +151,7 @@ GPU test settings are in `../07-phase0-spikes.md`.
   `-relay-url` / `QUILTMESH_RELAYS` for relay setup and hole punching, never
   bulk; seeding uses `-p2p-port` with automatic UPnP/NAT-PMP/PCP router
   mapping, pauses on battery/idle-only/metered where detected, and stops at the
-  50 GiB/month cap.
+  user's monthly limit (50 GiB by default).
 - No sponsor ad manifests/serving yet; the sidebar slot is a static labelled
   placeholder.
 - Rekor transparency-log inclusion proofs, production signing-key custody

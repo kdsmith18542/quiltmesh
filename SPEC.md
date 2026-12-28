@@ -656,7 +656,7 @@ the Phase 3 spike plan are in
   multi-instance/HA state and client blind-token spend UX remain open. Local inference is not
   donation and runs at the user's chosen rate/settings. Memory must fit
   caps; Shared mode throughput is not full-GPU speed, while operator
-  boost/premium nodes are outside the volunteer 10% envelope.
+  boost/premium nodes are outside the volunteer envelope.
 - **Receipts:** deterministic CBOR signed by both node keys:
   `{ v, man, stage, lease, steps: [from, to], in_hash, out_hash,
   requester, donor, start, end }`, where `requester` is the
@@ -739,8 +739,8 @@ Fixed (starting values, revisable with evidence in 06):
 - Spot-check rate and tolerance as in §10.
 - Shared mode caps: the donor's share, 0 to 100% (default 0), sets the
   sliding-window CPU/GPU duty ceilings (bounded bursts and preemption)
-  and the memory ceiling on the machine's own RAM/VRAM; bandwidth stays
-  at most 10%; volunteer donors run pipeline slices only, never a whole
+  and the memory ceiling on the machine's own RAM/VRAM; bandwidth
+  follows the donor's own 0 to 100% limits (06 #64); volunteer donors run pipeline slices only, never a whole
   model; whole-model routes only from certified maintainer nodes
   (CPU-only, 25% CPU/RAM) (06 #33/#34/#45).
 

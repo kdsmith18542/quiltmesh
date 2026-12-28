@@ -63,7 +63,7 @@ func startDaemon(t *testing.T) *fakeDaemon {
 			"jobs":    []download.Job{{ModelID: "big", Status: "downloading", Progress: 42, TotalBytes: 5e9, SpeedMbps: 80}, {ModelID: "small", Status: "done"}},
 			"library": []store.LocalModel{{ID: "small", Size: 640e6, Path: "/home/someone/small.gguf"}},
 		},
-		"/api/settings": store.DonationSettings{SharedMode: true, CPU: true, SharePct: 25, UploadCapPct: 10, DownCapPct: 10, DiskCapGb: 20, IdleOnly: true},
+		"/api/settings": store.DonationSettings{SharedMode: true, CPU: true, SharePct: 25, UploadCapPct: 10, DownCapPct: 60, UploadCapBytes: 100e9, DiskCapGb: 20, IdleOnly: true},
 		"/api/cache": map[string]any{
 			"entries": []cache.Entry{{ID: "piece1", Size: 2e9, LastUsed: time.Unix(1.8e9, 0)}},
 			"stats":   cache.Stats{CacheBytes: 2e9, MaxBytes: 20e9, Entries: 1},
@@ -120,7 +120,7 @@ func TestCommands(t *testing.T) {
 		"models search BIG": {"Big One"},
 		"models show big":   {"MIT", "8 GB, or 6.5 GB on the graphics card"},
 		"downloads":         {"downloading, 42% at 80 Mbit/s", "small"},
-		"settings show":     {"25%", "20 GB", "10% up, 10% down"},
+		"settings show":     {"25%", "20 GB", "10% up, 60% down", "100.0 GB"},
 		"cache list":        {"piece1", "1 piece, 2.0 GB of 20.0 GB"},
 		"version":           {"9.9"},
 		"doctor":            {"a tracker answers", "No problems found."},

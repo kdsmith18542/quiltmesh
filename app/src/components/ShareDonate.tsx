@@ -6,6 +6,7 @@ import type {
   ApiGovernorSnapshot,
   ApiHelpStatus,
   ApiIdleState,
+  ApiLinkSpeed,
   ApiPortableStatus,
   ApiPowerState,
   ApiReciprocitySummary,
@@ -15,7 +16,7 @@ import type {
 } from '../lib/daemon';
 import type { DonationSettings } from '../types';
 import { hasGraphicsCard } from '../data/catalog';
-import { formatBytes } from '../lib/format';
+import { formatBytes, formatSpeed } from '../lib/format';
 import { describeHelp } from '../lib/helpStatus';
 import { describeSeedStatus } from '../lib/seedStatus';
 import { Icon } from './Icons';
@@ -37,6 +38,8 @@ interface ShareDonateProps {
   activity?: ApiActivityEvent[] | null;
   device?: DeviceProfile | null;
   downloadBytes?: number;
+  linkSpeed?: ApiLinkSpeed | null;
+  onMeasureLink?: () => void;
   cache?: ApiCacheStats | null;
   reciprocity?: ApiReciprocitySummary | null;
   portable?: ApiPortableStatus | null;
@@ -95,6 +98,76 @@ function waitingReason(
   return null;
 }
 
+/** The daemon's highest monthly limit, 1 PiB, which no home reaches. */
+const NO_MONTHLY_LIMIT = 2 ** 50;
+const MONTHLY_CHOICES = [10e9, 50e9, 100e9, 250e9, 500e9, 1000e9, NO_MONTHLY_LIMIT];
+
+function monthlyChoices(current: number): number[] {
+  return [...new Set([...MONTHLY_CHOICES, current])].sort((a, b) => a - b);
+}
+
+function monthlyLabel(bytes: number): string {
+  return bytes >= NO_MONTHLY_LIMIT ? 'No limit' : `${Math.round(bytes / 1e9)} GB`;
+}
+
+function internetSummary(settings: DonationSettings, monthlyCap: number): string {
+  const limits = `${settings.uploadCapPct}% up, ${settings.downCapPct}% down`;
+  if (!monthlyCap || monthlyCap >= NO_MONTHLY_LIMIT) return limits;
+  return `${limits}, ${monthlyLabel(monthlyCap)} upload a month`;
+}
+
+function linkSpeedText(speed: ApiLinkSpeed): string {
+  if (speed.measuring) return 'Measuring…';
+  const speeds = `${formatSpeed(speed.upMbit)} up, ${formatSpeed(speed.downMbit)} down`;
+  if (speed.failed) return `Could not measure. Using ${speeds}.`;
+  return speed.measuredAt ? speeds : `Not measured yet. Assuming ${speeds}.`;
+}
+
+interface LimitSliderProps {
+  id: string;
+  label: string;
+  value: number;
+  /** The whole connection in Mbit/s, if known. */
+  mbit?: number;
+  disabled?: boolean;
+  onCommit: (value: number) => void;
+}
+
+/**
+ * A 0-100% slider that reports its value when it is released, so that a raise
+ * opens one confirmation dialog rather than one per step.
+ */
+function LimitSlider({ id, label, value, mbit, disabled, onCommit }: LimitSliderProps) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    if (draft !== value) onCommit(draft);
+  };
+  const text = mbit && draft > 0 ? `${draft}% · ${formatSpeed((mbit * draft) / 100)}` : `${draft}%`;
+  return (
+    <>
+      <label htmlFor={id}>{label}</label>
+      <div className="range-row">
+        <input
+          id={id}
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={draft}
+          disabled={disabled}
+          aria-valuetext={text}
+          onChange={(event) => setDraft(Number(event.target.value))}
+          onPointerUp={commit}
+          onKeyUp={commit}
+          onBlur={commit}
+        />
+        <span className="range-value">{text}</span>
+      </div>
+    </>
+  );
+}
+
 export function ShareDonate({
   settings,
   upload,
@@ -105,6 +178,8 @@ export function ShareDonate({
   activity,
   device,
   downloadBytes = 0,
+  linkSpeed,
+  onMeasureLink,
   cache,
   reciprocity,
   portable,
@@ -122,6 +197,7 @@ export function ShareDonate({
   const commitShare = () => {
     if (shareDraft !== savedShare) update({ sharePct: shareDraft, cpu: shareDraft > 0, gpu: shareDraft > 0 });
   };
+  const monthlyCap = settings.uploadCapBytes ?? 0;
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
   const seedView = describeSeedStatus(seedStatus);
   const helpView = settings.sharedMode ? describeHelp(help, new Date()) : null;
@@ -300,6 +376,26 @@ export function ShareDonate({
             </p>
           </div>
 
+          {linkSpeed && (
+            <div className="cap-control">
+              <span className="toggle-label">Your internet speed</span>
+              <div className="range-row link-speed">
+                <span role="status">{linkSpeedText(linkSpeed)}</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={linkSpeed.measuring}
+                  onClick={onMeasureLink}
+                >
+                  {linkSpeed.measuredAt ? 'Measure again' : 'Measure'}
+                </button>
+              </div>
+              <p className="fine-print">
+                Limits are a percent of this. Measuring uses up to 200 MB, and repeats weekly while you share.
+              </p>
+            </div>
+          )}
+
           <div className="toggle-card-list">
             <div className="toggle-card">
               <Toggle
@@ -310,33 +406,28 @@ export function ShareDonate({
               />
               {settings.seeding && !settings.paused && (
                 <div className="cap-control">
-                  <label htmlFor="upload-cap">Upload limit</label>
-                  <div className="range-row">
-                    <input
-                      id="upload-cap"
-                      type="range"
-                      min={1}
-                      max={10}
-                      step={1}
-                      value={settings.uploadCapPct}
-                      onChange={(event) => update({ uploadCapPct: Number(event.target.value) })}
-                    />
-                    <span className="range-value">{settings.uploadCapPct}% max</span>
-                  </div>
-                  <label htmlFor="download-cap">Download limit</label>
-                  <div className="range-row">
-                    <input
-                      id="download-cap"
-                      type="range"
-                      min={1}
-                      max={10}
-                      step={1}
-                      value={settings.downCapPct}
-                      onChange={(event) => update({ downCapPct: Number(event.target.value) })}
-                    />
-                    <span className="range-value">{settings.downCapPct}% max</span>
-                  </div>
-                  <p className="fine-print">Percent of your internet speed.</p>
+                  <LimitSlider
+                    id="upload-cap"
+                    label="Upload limit"
+                    value={settings.uploadCapPct}
+                    mbit={linkSpeed?.upMbit}
+                    onCommit={(uploadCapPct) => update({ uploadCapPct })}
+                  />
+                  {settings.uploadCapPct === 0 && <p className="fine-print">Nothing is uploaded.</p>}
+                  {monthlyCap > 0 && (
+                    <div className="range-row">
+                      <label htmlFor="monthly-cap">Upload a month</label>
+                      <select
+                        id="monthly-cap"
+                        value={monthlyCap}
+                        onChange={(event) => update({ uploadCapBytes: Number(event.target.value) })}
+                      >
+                        {monthlyChoices(monthlyCap).map((bytes) => (
+                          <option key={bytes} value={bytes}>{monthlyLabel(bytes)}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   {seedView ? (
                     <div className={`seed-status seed-status-${seedView.tone}`} role="status">
                       <span className="status-dot" />
@@ -389,6 +480,19 @@ export function ShareDonate({
                     ? 'Nothing is shared.'
                     : 'Raising this asks you to confirm.'}
                 </p>
+                <LimitSlider
+                  id="download-cap"
+                  label="Download limit"
+                  value={settings.downCapPct}
+                  mbit={linkSpeed?.downMbit}
+                  disabled={!settings.sharedMode}
+                  onCommit={(downCapPct) => update({ downCapPct })}
+                />
+                <p className="fine-print">
+                  {settings.downCapPct === 0
+                    ? 'This PC downloads nothing to help others.'
+                    : 'Only for what this PC downloads to help others. Your own downloads run at full speed.'}
+                </p>
               </div>
             </div>
           </div>
@@ -400,7 +504,7 @@ export function ShareDonate({
             <ul className="cap-list">
               <li><span><Icon name="cpu" size={15} /> Processor</span><strong>{envShare}%</strong></li>
               {hasGpu && <li><span><Icon name="zap" size={15} /> Graphics card</span><strong>{envShare}%</strong></li>}
-              <li><span><Icon name="wifi" size={15} /> Internet</span><strong>10%, 54 GB upload a month</strong></li>
+              <li><span><Icon name="wifi" size={15} /> Internet</span><strong>{internetSummary(settings, monthlyCap)}</strong></li>
               <li><span><Icon name="clock" size={15} /> Hours</span><strong>{settings.idleOnly ? 'When idle' : 'Always'}</strong></li>
             </ul>
           </section>
@@ -411,7 +515,7 @@ export function ShareDonate({
               <div>
                 <div className="meter-head">
                   <span>Upload{upload ? ` · ${upload.month}` : ''}</span>
-                  <span>{upload ? `${formatBytes(upload.bytes)} of ${formatBytes(upload.capBytes)} this month` : 'Unavailable'}</span>
+                  <span>{upload ? `${formatBytes(upload.bytes)} of ${monthlyLabel(upload.capBytes)} this month` : 'Unavailable'}</span>
                 </div>
                 <div className="meter-track"><span style={{ width: `${uploadPercent}%` }} /></div>
               </div>

@@ -94,9 +94,8 @@ type Config struct {
 	P2P       P2P
 	// Activity is the optional metadata-only local activity log.
 	Activity *activity.Log
-	// RateLimit returns the current HTTPS fallback download cap in bytes/s
-	// (0 = unlimited). Production wires this to the governor envelope's
-	// Shared-mode network down cap.
+	// RateLimit returns the current cap in bytes/s on fetching slices for
+	// Shared mode (0 = unlimited). The user's own downloads have none.
 	RateLimit func() uint64
 	// Wait sleeps for the rate limiter; optional test hook (nil uses a
 	// context-aware timer).
@@ -872,6 +871,7 @@ type runState struct {
 	entry         catalog.Entry
 	modelID       string
 	modelDir      string
+	donated       bool // a slice for Shared mode, held to the rate limit
 }
 
 func (r *runState) validURL(now time.Time) (string, bool) {
@@ -1145,9 +1145,12 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 	}
 }
 
-// rateReader paces HTTPS fallback reads to the current envelope down cap
-// when Shared mode network donation is enabled. Local-mode downloads are
-// unlimited (RateLimit returns 0).
+// limited reports whether the rate limit holds for r now.
+func (r *runState) limited(m *Manager) bool {
+	return r.donated && m.rateLimit != nil && m.rateLimit() > 0
+}
+
+// rateReader paces the slices fetched for Shared mode.
 type rateReader struct {
 	ctx context.Context
 	mgr *Manager
@@ -1699,11 +1702,7 @@ func (m *Manager) fetchVerifiedHTTPSPiece(ctx context.Context, rs *runState, st 
 			continue
 		}
 		buf := make([]byte, piece.length+1)
-		bodyReader := io.Reader(resp.Body)
-		if m.rateLimit != nil {
-			bodyReader = &rateReader{ctx: ctx, mgr: m, r: resp.Body}
-		}
-		n, _ := io.ReadFull(bodyReader, buf)
+		n, _ := io.ReadFull(resp.Body, buf)
 		resp.Body.Close()
 		if uint64(n) != piece.length {
 			lastErr = fmt.Errorf("unexpected HTTPS piece read: %d of %d bytes", n, piece.length)
@@ -1895,7 +1894,7 @@ func (m *Manager) fetchTile(ctx context.Context, rs *runState, tile manifest.Til
 			return "", err
 		}
 		bodyReader := io.Reader(resp.Body)
-		if m.rateLimit != nil {
+		if rs.donated {
 			bodyReader = &rateReader{ctx: ctx, mgr: m, r: resp.Body}
 		}
 		tempName := temp.Name()

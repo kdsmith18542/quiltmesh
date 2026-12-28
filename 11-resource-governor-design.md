@@ -51,8 +51,8 @@ sandboxed executors (03). It enforces **Shared mode contribution only**:
   RAM ≤25% of the machine; network up/down 0–100% with explicit overrides;
   storage/monthly settings (durable `uploadBytesMonth: 0` means no monthly
   upload cap for operators); and separate public role certificate/labels.
-  Volunteer envelopes keep the 10% network and 50 GiB disk/monthly caps;
-  their compute and memory follow the share (06 #60).
+  Volunteer envelopes keep the 50 GiB disk cap; their compute and memory
+  follow the share (06 #60) and their network the user's limits (06 #64).
 - **Memory is a share of the machine, not only a byte limit** (06 #45). The
   effective RAM/VRAM ceiling is the lower of the envelope byte limit and
   the donor's share of the machine's measured total (06 #60; 25% RAM for
@@ -94,13 +94,12 @@ dialog shown by the governor, 03):
 
 Defaults derive from 06 #4; the UI can lower caps, disable a resource, or
 leave Shared mode. `maxFreePct`/`maxBytes` uses the smaller disk bound.
-Device-measured uplink/downlink replaces assumed values when available;
-until measurement exists, the daemon uses conservative 20 Mbit/s defaults
-(`-uplink-mbit`/`-downlink-mbit`). Network caps have separate upload/download
-speed toggles (`upPct`/`downPct`, or lower `upKbpsOverride`/
-`downKbpsOverride` absolute caps) applied by the sidecar's token-bucket rate
-limiters in addition to the monthly upload counter; Local mode clears both
-caps.
+`upPct` and `downPct` (0–100, or the absolute `upKbpsOverride`/
+`downKbpsOverride`) are percentages of the measured connection (06 #64), or of
+20 Mbit/s until it is measured; `-uplink-mbit`/`-downlink-mbit` set the speeds
+by hand. The sidecar applies the upload limit in addition to the monthly
+counter. The daemon applies the download limit to model pieces fetched for
+Shared mode, and never to the user's own downloads.
 
 Effective cap (duty resources): `dutyPct` of the resource over `windowMs`,
 enforced with a bounded burst no larger than `burstMs` worth of work.
@@ -176,7 +175,7 @@ slices (09 §2.2) or operator boost nodes, not cap overrides.
 | VRAM | Admission estimate + `llama-server`/ORT flags; monitor tracked process allocation | No universal per-process hard VRAM cap on consumer GPUs: resource monitor kills tracked donor PIDs largest-first at the envelope cap (revoking leases) and fails closed if metering/attribution is unavailable; untracked/Local processes are never killed; watchdog-bound overshoot; document |
 | RAM | cgroup v2 `memory.max` / Windows Job memory limit + memory-limit completion-port kill; macOS watchdog RSS limit | OOM kill/restart notice; no cap bypass; stage sizes admitted under cap |
 | Disk | Cache quota/eviction on opted-in stage/model files only; 10% free/max 50 GiB | Never evict user's downloaded/local files without their action; eviction only donor-managed cache slices |
-| Network | Sidecar upload/download token buckets with user speed toggles + monthly upload counter | Persist monthly bytes; stop at 50 GiB; reset on UTC month; metered guard pauses |
+| Network | Sidecar upload token bucket and paced slice downloads at the user's limits + monthly upload counter | Persist monthly bytes; stop at the user's monthly limit; reset on UTC month; metered guard pauses |
 | Presence/guards | Supervisor reports idle/power (`PUT /api/idle`, `/api/power`); daemon/driver foreground signals; battery/metered detection | Unknown idle/power fails closed; metered best effort known OS/tools; foreground kill within watchdog bound |
 | Lease/coordination | Short-lived lease renewed by governor; daemon/sidecar refuse donor work without valid lease | Governor death ⇒ fail closed; macOS lease is the only backstop |
 

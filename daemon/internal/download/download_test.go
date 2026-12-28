@@ -331,7 +331,9 @@ func TestDownloadRecordsMetadataActivity(t *testing.T) {
 	}
 }
 
-func TestDownloadHTTPSRateLimitPacing(t *testing.T) {
+// The limit is for what this PC fetches to help others. The user's own
+// downloads run at full speed.
+func TestRateLimitSlowsSlicesOnly(t *testing.T) {
 	data := make([]byte, 10_000)
 	for i := range data {
 		data[i] = byte(i * 29)
@@ -367,8 +369,11 @@ func TestDownloadHTTPSRateLimitPacing(t *testing.T) {
 	if _, err := mgr.Start(entry.ID); err != nil {
 		t.Fatal(err)
 	}
-	if job := waitJob(t, mgr, entry.ID); job.Status != StatusDone {
-		t.Fatalf("rate-limited job = %+v", job)
+	if job := waitJob(t, mgr, entry.ID); job.Status != StatusDone || len(waits) != 0 {
+		t.Fatalf("own download = %+v, waits %v", job, waits)
+	}
+	if err := mgr.FetchSliceTiles(t.Context(), entry.ID, filepath.Join(dir, "slice"), entry.Manifest.Tiles); err != nil {
+		t.Fatal(err)
 	}
 	var total time.Duration
 	for _, w := range waits {

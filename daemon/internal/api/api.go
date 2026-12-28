@@ -32,6 +32,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/infer"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/linkspeed"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/memory"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/pipeline"
@@ -259,6 +260,8 @@ type Config struct {
 	// DownloadMeter optionally reports session peer-fetch bytes for the live
 	// network meter in /api/status.
 	DownloadMeter DownloadReporter
+	// LinkSpeed optionally measures the connection.
+	LinkSpeed LinkSpeedMeter
 	// Cache is the optional donor-managed cache manager (quota/eviction
 	// primitives) exposed at /api/cache and as metadata-only cache stats.
 	Cache *cache.Manager
@@ -323,6 +326,7 @@ type Server struct {
 	activity        ActivityReader
 	systemSample    func() hardware.SystemSample
 	downloadMeter   DownloadReporter
+	linkSpeed       LinkSpeedMeter
 	cache           *cache.Manager
 	routeLabels     RouteLabelSource
 	reciprocity     ReciprocityReporter
@@ -377,6 +381,7 @@ func New(cfg Config) (*Server, error) {
 		activity:        cfg.Activity,
 		systemSample:    cfg.SystemSample,
 		downloadMeter:   cfg.DownloadMeter,
+		linkSpeed:       cfg.LinkSpeed,
 		cache:           cfg.Cache,
 		routeLabels:     cfg.RouteLabels,
 		reciprocity:     cfg.Reciprocity,
@@ -456,6 +461,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/downloads", s.handleDownloads)
 	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	mux.HandleFunc("PUT /api/settings", s.handleSettingsPut)
+	mux.HandleFunc("POST /api/link-speed", s.handleMeasureLink)
 	mux.HandleFunc("GET /api/governor", s.handleGovernorGet)
 	mux.HandleFunc("PUT /api/governor", s.handleGovernorPut)
 	mux.HandleFunc("PUT /api/governor/native", s.handleGovernorNativePut)
@@ -673,7 +679,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"downloaded":      len(s.store.LocalModels()),
 		"uploadMonth":     uploadMonth,
 		"uploadBytes":     uploadBytes,
-		"uploadCapBytes":  store.MonthlyUploadLimitBytes,
+		"uploadCapBytes":  settings.UploadCapBytes,
 		"idle":            s.idleState(),
 		"power":           s.powerState(),
 		"labels":          s.routeLabelsFor(!settings.SharedMode, false, false, rolecert.SpotCheckNone),
@@ -681,6 +687,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.downloadMeter != nil {
 		resp["downloadBytes"] = s.downloadMeter.DownloadBytes()
+	}
+	if s.linkSpeed != nil {
+		resp["linkSpeed"] = s.linkSpeed.Status()
 	}
 	if r, ok := s.seeding.(SeedStatusReporter); ok && r != nil {
 		resp["seedStatus"] = r.SeedStatus()
@@ -718,6 +727,35 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp["sandbox"] = s.sandbox
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// LinkSpeedMeter measures the connection that sharing limits are a percentage
+// of.
+type LinkSpeedMeter interface {
+	Status() linkspeed.Status
+	Start(ctx context.Context) error
+}
+
+// handleMeasureLink starts a measurement; /api/status shows how it goes. The
+// user asked for it, so it does not wait for the PC to be idle.
+func (s *Server) handleMeasureLink(w http.ResponseWriter, r *http.Request) {
+	if s.linkSpeed == nil {
+		writeError(w, http.StatusNotFound, "connection speed cannot be measured")
+		return
+	}
+	if s.downloads != nil {
+		for _, job := range s.downloads.Jobs() {
+			if job.Status == download.StatusDownloading {
+				writeError(w, http.StatusConflict, "Wait until your download is finished.")
+				return
+			}
+		}
+	}
+	if err := s.linkSpeed.Start(context.WithoutCancel(r.Context())); err != nil && !errors.Is(err, linkspeed.ErrBusy) {
+		writeError(w, http.StatusServiceUnavailable, "connection speed cannot be measured")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, s.linkSpeed.Status())
 }
 
 // handleCacheList returns donor cache entries and quota/disk stats.

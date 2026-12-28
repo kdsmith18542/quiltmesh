@@ -671,7 +671,7 @@ the session with a content-free error and not count receipts.
 - **DeepSeek-class MoE:** start with DeepSeek distills/smaller MoE to validate
   stage protocol, routing and warm routes. Full 671B-class MoE has huge
   active-parameter bandwidth and per-token all-to-all expert traffic; on home
-  connections with the 10% bandwidth cap expect low throughput/high latency. Prove it first
+  connections expect low throughput/high latency. Prove it first
   on co-located high-bandwidth boost nodes, then extend volunteer slices only
   where measured bandwidth/latency targets are met. Stage sizes must respect
   per-donor memory caps; no stage spills over the cap. Hops per token equal

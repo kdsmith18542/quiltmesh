@@ -82,7 +82,7 @@ func (p *sharedDonorPlan) prepareDraft(ctx context.Context, deps sliceDeps) erro
 		return os.RemoveAll(d.tiles.dir)
 	}
 	d.path.Store(nil)
-	err := whileSliceAllowed(ctx, deps, func(ctx context.Context) error {
+	err := whileAllowed(ctx, deps.allowed, func(ctx context.Context) error {
 		missing := missingBytes(d.tiles.path, d.Tiles)
 		if err := checkSliceLimit(deps, filepath.Dir(d.tiles.dir), missing, "the guessing model needs"); err != nil {
 			return err

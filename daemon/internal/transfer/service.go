@@ -25,6 +25,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/hardware"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/linkspeed"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/plan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
@@ -38,11 +39,10 @@ type Config struct {
 	Store       *store.Store
 	TrackerURLs []string
 	SidecarPath string
-	UplinkMbps  float64
-	// DownlinkMbps is the assumed/measured downlink capacity used for the
-	// P2P fetch download cap (pct% of this, default 20 Mbit/s).
-	DownlinkMbps float64
-	RelayURLs    []string
+	// UplinkMbps returns the upload speed that the upload limit is a
+	// percentage of. Nil means linkspeed.Assumed.
+	UplinkMbps func() float64
+	RelayURLs  []string
 	// P2PPort is the stable UDP port used for seeding endpoints; 0 picks a
 	// random port per sidecar process.
 	P2PPort int
@@ -99,8 +99,7 @@ type Service struct {
 	sidecar       *sidecar
 	path          string
 	trackers      []*tracker.Client
-	uplink        float64
-	downlink      float64
+	uplink        func() float64
 	p2pPort       int
 	onBattery     func() bool
 	userIdle      func() bool
@@ -165,13 +164,9 @@ func New(cfg Config) *Service {
 	if logf == nil {
 		logf = log.Printf
 	}
-	u := cfg.UplinkMbps
-	if u <= 0 {
-		u = 20 // conservative default assumption until a real uplink measurement exists
-	}
-	d := cfg.DownlinkMbps
-	if d <= 0 {
-		d = 20 // conservative default assumption until a real downlink measurement exists
+	uplink := cfg.UplinkMbps
+	if uplink == nil {
+		uplink = func() float64 { return linkspeed.Assumed }
 	}
 	now := cfg.Now
 	if now == nil {
@@ -212,8 +207,7 @@ func New(cfg Config) *Service {
 		entries:           map[string]catalog.Entry{},
 		store:             cfg.Store,
 		trackers:          nil,
-		uplink:            u,
-		downlink:          d,
+		uplink:            uplink,
 		p2pPort:           cfg.P2PPort,
 		onBattery:         onBattery,
 		userIdle:          userIdle,
@@ -288,41 +282,21 @@ func (s *Service) SidecarPath() string {
 	return s.path
 }
 
-// uploadRateMbit maps the user's upload percentage to the seeding cap:
-// uploadCapPct percent of the assumed/measured uplink capacity (capped at
-// the user's 10% ceiling). Real link measurement is a follow-up; the default
-// assumption is conservative (20 Mbit/s uplink -> 2 Mbit/s at 10%).
-func uploadRateMbit(pct int, uplink float64) float64 {
-	return effectiveRateMbit(float64(pct), nil, uplink)
-}
-
-// effectiveRateMbit resolves the volunteer envelope's per-direction speed
-// cap: an explicit Kbit/s override wins; otherwise pct% of the configured
-// link capacity, clamped to the 10% volunteer hard ceiling.
-func effectiveRateMbit(pct float64, kbpsOverride *int64, capacityMbit float64) float64 {
-	return effectiveRateMbitFor(pct, kbpsOverride, capacityMbit, false)
-}
-
-func effectiveRateMbitFor(pct float64, kbpsOverride *int64, capacityMbit float64, operator bool) float64 {
+// RateMbit is one direction's speed limit: an explicit Kbit/s setting, or
+// else pct percent of the connection's speed. 0 means that there is none.
+func RateMbit(pct float64, kbpsOverride *int64, capacityMbit float64) float64 {
 	if kbpsOverride != nil && *kbpsOverride > 0 {
 		return float64(*kbpsOverride) / 1000.0
 	}
 	if pct <= 0 || capacityMbit <= 0 {
 		return 0
 	}
-	maxPct := governor.MaxDutyPct
-	if operator {
-		maxPct = governor.MaxOperatorDutyPct
-	}
-	if pct > maxPct {
-		pct = maxPct
-	}
-	return capacityMbit * pct / 100.0
+	return capacityMbit * min(pct, governor.MaxNetworkPct) / 100.0
 }
 
 // effectiveUploadCapBytes resolves the monthly seeding cap from the
 // authoritative envelope. Operator envelopes use their explicit value (0
-// means unlimited); volunteer envelopes keep the 50 GiB default when unset.
+// means unlimited); volunteer envelopes keep the default when unset.
 func effectiveUploadCapBytes(env governor.Envelope, fallback uint64) uint64 {
 	if env.Operator {
 		return env.Resources.UploadBytesMonth
@@ -449,26 +423,32 @@ func (s *Service) pushSidecarRate(settings store.DonationSettings) {
 		return
 	}
 	upMbit := 0.0
-	downMbit := 0.0
 	if s.gov != nil {
 		env := s.gov.Envelope()
 		net := env.Resources.Network
-		if env.Active() && net.Enabled {
-			if settings.Seeding && !settings.Paused {
-				upMbit = effectiveRateMbitFor(net.UpPct, net.UpKbpsOverride, s.uplink, env.Operator)
-			}
-			// Local downloads are never rate-limited by donation caps.
-			if env.SharedMode {
-				downMbit = effectiveRateMbitFor(net.DownPct, net.DownKbpsOverride, s.downlink, env.Operator)
-			}
+		if env.Active() && net.Enabled && settings.Seeding && !settings.Paused {
+			upMbit = RateMbit(net.UpPct, net.UpKbpsOverride, s.uplink())
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := s.sidecar.SetRate(ctx, upMbit, downMbit)
+	// The sidecar only fetches the user's own downloads, which sharing limits
+	// never slow down.
+	err := s.sidecar.SetRate(ctx, upMbit, 0)
 	cancel()
 	if err != nil {
 		s.logf("transfer: set_rate failed: %v", err)
 	}
+}
+
+// RefreshRate applies a new measurement of the connection to the upload limit.
+func (s *Service) RefreshRate() {
+	if s == nil || !s.sharingEnabled() {
+		return
+	}
+	s.mu.Lock()
+	settings := s.settings
+	s.mu.Unlock()
+	s.pushSidecarRate(settings)
 }
 
 // handleDownloadBytes accumulates peer-fetch bytes delivered by the sidecar
