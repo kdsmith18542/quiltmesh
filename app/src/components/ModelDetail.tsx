@@ -19,9 +19,12 @@ interface ModelDetailProps {
   sharedMode?: boolean;
   device?: FitDevice | null;
   capacity?: ApiCapacity | null;
+  /** Whether this person asked to hear when the model is ready in Shared mode. */
+  watched?: boolean;
+  onWatch?: (on: boolean) => void;
 }
 
-export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false, device = null, capacity = null }: ModelDetailProps) {
+export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, onGetAndRun, onOpenChat, onOpenEmbed, onOpenDownloads, sharedMode = false, device = null, capacity = null, watched = false, onWatch }: ModelDetailProps) {
   const fit = getFit(model, device);
   const storageWarning = getStorageWarning(model, device);
   const isEmbedding = model.class === 'embedding';
@@ -110,6 +113,11 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
             <strong>{availability.label}</strong>
             <span>Shared mode is not ready for this model yet. You can still download and run it locally.</span>
           </div>
+          {onWatch && (
+            <button type="button" className="btn btn-secondary btn-sm" aria-pressed={watched} onClick={() => onWatch(!watched)}>
+              {watched ? "We'll tell you here" : 'Tell me when ready'}
+            </button>
+          )}
         </section>
       )}
 

@@ -2419,6 +2419,19 @@ h3 {
   flex: none;
 }
 
+.fit-callout > .btn {
+  flex: none;
+  margin-left: auto;
+}
+
+.toast .toast-action {
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  opacity: 1;
+}
+
 .toast button:hover {
   opacity: 1;
 }
