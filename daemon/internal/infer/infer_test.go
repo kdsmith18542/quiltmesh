@@ -33,6 +33,12 @@ func TestMain(m *testing.M) {
 }
 
 func runFakeLlama() {
+	if os.Args[len(os.Args)-1] == "--list-devices" {
+		if os.Getenv("QM_FAKE_LLAMA_NO_CARD") == "1" {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	host, port := "", ""
 	for i, arg := range os.Args {
 		if arg == "--host" && i+1 < len(os.Args) {
@@ -58,6 +64,11 @@ func runFakeLlama() {
 		}
 		if arg == "--fit-target" && i+1 < len(os.Args) {
 			free = " free=" + os.Args[i+1]
+		}
+		if arg == "-c" && i+1 < len(os.Args) {
+			if os.Getenv("QM_FAKE_LLAMA_MAX_CONTEXT") == "4096" && os.Args[i+1] == "8192" {
+				os.Exit(1)
+			}
 		}
 		if arg == "--reasoning-budget" && i+1 < len(os.Args) {
 			free += " think=" + os.Args[i+1]
@@ -92,6 +103,9 @@ func runFakeLlama() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("/props", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"default_generation_settings":{"n_ctx":%s}}`, os.Getenv("QM_FAKE_LLAMA_FIT_CONTEXT"))
 	})
 	mux.HandleFunc("/tokenize", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
@@ -325,7 +339,7 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false, m.offloadFor(true, false)), " ")
+	args := strings.Join(m.buildArgs("/tmp/sock", "", "/models/m.gguf", false, m.offloadFor(true, false), contextPlan{size: 4096}), " ")
 	if !strings.Contains(args, "--host /tmp/sock") || !strings.Contains(args, "-c 4096") || !strings.Contains(args, "-ngl 0") || !strings.Contains(args, "--log-disable") {
 		t.Fatalf("unsafe or missing default args: %s", args)
 	}
@@ -333,7 +347,7 @@ func TestBuildArgsSafetyDefaults(t *testing.T) {
 		t.Fatalf("secret leaked into argv: %s", args)
 	}
 	if _, err := New(Config{StateDir: t.TempDir(), ContextSize: 8192}); err == nil {
-		t.Fatal("context > 4096 accepted in MVP")
+		t.Fatal("context > 4096 accepted")
 	}
 	for _, bad := range [][]string{
 		{"--log-prompts-dir", "/tmp/prompts"},

@@ -33,6 +33,12 @@ const (
 	keyBlockCount = ".block_count"
 	keyNextN      = ".nextn_predict_layers"
 	keyStreams    = ".hyper_connection.count"
+	keyContext    = ".context_length"
+	keyEmbedding  = ".embedding_length"
+	keyHeads      = ".attention.head_count"
+	keyHeadsKV    = ".attention.head_count_kv"
+	keyKeyLen     = ".attention.key_length"
+	keyValueLen   = ".attention.value_length"
 )
 
 // GGUF metadata value types (gguf-py GGUFValueType).
@@ -134,10 +140,17 @@ type File struct {
 	// ResidualStreams is the architecture's hyper_connection.count: how many
 	// parallel hidden states its layers pass on for each token, 0 if absent.
 	ResidualStreams uint64
-	Tensors         []Tensor
-	DataStart       uint64 // absolute offset of the tensor-data section
-	DataEnd         uint64 // absolute end of the last tensor (unpadded)
-	Size            uint64 // file size
+	// ContextLength is the longest context the model was made for, in tokens,
+	// 0 if absent.
+	ContextLength uint64
+	// ContextTokenBytes is the most memory one token of context takes at 16
+	// bits a value, 0 if the header does not say. Models whose layers do not
+	// all keep the whole context need less.
+	ContextTokenBytes uint64
+	Tensors           []Tensor
+	DataStart         uint64 // absolute offset of the tensor-data section
+	DataEnd           uint64 // absolute end of the last tensor (unpadded)
+	Size              uint64 // file size
 }
 
 // ErrInvalid wraps every rejection so callers can tell "bad file" from I/O errors.
@@ -300,6 +313,67 @@ func (r *reader) count(t uint32, key string) (n uint64, ok bool, err error) {
 	return binary.LittleEndian.Uint64(full[:]), true, nil
 }
 
+// maxCount is count that also takes an array, for a value given per layer, and
+// returns its largest count.
+func (r *reader) maxCount(t uint32, key string) (n uint64, ok bool, err error) {
+	if t != tArray {
+		return r.count(t, key)
+	}
+	et, err := r.u32()
+	if err != nil {
+		return 0, false, err
+	}
+	length, err := r.u64()
+	if err != nil {
+		return 0, false, err
+	}
+	if length > MaxArrayLen {
+		return 0, false, invalid("key %q: array length %d exceeds limit %d", key, length, MaxArrayLen)
+	}
+	if et == tArray {
+		return 0, false, invalid("key %q: nested arrays are not allowed", key)
+	}
+	ok = length > 0
+	for range length {
+		v, isCount, err := r.count(et, key)
+		if err != nil {
+			return 0, false, err
+		}
+		n, ok = max(n, v), ok && isCount
+	}
+	return n, ok, nil
+}
+
+func keptCount(key string) bool {
+	for _, suffix := range []string{keyBlockCount, keyNextN, keyStreams, keyContext, keyEmbedding, keyHeads, keyHeadsKV, keyKeyLen, keyValueLen} {
+		if strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// contextTokenBytes works out File.ContextTokenBytes, with llama.cpp's
+// defaults for absent keys.
+func contextTokenBytes(arch string, counts map[string]uint64) uint64 {
+	heads := counts[arch+keyHeads]
+	kvHeads, ok := counts[arch+keyHeadsKV]
+	if !ok {
+		kvHeads = heads
+	}
+	length := func(key string) uint64 {
+		if n, ok := counts[arch+key]; ok || heads == 0 {
+			return n
+		}
+		return counts[arch+keyEmbedding] / heads
+	}
+	layers, k, v := counts[arch+keyBlockCount], length(keyKeyLen), length(keyValueLen)
+	if max(layers, kvHeads, k, v) > 1<<14 || k == 0 || v == 0 {
+		return 0
+	}
+	return layers * kvHeads * (k + v) * 2
+}
+
 func padTo(x, align uint64) (uint64, bool) {
 	rem := x % align
 	if rem == 0 {
@@ -387,8 +461,8 @@ func Parse(ra io.ReaderAt, size uint64) (*File, error) {
 				return nil, err
 			}
 		default:
-			if strings.HasSuffix(key, keyBlockCount) || strings.HasSuffix(key, keyNextN) || strings.HasSuffix(key, keyStreams) {
-				n, ok, err := r.count(t, key)
+			if keptCount(key) {
+				n, ok, err := r.maxCount(t, key)
 				if err != nil {
 					return nil, err
 				}
@@ -404,6 +478,8 @@ func Parse(ra io.ReaderAt, size uint64) (*File, error) {
 	f.BlockCount = counts[f.Architecture+keyBlockCount]
 	f.NextNPredictLayers = counts[f.Architecture+keyNextN]
 	f.ResidualStreams = counts[f.Architecture+keyStreams]
+	f.ContextLength = counts[f.Architecture+keyContext]
+	f.ContextTokenBytes = contextTokenBytes(f.Architecture, counts)
 
 	names := make(map[string]bool)
 	for i := uint64(0); i < nTensors; i++ {

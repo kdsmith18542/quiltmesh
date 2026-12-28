@@ -219,7 +219,7 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
             <Icon name={fit.tone === 'good' ? 'check' : 'info'} size={18} />
             <div>
               <strong>{fit.label.endsWith('this PC') ? fit.label : `${fit.label} on this PC`}</strong>
-              <span>{fit.note}. You can lower the context in chat settings if you see memory pressure.</span>
+              <span>{fit.note}.</span>
             </div>
           </div>
         </section>

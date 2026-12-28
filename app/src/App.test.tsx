@@ -1057,8 +1057,10 @@ describe('Quiltmesh app with daemon API', () => {
     };
 
     ask('one');
+    expect(await screen.findByText('Reading your message…')).toBeTruthy();
     stream.pushEvent({ thinking: true });
     expect(await screen.findByText('Thinking…')).toBeTruthy();
+    expect(screen.queryByText('Reading your message…')).toBeNull();
     stream.pushEvent({ delta: 'first answer' });
     expect(await screen.findByText('first answer')).toBeTruthy();
     expect(screen.queryByText('Thinking…')).toBeNull();

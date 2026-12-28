@@ -278,7 +278,7 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                   <div className="assistant-mark" aria-hidden="true">Q</div>
                 )}
                 <div className={`message-bubble${message.streaming ? ' is-streaming' : ''}`}>
-                  {message.role === 'assistant' && message.streaming && (sharedMode || message.thinking) && (
+                  {message.role === 'assistant' && message.streaming && (sharedMode || message.thinking || !message.content) && (
                     <span className="shared-chat-status" role="status">
                       {typeof message.waitingPosition === 'number' && message.waitingPosition > 0 ? (
                         <>
@@ -287,6 +287,8 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
                         </>
                       ) : message.thinking ? (
                         'Thinking…'
+                      ) : !sharedMode ? (
+                        'Reading your message…'
                       ) : (
                         'Connecting to donors…'
                       )}
