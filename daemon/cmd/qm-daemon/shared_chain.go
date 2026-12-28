@@ -233,15 +233,14 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 }
 
 // loadReport is what to tell about the load of an offered stage. Only failures
-// that are this PC's own count, so that nobody can make a donor leave: the first
-// stage's start also waits for the next donor, and a tiny context is the
-// requester's choice.
+// that are this PC's own count, so that nobody can make a donor leave: a tiny
+// context is the requester's choice.
 func (c *chainPlan) loadReport(offer *sharedproto.Message) func(error) {
 	return func(err error) {
 		if c.loaded == nil {
 			return
 		}
-		if err != nil && !errors.Is(err, skippy.ErrGPU) && (offer.StageIndex == 0 || offer.ContextLen < minLoadContext) {
+		if err != nil && !errors.Is(err, skippy.ErrGPU) && offer.ContextLen < minLoadContext {
 			return
 		}
 		c.loaded(err)

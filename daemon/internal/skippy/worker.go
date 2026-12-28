@@ -53,6 +53,10 @@ type worker struct {
 
 	cancel context.CancelFunc
 	pid    atomic.Int64
+	// inMemory is set once the stage has loaded its model. Skippy opens its port
+	// and then connects to the next stage only after that, so what goes wrong
+	// later may be the next donor's doing.
+	inMemory atomic.Bool
 	// loaded is closed once the stage is listening or has failed to, and exited
 	// when it has gone for good. If it failed, err is set and exited is closed
 	// before that.
@@ -124,6 +128,7 @@ func (w *worker) acceptBridge() {
 			w.bridgeMu.Unlock()
 			return
 		}
+		w.modelLoaded()
 		w.bridgeMu.Lock()
 		if s := w.bridgeSink; s != nil {
 			select {
@@ -288,13 +293,20 @@ func (w *worker) launch(ctx context.Context) {
 			err = fmt.Errorf("%w: %w", ErrGPU, err)
 		}
 	}
-	if err != nil && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil && (errors.Is(err, ErrGPU) || !w.inMemory.Load()) {
 		w.report(err)
 	}
 	w.err = err
 	close(w.exited)
 	if err != nil {
 		close(w.loaded)
+	}
+}
+
+// modelLoaded notes that the running stage has its model in memory.
+func (w *worker) modelLoaded() {
+	if !w.inMemory.Swap(true) {
+		w.report(nil)
 	}
 }
 
@@ -308,6 +320,7 @@ func (w *worker) report(err error) {
 // error is that of a stage that did not get so far, and gpuError what the
 // graphics driver said if that was why.
 func (w *worker) serve(ctx context.Context, ps *preparedStage) (gpuError string, err error) {
+	w.inMemory.Store(false)
 	stderr, crash, gpu := &tail{max: maxErrorOutput}, &crashLine{re: crashRE}, &crashLine{re: gpuErrorRE}
 	proc, err := w.startStage(ctx, ps, io.MultiWriter(stderr, crash, gpu))
 	if err != nil {
@@ -330,7 +343,6 @@ func (w *worker) serve(ctx context.Context, ps *preparedStage) (gpuError string,
 	go func() {
 		err := w.listening(ctx, gone)
 		if err == nil {
-			w.report(nil)
 			close(w.loaded)
 		}
 		listening <- err
@@ -494,6 +506,7 @@ func (w *worker) listening(ctx context.Context, gone <-chan struct{}) error {
 				return ctx.Err()
 			}
 		}
+		w.modelLoaded()
 	}
 	return nil
 }
