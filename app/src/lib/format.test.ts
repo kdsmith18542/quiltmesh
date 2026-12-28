@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterCatalogue, getFit, getStorageWarning, trustDisclosure } from '../data/catalog';
+import { filterCatalogue, getFit, getStorageWarning, hasGraphicsCard, trustDisclosure } from '../data/catalog';
 import type { Model } from '../types';
 import { etaSeconds, formatBytes, formatEta, formatSpeed } from './format';
 
@@ -68,6 +68,11 @@ describe('catalogue helpers', () => {
     expect(getFit(sampleModels[1]).tone).toBe('warn');
   });
 
+  it('knows a PC without a graphics card', () => {
+    expect(hasGraphicsCard({ gpu: 'Not detected', vramGb: 0 })).toBe(false);
+    expect(hasGraphicsCard({ gpu: 'AMD Radeon', vramGb: 0 })).toBe(true);
+  });
+
   it('uses the detected device for MoE starter-line fit guidance and disk warnings', () => {
     const starter: Model = {
       ...sampleModels[1],
@@ -89,8 +94,8 @@ describe('catalogue helpers', () => {
     expect(filterCatalogue([...sampleModels, starter], '', 'starter', []).map((m) => m.id)).toEqual([
       'glm-4.7-flash-q4km',
     ]);
-    expect(trustDisclosure(starter.trust)).toContain('Maintainer-approved starter manifest');
-    expect(trustDisclosure('Built-in preview catalog')).toContain('Built-in preview manifests');
-    expect(trustDisclosure('Signed manifest · project tiler')).toContain('hybrid Ed25519 + ML-DSA-65');
+    expect(trustDisclosure(starter.trust)).toContain('Picked by the Quiltmesh maintainers');
+    expect(trustDisclosure('Built-in preview catalog')).toContain('Built into the app');
+    expect(trustDisclosure('Signed manifest · project tiler')).toContain('signature was checked');
   });
 });

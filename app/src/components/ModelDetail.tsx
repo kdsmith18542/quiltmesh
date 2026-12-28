@@ -77,7 +77,7 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
             )
           ) : sharedChatAvailable ? (
             <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
-              Open Shared chat <Icon name="arrow-right" size={17} />
+              Chat using Shared mode <Icon name="arrow-right" size={17} />
             </button>
           ) : activeJob && draftReadyName && !isEmbedding ? (
             <button type="button" className="btn btn-primary btn-lg" onClick={() => onOpenChat(model.id)}>
@@ -218,7 +218,7 @@ export function ModelDetail({ model, downloaded, job, draftReadyName, onBack, on
           <div className={`fit-callout tone-${fit.tone}`}>
             <Icon name={fit.tone === 'good' ? 'check' : 'info'} size={18} />
             <div>
-              <strong>{fit.label} on this PC</strong>
+              <strong>{fit.label.endsWith('this PC') ? fit.label : `${fit.label} on this PC`}</strong>
               <span>{fit.note}. You can lower the context in chat settings if you see memory pressure.</span>
             </div>
           </div>

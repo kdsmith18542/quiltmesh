@@ -9,6 +9,11 @@ export interface FitDevice {
   diskFreeBytes?: number;
 }
 
+/** The daemon names the card it found, or says that it found none. */
+export function hasGraphicsCard(device: { gpu: string; vramGb: number }): boolean {
+  return device.vramGb > 0 || device.gpu !== 'Not detected';
+}
+
 export function getFit(model: Model, device?: FitDevice | null): { label: string; note: string; tone: FitTone } {
   const vramGb = device?.vramGb ?? 0;
   const ramGb = device?.ramTotalBytes ? device.ramTotalBytes / 1024 ** 3 : 0;
@@ -61,12 +66,12 @@ export function getStorageWarning(model: Model, device?: FitDevice | null): stri
 
 function trustDisclosure(trust: string): string {
   if (trust.startsWith('Signed manifest')) {
-    return 'This manifest came from a configured signed catalogue and was verified with hybrid Ed25519 + ML-DSA-65 signatures before use.';
+    return 'From a signed catalogue. The signature was checked.';
   }
   if (trust.toLowerCase().includes('starter')) {
-    return 'Maintainer-approved starter manifest. Built-in manifests are unsigned; configured signed catalogues use hybrid signatures. Transparency-log proofs are pending S7.';
+    return 'Picked by the Quiltmesh maintainers, not signed yet. Every downloaded piece is checked.';
   }
-  return 'Source allowlist and tile/file hashes are checked before running. Built-in preview manifests are unsigned; configured signed catalogues use hybrid signatures. Transparency-log proofs are pending S7.';
+  return 'Built into the app, not signed yet. Every downloaded piece is checked.';
 }
 
 export { trustDisclosure };

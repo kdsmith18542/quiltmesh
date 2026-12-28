@@ -70,8 +70,8 @@ export function describeHelp(
     case 'helping': {
       const name = modelName(help.model);
       const layers =
-        help.layerStart !== undefined && help.layerEnd !== undefined
-          ? `, layers ${help.layerStart}–${help.layerEnd}`
+        help.layerEnd !== undefined
+          ? `, layers ${help.layerStart ?? 0}–${help.layerEnd}`
           : '';
       const title = `Helping with ${name}${layers}`;
       if (help.reason === 'gpu_failed') {

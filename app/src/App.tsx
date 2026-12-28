@@ -26,7 +26,7 @@ import {
 import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
 import { createPlaceholderVault, type PlaceholderVault } from './lib/placeholder';
 import { firstReady, loadWatched, saveWatched } from './lib/readyWatch';
-import { describeSharedError, largestLocalFit } from './lib/sharedModels';
+import { capacityForModel, describeAvailability, describeSharedError, largestLocalFit } from './lib/sharedModels';
 import { localMessages, sharedMessages } from './lib/memory';
 import { applyAppearance, loadAppearance, saveAppearance } from './lib/theme';
 import type { Appearance, ChatMessage, DownloadJob, Model, View } from './types';
@@ -236,7 +236,14 @@ export default function App() {
   const lastDownloaded = downloadedIds.length > 0 ? downloadedIds[downloadedIds.length - 1] : undefined;
   const localFallback = useMemo(() => largestLocalFit(models, status?.device ?? null), [models, status?.device]);
   const sharedChatIds = useMemo(() => models.filter((m) => m.sharedReady && m.class !== 'embedding').map((m) => m.id), [models]);
-  const preferredChatModel = lastDownloaded ?? (settings.sharedMode ? sharedChatIds[sharedChatIds.length - 1] : undefined);
+  // Without a downloaded model, go on with the chat that is open, or else pick
+  // one that can answer now or lacks the fewest donors.
+  const donorsMissing = (id: string) => capacityForModel(id, capacity)?.needed ?? Infinity;
+  const preferredSharedModel = sharedChatIds.find((id) => sessions[id]?.length)
+    ?? sharedChatIds.find((id) => describeAvailability(capacityForModel(id, capacity)).ready)
+    ?? sharedChatIds.reduce<string | undefined>(
+      (best, id) => (best && donorsMissing(best) < donorsMissing(id) ? best : id), undefined);
+  const preferredChatModel = lastDownloaded ?? (settings.sharedMode ? preferredSharedModel : undefined);
   const sharingState: 'off' | 'paused' | 'on' = !settings.sharedMode
     ? 'off'
     : settings.paused
@@ -721,6 +728,9 @@ export default function App() {
     return `Answering with ${m.draft.name || 'a smaller draft model'} while ${m.name} downloads${pct}. Replies switch to ${m.name} on their own when it is ready.`;
   })();
   const chatUsesShared = settings.sharedMode && Boolean(featuredModel?.sharedReady) && !(featuredModel && forceLocal[featuredModel.id]);
+  const chatCapacity = chatUsesShared && featuredModel ? capacityForModel(featuredModel.id, capacity) : undefined;
+  const chatAvailability = chatCapacity ? describeAvailability(chatCapacity) : undefined;
+  const chatUnavailable = chatAvailability && !chatAvailability.ready ? chatAvailability.label.toLowerCase() : undefined;
 
   return (
     <div className="app-shell">
@@ -802,6 +812,7 @@ export default function App() {
             sharedMode={chatUsesShared}
             memoryOn={memoryOn}
             localFallback={chatUsesShared ? localFallback : null}
+            unavailable={chatUnavailable}
             streaming={featuredModel ? streamingModel === featuredModel.id : false}
             onSend={(text) => {
               if (featuredModel) sendMessage(featuredModel.id, text);

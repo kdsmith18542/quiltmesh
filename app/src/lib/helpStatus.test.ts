@@ -56,6 +56,12 @@ describe('describeHelp', () => {
     });
   });
 
+  it('counts a missing first layer as 0', () => {
+    expect(describeHelp({ state: 'helping', model: 'qwen3-8b-q4km', layerEnd: 35 }, now)).toEqual({
+      title: 'Helping with Qwen3 8B, layers 0–35',
+    });
+  });
+
   it('shows fetch progress for the assigned model piece', () => {
     expect(
       describeHelp(

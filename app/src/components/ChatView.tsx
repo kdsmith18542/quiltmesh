@@ -19,6 +19,8 @@ interface ChatViewProps {
   memoryOn?: boolean;
   /** Largest catalogue model that fits this PC, offered when Shared mode is full. */
   localFallback?: Model | null;
+  /** Why Shared mode cannot run this model now, if it cannot. */
+  unavailable?: string;
   streaming: boolean;
   onSend: (text: string) => void;
   onRetry?: (assistantId: string) => void;
@@ -32,7 +34,7 @@ interface ChatViewProps {
 
 const READABILITY_LABELS: Record<string, string> = {
   'local-private': 'Local · private on this device',
-  'shared-donor-readable': 'shared-donor-readable',
+  'shared-donor-readable': 'can read what you send',
   'operator-readable': 'operator-readable',
   'relay-only': 'relay-only',
   'attested-private': 'attested-private',
@@ -40,7 +42,7 @@ const READABILITY_LABELS: Record<string, string> = {
 
 const PROVENANCE_LABELS: Record<string, string> = {
   none: 'Local',
-  'ordinary-donor': 'Ordinary donor',
+  'ordinary-donor': 'Volunteer PCs',
   'project-boost': 'Project boost',
   'project-premium': 'Project premium',
   'project-relay': 'Project relay',
@@ -50,7 +52,7 @@ const PROVENANCE_LABELS: Record<string, string> = {
 };
 
 export function trustLabelText(labels: ApiTrustLabels | undefined, sharedMode: boolean): string {
-  if (!labels) return sharedMode ? 'Shared mode · donor-readable · relay-only' : 'Local · private on this device';
+  if (!labels) return sharedMode ? 'Shared mode · helping PCs can read it' : 'Local · private on this device';
   const readability = READABILITY_LABELS[labels.contentReadability];
   if (!readability) return 'Trust label unavailable';
   if (labels.contentReadability === 'local-private') return readability;
@@ -69,7 +71,7 @@ const suggestions = [
   'Help me plan a simple weeknight dinner',
 ];
 
-export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, memoryOn = false, localFallback = null, streaming, onSend, onRetry, onUseLocal, onOpenShare, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
+export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, memoryOn = false, localFallback = null, unavailable, streaming, onSend, onRetry, onUseLocal, onOpenShare, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [suggesting, setSuggesting] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -249,10 +251,10 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
         {messages.length === 0 ? (
           <div className="chat-welcome">
             <div className="welcome-orb"><Icon name="sparkle" size={25} /></div>
-            <h2>{model.name} is ready.</h2>
+            <h2>{unavailable ? `${model.name}: ${unavailable}` : `${model.name} is ready.`}</h2>
             <p>
               {sharedMode
-                ? 'Shared mode sends this message over an encrypted relay to a donor that can read the prompt. Detected personal details are masked locally and restored in the reply.'
+                ? 'Only the PCs that help with a reply can read it. Personal details we detect are hidden from them.'
                 : 'It runs on this computer. Nothing you type is sent anywhere. If the daemon cannot start the executor, the reason appears here in plain language.'}
             </p>
             <div className="suggestion-row">
@@ -469,7 +471,7 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
         )}
         <p className="chat-fineprint">
           {sharedMode
-            ? 'Shared mode replies come from a donor that can read the prompt. Detected personal details are replaced with local in-memory placeholders and restored in the reply; prompts and replies are never logged or stored. New chat clears this conversation and its placeholders from memory. Export only downloads a file when you ask.'
+            ? 'Only the PCs that help with a reply can read it. Quiltmesh never logs or stores your chats. New chat clears this one from memory.'
             : 'Replies stream from the local daemon. Prompts stay on this PC, are never logged, and this chat clears from memory when you close the app or start a new chat. Export only downloads a file when you ask.'}{memoryOn ? sharedMode ? ' Your saved memories are not used in Shared mode.' : ' Saved memories that fit are sent to the model on this PC with your messages.' : ''} Press Enter to send, Shift+Enter for a new line.
         </p>
       </div>
