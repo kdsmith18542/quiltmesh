@@ -61,9 +61,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Hosted macOS runners are often unavailable, so ordinary pushes skip
-        # macOS; pull requests, the weekly run and manual runs include it.
-        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"windows-latest","label":"windows"},{"os":"ubuntu-22.04","label":"linux"}]' || '[{"os":"windows-latest","label":"windows"},{"os":"ubuntu-22.04","label":"linux"},{"os":"macos-latest","label":"macos"}]') }}
+        # Hosted Apple silicon runners are often unavailable. Ordinary pushes
+        # skip macOS, pull requests use Intel, and the weekly and manual runs
+        # use Apple silicon, as releases do.
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"windows-latest","label":"windows"},{"os":"ubuntu-22.04","label":"linux"}]' || github.event_name == 'pull_request' && '[{"os":"windows-latest","label":"windows"},{"os":"ubuntu-22.04","label":"linux"},{"os":"macos-26-intel","label":"macos"}]' || '[{"os":"windows-latest","label":"windows"},{"os":"ubuntu-22.04","label":"linux"},{"os":"macos-latest","label":"macos"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
