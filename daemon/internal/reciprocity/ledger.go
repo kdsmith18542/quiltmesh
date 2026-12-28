@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -189,6 +190,28 @@ type Ledger struct {
 	localNode string
 	cfg       Config
 	state     ledgerState
+	own       []string // latest request keys of this PC, never saved
+}
+
+// maxOwnRequesters is far more requests than one PC has open at a time.
+const maxOwnRequesters = 1024
+
+// AddOwnRequester notes a request key that this PC made. Its own donor cannot
+// tell such a request from another person's.
+func (l *Ledger) AddOwnRequester(requesterID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.own) >= maxOwnRequesters {
+		l.own = slices.Delete(l.own, 0, 1)
+	}
+	l.own = append(l.own, requesterID)
+}
+
+// IsOwnRequester reports whether this PC made the request key.
+func (l *Ledger) IsOwnRequester(requesterID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Contains(l.own, requesterID)
 }
 
 // OpenLedger loads or initializes the local ledger for localNodeID. An

@@ -2,8 +2,6 @@ package sharedrequester
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"time"
@@ -197,7 +195,7 @@ func (s *Service) ReplayStageSpot(ctx context.Context, replay audit.StageSpotRep
 			return audit.StageSpotObservation{}, fmt.Errorf("%w: invalid replay output spec", audit.ErrStageSpotReplayUnavail)
 		}
 	}
-	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
+	reqKey, err := s.newRequesterKey()
 	if err != nil {
 		return audit.StageSpotObservation{}, fmt.Errorf("%w: requester key unavailable", audit.ErrStageSpotReplayUnavail)
 	}

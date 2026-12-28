@@ -618,3 +618,28 @@ func TestLedgerApplyAsRequesterUsesEphemeralKeyAndRejectsVoided(t *testing.T) {
 		t.Fatalf("ledger missing donor peer metadata: %s", raw)
 	}
 }
+
+func TestOwnRequestersAreBoundedAndNeverSaved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.json")
+	_, local, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := OpenLedger(path, nodeID(local), DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxOwnRequesters + 1 {
+		l.AddOwnRequester(fmt.Sprintf("own-%d", i))
+	}
+	if l.IsOwnRequester("own-0") || !l.IsOwnRequester("own-1") || !l.IsOwnRequester(fmt.Sprintf("own-%d", maxOwnRequesters)) {
+		t.Fatal("the oldest request key was not the one forgotten")
+	}
+	if err := l.VoidLease("lease-saved"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(raw), "own-") {
+		t.Fatalf("saved ledger holds request keys: %v", err)
+	}
+}

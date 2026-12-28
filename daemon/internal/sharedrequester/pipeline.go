@@ -3,7 +3,6 @@ package sharedrequester
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -1017,7 +1016,7 @@ func (s *Service) requestPipelineShared(ctx context.Context, req PipelineRequest
 		}
 		return ordered, routes, nil
 	}
-	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
+	reqKey, err := s.newRequesterKey()
 	if err != nil {
 		return nil, ErrInvalidRequest
 	}

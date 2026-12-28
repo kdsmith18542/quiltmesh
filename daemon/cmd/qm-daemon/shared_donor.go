@@ -680,10 +680,7 @@ func runSharedDonorSession(ctx context.Context, plan *sharedDonorPlan, manager *
 		DonorKey:       donorKey,
 		Queue:          plan.Queue,
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
-			if ledger != nil {
-				_, _ = ledger.Apply(sr, time.Now())
-			}
-			portable.Add(sr)
+			recordServed(ledger, portable, sr, time.Now())
 		},
 	})
 	return err
@@ -764,10 +761,7 @@ func runSharedEmbedDonorSession(ctx context.Context, plan *sharedDonorPlan, mana
 		DonorKey: donorKey,
 		Queue:    plan.Queue,
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
-			if ledger != nil {
-				_, _ = ledger.Apply(sr, time.Now())
-			}
-			portable.Add(sr)
+			recordServed(ledger, portable, sr, time.Now())
 		},
 	})
 	if res != nil {

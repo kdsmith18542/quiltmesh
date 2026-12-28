@@ -223,7 +223,7 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(deadline)*time.Millisecond)
 	defer cancel()
-	_, reqKey, err := ed25519.GenerateKey(rand.Reader)
+	reqKey, err := s.newRequesterKey()
 	if err != nil {
 		return nil, err
 	}
