@@ -44,7 +44,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	maxSessions := fs.Int("max-sessions", 4096, "maximum concurrent relay sessions")
 	maxAddr := fs.Int("max-sessions-per-address", 64, "maximum concurrent relay sessions one client address may open")
 	trustProxy := fs.Bool("trust-proxy", false, "take client addresses from X-Forwarded-For; only behind a proxy that sets it")
-	maxWait := fs.Duration("max-wait", 500*time.Millisecond, "maximum long-poll wait per request")
+	maxWait := fs.Duration("max-wait", 2*time.Second, "maximum long-poll wait per request")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return err

@@ -56,7 +56,7 @@ func main() {
 	wait := fs.Duration("wait", 500*time.Millisecond, "long-poll wait per receive request")
 	fs.IntVar(&linkOptions.MaxFrame, "max-frame", chunk, "largest payload per frame in bytes (lower it to test split messages)")
 	fs.IntVar(&linkOptions.SendDepth, "send-depth", stagelink.DefaultDepth, "frames posted to the relay at once")
-	fs.IntVar(&linkOptions.RecvDepth, "recv-depth", stagelink.DefaultDepth, "long-poll receives kept open at once")
+	fs.IntVar(&linkOptions.RecvDepth, "recv-depth", stagelink.DefaultRecvDepth, "long-poll receives kept open at once")
 	fs.IntVar(&linkOptions.MinFrame, "min-frame", 0, "pad every frame as at least this many bytes")
 	uploadMbps := fs.Float64("upload-mbps", 0, "limit what is sent to the relay to this many Mbit/s; 0 is unlimited")
 	keepWarm := fs.Duration("keep-warm", 0, "send the relay a small request this often, so that TCP does not fall back to its initial window between messages; 0 is off")
