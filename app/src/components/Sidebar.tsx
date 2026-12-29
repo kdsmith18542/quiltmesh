@@ -1,6 +1,5 @@
 import type { View } from '../types';
 import { Icon, type IconName } from './Icons';
-import { SponsorCard } from './SponsorCard';
 import { APP_VERSION } from '../lib/version';
 
 interface SidebarProps {
@@ -121,8 +120,6 @@ export function Sidebar({ view, onNavigate, activeDownloads, hasLocalModel, shar
         </span>
         <span className="device-line">Local daemon · loopback API</span>
       </div>
-
-      <SponsorCard />
 
       <div className="sidebar-foot">
         <span>Early test version</span>

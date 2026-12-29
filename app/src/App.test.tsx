@@ -12,7 +12,6 @@ import {
   type ApiHelpStatus,
   type ApiIdleState,
   type ApiModel,
-  type ApiPortableStatus,
   type ApiPowerState,
   type ApiSandboxReport,
   type DeviceProfile,
@@ -210,7 +209,6 @@ let powerState: ApiPowerState;
 let sandboxReport: ApiSandboxReport | undefined;
 let governorSnapshot: ApiGovernorSnapshot | undefined;
 let activityEvents: ApiActivityEvent[];
-let portableStatus: ApiPortableStatus | undefined;
 let helpStatus: ApiHelpStatus | null;
 let capacity: ApiCapacity | null;
 let deviceProfile: DeviceProfile;
@@ -244,7 +242,6 @@ beforeEach(() => {
   sandboxReport = undefined;
   governorSnapshot = undefined;
   activityEvents = [];
-  portableStatus = undefined;
   helpStatus = null;
   capacity = null;
   deviceProfile = {
@@ -282,7 +279,6 @@ beforeEach(() => {
           diskFreeBytes: 200_000_000_000,
         },
         reciprocity: { peerCount: 2, totalBalance: 3 * 1024 ** 3 },
-        portable: portableStatus,
         help: helpStatus,
         idle: idleState,
         power: powerState,
@@ -294,39 +290,6 @@ beforeEach(() => {
     if (url.endsWith('/api/link-speed') && init?.method === 'POST') {
       linkSpeed = { ...linkSpeed, measuring: true };
       return jsonResponse(linkSpeed, 202);
-    }
-    if (url.endsWith('/api/reciprocity/portable/redeem')) {
-      if (init?.method !== 'POST') return jsonResponse({ error: 'method not allowed' }, 405);
-      const redeemed = portableStatus?.receiptCount ?? 0;
-      const credited = Object.values(portableStatus?.unitsByKind ?? {}).reduce((sum, value) => sum + value, 0);
-      portableStatus = portableStatus
-        ? {
-            ...portableStatus,
-            receiptCount: 0,
-            receiptIds: [],
-            unitsByKind: {},
-            totalSignedBytes: 0,
-            lastRedemption: {
-              receiptCount: redeemed,
-              unitsByKind: { gen_steps: credited },
-              weighted: credited,
-              credited,
-              capReached: false,
-            },
-          }
-        : undefined;
-      return jsonResponse({
-        redeemedCount: redeemed,
-        remaining: 0,
-        result: {
-          receiptIds: [],
-          receiptCount: redeemed,
-          unitsByKind: { gen_steps: credited },
-          weighted: credited,
-          credited,
-          capReached: false,
-        },
-      });
     }
     if (url.endsWith('/api/catalog')) return jsonResponse(models);
     if (url.endsWith('/api/shared/capacity')) {
@@ -823,32 +786,6 @@ describe('Quiltmesh app with daemon API', () => {
     expect(await screen.findByText(/8 tiles/)).toBeTruthy();
     expect(await screen.findByText(/128 tokens/)).toBeTruthy();
     expect(await screen.findByText(/1 MB/)).toBeTruthy();
-  });
-
-  it('shows collected portable receipts and redeems them through the daemon', async () => {
-    portableStatus = {
-      receiptCount: 2,
-      maxReceipts: 128,
-      receiptIds: [`rcpt:${'a'.repeat(64)}`, `rcpt:${'b'.repeat(64)}`],
-      unitsByKind: { gen_steps: 42 },
-      totalSignedBytes: 1024,
-      persistent: true,
-      issuerConfigured: true,
-    };
-    render(<App />);
-    await screen.findByText('Your models. Your computer. Your call.');
-    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
-    await screen.findByText('Qwen3 0.6B');
-    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
-    expect(await screen.findByText(/2 collected · 42 units/)).toBeTruthy();
-    expect(await screen.findByText(/Stored privately on this device/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Redeem receipts' }));
-    expect(await screen.findByText(/Portable receipts redeemed: 2 receipts, 42\.00 credit/)).toBeTruthy();
-    expect(await screen.findByText(/0 collected · 0 units/)).toBeTruthy();
-    expect(await screen.findByText(/Last redemption: 2 receipts · 42\.00 credit/)).toBeTruthy();
-    const redeemCall = fetchMock.mock.calls.find(([input]) => String(input).endsWith('/api/reciprocity/portable/redeem'));
-    expect(redeemCall?.[1]?.method).toBe('POST');
   });
 
   it('reports degraded OS sandbox status on Share & donate', async () => {
