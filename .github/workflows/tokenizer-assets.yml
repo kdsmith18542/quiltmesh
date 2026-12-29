@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "daemon/internal/catalog/**"
+      - "daemon/internal/chainplan/**"
+      - "daemon/internal/gguf/**"
       - "daemon/internal/tokenizer/**"
       - "daemon/internal/manifest/**"
       - ".github/workflows/tokenizer-assets.yml"
@@ -34,3 +36,7 @@ jobs:
         env:
           QM_TEST_TOKENIZER_ASSETS: "1"
         run: go test -count=1 -v ./internal/catalog -run TestCatalogueTokenizerAssetsParseAndRender -timeout 30m
+      - name: Every Shared model's memory shape matches its file header
+        env:
+          QM_TEST_MODEL_HEADERS: "1"
+        run: go test -count=1 -v ./internal/chainplan -run TestShapesMatchModelHeaders -timeout 15m
