@@ -15,6 +15,7 @@ import {
   type ApiPortableStatus,
   type ApiPowerState,
   type ApiSandboxReport,
+  type DeviceProfile,
 } from './lib/daemon';
 import { envelopeForSettings, requiresNativeApproval } from './lib/governor';
 import { anonymousBucket, resetAnonymousBucketForTest } from './lib/anonymous';
@@ -212,6 +213,7 @@ let activityEvents: ApiActivityEvent[];
 let portableStatus: ApiPortableStatus | undefined;
 let helpStatus: ApiHelpStatus | null;
 let capacity: ApiCapacity | null;
+let deviceProfile: DeviceProfile;
 let fetchMock: ReturnType<typeof vi.fn>;
 let tauriInvoke: ReturnType<typeof vi.fn>;
 
@@ -245,23 +247,24 @@ beforeEach(() => {
   portableStatus = undefined;
   helpStatus = null;
   capacity = null;
+  deviceProfile = {
+    os: 'linux',
+    arch: 'amd64',
+    cpuCores: 12,
+    ramTotalBytes: 24_000_000_000,
+    ramAvailableBytes: 18_000_000_000,
+    diskFreeBytes: 200_000_000_000,
+    diskTotalBytes: 500_000_000_000,
+    gpu: 'NVIDIA GeForce GTX 1080',
+    vramGb: 8,
+  };
   fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith('/api/status')) {
       return jsonResponse({
         version: '0.1.0',
         mode: settings.sharedMode ? 'shared' : 'local',
-        device: {
-          os: 'linux',
-          arch: 'amd64',
-          cpuCores: 12,
-          ramTotalBytes: 24_000_000_000,
-          ramAvailableBytes: 18_000_000_000,
-          diskFreeBytes: 200_000_000_000,
-          diskTotalBytes: 500_000_000_000,
-          gpu: 'NVIDIA GeForce GTX 1080',
-          vramGb: 8,
-        },
+        device: deviceProfile,
         sharing: settings,
         activeDownloads: 0,
         downloaded: models.filter((m) => m.downloaded).length,
@@ -614,6 +617,30 @@ describe('Quiltmesh app with daemon API', () => {
     await waitFor(() => expect(settings.sharePct).toBe(20));
     expect(envelope.sharePct).toBe(20);
     expect(tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope').length).toBe(before + 1);
+  });
+
+  it('does not promise a graphics card in the approval on a PC without one', async () => {
+    deviceProfile = { ...deviceProfile, gpu: 'Not detected', vramGb: 0 };
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    await waitFor(() => expect(settings.sharedMode).toBe(true));
+    await waitFor(() => expect((screen.getByLabelText('Share of this PC') as HTMLInputElement).disabled).toBe(false));
+    const slider = screen.getByLabelText('Share of this PC');
+    fireEvent.change(slider, { target: { value: '50' } });
+    fireEvent.pointerUp(slider);
+    await waitFor(() => expect(settings.sharePct).toBe(50));
+
+    const approvals = tauriInvoke.mock.calls.filter(([cmd]) => cmd === 'approve_governor_envelope');
+    const approved = (approvals[approvals.length - 1][1] as { envelope: ApiGovernorEnvelope }).envelope;
+    expect(approved.resources.cpu.enabled).toBe(true);
+    expect(approved.resources.gpu.enabled).toBe(false);
+    expect(settings.gpu).toBe(false);
   });
 
   it('internet limits go to 100% of the measured speed, asking once per raise', async () => {
