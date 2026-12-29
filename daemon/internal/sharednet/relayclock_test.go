@@ -3,6 +3,7 @@ package sharednet
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -78,5 +79,38 @@ func TestRelayClockLetsSlowClockHandshake(t *testing.T) {
 	}
 	if err := openPeersWithClocks(t, 3*time.Hour, true, "clock-relay-time-2"); !errors.Is(err, ErrClockSkew) {
 		t.Fatalf("3 h slow with relay clock: err = %v, want ErrClockSkew", err)
+	}
+}
+
+// The cached measurement is the relay's clock against this host's wall clock,
+// resolved per caller: a caller whose clock runs slow must be corrected by
+// that much even when a caller on the real clock warmed the cache first, and
+// the real-clock caller must stay uncorrected.
+func TestRelayClockOffsetIsPerCallerClock(t *testing.T) {
+	for _, order := range [][]string{{"real", "slow"}, {"slow", "real"}} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Date", time.Now().UTC().Format(http.TimeFormat))
+		}))
+		now := map[string]func() time.Time{
+			"real": time.Now,
+			"slow": func() time.Time { return time.Now().Add(-12 * time.Minute) },
+		}
+		for _, who := range order {
+			off, err := relayClockOffset(context.Background(), srv.Client(), srv.URL, now[who])
+			if err != nil {
+				t.Fatalf("%s (order %v): %v", who, order, err)
+			}
+			switch who {
+			case "real":
+				if off != 0 {
+					t.Fatalf("real clock (order %v): off = %s, want 0", order, off)
+				}
+			case "slow":
+				if off < 11*time.Minute || off > 13*time.Minute {
+					t.Fatalf("slow clock (order %v): off = %s, want about 12 min", order, off)
+				}
+			}
+		}
+		srv.Close()
 	}
 }
