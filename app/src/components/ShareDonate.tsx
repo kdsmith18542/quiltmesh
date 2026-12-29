@@ -7,7 +7,6 @@ import type {
   ApiHelpStatus,
   ApiIdleState,
   ApiLinkSpeed,
-  ApiPortableStatus,
   ApiPowerState,
   ApiReciprocitySummary,
   ApiSandboxReport,
@@ -42,10 +41,8 @@ interface ShareDonateProps {
   onMeasureLink?: () => void;
   cache?: ApiCacheStats | null;
   reciprocity?: ApiReciprocitySummary | null;
-  portable?: ApiPortableStatus | null;
   seedStatus?: ApiSeedStatus | null;
   help?: ApiHelpStatus | null;
-  onRedeemPortable?: () => Promise<void>;
   /** Resolves once the change is saved or refused. */
   onChange: (next: DonationSettings) => void | Promise<void>;
 }
@@ -198,13 +195,10 @@ export function ShareDonate({
   onMeasureLink,
   cache,
   reciprocity,
-  portable,
   seedStatus,
   help,
-  onRedeemPortable,
   onChange,
 }: ShareDonateProps) {
-  const [redeemingPortable, setRedeemingPortable] = useState(false);
   const savedShare = settings.sharePct ?? 0;
   const monthlyCap = settings.uploadCapBytes ?? 0;
   const anyEnabled = settings.seeding || settings.storageCache || settings.cpu || settings.gpu;
@@ -266,25 +260,6 @@ export function ShareDonate({
   const diskFree = Math.min(diskTotal > 0 ? diskTotal : device?.diskFreeBytes ?? 0, device?.diskFreeBytes ?? 0);
   const diskUsedPct = diskTotal > 0 ? Math.min(100, ((diskTotal - diskFree) / diskTotal) * 100) : 0;
   const diskCap = governor?.envelope.resources.disk.maxBytes;
-  const portableUnits = Object.values(portable?.unitsByKind ?? {}).reduce(
-    (sum, value) => sum + (Number.isFinite(value) ? value : 0),
-    0,
-  );
-  const portablePct = portable && portable.maxReceipts > 0
-    ? Math.min(100, Math.round((portable.receiptCount / portable.maxReceipts) * 100))
-    : 0;
-  const canRedeemPortable = Boolean(
-    portable && portable.issuerConfigured && portable.receiptCount > 0 && onRedeemPortable && !redeemingPortable,
-  );
-  const redeemPortable = async () => {
-    if (!onRedeemPortable || redeemingPortable) return;
-    setRedeemingPortable(true);
-    try {
-      await onRedeemPortable();
-    } finally {
-      setRedeemingPortable(false);
-    }
-  };
 
   return (
     <div className="page">
@@ -588,39 +563,6 @@ export function ShareDonate({
                   </span>
                 </div>
                 <div className="meter-track"><span style={{ width: reciprocity && reciprocity.totalBalance > 0 ? '100%' : '0%' }} /></div>
-              </div>
-              <div>
-                <div className="meter-head">
-                  <span>Receipts for helping</span>
-                  <span>
-                    {portable
-                      ? `${portable.receiptCount} collected · ${portableUnits} units`
-                      : 'Unavailable'}
-                  </span>
-                </div>
-                <div className="meter-track"><span style={{ width: `${portablePct}%` }} /></div>
-                <div className="portable-row">
-                  <p className="fine-print">
-                    {portable
-                      ? portable.receiptCount > 0
-                        ? `Stored ${portable.persistent ? 'privately on this device' : 'in memory'}.`
-                        : 'None yet.'
-                      : 'Unavailable.'}
-                    {portable?.lastRedemption
-                      ? ` Last redemption: ${portable.lastRedemption.receiptCount} receipt${portable.lastRedemption.receiptCount === 1 ? '' : 's'} · ${portable.lastRedemption.credited.toFixed(2)} credit${portable.lastRedemption.requesterLimited ? ' · requester cap reached' : ''}${portable.lastRedemption.capReached ? ' · daily cap reached' : ''}.`
-                      : ''}
-                  </p>
-                  {canRedeemPortable && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => void redeemPortable()}
-                      disabled={redeemingPortable}
-                    >
-                      {redeemingPortable ? 'Redeeming…' : 'Redeem receipts'}
-                    </button>
-                  )}
-                </div>
               </div>
               </div>
               <h3 className="more-title">Recent activity</h3>
