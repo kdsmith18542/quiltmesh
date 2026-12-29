@@ -86,15 +86,19 @@ func fakeSkippy(args []string) int {
 	if err != nil {
 		return 1
 	}
-	// A model named fails-N.gguf does not load the first N times, or prints
-	// another error than the driver's under the name fails-N-other.gguf.
-	if name, ok := strings.CutPrefix(string(regexp.MustCompile(`fails-\d+(-other)?`).Find(raw)), "fails-"); ok {
+	// A model named fails-N.gguf does not load the first N times. It prints the
+	// driver's error, or another one under the names fails-N-other.gguf and
+	// fails-N-nocard.gguf.
+	if name, ok := strings.CutPrefix(string(regexp.MustCompile(`fails-\d+(-other|-nocard)?`).Find(raw)), "fails-"); ok {
 		n, other := strings.CutSuffix(name, "-other")
+		n, noCard := strings.CutSuffix(n, "-nocard")
 		tried, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), "tried"))
 		os.WriteFile(filepath.Join(os.Getenv("HOME"), "tried"), append(tried, 'x'), 0o600)
 		if times, _ := strconv.Atoi(n); len(tried) < times {
 			if other {
 				fmt.Fprintln(os.Stderr, "error: not a model")
+			} else if noCard {
+				fmt.Fprintln(os.Stderr, `{"type":"error","message":"no usable GPU for the vulkan runtime: its driver did not start or offers no device"}`)
 			} else {
 				fmt.Fprintln(os.Stderr, "ggml_vulkan: Found 1 Vulkan devices:")
 				fmt.Fprintln(os.Stderr, "  what():  vk::PhysicalDevice::createDevice: ErrorInitializationFailed")
@@ -720,6 +724,7 @@ func TestStageLoadsAgainAfterTheGraphicsDriverFails(t *testing.T) {
 	}{
 		{"once", "fails-1", true, 2, false, true},
 		{"twice", "fails-2", true, 2, true, false},
+		{"no card", "fails-2-nocard", true, 2, true, false},
 		{"another error", "fails-1-other", true, 1, false, false},
 		{"on the processor", "fails-1", false, 1, false, false},
 	} {

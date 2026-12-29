@@ -730,9 +730,9 @@ func (t *tail) String() string {
 // It holds source text and no value, so nothing of a conversation.
 var crashRE = regexp.MustCompile(`GGML_ASSERT\([^\n]*\) failed|panicked at [\w./-]+:\d+:\d+`)
 
-// gpuErrorRE matches a call to the graphics driver that failed. It names the
-// call and the error only.
-var gpuErrorRE = regexp.MustCompile(`vk::[\w:]+: Error\w+`)
+// gpuErrorRE matches a call to the graphics driver that failed, or Skippy
+// finding no graphics card. It names the call and the error only.
+var gpuErrorRE = regexp.MustCompile(`vk::[\w:]+: Error\w+|no usable GPU for the \w+ runtime`)
 
 // crashLine keeps the first match of re in what is written to it. The
 // other output of a stage that served somebody's reply is not for a log.

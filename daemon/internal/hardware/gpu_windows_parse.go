@@ -22,8 +22,12 @@ func counterBytes(v float64) (uint64, bool) {
 
 // parseWindowsProcessMemory turns Windows "GPU Process Memory(*)\Dedicated
 // Usage" instances (pid_<pid>_luid_...) into per-PID bytes, summing multiple
-// adapters for the same process.
+// adapters for the same process. The desktop itself is always listed, so an
+// empty list means that nothing was read.
 func parseWindowsProcessMemory(items []gpuCounterItem) ([]GPUProcessUsage, bool) {
+	if len(items) == 0 {
+		return nil, false
+	}
 	byPID := map[int]uint64{}
 	for _, item := range items {
 		if !item.Valid {
