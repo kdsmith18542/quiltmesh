@@ -18,11 +18,13 @@ func TestStartsWithDamagedFiles(t *testing.T) {
 	dir := t.TempDir()
 	stateDir, govDir := filepath.Join(dir, "state"), filepath.Join(dir, "governor-state")
 	files := map[string]string{
-		filepath.Join(govDir, "envelope.json"):            `{"v":0,"shar`,
-		filepath.Join(stateDir, "state.json"):             "",
-		filepath.Join(stateDir, "activity.json"):          "\x00\x00\x00\x00",
-		filepath.Join(stateDir, "reciprocity.json"):       `{"version":1,"peers":{`,
-		filepath.Join(stateDir, "portable-receipts.json"): "",
+		filepath.Join(govDir, "envelope.json"):                    `{"v":0,"shar`,
+		filepath.Join(stateDir, "state.json"):                     "",
+		filepath.Join(stateDir, "activity.json"):                  "\x00\x00\x00\x00",
+		filepath.Join(stateDir, "reciprocity.json"):               `{"version":1,"peers":{`,
+		filepath.Join(stateDir, "portable-receipts.json"):         "",
+		filepath.Join(stateDir, "pending-governor-envelope.json"): `{"v":0,"shared`,
+		filepath.Join(stateDir, "cache", "index.json"):            `{"schema":0,"entries":`,
 	}
 	for path, raw := range files {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

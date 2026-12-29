@@ -318,6 +318,8 @@ type Server struct {
 	allowedOrigin   map[string]bool
 	device          hardware.Profile
 	validateModel   func(path string) error
+	validationMu    sync.Mutex
+	modelChecks     map[string]modelCheck
 	idle            *hardware.IdleTracker
 	power           *hardware.PowerTracker
 	governor        GovernorReporter
@@ -2318,7 +2320,7 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "input too large")
 		return
 	}
-	if err := s.validateModel(local.Path); err != nil {
+	if err := s.validateLocalModel(local.Path); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "model failed GGUF validation: "+err.Error())
 		return
 	}
@@ -2424,7 +2426,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "temperature must be between 0 and 2")
 		return
 	}
-	if err := s.validateModel(local.Path); err != nil {
+	if err := s.validateLocalModel(local.Path); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "model failed GGUF validation: "+err.Error())
 		return
 	}

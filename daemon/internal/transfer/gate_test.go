@@ -109,7 +109,7 @@ func TestFiveSeedersGate(t *testing.T) {
 		if err := st.MarkDownloaded(store.LocalModel{ID: entry.ID, Path: modelPath, Size: fileSize}); err != nil {
 			t.Fatal(err)
 		}
-		svc := New(Config{
+		svc := mustNew(t, Config{
 			OnMetered:   func() bool { return false },
 			OnIdle:      func() bool { return true },
 			Entries:     []catalog.Entry{entry},
@@ -163,7 +163,7 @@ func TestFiveSeedersGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fetcher := New(Config{
+	fetcher := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     []catalog.Entry{entry},

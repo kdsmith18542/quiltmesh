@@ -782,6 +782,69 @@ func TestChatLocalLimitsAndTemperature(t *testing.T) {
 	}
 }
 
+func TestLocalModelValidationCachedByFileVersion(t *testing.T) {
+	env := setup(t)
+	modelFile := filepath.Join(env.dir, "model.gguf")
+	if err := os.WriteFile(modelFile, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.MarkDownloaded(store.LocalModel{ID: "qwen3-0.6b-q8", Path: modelFile, Size: 3}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	env.srv.validateModel = func(path string) error {
+		calls++
+		if path != modelFile {
+			return errors.New("unexpected path")
+		}
+		return nil
+	}
+	h := env.srv.Handler()
+	body := `{"messages":[{"role":"user","content":"hi"}]}`
+	for i := 0; i < 2; i++ {
+		if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", body); w.Code != http.StatusOK {
+			t.Fatalf("chat %d status = %d body=%s", i, w.Code, w.Body)
+		}
+	}
+	if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/embeddings", `{"input":["hi"]}`); w.Code != http.StatusOK {
+		t.Fatalf("embeddings status = %d body=%s", w.Code, w.Body)
+	}
+	if calls != 1 {
+		t.Fatalf("validation calls for unchanged file = %d, want 1", calls)
+	}
+
+	// A changed file (different size/mtime) is validated again.
+	if err := os.WriteFile(modelFile, []byte("longer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(h, http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", body); w.Code != http.StatusOK {
+		t.Fatalf("chat after change status = %d body=%s", w.Code, w.Body)
+	}
+	if calls != 2 {
+		t.Fatalf("validation calls after file change = %d, want 2", calls)
+	}
+
+	// A failed verdict is also cached until the file changes.
+	env2 := setup(t)
+	if err := os.WriteFile(modelFile, []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := env2.st.MarkDownloaded(store.LocalModel{ID: "qwen3-0.6b-q8", Path: modelFile, Size: 3}); err != nil {
+		t.Fatal(err)
+	}
+	badCalls := 0
+	env2.srv.validateModel = func(string) error { badCalls++; return errors.New("bad gguf") }
+	h2 := env2.srv.Handler()
+	for i := 0; i < 2; i++ {
+		if w := request(h2, http.MethodPost, "/api/models/qwen3-0.6b-q8/chat", body); w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("bad chat %d status = %d body=%s", i, w.Code, w.Body)
+		}
+	}
+	if badCalls != 1 {
+		t.Fatalf("failed validation calls = %d, want 1", badCalls)
+	}
+}
+
 func TestStatusIncludesUploadUsage(t *testing.T) {
 	env := setup(t)
 	if _, err := env.st.AddUploadBytes(1_500_000_000, time.Now()); err != nil {

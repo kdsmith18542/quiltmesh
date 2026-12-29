@@ -159,7 +159,9 @@ func findSidecar(explicit string) string {
 	return ""
 }
 
-func New(cfg Config) *Service {
+var generateNodeKey = ed25519.GenerateKey
+
+func New(cfg Config) (*Service, error) {
 	logf := cfg.Logf
 	if logf == nil {
 		logf = log.Printf
@@ -199,9 +201,9 @@ func New(cfg Config) *Service {
 	}
 	nodeKey := cfg.NodeKey
 	if len(nodeKey) != ed25519.PrivateKeySize {
-		_, generated, err := ed25519.GenerateKey(rand.Reader)
+		_, generated, err := generateNodeKey(rand.Reader)
 		if err != nil {
-			panic(fmt.Sprintf("transfer: generate node key: %v", err))
+			return nil, fmt.Errorf("transfer: generate node key: %w", err)
 		}
 		nodeKey = generated
 	}
@@ -277,7 +279,7 @@ func New(cfg Config) *Service {
 		s.stopWatch = make(chan struct{})
 		go s.watchUploadMonth()
 	}
-	return s
+	return s, nil
 }
 
 func (s *Service) Enabled() bool { return s != nil && s.sidecar != nil }
