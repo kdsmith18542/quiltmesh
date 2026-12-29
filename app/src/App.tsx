@@ -24,6 +24,7 @@ import {
   type ApiTrustLabels,
 } from './lib/daemon';
 import { envelopeForSettings, requestNativeGovernorApproval, requiresNativeApproval } from './lib/governor';
+import { hasGraphicsCard } from './data/catalog';
 import { createPlaceholderVault, type PlaceholderVault } from './lib/placeholder';
 import { firstReady, loadWatched, saveWatched } from './lib/readyWatch';
 import { capacityForModel, describeAvailability, describeSharedError, largestLocalFit } from './lib/sharedModels';
@@ -363,18 +364,23 @@ export default function App() {
   };
 
   const approvalOpen = useRef(false);
-  const changeSettings = async (next: ApiDonationSettings) => {
+  const changeSettings = async (requested: ApiDonationSettings) => {
     // The open approval would overwrite a change made in the meantime.
     if (approvalOpen.current) {
       setNotice('Answer the open approval request first.');
       return;
     }
+    const device = status?.device;
+    // The share slider covers the processor and graphics card together, but a
+    // PC without a usable card must not ask to share one or promise it in the
+    // native confirmation.
+    const gpuAvailable = !device || hasGraphicsCard(device) || Boolean(status?.governor?.resources?.available);
+    const next = gpuAvailable ? requested : { ...requested, gpu: false };
     const asks = requiresNativeApproval(settings, next);
     approvalOpen.current = asks;
     try {
       if (asks) {
         const currentEnvelope = await daemonApi.governor();
-        const device = status?.device;
         const desiredEnvelope = envelopeForSettings(currentEnvelope, next, device
           ? { ramBytes: device.ramTotalBytes, vramBytes: device.vramGb * 1024 ** 3 }
           : undefined);
