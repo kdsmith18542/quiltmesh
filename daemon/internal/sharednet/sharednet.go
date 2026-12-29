@@ -51,7 +51,10 @@ const (
 	// of a session. The relay refuses others on that side with 409.
 	HeaderClaim     = "X-QM-Claim"
 	defaultRelayTTL = 10 * time.Minute
-	defaultWait     = 500 * time.Millisecond
+	// defaultWait holds an empty long poll for 2s. Two waits plus tryTime
+	// must stay under resendFor so a lost answer is retried within the
+	// requester's 10s stall timeout (docs/design/relay-resend.md).
+	defaultWait     = 2 * time.Second
 	maxWait         = 5 * time.Second
 	maxWaitHeaderMs = 5000
 	maxSessions     = 4096

@@ -19,8 +19,11 @@ import (
 
 // Defaults used for zero Options fields.
 const (
-	DefaultDepth    = 4
-	DefaultCoalesce = time.Millisecond
+	DefaultDepth = 4
+	// DefaultRecvDepth keeps two long-polls open, enough for a frame in flight
+	// while halving idle relay requests per link.
+	DefaultRecvDepth = 2
+	DefaultCoalesce  = time.Millisecond
 )
 
 // farewellWait bounds how long an ended link still posts frames, so that the peer
@@ -73,7 +76,7 @@ func (o Options) withDefaults() Options {
 		o.SendDepth = DefaultDepth
 	}
 	if o.RecvDepth <= 0 {
-		o.RecvDepth = DefaultDepth
+		o.RecvDepth = DefaultRecvDepth
 	}
 	if o.MaxFrame <= 0 || o.MaxFrame > relaywire.MaxDataPayload {
 		o.MaxFrame = relaywire.MaxDataPayload

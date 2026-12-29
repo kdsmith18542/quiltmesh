@@ -81,6 +81,9 @@ or when its time runs out:
   frame needs at 64 KB/s;
 - 10 seconds in all.
 
+An empty fetch is held for 2 seconds, so two held waits and the first try's
+3 seconds still leave room for a repeat inside those 10 seconds.
+
 A connection that has been silent for 2 seconds is checked, and closed if no
 answer comes within 2 more, so that a repeat uses a new one.
 
