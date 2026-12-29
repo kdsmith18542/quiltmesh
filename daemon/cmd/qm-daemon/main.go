@@ -466,6 +466,26 @@ func openDenyStore(stateDir, denylistState, auditorKeys string, ledger *reciproc
 // changed such that the exact queued update is no longer lower-only, it fails
 // closed by leaving Shared mode while preserving the remote lower caps.
 func applyPendingGovernorEnvelope(stateDir string, client *watchdog.Client) error {
+	damaged, err := securefile.SetAsideIfDamaged(pendingGovernorPath(stateDir))
+	if err != nil {
+		return err
+	}
+	if damaged {
+		log.Printf("%s was damaged; kept as %s%s, leaving Shared mode", pendingGovernorFile, pendingGovernorFile, securefile.DamagedSuffix)
+		leave := client.Envelope().Clone()
+		leave.SharedMode = false
+		leave.Resources.Network.Enabled = false
+		leave = leave.Normalized()
+		if _, err := client.UpdateUI(leave); err != nil {
+			if errors.Is(err, governor.ErrGovernorUnavailable) {
+				if werr := writePendingGovernorEnvelope(stateDir, leave); werr != nil {
+					return werr
+				}
+			}
+			return err
+		}
+		return nil
+	}
 	env, exists, err := readPendingGovernorEnvelope(stateDir)
 	if err != nil {
 		return err
@@ -542,7 +562,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 	// A file damaged by a power cut must not keep the app from starting. These
 	// hold local history and credit; each starts afresh and the damaged one is
 	// kept beside it.
-	for _, name := range []string{"activity.json", "reciprocity.json", "portable-receipts.json"} {
+	for _, name := range []string{"activity.json", "reciprocity.json", "portable-receipts.json", filepath.Join("cache", "index.json")} {
 		damaged, err := securefile.SetAsideIfDamaged(filepath.Join(stateDir, name))
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -896,7 +916,7 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		return g
 	}
 	link := newLinkMeter(*mirrorBaseFlag, stateDir, uplinkMbit, downlinkMbit)
-	xfer := transfer.New(transfer.Config{
+	xfer, err := transfer.New(transfer.Config{
 		Entries:       entries,
 		Store:         st,
 		NodeKey:       nodeKey,
@@ -915,6 +935,9 @@ func run(stateDir, addr, apiPipe, llamaPath, sidecarPath, signedCatalog, trustRo
 		Cache:         cacheMgr,
 		OperatorTrust: operatorVerifier,
 	})
+	if err != nil {
+		return err
+	}
 	defer xfer.Close()
 	link.OnChange(xfer.RefreshRate)
 	if xfer.Enabled() {

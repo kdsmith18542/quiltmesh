@@ -160,7 +160,7 @@ func (s *Server) memoryEmbedder() memory.Embedder {
 		if query {
 			label = "search_query: "
 		}
-		if err := s.validateModel(local.Path); err != nil {
+		if err := s.validateLocalModel(local.Path); err != nil {
 			return nil, fmt.Errorf("model failed GGUF validation: %w", err)
 		}
 		in := make([]string, len(texts))

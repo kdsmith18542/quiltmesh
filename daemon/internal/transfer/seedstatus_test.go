@@ -56,7 +56,7 @@ func newSeedStatusService(t *testing.T, tracker http.HandlerFunc, withModel bool
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,

@@ -54,7 +54,7 @@ func TestSidecarCrashReseedsOptedInModels(t *testing.T) {
 	}
 	logPath := filepath.Join(dir, "fake.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CrashMarker: filepath.Join(dir, "crashed"), NameLog: logPath, NameLogOnly: []string{"seed", "set_rate"}})
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
@@ -116,7 +116,7 @@ func TestMonthlyUploadQuotaStopsSeedingAndResets(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:      func() bool { return false },
 		OnIdle:         func() bool { return true },
 		Store:          st,
@@ -169,7 +169,7 @@ func TestSidecarUploadEventsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{UploadOnRate: true})
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Store:       st,
@@ -203,7 +203,7 @@ func TestSidecarReceivesRelayURLs(t *testing.T) {
 	}
 	envPath := filepath.Join(dir, "relays.txt")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{EnvOut: map[string]string{"QUILTMESH_RELAYS": envPath}})
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Store:       st,
@@ -249,7 +249,7 @@ func TestSeedingUsesConfiguredPeerPort(t *testing.T) {
 	}
 	cmdsPath := filepath.Join(dir, "cmds.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: cmdsPath})
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
@@ -300,7 +300,7 @@ func TestBatteryPausesAndResumesSeeding(t *testing.T) {
 	logPath := filepath.Join(dir, "cmds.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{NameLog: logPath})
 	var battery atomic.Bool
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
@@ -390,7 +390,7 @@ func TestSeedingAnnouncesSignedTrackerTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
@@ -464,7 +464,7 @@ func TestSeedingAnnounceAttachesVerifiedOperatorCredential(t *testing.T) {
 		return env, verifier
 	}
 	newService := func(key ed25519.PrivateKey, trust *rolecert.RouteVerifier) *Service {
-		svc := New(Config{
+		svc := mustNew(t, Config{
 			TrackerURLs: []string{srv.URL}, NodeKey: key, OperatorTrust: trust,
 			Now: func() time.Time { return now }, Logf: func(string, ...any) {},
 		})
@@ -601,7 +601,7 @@ func TestSeedingReannouncesAtTrackerIntervalAndStops(t *testing.T) {
 	start := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	nowNano.Store(start.UnixNano())
 	now := func() time.Time { return time.Unix(0, nowNano.Load()).UTC() }
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		OnIdle:      func() bool { return true },
 		Entries:     entries,
@@ -694,7 +694,7 @@ func TestFetchTilesSharedAndOutboardCommands(t *testing.T) {
 	}
 	logPath := filepath.Join(dir, "cmds.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath})
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Store:       st,
 		SidecarPath: scriptPath,
 		OnMetered:   func() bool { return false },
@@ -765,7 +765,7 @@ func TestDiscoverPeersMergesPeerExchange(t *testing.T) {
 		_, _ = w.Write([]byte(`{"peers":[{"ticket":{"id":"peer-a","addrs":[]}},{"ticket":{"id":"peer-c","addrs":[]}}],"interval":1800}`))
 	}))
 	defer trackerSrv.Close()
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Store:       st,
 		SidecarPath: scriptPath,
 		TrackerURLs: []string{trackerSrv.URL},
@@ -848,7 +848,7 @@ func TestReciprocityPrioritiesExposeLedgerPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Store:       st,
 		NodeKey:     localKey,
 		Reciprocity: ledger,
@@ -873,7 +873,7 @@ func TestFetchTilesSyncsReciprocityAndManifestToSidecar(t *testing.T) {
 	logPath := filepath.Join(dir, "cmds.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath})
 	man := "man:" + strings.Repeat("ab", 32)
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Store:       st,
 		SidecarPath: scriptPath,
 		NodeKey:     localKey,
@@ -981,7 +981,7 @@ func TestIdleOnlyPausesAndResumesSeeding(t *testing.T) {
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{NameLog: logPath})
 	var idle atomic.Bool
 	idle.Store(true)
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		Entries:     entries,
 		Store:       st,
@@ -1079,7 +1079,7 @@ func TestCacheBackedSeedingRequiresStorageConsentAndStopsWhenDisabled(t *testing
 	}
 	logPath := filepath.Join(dir, "seed-cmds.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath})
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered: func() bool { return false }, OnIdle: func() bool { return true }, OnBattery: func() bool { return false },
 		Entries: []catalog.Entry{entry}, Store: st, SidecarPath: scriptPath, Cache: cacheMgr,
 		Logf: func(string, ...any) {},
@@ -1219,7 +1219,7 @@ func TestSeedingMultiFileModelStartsSeederPerFile(t *testing.T) {
 	}
 	logPath := filepath.Join(dir, "seed-cmds.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath, CmdLogOnly: []string{"seed"}, SeedIDFromID: true})
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:   func() bool { return false },
 		Entries:     []catalog.Entry{e},
 		Store:       st,
@@ -1282,7 +1282,7 @@ func TestApplySettingsWhileGuardPausedSetsRateAndResumes(t *testing.T) {
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: cmdsPath})
 	var battery atomic.Bool
 	battery.Store(true)
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -1342,7 +1342,7 @@ func TestMeteredConnectionPausesAndResumesSeeding(t *testing.T) {
 	logPath := filepath.Join(dir, "cmds.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{NameLog: logPath})
 	var metered atomic.Bool
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -1419,7 +1419,7 @@ func TestLocalModeBoundaryAndLeavingSharedStopsSidecar(t *testing.T) {
 		http.Error(w, "should not be called in Local inference", http.StatusInternalServerError)
 	}))
 	defer trackerSrv.Close()
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -1559,7 +1559,7 @@ func TestGovernorLeaseForegroundPreemptionAndModeBoundary(t *testing.T) {
 		defer guardMu.Unlock()
 		fn(&guard)
 	}
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Entries:     entries,
 		Store:       st,
 		SidecarPath: scriptPath,
@@ -1688,7 +1688,7 @@ func TestServiceLoadsPersistedGovernorEnvelopeAndAppliesUIUpdates(t *testing.T) 
 	if _, err := st.UpdateGovernorEnvelopeNative(env); err != nil {
 		t.Fatal(err)
 	}
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Store:     st,
 		OnIdle:    func() bool { return true },
 		OnBattery: func() bool { return false },
@@ -1819,7 +1819,7 @@ func TestOperatorEffectiveCapsAndUnlimitedMonthlyUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Store: st, Governor: gov, OnMetered: func() bool { return false },
 		OnIdle: func() bool { return true }, Now: func() time.Time { return now },
 		Logf: func(string, ...any) {},

@@ -27,7 +27,7 @@ func TestTransferRecordsMetadataActivityForQuotaAndFetch(t *testing.T) {
 	}
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{})
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		OnMetered:      func() bool { return false },
 		OnIdle:         func() bool { return true },
 		Store:          st,

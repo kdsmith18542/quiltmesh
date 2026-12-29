@@ -36,7 +36,7 @@ func TestSidecarLimitsUploadsOnly(t *testing.T) {
 	logPath := filepath.Join(dir, "rates.log")
 	scriptPath := fakeSidecar(t, dir, fakesidecar.Config{CmdLog: logPath, CmdLogOnly: []string{"set_rate"}})
 	uplink := 20.0
-	svc := New(Config{
+	svc := mustNew(t, Config{
 		Store:       st,
 		SidecarPath: scriptPath,
 		UplinkMbps:  func() float64 { return uplink },
