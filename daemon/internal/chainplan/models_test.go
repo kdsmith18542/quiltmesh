@@ -1,6 +1,7 @@
 package chainplan
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -73,6 +74,25 @@ func TestRunCostCountsTheEnds(t *testing.T) {
 	kv := uint64(2 * (2 * 2 * 4 * 2 * ContextTokens))
 	if got := m.RunCost(1, 3); got != 200+kv+OverheadBytes {
 		t.Errorf("RunCost with KV = %d", got)
+	}
+}
+
+func TestValidateRun(t *testing.T) {
+	for _, c := range []struct {
+		layers, start, end uint64
+		want               error
+	}{
+		{4, 0, 4, ErrRunWholeModel},
+		{4, 2, 4, nil},
+		{4, 0, 2, nil},
+		{4, 4, 4, ErrRunRange},
+		{4, 3, 2, ErrRunRange},
+		{4, 0, 5, ErrRunRange},
+		{4, 5, 6, ErrRunRange},
+	} {
+		if got := ValidateRun(c.layers, c.start, c.end); !errors.Is(got, c.want) {
+			t.Errorf("ValidateRun(%d, %d, %d) = %v, want %v", c.layers, c.start, c.end, got, c.want)
+		}
 	}
 }
 

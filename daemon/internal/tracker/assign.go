@@ -184,7 +184,7 @@ func chainRun(models []chainplan.Model, man string, start, end uint32) (chainpla
 	if i < 0 {
 		return chainplan.Run{}, errUnknownModel
 	}
-	if start >= end || uint64(end) > uint64(models[i].Layers) {
+	if err := chainplan.ValidateRun(uint64(models[i].Layers), uint64(start), uint64(end)); err != nil {
 		return chainplan.Run{}, errBadRun
 	}
 	return chainplan.Run{Manifest: man, Start: int(start), End: int(end)}, nil
@@ -203,16 +203,8 @@ func checkChainHint(models []chainplan.Model, h RouteHint) error {
 	if len(models) == 0 {
 		return nil
 	}
-	run, err := chainRun(models, h.Manifest, h.LayerStart, h.LayerEnd)
-	if err != nil {
-		return err
-	}
-	for _, m := range models {
-		if m.Manifest == run.Manifest && run.End-run.Start == m.Layers {
-			return errBadRun
-		}
-	}
-	return nil
+	_, err := chainRun(models, h.Manifest, h.LayerStart, h.LayerEnd)
+	return err
 }
 
 // donorRun is a run a donor has had since at.

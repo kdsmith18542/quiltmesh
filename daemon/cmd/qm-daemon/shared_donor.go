@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/compression"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor/supervisor"
@@ -237,7 +238,7 @@ func buildSharedDonorPlan(cfg sharedDonorFile, entries []catalog.Entry, st *stor
 		if cfg.Mode != "chain" {
 			return nil, errors.New("shared donor layer_start and layer_end need chain mode")
 		}
-		if cfg.LayerStart >= cfg.LayerEnd || cfg.LayerEnd > cfg.KVLayers || cfg.LayerEnd-cfg.LayerStart == cfg.KVLayers {
+		if err := chainplan.ValidateRun(cfg.KVLayers, cfg.LayerStart, cfg.LayerEnd); err != nil {
 			return nil, errors.New("shared donor layer range must name some of the model's layers, not all of them")
 		}
 	}
