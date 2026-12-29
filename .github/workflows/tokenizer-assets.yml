@@ -1,0 +1,36 @@
+name: Tokenizer assets
+
+on:
+  pull_request:
+    paths:
+      - "daemon/internal/catalog/**"
+      - "daemon/internal/tokenizer/**"
+      - "daemon/internal/manifest/**"
+      - ".github/workflows/tokenizer-assets.yml"
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces the run of the one before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  catalogue-tokenizer-assets:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: daemon
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: daemon/go.mod
+      - name: Every catalogue model tokenizes and renders its chat template
+        env:
+          QM_TEST_TOKENIZER_ASSETS: "1"
+        run: go test -count=1 -v ./internal/catalog -run TestCatalogueTokenizerAssetsParseAndRender -timeout 30m
