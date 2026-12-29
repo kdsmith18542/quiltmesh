@@ -105,10 +105,10 @@ func checkAssignment(run tracker.AssignRun, models []chainplan.Model, allowance,
 		if m.Manifest != run.Manifest {
 			continue
 		}
-		start, end := int(run.LayerStart), int(run.LayerEnd)
-		if start >= end || end > m.Layers || end-start == m.Layers {
+		if err := chainplan.ValidateRun(uint64(m.Layers), uint64(run.LayerStart), uint64(run.LayerEnd)); err != nil {
 			return nil, errors.New("assigned layer range is not part of the model")
 		}
+		start, end := int(run.LayerStart), int(run.LayerEnd)
 		if m.RunCost(start, end) > allowance {
 			return nil, errors.New("assigned layers need more memory than the share allows")
 		}

@@ -4,6 +4,7 @@
 package chainplan
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -21,6 +22,27 @@ const (
 	OverheadBytes = 512 << 20
 	MaxStages     = sharedproto.MaxChainStages
 )
+
+var (
+	// ErrRunRange reports an empty or out-of-range layer run.
+	ErrRunRange = errors.New("chainplan: layer run outside the model")
+	// ErrRunWholeModel reports a run that covers the whole model. Volunteer
+	// donors only hold slices.
+	ErrRunWholeModel = errors.New("chainplan: layer run covers the whole model")
+)
+
+// ValidateRun checks that layers [start, end) form a donor run of a model
+// with layers: non-empty, inside the model, and not the whole model.
+func ValidateRun(layers, start, end uint64) error {
+	switch {
+	case start >= end || end > layers:
+		return ErrRunRange
+	case end-start == layers:
+		return ErrRunWholeModel
+	default:
+		return nil
+	}
+}
 
 // Model is what costing needs to know about a shared model.
 type Model struct {

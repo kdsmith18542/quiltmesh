@@ -212,15 +212,17 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeContextExceeded
 	case offer.MaxSteps == 0 || offer.MaxSteps > p.MaxOutputTokens:
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeCap
-	case offer.LayerEnd > layers || offer.LayerStart >= offer.LayerEnd:
+	}
+	if err := chainplan.ValidateRun(layers, offer.LayerStart, offer.LayerEnd); err != nil {
+		if errors.Is(err, chainplan.ErrRunWholeModel) {
+			return governor.AdmissionRequest{}, sharedproto.ErrCodeCap
+		}
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeUnsupportedOp
-	case p.Chain.HeldEnd > 0 && (offer.LayerStart < p.Chain.HeldStart || offer.LayerEnd > p.Chain.HeldEnd):
+	}
+	if p.Chain.HeldEnd > 0 && (offer.LayerStart < p.Chain.HeldStart || offer.LayerEnd > p.Chain.HeldEnd) {
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeUnsupportedOp
 	}
 	count := offer.LayerEnd - offer.LayerStart
-	if count == layers {
-		return governor.AdmissionRequest{}, sharedproto.ErrCodeCap // never the whole model
-	}
 	// The stages have to cover the model exactly, or none of them can load.
 	last := offer.StageIndex+1 == offer.StageCount
 	if last != (offer.LayerEnd == layers) ||
