@@ -599,6 +599,11 @@ func verifyFileSHA256(path, want string) error {
 
 func journalPath(target string) string { return target + ".have" }
 
+// journalFlushEvery batches resume-journal records with the model-file sync.
+// SPEC §7 permits 1-2 s batching: an index is written to .have only after
+// flushJournal has synced the model file first.
+const journalFlushEvery = time.Second
+
 func removeStaleTileParts(dir string) {
 	stale, _ := filepath.Glob(filepath.Join(dir, ".tile-*.part"))
 	for _, p := range stale {
@@ -625,6 +630,46 @@ func loadJournal(path, digest string, tileCount int) map[int]bool {
 		}
 	}
 	return done
+}
+
+// queueJournal records idx for the next journal flush. The model file is
+// synced before any index reaches .have, so a crash can lose at most one
+// batch of progress (which is then fetched again), never record bytes that
+// are not durable.
+func (rs *runState) queueJournal(idx int) error {
+	rs.journalMu.Lock()
+	rs.journalPending = append(rs.journalPending, idx)
+	due := rs.journalFlushedAt.IsZero() || time.Since(rs.journalFlushedAt) >= journalFlushEvery
+	rs.journalMu.Unlock()
+	if !due {
+		return nil
+	}
+	return rs.flushJournal()
+}
+
+// flushJournal syncs the model file, then writes and syncs every pending
+// index. It is safe to call concurrently with tile completions; journalMu
+// serializes the file and journal writes.
+func (rs *runState) flushJournal() error {
+	rs.journalMu.Lock()
+	defer rs.journalMu.Unlock()
+	if len(rs.journalPending) == 0 {
+		return nil
+	}
+	if err := rs.file.Sync(); err != nil {
+		return err
+	}
+	for _, idx := range rs.journalPending {
+		if _, err := fmt.Fprintf(rs.journal, "%d\n", idx); err != nil {
+			return err
+		}
+	}
+	if err := rs.journal.Sync(); err != nil {
+		return err
+	}
+	rs.journalPending = rs.journalPending[:0]
+	rs.journalFlushedAt = time.Now()
+	return nil
 }
 
 func openJournal(path, digest string, existing map[int]bool) (*os.File, error) {
@@ -845,33 +890,37 @@ func (m *Manager) prepareSharedTiles(ctx context.Context, rs *runState, p pieceS
 }
 
 type runState struct {
-	file          *os.File
-	journal       *os.File
-	fileIdx       int
-	target        string
-	tiles         []manifest.Tile
-	journalMu     sync.Mutex
-	completedMu   sync.Mutex
-	completed     map[int]bool
-	completedByte atomic.Int64
-	inflightByte  atomic.Int64
-	p2pVerified   atomic.Int64
-	p2pCompleted  atomic.Int64
-	totalBytes    uint64
-	baseBytes     uint64
-	basePeer      int64
-	cdnMu         sync.Mutex
-	cdnURL        string
-	cdnResolvedAt time.Time
-	source        string // the source in use, if not the first
-	resolveMu     sync.Mutex
-	comparedAt    time.Time     // guarded by resolveMu
-	compareWait   time.Duration // guarded by resolveMu
-	received      atomic.Int64  // bytes read from HTTPS, wasted ones included
-	entry         catalog.Entry
-	modelID       string
-	modelDir      string
-	donated       bool // a slice for Shared mode, held to the rate limit
+	file      *os.File
+	journal   *os.File
+	fileIdx   int
+	target    string
+	tiles     []manifest.Tile
+	journalMu sync.Mutex
+	// journalPending holds verified tile indices whose model-file bytes are
+	// written but not yet synced and journaled; guarded by journalMu.
+	journalPending   []int
+	journalFlushedAt time.Time // guarded by journalMu
+	completedMu      sync.Mutex
+	completed        map[int]bool
+	completedByte    atomic.Int64
+	inflightByte     atomic.Int64
+	p2pVerified      atomic.Int64
+	p2pCompleted     atomic.Int64
+	totalBytes       uint64
+	baseBytes        uint64
+	basePeer         int64
+	cdnMu            sync.Mutex
+	cdnURL           string
+	cdnResolvedAt    time.Time
+	source           string // the source in use, if not the first
+	resolveMu        sync.Mutex
+	comparedAt       time.Time     // guarded by resolveMu
+	compareWait      time.Duration // guarded by resolveMu
+	received         atomic.Int64  // bytes read from HTTPS, wasted ones included
+	entry            catalog.Entry
+	modelID          string
+	modelDir         string
+	donated          bool // a slice for Shared mode, held to the rate limit
 }
 
 func (r *runState) validURL(now time.Time) (string, bool) {
@@ -952,6 +1001,9 @@ func (m *Manager) run(ctx context.Context, e catalog.Entry, js *jobState) {
 	var fileRuns []*runState
 	closeAll := func() {
 		for _, rs := range fileRuns {
+			// Persist verified-but-unjournaled tiles before the handles go
+			// away, so a paused or failed download resumes where it stopped.
+			_ = rs.flushJournal()
 			_ = rs.file.Close()
 			_ = rs.journal.Close()
 		}
@@ -1228,11 +1280,16 @@ func (m *Manager) runFile(ctx context.Context, e catalog.Entry, rs *runState, pe
 		defer ticker.Stop()
 		var lastBytes int64
 		lastTime := time.Now()
+		lastFlush := time.Now()
 		for {
 			select {
 			case <-stopTicker:
 				return
 			case now := <-ticker.C:
+				if now.Sub(lastFlush) >= journalFlushEvery {
+					_ = rs.flushJournal()
+					lastFlush = now
+				}
 				p2pActive := rs.p2pVerified.Load() - rs.p2pCompleted.Load()
 				if p2pActive < 0 {
 					p2pActive = 0
@@ -1724,8 +1781,8 @@ func (m *Manager) fetchVerifiedHTTPSPiece(ctx context.Context, rs *runState, st 
 	return lastErr
 }
 
-// markSharedTileCompleted journals a shared tile once peer even pieces and
-// HTTPS odd pieces have all been verified and written.
+// markSharedTileCompleted queues a shared tile for the journal once peer even
+// pieces and HTTPS odd pieces have all been verified and written.
 func (rs *runState) markSharedTileCompleted(idx int, tile manifest.Tile, peerBytes uint64) error {
 	rs.completedMu.Lock()
 	if rs.completed[idx] {
@@ -1733,16 +1790,7 @@ func (rs *runState) markSharedTileCompleted(idx int, tile manifest.Tile, peerByt
 		return nil
 	}
 	rs.completedMu.Unlock()
-	if err := rs.file.Sync(); err != nil {
-		return err
-	}
-	rs.journalMu.Lock()
-	_, err := fmt.Fprintf(rs.journal, "%d\n", idx)
-	if err == nil {
-		err = rs.journal.Sync()
-	}
-	rs.journalMu.Unlock()
-	if err != nil {
+	if err := rs.queueJournal(idx); err != nil {
 		return err
 	}
 	rs.completedMu.Lock()
@@ -1756,7 +1804,7 @@ func (rs *runState) markSharedTileCompleted(idx int, tile manifest.Tile, peerByt
 }
 
 // markExternalTileCompleted records a tile that the sidecar already wrote and
-// verified into the output file. The daemon syncs the file before journalling.
+// verified into the output file. The journal flush syncs the file first.
 func (rs *runState) markExternalTileCompleted(idx int, tile manifest.Tile) error {
 	rs.completedMu.Lock()
 	if rs.completed[idx] {
@@ -1764,16 +1812,7 @@ func (rs *runState) markExternalTileCompleted(idx int, tile manifest.Tile) error
 		return nil
 	}
 	rs.completedMu.Unlock()
-	if err := rs.file.Sync(); err != nil {
-		return err
-	}
-	rs.journalMu.Lock()
-	_, err := fmt.Fprintf(rs.journal, "%d\n", idx)
-	if err == nil {
-		err = rs.journal.Sync()
-	}
-	rs.journalMu.Unlock()
-	if err != nil {
+	if err := rs.queueJournal(idx); err != nil {
 		return err
 	}
 	rs.completedMu.Lock()
@@ -1797,7 +1836,6 @@ func (rs *runState) commitTile(idx int, tile manifest.Tile, tempPath string) err
 	if rs.isCompleted(idx) {
 		return nil
 	}
-	rs.file.Sync()
 	src, err := os.Open(tempPath)
 	if err != nil {
 		return err
@@ -1824,16 +1862,7 @@ func (rs *runState) commitTile(idx int, tile manifest.Tile, tempPath string) err
 	if written != tile.Length {
 		return fmt.Errorf("short tile copy: %d of %d", written, tile.Length)
 	}
-	if err := rs.file.Sync(); err != nil {
-		return err
-	}
-	rs.journalMu.Lock()
-	_, err = fmt.Fprintf(rs.journal, "%d\n", idx)
-	if err == nil {
-		err = rs.journal.Sync()
-	}
-	rs.journalMu.Unlock()
-	if err != nil {
+	if err := rs.queueJournal(idx); err != nil {
 		return err
 	}
 	rs.completedMu.Lock()
