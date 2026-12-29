@@ -12,6 +12,7 @@ func TestWindowsGPUSamplerReadsCounters(t *testing.T) {
 	if err != nil || !hasRealAdapter(adapters) {
 		t.Skipf("no real display adapter to sample: adapters=%+v err=%v", adapters, err)
 	}
+	t.Logf("adapters=%+v", adapters)
 	s := &WindowsGPUSampler{}
 	sample, err := s.Sample(context.Background())
 	if err != nil {
