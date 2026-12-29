@@ -147,6 +147,56 @@ func waitJob(t *testing.T, m *Manager, id string) Job {
 	return Job{}
 }
 
+func TestResumeJournalFlushesAfterFileSync(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "model.gguf")
+	f, err := os.OpenFile(target, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(1024); err != nil {
+		t.Fatal(err)
+	}
+	digest := "man:" + strings.Repeat("a", 64)
+	journal, err := openJournal(journalPath(target), digest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := &runState{file: f, journal: journal, tiles: []manifest.Tile{{Length: 16}}}
+	// A recent flush time keeps this index pending, so batching is visible:
+	// the record must not reach .have until flushJournal runs.
+	rs.journalFlushedAt = time.Now()
+	if err := rs.queueJournal(0); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(journalPath(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "\n0\n") {
+		t.Fatalf("journal held an index before the flush: %q", raw)
+	}
+	if err := rs.flushJournal(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(journalPath(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# " + digest + "\n0\n"; string(raw) != want {
+		t.Fatalf("journal = %q, want %q", raw, want)
+	}
+	// A second flush with nothing pending must not duplicate the record.
+	if err := rs.flushJournal(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(journalPath(target))
+	if strings.Count(string(raw), "\n0\n") != 1 {
+		t.Fatalf("journal = %q", raw)
+	}
+}
+
 func TestDownloadVerifiedAndResumesFromJournal(t *testing.T) {
 	data := make([]byte, 1200)
 	for i := range data {
