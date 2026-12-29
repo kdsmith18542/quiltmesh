@@ -421,21 +421,29 @@ handling and acceptance checklist are in
 [13-relay-operator-runbook.md](13-relay-operator-runbook.md); relays carry
 connection setup and Phase 3 Shared mode traffic only, never bulk tiles.
 
-Every message is a length-prefixed deterministic CBOR (RFC 8949 §4.2)
-map `{ v: 0, t: <type>, ... }`. Max control message 64 KiB; tile data
-frames ≤1 MiB plus proof. Unknown `t` ⇒ close the stream. Rate limits
-per node id.
+Bulk tile transfer runs between peers over iroh QUIC (ALPN `quiltmesh/0`),
+using one-byte message tags and binary, length-prefixed bodies:
 
-| `t` | Direction | Fields | Notes |
-|---|---|---|---|
-| `hello` | both | node id, version, caps (envelope class, content opt-ins) | coarse classes only — no hardware fingerprint |
-| `have` | both | man digest, tile bitmap | sent on connect and on change |
-| `get` | requester→peer | man digest, tile id, chunk range | one piece (§7); range in 1 KiB BLAKE3 chunks, aligned to 16 KiB groups |
-| `data` | peer→requester | tile id, range, bao-encoded bytes + proof | requester verifies each 16 KiB group before writing |
-| `refuse` | peer→requester | reason (busy / cap / not-shared) | |
-| `peers` | both | up to 20 peer tickets for a man digest | peer exchange |
-| `manifest_get` / `manifest` | req/resp | man digest / envelope + log proof | |
-| `gen_*`, `stage_*`, `queue_*`, `receipt`, `spot_check`, `denylist` | — | Phase 3, §10; concrete schemas/state machines in [09-shared-inference-routing.md](09-shared-inference-routing.md) |
+| Tag | Request | Response |
+|---|---|---|
+| `1` tile pieces | 32-byte BLAKE3 tile root and a range of 1 KiB chunks (`c0`, `c1` as little-endian uint64) | status byte, then bao-encoded chunks for that range; every byte is verified against the tile root before it is written |
+| `2` peers | manifest digest and optional requester endpoint ticket | status byte, count and up to 20 endpoint tickets for that manifest |
+| `3` have | manifest digest and tile roots | status byte and a bitset saying which tiles the peer holds |
+| `4` outboard | 32-byte tile root | status byte and the Bao outboard proof for the tile (bounded at 2 MiB) |
+
+Requests and responses are bounded; unknown tags, malformed bodies and
+missing tiles return a refusal status or close that stream. The concrete
+peer framing and limits are in
+[sidecar/README.md](sidecar/README.md).
+
+Phase 3 Shared mode control and data messages are length-prefixed
+deterministic CBOR (RFC 8949 §4.2) maps `{ v: 0, t: <type>, ... }`,
+carried sealed and padded in the opaque relay frames. Control messages are
+at most 64 KiB and data frames ≤1 MiB; unknown `t` closes the stream.
+Message types include `gen_*`, `embed_*`, `stage_*`, `queue_*`, `have` and
+`receipt`; their schemas and state machines are in
+[09-shared-inference-routing.md](09-shared-inference-routing.md) and
+validated by `daemon/internal/sharedproto`.
 
 There is deliberately no message that carries code, a graph, a script,
 a kernel or an arbitrary payload to execute.
