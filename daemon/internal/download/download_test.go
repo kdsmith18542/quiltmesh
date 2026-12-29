@@ -131,7 +131,9 @@ func (s *rangeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func waitJob(t *testing.T, m *Manager, id string) Job {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
+	// Source comparison can take compareTime (5s) on a quiet source, then the
+	// retry still has to download; leave room for slow Windows runners.
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if job, ok := m.Job(id); ok {
 			if job.Status == StatusDone || job.Status == StatusError {
