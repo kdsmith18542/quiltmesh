@@ -18,6 +18,9 @@ func TestParseWindowsProcessMemory(t *testing.T) {
 	if byPID[123] != 3072 || byPID[456] != 4096 {
 		t.Fatalf("byPID = %v", byPID)
 	}
+	if _, ok := parseWindowsProcessMemory(nil); ok {
+		t.Fatal("took an empty list for no use of the card")
+	}
 	if _, ok := parseWindowsProcessMemory([]gpuCounterItem{{Name: "bad", Valid: true}}); ok {
 		t.Fatal("accepted malformed instance")
 	}
