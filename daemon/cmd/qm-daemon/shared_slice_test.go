@@ -22,11 +22,13 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/fakesidecar"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/skippy"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/slice/slicetest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/store"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/transfer"
 )
 
 type sliceGov struct {
@@ -203,6 +205,58 @@ func TestPrepareSliceFetchesHeaderThenItsTiles(t *testing.T) {
 	// Two layers, each a 48 byte and a 96 byte tensor.
 	if f.plan.Chain.RangeWeights != 2*(48+96) {
 		t.Fatalf("range weights %d", f.plan.Chain.RangeWeights)
+	}
+}
+
+func TestPreparedSliceIsNotSeeded(t *testing.T) {
+	f := newSliceFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(f.plan.Chain.Slice); err != nil || info.Size() == 0 {
+		t.Fatalf("slice file: %v size=%v", err, info)
+	}
+	if locals := f.st.LocalModels(); len(locals) != 0 {
+		t.Fatalf("prepared slice has local-model records: %+v", locals)
+	}
+	logPath := filepath.Join(f.dir, "cmds.log")
+	scriptPath := fakeSidecar(t, f.dir, fakesidecar.Config{NameLog: logPath})
+	svc, err := transfer.New(transfer.Config{
+		Entries:     f.entries,
+		Store:       f.st,
+		SidecarPath: scriptPath,
+		OnIdle:      func() bool { return true },
+		OnMetered:   func() bool { return false },
+		OnBattery:   func() bool { return false },
+		Logf:        func(string, ...any) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	settings := f.st.Donation()
+	settings.SharedMode, settings.Seeding, settings.StorageCache = true, true, true
+	settings.Paused = false
+	settings.UploadCapPct = 10
+	svc.ApplySettings(settings)
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		raw, _ := os.ReadFile(logPath)
+		if strings.Contains(string(raw), "set_rate\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sidecar did not receive set_rate; log=%q", raw)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+	raw, _ := os.ReadFile(logPath)
+	if strings.Contains(string(raw), "seed\n") {
+		t.Fatalf("prepared slice was seeded: %q", raw)
+	}
+	if st := svc.SeedStatus(); st.Seeding != 0 || st.Starting != 0 {
+		t.Fatalf("prepared slice has seed state: %+v", st)
 	}
 }
 

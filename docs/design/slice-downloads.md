@@ -175,14 +175,14 @@ stand-in for the planner.
 - A damaged tile is fetched again, and a donor with a slice that fails
   verification does not join the relay.
 - A slice gets no download job and no local-model record.
+- A prepared slice is not seeded even with seeding and storage cache enabled:
+  it has no local-model record and the transfer service hosts nothing.
 - An offer outside the held range is refused.
 - The disk limit and the free-space floor, the guards, a change of range, and
   switching between the slice and a downloaded full model.
 
 Not covered by unit tests:
 
-- That a slice is left out of seeding. It has no local-model record, and no
-  test asserts it on the seeding side.
 - The P6 lab covers the end-to-end three-donor sliced chain and greedy match
   with the full model; unit tests still use a small generated model and a
   stand-in for the planner.
