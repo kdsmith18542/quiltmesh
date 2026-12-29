@@ -49,13 +49,68 @@ fn governor_config_path() -> Option<PathBuf> {
     governor_state_dir().map(|d| d.join("governor.json"))
 }
 
-fn daemon_config_path() -> Option<PathBuf> {
+/// The daemon's private state directory, matching `daemon_config_path`.
+fn daemon_state_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("QUILTMESH_STATE_DIR") {
         if !dir.is_empty() {
-            return Some(PathBuf::from(dir).join("daemon.json"));
+            return Some(PathBuf::from(dir));
         }
     }
-    dirs::config_dir().map(|d| d.join("quiltmesh").join("daemon.json"))
+    dirs::config_dir().map(|d| d.join("quiltmesh"))
+}
+
+fn daemon_config_path() -> Option<PathBuf> {
+    daemon_state_dir().map(|d| d.join("daemon.json"))
+}
+
+/// A size-capped log file for a child's stderr. The packaged app used to send
+/// child stderr to the null device, which lost the governor's own diagnostics
+/// and anything the supervised daemon wrote outside its own log file. One
+/// rotated copy is kept beside the live file, like the daemon's logfile
+/// package. Prompt and output content never travels on these streams: stage
+/// output is filtered by the daemon before it reaches stderr.
+fn open_child_stderr_log(state_dir: &Path, name: &str) -> Option<fs::File> {
+    open_child_stderr_log_capped(state_dir, name, 5 << 20)
+}
+
+fn open_child_stderr_log_capped(state_dir: &Path, name: &str, max_bytes: u64) -> Option<fs::File> {
+    let dir = state_dir.join("logs");
+    fs::create_dir_all(&dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    let path = dir.join(name);
+    if fs::metadata(&path).is_ok_and(|m| m.len() >= max_bytes) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        let _ = fs::remove_file(&old); // Windows rename does not replace
+        let _ = fs::rename(&path, &old);
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Some(file)
+}
+
+/// A child's stderr goes to `<state-dir>/logs/<name>`, beside the Go program's
+/// own log file, or to the null device if that cannot be opened. A daemon
+/// supervised by the governor inherits the governor's file instead, so its
+/// direct stderr writes land in `governor.stderr.log` while its mirrored log
+/// output stays in `daemon.log`.
+fn child_stderr(state_dir: Option<&Path>, name: &str) -> Stdio {
+    match state_dir.and_then(|dir| open_child_stderr_log(dir, name)) {
+        Some(file) => Stdio::from(file),
+        None => Stdio::null(),
+    }
 }
 
 fn read_daemon_config() -> Result<DaemonConfig, String> {
@@ -293,7 +348,10 @@ fn spawn_daemon_if_needed() -> Option<Child> {
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(child_stderr(
+            daemon_state_dir().as_deref(),
+            "daemon.stderr.log",
+        ));
     hide_child_console(&mut command);
     match command.spawn() {
         Ok(child) => Some(child),
@@ -390,10 +448,15 @@ fn spawn_governor_if_needed() -> Option<Child> {
             command.args(daemon_args());
         }
     }
+    // The supervised daemon and any child helper inherit this stderr file,
+    // so nothing they write outside their own log files is discarded.
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(child_stderr(
+            governor_state_dir().as_deref(),
+            "governor.stderr.log",
+        ));
     hide_child_console(&mut command);
     match command.spawn() {
         Ok(child) => Some(child),
@@ -1702,6 +1765,49 @@ mod tests {
         assert!(text.ends_with("ok"), "response={text}");
         let req = server.join().unwrap();
         assert!(req.starts_with("GET /api/health HTTP/1.1\r\n"), "request={req}");
+    }
+
+    #[test]
+    fn child_stderr_log_is_private_appends_and_rotates() {
+        let root = std::env::temp_dir().join(format!(
+            "qm-child-stderr-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let live = root.join("logs").join("governor.stderr.log");
+        let rotated = root.join("logs").join("governor.stderr.log.1");
+        // A tiny cap makes the rotation observable.
+        let mut f = open_child_stderr_log_capped(&root, "governor.stderr.log", 4).unwrap();
+        f.write_all(b"0123456789").unwrap();
+        drop(f);
+        drop(open_child_stderr_log_capped(
+            &root,
+            "governor.stderr.log",
+            4,
+        ));
+        assert_eq!(fs::read_to_string(&rotated).unwrap(), "0123456789");
+        assert_eq!(fs::read_to_string(&live).unwrap(), "");
+        // Later opens append: earlier bytes stay.
+        let mut f = open_child_stderr_log_capped(&root, "governor.stderr.log", 4096).unwrap();
+        f.write_all(b"first\n").unwrap();
+        drop(f);
+        let mut f = open_child_stderr_log_capped(&root, "governor.stderr.log", 4096).unwrap();
+        f.write_all(b"second\n").unwrap();
+        drop(f);
+        assert_eq!(fs::read_to_string(&live).unwrap(), "first\nsecond\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&live).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(root.join("logs")).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
 }
