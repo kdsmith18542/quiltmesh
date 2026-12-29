@@ -64,7 +64,9 @@ func TestReplySlotsSealToOneSize(t *testing.T) {
 }
 
 func TestSteadyReplyHidesUnevenTokens(t *testing.T) {
-	const beat = 20 * time.Millisecond
+	// 100 ms keeps ordinary Windows timer/scheduler jitter well inside half a
+	// beat while still checking that slots follow the fixed cadence.
+	const beat = 100 * time.Millisecond
 	var (
 		at    []time.Time
 		sizes []int

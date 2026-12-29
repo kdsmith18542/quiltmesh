@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: "Run only the windows-full job"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +25,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.windows_only }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -55,6 +61,7 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   supervisor-platforms:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.windows_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -110,6 +117,7 @@ jobs:
   # governor on one runner (real processes, fake llama). Runs alongside the
   # Linux job.
   shared-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.windows_only }}
     runs-on: windows-latest
     defaults:
       run:
@@ -141,3 +149,29 @@ jobs:
           go-version-file: daemon/go.mod
       - run: go vet ./...
       - run: go test -p 8 -count=1 ./...
+      - name: Fetch pinned Skippy CPU and Qwen3 0.6B model
+        if: success() || failure()
+        shell: bash
+        run: |
+          # C:/Users/Public inherits Users read/traverse, which the restricted
+          # stage token needs on every ancestor of the runtime and model.
+          ROOT="/c/Users/Public/quiltmesh-ci"
+          ROOT_WIN="C:/Users/Public/quiltmesh-ci"
+          OUT="$ROOT/skippy"
+          rm -rf "$ROOT"
+          mkdir -p "$ROOT/tmp"
+          ../infra/release/fetch-skippy.sh cpu "$OUT" windows
+          curl -fsSL --retry 3 -o "$OUT/Qwen3-0.6B-Q8_0.gguf" "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf"
+          echo "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031  $OUT/Qwen3-0.6B-Q8_0.gguf" | sha256sum -c -
+          {
+            echo "QM_TEST_SKIPPY_BIN=$ROOT_WIN/skippy/skippy.exe"
+            echo "QM_TEST_SKIPPY_RUNTIME=$ROOT_WIN/skippy/runtime"
+            echo "QM_TEST_MODEL=$ROOT_WIN/skippy/Qwen3-0.6B-Q8_0.gguf"
+            echo "QM_TEST_SKIPPY_SELECTION=cpu"
+            echo "TEMP=$ROOT_WIN/tmp"
+            echo "TMP=$ROOT_WIN/tmp"
+            echo "TMPDIR=$ROOT_WIN/tmp"
+          } >> "$GITHUB_ENV"
+      - name: Real Skippy CPU chain and broker tests
+        if: success() || failure()
+        run: go test -p 8 -count=1 -v ./internal/skippy -run 'TestWindowsChainGeneratesWithRealSkippy|TestWindowsWorkerUsesBrokerForRealSkippy'

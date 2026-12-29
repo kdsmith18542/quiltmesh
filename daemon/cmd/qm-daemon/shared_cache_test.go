@@ -295,11 +295,15 @@ func TestDonorSliceCachePopulatorStageSlice(t *testing.T) {
 	p.onStageComplete(context.Background(), entry.ID, "embed")
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		if _, ok := mgr.Lookup(stageID); ok {
+		_, cached := mgr.Lookup(stageID)
+		p.mu.Lock()
+		idle := len(p.inflight) == 0
+		p.mu.Unlock()
+		if cached && idle {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("onStageComplete did not populate stage slice")
+			t.Fatal("onStageComplete did not finish populating stage slice")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

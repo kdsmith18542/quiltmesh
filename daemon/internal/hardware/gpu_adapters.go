@@ -17,7 +17,8 @@ func isSoftwareDisplayAdapter(name string) bool {
 		strings.Contains(lower, "basic display") ||
 		strings.Contains(lower, "basic render") ||
 		strings.Contains(lower, "remote display") ||
-		strings.Contains(lower, "remote desktop")
+		strings.Contains(lower, "remote desktop") ||
+		strings.Contains(lower, "hyper-v")
 }
 
 // hasRealAdapter reports whether at least one display adapter is not a
