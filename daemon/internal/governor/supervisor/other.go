@@ -14,8 +14,9 @@ import (
 	"time"
 )
 
-// Config uses io.Writer fields; see command.go. On non-Linux platforms the
-// supervisor reports the OS adapter as unavailable and launches directly.
+// Config uses io.Writer fields; see command.go. On platforms without a
+// native supervisor adapter (anything other than Linux, Windows or macOS) it
+// reports the adapter as unavailable and launches directly.
 func Start(cfg Config) (*Handle, error) {
 	if len(cfg.Command) == 0 {
 		return nil, errors.New("supervisor: empty command")
@@ -150,7 +151,7 @@ func (h *Handle) UpdateLimits(limits Limits) error {
 	return nil
 }
 
-// ExecInner is Linux-only.
+// ExecInner is supported only on Linux.
 func ExecInner(args []string) int {
 	_, _ = os.Stderr.WriteString("sandbox-exec is only supported on Linux\n")
 	return 2
