@@ -114,3 +114,36 @@ func TestRelayClockOffsetIsPerCallerClock(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// While a computer sleeps its wall clock moves on and its monotonic clock does
+// not. A measurement from before the sleep must be taken again, not used to
+// tell a correct clock that it is wrong. The same goes for a clock that was set.
+func TestRelayClockMeasuredAgainAfterSleep(t *testing.T) {
+	asked := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		w.Header().Set("Date", time.Now().UTC().Format(http.TimeFormat))
+	}))
+	defer srv.Close()
+	check := func(when string, wantAsked int) {
+		t.Helper()
+		off, err := relayClockOffset(context.Background(), srv.Client(), srv.URL, time.Now)
+		if err != nil || off != 0 {
+			t.Fatalf("%s: offset = %s, %v; want 0", when, off, err)
+		}
+		if asked != wantAsked {
+			t.Fatalf("%s: relay asked %d times, want %d", when, asked, wantAsked)
+		}
+	}
+	check("first use", 1)
+	check("cached", 1)
+	for i, slept := range []time.Duration{30 * time.Minute, 8 * time.Hour, -30 * time.Minute} {
+		relayClocks.Lock()
+		e := relayClocks.m[srv.URL]
+		e.wallAt = e.wallAt.Add(-slept)
+		e.relayAt = e.relayAt.Add(-slept)
+		relayClocks.m[srv.URL] = e
+		relayClocks.Unlock()
+		check("after "+slept.String(), i+2)
+	}
+}

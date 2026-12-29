@@ -33,8 +33,23 @@ type relayClockEntry struct {
 	// process whose callers do not share one clock (tests with a shifted Now)
 	// is not corrected with another caller's measurement.
 	relayAt time.Time
-	wallAt  time.Time
-	expires time.Time
+	wallAt  time.Time     // without a monotonic reading
+	monoAt  time.Duration // hostMono at the same moment
+}
+
+var hostStart = time.Now()
+
+// hostMono is the host's monotonic clock. It ignores clock changes, and on
+// Linux and macOS it stands still while the computer sleeps.
+func hostMono() time.Duration { return time.Since(hostStart) }
+
+// stale reports a measurement that is too old, or one the host slept or had
+// its clock set since: the two clocks then disagree on the time passed, and
+// neither alone says what the relay's clock shows now.
+func (e relayClockEntry) stale(wall time.Time, mono time.Duration) bool {
+	passed := mono - e.monoAt
+	jump := wall.Sub(e.wallAt) - passed
+	return passed > relayClockTTL || jump.Abs() > relayClockTolerance
 }
 
 var relayClocks = struct {
@@ -52,17 +67,16 @@ func relayClockOffset(ctx context.Context, client *http.Client, relayURL string,
 	relayClocks.Lock()
 	e, ok := relayClocks.m[relayURL]
 	relayClocks.Unlock()
-	if !ok || time.Now().After(e.expires) {
-		relayAt, wallAt, measured := measureRelayClock(ctx, client, relayURL)
-		if !measured {
+	if !ok || e.stale(time.Now().Round(0), hostMono()) {
+		var measured bool
+		if e, measured = measureRelayClock(ctx, client, relayURL); !measured {
 			return 0, nil
 		}
-		e = relayClockEntry{relayAt: relayAt, wallAt: wallAt, expires: time.Now().Add(relayClockTTL)}
 		relayClocks.Lock()
 		relayClocks.m[relayURL] = e
 		relayClocks.Unlock()
 	}
-	return applyRelayClockBounds(e.relayAt.Add(time.Since(e.wallAt)).Sub(now()))
+	return applyRelayClockBounds(e.relayAt.Add(hostMono() - e.monoAt).Sub(now()))
 }
 
 // RelayNow returns now moved to agree with the relay's clock, for building
@@ -91,25 +105,26 @@ func applyRelayClockBounds(off time.Duration) (time.Duration, error) {
 }
 
 // measureRelayClock makes one HEAD request to the relay and returns its Date
-// header together with the host's own time at the request's midpoint.
-func measureRelayClock(ctx context.Context, client *http.Client, relayURL string) (time.Time, time.Time, bool) {
+// header together with the host's own clocks at the request's midpoint.
+func measureRelayClock(ctx context.Context, client *http.Client, relayURL string) (relayClockEntry, bool) {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, relayURL, nil)
 	if err != nil {
-		return time.Time{}, time.Time{}, false
+		return relayClockEntry{}, false
 	}
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		return time.Time{}, time.Time{}, false
+		return relayClockEntry{}, false
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
 	at, err := http.ParseTime(resp.Header.Get("Date"))
 	if err != nil {
-		return time.Time{}, time.Time{}, false
+		return relayClockEntry{}, false
 	}
-	return at, start.Add(time.Since(start) / 2), true
+	mid := start.Add(time.Since(start) / 2)
+	return relayClockEntry{relayAt: at, wallAt: mid.Round(0), monoAt: mid.Sub(hostStart)}, true
 }
