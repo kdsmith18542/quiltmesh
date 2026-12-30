@@ -531,10 +531,12 @@ func (s *Service) checkChainStages(m chainplan.Model, stages []tracker.ChainStag
 		seen[h.DonorID] = true
 		hs, he := int(h.LayerStart), int(h.LayerEnd)
 		ss, se := int(st.LayerStart), int(st.LayerEnd)
-		if hs < 0 || he > m.Layers || hs >= he || (hs == 0 && he == m.Layers) {
+		if hs < 0 || he > m.Layers || hs >= he || (hs == 0 && he == m.Layers) ||
+			m.ValidateRun(uint64(hs), uint64(he)) != nil {
 			return nil, errors.New("invalid donor layer range")
 		}
-		if ss < hs || se > he || ss >= se || se > m.Layers || ss != next {
+		if ss < hs || se > he || ss >= se || se > m.Layers || ss != next ||
+			m.ValidateRun(uint64(ss), uint64(se)) != nil {
 			return nil, errors.New("stage range is outside its announcement or leaves a gap")
 		}
 		next = se
@@ -622,7 +624,8 @@ func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, excl
 				continue
 			}
 			hs, he := int(h.LayerStart), int(h.LayerEnd)
-			if hs < 0 || he > m.Layers || hs >= he || (hs == 0 && he == m.Layers) {
+			if hs < 0 || he > m.Layers || hs >= he || (hs == 0 && he == m.Layers) ||
+				m.ValidateRun(uint64(hs), uint64(he)) != nil {
 				continue
 			}
 			if s.RelayAllowed != nil && !s.RelayAllowed(h.RelayURL, now) {
@@ -693,6 +696,10 @@ func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, excl
 		good := true
 		for _, st := range stages {
 			found := false
+			if m.ValidateRun(uint64(st.Start), uint64(st.End)) != nil {
+				good = false
+				break
+			}
 			for _, cand := range byDonorRelay[st.DonorID+"\x00"+relay] {
 				if cand.start <= st.Start && cand.end >= st.End {
 					mapped = append(mapped, plannedHop{ann: cand.ann, start: st.Start, end: st.End, maintainer: cand.maintainer})

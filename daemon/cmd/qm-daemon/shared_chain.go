@@ -50,6 +50,9 @@ type chainPlan struct {
 	// HeldStart and HeldEnd are the configured layer range; offers outside it
 	// are refused. Both are zero when no range is configured.
 	HeldStart, HeldEnd uint64
+	// loop is the model's repeated core, nil for an ordinary model. Offers
+	// touching the core must contain all of it.
+	loop *chainplan.Loop
 	// Slice is the partial model file for the held range, empty when the full
 	// model is served.
 	Slice string
@@ -215,7 +218,7 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 	case offer.MaxSteps == 0 || offer.MaxSteps > p.MaxOutputTokens:
 		return governor.AdmissionRequest{}, sharedproto.ErrCodeCap
 	}
-	if err := chainplan.ValidateRun(layers, offer.LayerStart, offer.LayerEnd); err != nil {
+	if err := chainplan.ValidateRunLoop(layers, offer.LayerStart, offer.LayerEnd, p.Chain.loop); err != nil {
 		if errors.Is(err, chainplan.ErrRunWholeModel) {
 			return governor.AdmissionRequest{}, sharedproto.ErrCodeCap
 		}
@@ -236,7 +239,7 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 	if p.Chain.RangeWeights > 0 {
 		req.WeightsBytes = p.Chain.RangeWeights
 	}
-	req.KV.Layers = count
+	req.KV.Layers = p.Chain.loop.Visits(int(offer.LayerStart), int(offer.LayerEnd))
 	req.ContextTokens = offer.ContextLen
 	req.BatchTokens = min(req.BatchTokens, offer.ContextLen)
 	return req, ""

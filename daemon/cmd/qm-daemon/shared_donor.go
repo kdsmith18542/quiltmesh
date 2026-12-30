@@ -266,6 +266,12 @@ func buildSharedDonorPlan(cfg sharedDonorFile, entries []catalog.Entry, st *stor
 	if entry == nil {
 		return nil, errors.New("shared donor model is not in the catalogue")
 	}
+	loop := chainplan.LoopFor(entry.ID)
+	if loop != nil && ranged {
+		if err := chainplan.ValidateRunLoop(cfg.KVLayers, cfg.LayerStart, cfg.LayerEnd, loop); err != nil {
+			return nil, errors.New("shared donor layer range must name some of the model's layers, not all of them")
+		}
+	}
 	local, ok := st.LocalModel(cfg.ModelID)
 	var localErr error
 	if !ok || strings.TrimSpace(local.Path) == "" {
@@ -483,7 +489,7 @@ func buildSharedDonorPlan(cfg sharedDonorFile, entries []catalog.Entry, st *stor
 			return nil, errors.New("shared donor chain mode needs at least two layers")
 		}
 		// Offers are admitted by their own range; this is the smallest one.
-		chain = &chainPlan{TotalWeights: weights, HeldStart: cfg.LayerStart, HeldEnd: cfg.LayerEnd}
+		chain = &chainPlan{TotalWeights: weights, HeldStart: cfg.LayerStart, HeldEnd: cfg.LayerEnd, loop: loop}
 		if len(entry.Manifest.Files) == 1 && entry.Manifest.Variant.Format == "gguf" {
 			chain.sha256 = entry.Manifest.Files[0].SHA256
 			// Kept with the full model too: it can be deleted at any time.

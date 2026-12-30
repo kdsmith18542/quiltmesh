@@ -39,6 +39,9 @@ const (
 	keyHeadsKV    = ".attention.head_count_kv"
 	keyKeyLen     = ".attention.key_length"
 	keyValueLen   = ".attention.value_length"
+	keyLoopStart  = ".loop.start"
+	keyLoopEnd    = ".loop.end"
+	keyLoopCount  = ".loop.count"
 )
 
 // GGUF metadata value types (gguf-py GGUFValueType).
@@ -147,10 +150,14 @@ type File struct {
 	// bits a value, 0 if the header does not say. Models whose layers do not
 	// all keep the whole context need less.
 	ContextTokenBytes uint64
-	Tensors           []Tensor
-	DataStart         uint64 // absolute offset of the tensor-data section
-	DataEnd           uint64 // absolute end of the last tensor (unpadded)
-	Size              uint64 // file size
+	// LoopStart, LoopEnd and LoopCount describe a looped core: the stored
+	// blocks [LoopStart, LoopEnd) execute LoopCount times with a separate cache
+	// slot per visit. Zero when the model does not declare a loop.
+	LoopStart, LoopEnd, LoopCount uint64
+	Tensors                       []Tensor
+	DataStart                     uint64 // absolute offset of the tensor-data section
+	DataEnd                       uint64 // absolute end of the last tensor (unpadded)
+	Size                          uint64 // file size
 }
 
 // ErrInvalid wraps every rejection so callers can tell "bad file" from I/O errors.
@@ -345,7 +352,7 @@ func (r *reader) maxCount(t uint32, key string) (n uint64, ok bool, err error) {
 }
 
 func keptCount(key string) bool {
-	for _, suffix := range []string{keyBlockCount, keyNextN, keyStreams, keyContext, keyEmbedding, keyHeads, keyHeadsKV, keyKeyLen, keyValueLen} {
+	for _, suffix := range []string{keyBlockCount, keyNextN, keyStreams, keyContext, keyEmbedding, keyHeads, keyHeadsKV, keyKeyLen, keyValueLen, keyLoopStart, keyLoopEnd, keyLoopCount} {
 		if strings.HasSuffix(key, suffix) {
 			return true
 		}
@@ -480,6 +487,9 @@ func Parse(ra io.ReaderAt, size uint64) (*File, error) {
 	f.ResidualStreams = counts[f.Architecture+keyStreams]
 	f.ContextLength = counts[f.Architecture+keyContext]
 	f.ContextTokenBytes = contextTokenBytes(f.Architecture, counts)
+	f.LoopStart = counts[f.Architecture+keyLoopStart]
+	f.LoopEnd = counts[f.Architecture+keyLoopEnd]
+	f.LoopCount = counts[f.Architecture+keyLoopCount]
 
 	names := make(map[string]bool)
 	for i := uint64(0); i < nTensors; i++ {

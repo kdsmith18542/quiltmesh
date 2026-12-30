@@ -38,7 +38,7 @@ downloaded and chats with it.
   it ([warm chats](warm-chats.md)).
 - Donor-to-donor slice downloads; slices come from the mirror and the
   manifest's sources.
-- Catalog chat models other than Qwen3 8B, Qwen4 35B A3B, GLM-4.7-Flash, Muse Glimmer 1.5 30B, Qwen3.5 9B and Kimi Linear 48B A3B.
+- Catalog chat models other than Qwen3 8B, Qwen4 35B A3B, GLM-4.7-Flash, Muse Glimmer 1.5 30B, Qwen3.5 9B, Kimi Linear 48B A3B and Inkling 2 Mini.
 
 **Must not happen**
 
@@ -118,8 +118,11 @@ Shared mode. It keeps live state in memory only; entries expire.
   every block and conservatively covers its recurrent layers; Kimi Linear
   48B A3B's header does the same for its KDA blocks, charging all 27 blocks
   one 576-key, 72-value head (packed as 324 in the planner's single KV-head
-  dimension). Once every layer has two volunteers, a further donor gets a
-  run that leaves room for the KV caches of four chats, if there is one.
+  dimension). Inkling 2 Mini stores 24 blocks but runs its [6,18) core three
+  times per token (48 cache slots), so a run that touches the core must hold
+  all of it and its memory charges the core's KV once per pass. Once every
+  layer has two volunteers, a further donor gets a run that leaves room for
+  the KV caches of four chats, if there is one.
 - **Smallest run:** the layer count divided by 8, rounded up (5 of Qwen3
   8B's 36), because a chain has at most 8 stages. A donor that cannot hold
   that gets `too_small`. Runs start on multiples of that size where the donor's

@@ -105,7 +105,7 @@ func checkAssignment(run tracker.AssignRun, models []chainplan.Model, allowance,
 		if m.Manifest != run.Manifest {
 			continue
 		}
-		if err := chainplan.ValidateRun(uint64(m.Layers), uint64(run.LayerStart), uint64(run.LayerEnd)); err != nil {
+		if err := m.ValidateRun(uint64(run.LayerStart), uint64(run.LayerEnd)); err != nil {
 			return nil, errors.New("assigned layer range is not part of the model")
 		}
 		start, end := int(run.LayerStart), int(run.LayerEnd)

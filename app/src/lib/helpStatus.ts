@@ -7,6 +7,7 @@ const MODEL_NAMES: Record<string, string> = {
   'muse-glimmer-1.5-30b-q4k': 'Muse Glimmer 1.5 30B',
   'qwen3.5-9b-q4km': 'Qwen3.5 9B',
   'kimi-linear-48b-a3b-q4km': 'Kimi Linear 48B A3B',
+  'inkling-2-mini-iq4nl': 'Inkling 2 Mini',
   'qwen3-0.6b-q8': 'Qwen3 0.6B',
   'nomic-embed-text-v1.5-q4km': 'nomic-embed-text v1.5',
 };
