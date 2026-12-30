@@ -35,6 +35,10 @@ const (
 	// chainGoneWait bounds how long a donor whose neighbour left waits for the
 	// requester to end the reply.
 	chainGoneWait = 10 * time.Second
+	// chainReportWait bounds how long a donor tries to tell the requester why
+	// its stage failed. What broke a link often cuts off the control session
+	// too, and without the report the requester waits out its whole limit.
+	chainReportWait = 30 * time.Second
 )
 
 // ChainLinkNames returns the links stage sends and receives on in a chain of
@@ -128,6 +132,17 @@ var errChainLink = fmt.Errorf("%w: link", ErrProtocol)
 // errChainWorker marks a stage that did not start, load or finish its reply.
 var errChainWorker = fmt.Errorf("%w: worker", ErrProtocol)
 
+// controlErr describes a control session that broke. One that lost the relay
+// counts as a lost link: the links use the same connection, and which of them
+// notices first is chance.
+func controlErr(err error) error {
+	kind := ErrProtocol
+	if errors.Is(err, sharednet.ErrRelayRejected) {
+		kind = errChainLink
+	}
+	return fmt.Errorf("%w: control session: %v", kind, err)
+}
+
 type chainRecv struct {
 	msg *sharedproto.Message
 	err error
@@ -178,7 +193,7 @@ func (c *chainControl) next(ctx context.Context, broken <-chan error, want share
 	case r := <-c.in:
 		switch {
 		case r.err != nil:
-			return nil, fmt.Errorf("%w: control session: %v", ErrProtocol, r.err)
+			return nil, controlErr(r.err)
 		case r.msg.Type == sharedproto.TypeStageCancel:
 			return nil, errChainCancelled
 		case r.msg.Type != want:
@@ -207,7 +222,7 @@ func (c *chainControl) during(ctx context.Context, broken <-chan error, work fun
 		case r := <-c.in:
 			switch {
 			case r.err != nil:
-				stop = fmt.Errorf("%w: control session: %v", ErrProtocol, r.err)
+				stop = controlErr(r.err)
 			case r.msg.Type == sharedproto.TypeStageCancel:
 				stop = errChainCancelled
 			case r.msg.Type == sharedproto.TypeChainClose && c.cut != nil:
@@ -332,7 +347,8 @@ func ServeChainDonor(ctx context.Context, control Link, cfg ChainDonor) error {
 	s := &chainSession{cfg: cfg, offer: offer, lease: grant.LeaseID, control: c, links: links,
 		broken: make(chan error, len(links)+1)}
 	lctx, stopLinks := context.WithCancel(ctx)
-	defer s.close(stopLinks)
+	closeAll := sync.OnceFunc(func() { s.close(stopLinks) })
+	defer closeAll()
 
 	err = s.run(ctx, lctx, time.Duration(grant.ExpiresMs)*time.Millisecond)
 	if err != nil && !errors.Is(err, errChainCancelled) {
@@ -348,9 +364,31 @@ func ServeChainDonor(ctx context.Context, control Link, cfg ChainDonor) error {
 		case errors.Is(err, errChainWorker):
 			code = sharedproto.ErrCodeStageFailed
 		}
-		sendBestEffort(ctx, control, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
+		reported := make(chan struct{})
+		go func() {
+			defer close(reported)
+			reportStageError(ctx, control, &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: grant.LeaseID, Code: code})
+		}()
+		closeAll() // the worker need not wait for the report
+		<-reported
 	}
 	return err
+}
+
+// reportStageError sends msg, trying again for chainReportWait while the relay
+// cannot be reached. Once ctx has ended it stops within two seconds.
+func reportStageError(ctx context.Context, control Link, msg *sharedproto.Message) {
+	link, ok := control.(interface {
+		SendMessageUntil(context.Context, *sharedproto.Message) error
+	})
+	if !ok {
+		sendBestEffort(ctx, control, msg)
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chainReportWait)
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(2*time.Second, cancel) })()
+	_ = link.SendMessageUntil(rctx, msg)
 }
 
 type chainSession struct {

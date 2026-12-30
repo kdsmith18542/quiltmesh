@@ -17,6 +17,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/chain/chaintest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/identity"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/reciprocity"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
@@ -457,6 +458,46 @@ func TestChainDonorReportsALostLink(t *testing.T) {
 				t.Fatalf("afterReady=%v stage %d: no error", afterReady, n.stage)
 			}
 		}
+	}
+}
+
+// A donor that loses the relay altogether, for longer than a request is repeated,
+// still tells the requester once the relay is back.
+func TestChainDonorReportsAfterAnOutage(t *testing.T) {
+	t.Parallel()
+	var dark atomic.Bool
+	relay := sharednet.NewRelay(sharednet.RelayConfig{MaxWait: 100 * time.Millisecond})
+	handler := relay.Handler()
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		session, role := req.Header.Get(sharednet.HeaderSession), req.Header.Get(sharednet.HeaderRole)
+		own := strings.HasPrefix(session, "chain-control-") && role == string(relaywire.RoleDonor) ||
+			session == "chain-link-session-0-1" && role == string(relaywire.RoleRequester) ||
+			session == "chain-link-session-1-0" && role == string(relaywire.RoleDonor)
+		if own && dark.Load() {
+			http.Error(w, "away", http.StatusBadGateway)
+			return
+		}
+		handler.ServeHTTP(w, req)
+	}))
+	t.Cleanup(func() { relay.Close(); ts.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	t.Cleanup(cancel)
+	r := &chainRig{t: t, ctx: ctx, url: ts.URL, client: ts.Client()}
+	nodes := []*chainNode{r.node(0, 2, nil), r.node(1, 2, nil)}
+	r.build(nodes)
+	dark.Store(true)
+	select {
+	case <-nodes[0].worker.Exited():
+	case <-time.After(20 * time.Second):
+		t.Fatal("the worker still runs without a relay")
+	}
+	time.Sleep(3 * time.Second) // longer than a message that is sent once
+	dark.Store(false)
+	if msg := r.recv(nodes[0], sharedproto.TypeStageError); msg.Code != sharedproto.ErrCodeLinkLost {
+		t.Fatalf("code %s", msg.Code)
+	}
+	if err := r.wait(nodes[0]); err == nil {
+		t.Fatal("ended without an error")
 	}
 }
 

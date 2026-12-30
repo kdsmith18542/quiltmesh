@@ -32,6 +32,10 @@ const (
 	plannedMaxWait       = 5 * time.Minute
 	plannedRetryDefault  = 5 * time.Second
 	plannedRelayFullWait = 5 * time.Second
+	// plannedReuseAsks bounds how often a tracker is asked for the donors of a
+	// chain that lost a link, plannedRetryDefault apart. They need a moment to
+	// be listed again.
+	plannedReuseAsks = 6
 )
 
 // NoRouteError reports that even all helping and busy donors cannot run the
@@ -139,8 +143,9 @@ func (s *Service) validatePlanned(req PlannedRequest) (maxTokens, deadlineMs uin
 // request. It joins the waiting line when everything is busy, treats a full
 // relay as busy, and retries once without a donor that fails before text
 // arrives. When any donor of the chain may have caused the failure, the retry
-// leaves out all of them if enough others are free. Without a planner endpoint
-// it plans from the plain donor list.
+// leaves out all of them if enough others are free. A donor that reported a lost
+// link may be used once more if there is no route without it. Without a planner
+// endpoint it plans from the plain donor list.
 func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (*PipelineResponse, error) {
 	maxTokens, deadlineMs, err := s.validatePlanned(req)
 	if err != nil {
@@ -159,6 +164,10 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 	var ticket, ticketURL string
 	retried := false
 	var failure error // why the first chain failed
+	// reuse counts the asks left for the donors of a chain that lost a link, and
+	// ended holds its sessions, which a tracker may still list.
+	reuse, reusing := 0, false
+	var ended []string
 	avoid := s.avoid.list(start)
 	chat := req.Chat
 	if chat != "" {
@@ -190,7 +199,27 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			avoid = nil
 			continue
 		}
+		if reusing && (len(ask.stages) == 0 && ask.reason != "full" || endedStage(ask.stages, ended)) {
+			if reuse--; reuse <= 0 {
+				s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
+				return nil, failure
+			}
+			if len(ask.stages) > 0 {
+				s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
+				ticket, ticketURL = "", ""
+			}
+			if err := s.pause(ctx, plannedRetryDefault); err != nil {
+				s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
+				return nil, err
+			}
+			continue
+		}
 		switch {
+		case !reusing && lostLink(failure) && len(ask.stages) == 0 && ask.position <= 0 && ask.reason != "full":
+			// No route without the donor that reported the link. Its connection
+			// may be back.
+			reusing, reuse, exclude = true, plannedReuseAsks, nil
+			continue
 		case failure != nil && len(ask.stages) == 0 && ask.position <= 0 && ask.reason != "full":
 			// Without the donor that failed there is no chain. The missing
 			// donor is not what went wrong.
@@ -287,6 +316,9 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 					exclude = append(exclude, donorErr.DonorID)
 				}
 				doubtful = donorErr.Others
+				for _, st := range ask.stages {
+					ended = append(ended, st.ann.Hint.SessionID)
+				}
 				// Keep the ticket: asking again with it releases its hold and
 				// plans without the failed donor (tracker allows two grants).
 				continue
@@ -298,6 +330,19 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			return nil, ErrNoRoute
 		}
 	}
+}
+
+// lostLink reports whether a donor said that a link between donors was lost.
+func lostLink(err error) bool {
+	var reported *reportedError
+	return errors.As(err, &reported) && reported.code == sharedproto.ErrCodeLinkLost
+}
+
+// endedStage reports whether a stage is still listed under one of the sessions.
+func endedStage(stages []plannedHop, sessions []string) bool {
+	return slices.ContainsFunc(stages, func(st plannedHop) bool {
+		return slices.Contains(sessions, st.ann.Hint.SessionID)
+	})
 }
 
 func (s *Service) pause(ctx context.Context, d time.Duration) error {

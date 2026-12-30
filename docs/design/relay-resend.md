@@ -81,6 +81,10 @@ or when its time runs out:
   frame needs at 64 KB/s;
 - 10 seconds in all.
 
+A donor's report that its stage failed is tried for 30 seconds, because the
+outage that broke a link usually cuts off the control session too. Without the
+report the requester would wait out its whole limit.
+
 An empty fetch is held for 2 seconds, so two held waits and the first try's
 3 seconds still leave room for a repeat inside those 10 seconds.
 

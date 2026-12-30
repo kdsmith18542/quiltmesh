@@ -50,6 +50,27 @@ type plannedHarness struct {
 	caps        []string               // each donor's capability class
 	offers      []*sharedproto.Message // as each donor got it
 	receiptWait time.Duration
+	// loseLink makes donor 0 report a lost link instead of being ready.
+	loseLink bool
+}
+
+type linkLoser struct{ sharednode.Link }
+
+func (l linkLoser) SendMessage(ctx context.Context, msg *sharedproto.Message) error {
+	if msg.Type == sharedproto.TypeChainReady {
+		msg = &sharedproto.Message{Type: sharedproto.TypeStageError, Lease: msg.Lease, Code: sharedproto.ErrCodeLinkLost}
+	}
+	return l.Link.SendMessage(ctx, msg)
+}
+
+// relist gives every donor a new session and worker, as after a failed chain.
+func (h *plannedHarness) relist() {
+	h.t.Helper()
+	for i := range h.routes {
+		h.routes[i].SessionID += "-again"
+		h.workers[i] = chaintest.New(h.t, i == 0)
+	}
+	h.serve()
 }
 
 func newPlannedHarness(t *testing.T, count int, wrap func(http.Handler) http.Handler, first ...int) *plannedHarness {
@@ -111,7 +132,7 @@ func (h *plannedHarness) serve() {
 		h.stops = append(h.stops, stop)
 		done := make(chan error, 1)
 		h.done = append(h.done, done)
-		idx := i
+		idx, loses, worker := i, h.loseLink, h.workers[i]
 		go func() {
 			peer, err := sharednet.OpenPeer(dctx, sharednet.PeerConfig{
 				RelayURL: h.relayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
@@ -127,6 +148,9 @@ func (h *plannedHarness) serve() {
 			if idx == 0 && h.onInput != nil {
 				link = atInput{link, h.onInput}
 			}
+			if idx == 0 && loses {
+				link = linkLoser{link}
+			}
 			done <- sharednode.ServeChainDonor(dctx, link, sharednode.ChainDonor{
 				Manifest: h.model.Manifest, LayerCount: uint64(h.model.Layers), DonorKey: h.keys[idx],
 				RelayURL: h.relayURL, HTTP: h.client, LinkWait: 20 * time.Millisecond, ReceiptWait: max(h.receiptWait, time.Second),
@@ -135,7 +159,7 @@ func (h *plannedHarness) serve() {
 					if h.failStart[idx] {
 						return nil, errors.New("setup failed")
 					}
-					return h.workers[idx], nil
+					return worker, nil
 				},
 			})
 		}()
@@ -501,6 +525,76 @@ func TestPlannedChainSaysWhyWhenNoDonorIsLeft(t *testing.T) {
 		t.Fatalf("asked for a chain %d times, want a retry", n)
 	}
 	h.cancel()
+}
+
+// A donor that lost a link and is needed for any route is used once more, under
+// its new session.
+func TestPlannedChainReusesADonorThatLostALink(t *testing.T) {
+	const ticket = "44444444444444444444444444444444"
+	noRoute := tracker.ChainResponse{Reason: "no_route", Needed: 1}
+	inLine := tracker.ChainResponse{Ticket: ticket, Position: 1, RetrySeconds: 5}
+	for _, c := range []struct {
+		name  string
+		back  bool // the donors are listed again
+		fails bool // and lose the link again
+		calls int
+	}{
+		{"back", true, false, 6},
+		{"fails again", true, true, 6},
+		{"gone", false, false, 3 + plannedReuseAsks},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newPlannedHarness(t, 2, nil)
+			h.loseLink = true
+			now := time.Now().UTC()
+			route := func() tracker.ChainResponse {
+				return tracker.ChainResponse{Ticket: ticket,
+					Stages: chainStages([]tracker.RouteAnnounceRequest{h.hint(0, 0, 4, now), h.hint(1, 4, 8, now)}, [][2]int{{0, 4}, {4, 8}})}
+			}
+			old := route()
+			tr := newPlannedTracker(t)
+			tr.chainFn = func(call plannedChainCall, n int) (int, tracker.ChainResponse) {
+				switch {
+				case n == 1:
+					return http.StatusOK, old
+				case len(call.Exclude) > 0:
+					return http.StatusOK, noRoute
+				case n == 4 && c.back:
+					return http.StatusOK, old // not withdrawn yet
+				case n == 6 && c.back:
+					return http.StatusOK, route()
+				}
+				return http.StatusOK, inLine
+			}
+			h.svc.TrackerURLs = []string{tr.server.URL}
+			pauses := 0
+			h.svc.wait = func(ctx context.Context, _ time.Duration) error {
+				if pauses++; pauses == 1 && c.back {
+					h.loseLink = c.fails
+					h.relist()
+				}
+				return ctx.Err()
+			}
+			h.serve()
+			resp, err := h.svc.RequestPlannedChain(context.Background(), PlannedRequest{
+				Model: h.model, TemplateHash: h.templateHash, PromptTokens: []uint64{7, 8}, MaxTokens: 8, DeadlineMs: 10000,
+			})
+			if c.back && !c.fails {
+				if err != nil || !slices.Equal(resp.OutputTokens, []uint64{7, 8}) {
+					t.Fatalf("resp = %+v, err = %v", resp, err)
+				}
+			} else if FailureReason(err) != "link_lost" {
+				t.Fatalf("err = %v, want the lost link", err)
+			}
+			tr.mu.Lock()
+			calls, left := len(tr.chainCalls), slices.Contains(tr.leaveCalls, ticket)
+			tr.mu.Unlock()
+			if calls != c.calls || !left {
+				t.Errorf("asked %d times, want %d; left the line: %v", calls, c.calls, left)
+			}
+			h.cancel()
+		})
+	}
 }
 
 func TestFailureReasons(t *testing.T) {

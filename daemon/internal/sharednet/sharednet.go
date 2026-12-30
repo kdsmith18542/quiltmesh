@@ -1044,6 +1044,29 @@ func (p *Peer) SendMessage(ctx context.Context, msg *sharedproto.Message) error 
 	return p.endpoint.Send(ctx, frame)
 }
 
+// SendMessageUntil is SendMessage for a last message that must get through: while
+// the relay cannot be reached it tries again until ctx ends. The message may
+// then arrive twice.
+func (p *Peer) SendMessageUntil(ctx context.Context, msg *sharedproto.Message) error {
+	if p == nil || p.session == nil {
+		return ErrInvalidConfig
+	}
+	frame, err := p.session.Send(msg)
+	if err != nil {
+		return err
+	}
+	for {
+		err := p.endpoint.Send(ctx, frame)
+		var lost *lostError
+		if !errors.As(err, &lost) {
+			return err
+		}
+		if err := sleep(ctx, p.endpoint.tryTime/12); err != nil {
+			return fmt.Errorf("%w: %v", ErrRelayRejected, err)
+		}
+	}
+}
+
 // PollMessage returns the peer's next message if the relay already holds
 // one, or nil, nil without waiting.
 func (p *Peer) PollMessage(ctx context.Context) (*sharedproto.Message, error) {
