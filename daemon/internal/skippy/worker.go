@@ -139,6 +139,9 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 		bridge.Close()
 		return nil, err
 	}
+	if o.GPU {
+		restorePipelineCache(o.WorkDir, dir)
+	}
 	window, floor := 1, 0
 	if width, err := modelWidth(o.Model); err == nil {
 		window, floor = passShape(width, !o.NoGuess)
@@ -593,6 +596,9 @@ func (w *worker) Close() {
 	w.once.Do(func() {
 		w.cancel()
 		<-w.done
+		if w.opts.GPU {
+			persistPipelineCache(w.opts.WorkDir, w.dir)
+		}
 		w.bridge.Close()
 		w.lanes.close()
 		os.RemoveAll(w.dir)

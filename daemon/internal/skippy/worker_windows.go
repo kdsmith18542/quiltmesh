@@ -36,6 +36,7 @@ func stageEnv(dir string) []string {
 		"DO_NOT_TRACK=1",
 		sessionEnv,
 		"SKIPPY_VULKAN_AVAILABLE=1",
+		"GGML_VK_PIPELINE_CACHE_DIR=" + stagePipelineCacheDir(dir),
 		"SKIPPY_STAGE_REPLY_TIMEOUT_SECS=600",
 		// Skippy resolves its caches through Windows known folders, which
 		// shell32 cannot open inside an AppContainer. Point both at the
