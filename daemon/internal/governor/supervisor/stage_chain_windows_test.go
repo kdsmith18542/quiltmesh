@@ -18,6 +18,35 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+type vkInstanceCreateInfo struct {
+	sType                   uint32
+	pad                     uint32
+	pNext                   uintptr
+	flags                   uint32
+	pad2                    uint32
+	pApplicationInfo        uintptr
+	enabledLayerCount       uint32
+	pad3                    uint32
+	ppEnabledLayerNames     uintptr
+	enabledExtensionCount   uint32
+	pad4                    uint32
+	ppEnabledExtensionNames uintptr
+}
+
+func probeVulkan() string {
+	dll := windows.NewLazySystemDLL("vulkan-1.dll")
+	if err := dll.Load(); err != nil {
+		return "load: " + err.Error()
+	}
+	ci := vkInstanceCreateInfo{sType: 1}
+	var inst uintptr
+	r, _, _ := dll.NewProc("vkCreateInstance").Call(uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&inst)))
+	if int32(r) == 0 && inst != 0 {
+		dll.NewProc("vkDestroyInstance").Call(inst, 0)
+	}
+	return fmt.Sprintf("result=%d", int32(r))
+}
+
 type chainTestResult struct {
 	DaemonSecretErr string `json:"daemonSecretErr"`
 	HelperOutput    string `json:"helperOutput"`
@@ -142,6 +171,9 @@ func runChainStageHelper() int {
 		caps = int(tg.GroupCount)
 	}
 	report["capabilities"] = caps
+	if os.Getenv("QM_CHAIN_VK") == "1" {
+		report["vk"] = probeVulkan()
+	}
 	if _, err := os.ReadFile(os.Getenv("QM_CHAIN_SECRET")); err == nil {
 		report["secret"] = "unexpectedly readable"
 	} else {
@@ -259,5 +291,71 @@ func TestChainStageBrokerConfinesAndConnects(t *testing.T) {
 	}
 	if strings.Contains(res.HelperOutput, "unexpectedly readable") {
 		t.Errorf("helper read a private file: %s", res.HelperOutput)
+	}
+}
+
+// A stage token must let the Vulkan loader/driver create its own objects. If
+// the governor's normal token cannot create a Vulkan instance there is no
+// driver to test, so skip instead of failing CI runners without a GPU.
+func TestChainStageTokenAllowsVulkanWhenDriverDoes(t *testing.T) {
+	if got := probeVulkan(); got != "result=0" {
+		t.Skip("Vulkan unavailable in this session: " + got)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	state := filepath.Join(base, "state")
+	work := filepath.Join(base, "work")
+	for _, d := range []string{state, work} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(state, "node.key"), []byte("daemon-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "model.gguf"), []byte("model-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{
+		"SystemRoot=" + os.Getenv("SystemRoot"),
+		"QM_WIN_CHAIN_HELPER=1",
+		"QM_CHAIN_SECRET=" + filepath.Join(state, "node.key"),
+		"QM_CHAIN_MODEL=" + filepath.Join(state, "model.gguf"),
+		"QM_CHAIN_WORK=" + filepath.Join(work, "out.txt"),
+		"QM_CHAIN_USERFILE=" + filepath.Join(os.Getenv("USERPROFILE"), "chain-user-secret.txt"),
+		"QM_CHAIN_PORT=1",
+		"QM_CHAIN_VK=1",
+	}
+	h, err := startChainStage(stagebroker.ChainSpec{
+		Executable:    exe,
+		Args:          []string{"chain-helper"},
+		Dir:           work,
+		Env:           env,
+		ReadOnlyDirs:  []string{filepath.Dir(exe)},
+		ReadOnlyFiles: []string{filepath.Join(state, "model.gguf")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := h.Files()
+	if len(files) != 2 {
+		t.Fatalf("helper files = %d, want 2", len(files))
+	}
+	_ = files[0].Close()
+	out, _ := io.ReadAll(files[1])
+	<-h.Done()
+	_ = files[1].Close()
+	var report map[string]any
+	if err := json.Unmarshal(out, &report); err != nil {
+		t.Fatalf("helper output %q: %v", out, err)
+	}
+	if report["vk"] != "result=0" {
+		t.Fatalf("Vulkan in chain stage: %v (output %s)", report["vk"], out)
+	}
+	if report["secret"] == "unexpectedly readable" || report["userfile"] == "unexpectedly readable" {
+		t.Fatalf("chain stage read a private file: %s", out)
 	}
 }
