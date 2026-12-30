@@ -880,6 +880,21 @@ func TestAKeptStageHasALimitAndItsOwnProcess(t *testing.T) {
 	}
 }
 
+func TestGraphicsPromptSliceStaysSmall(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	opts.GPU, opts.GPULayers, opts.Selection = true, -1, "vulkan"
+	job := Job{Chain: "run-1", Stage: 0, Count: 2, Splits: []uint64{4}, LayerEnd: 4, Context: 512, MaxTokens: 16, Places: 2}
+	w := &worker{opts: opts, job: job, dir: t.TempDir()}
+	if _, err := w.prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	serve := strings.Join(seen[len(seen)-1].Command, " ")
+	if !strings.Contains(serve, "--prefill-chunk-size 16") {
+		t.Fatalf("graphics stage prefill slice: %q", serve)
+	}
+}
+
 func TestWarmPoolServesSeveralChains(t *testing.T) {
 	var seen []supervisor.Config
 	opts := testOptions(t, &seen)
