@@ -90,7 +90,10 @@ whose pass over all layers should take the least time
   layers again. All stages of a chain share one relay, so no round trips
   between donors are needed.
 - **Compute.** Only the capability class is used: CPU or GPU, with fixed times
-  per layer.
+  per layer. The last stage also pays for the output head beyond its layers;
+  measured on a mixed graphics-card/processor 8B chain, a last stage with the
+  output head cost about six layer-equivalents on the processor, so
+  `chainplan` counts that extra work (PR 63).
 - **Unknown round trip.** Counted as 160 ms, so leaving it out gains nothing. If
   no donor states one, the old order applies: fewest stages, then fewest
   maintainers, then donor ID.

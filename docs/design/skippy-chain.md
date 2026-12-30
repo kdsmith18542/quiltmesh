@@ -1,7 +1,8 @@
 # Skippy donor chain
 
-Status: released in public alpha.12 for Linux and Windows (CPU and Vulkan);
-lab-tested on CPU, Vulkan/CUDA GPU and warm-stage runs
+Status: released in public alpha.12 for Linux and Windows (CPU and Vulkan),
+with Skippy `qm-v0.80.18-15` pinned; lab-tested on CPU, Vulkan/CUDA GPU and
+warm-stage runs
 ([P6](../../spikes/results/P6.md), 23 Dec 2026) and exercised through the
 live daemon path. Implements [06 #50](../../06-decisions.md) with the fork
 of Skippy evaluated in [t1-skippy-evaluation](t1-skippy-evaluation.md).
@@ -133,7 +134,7 @@ once. They use one loaded stage, in which each has a KV cache of its own, and
 take turns: their words are not computed in one pass, because each chat would
 then wait for the slowest link of all. While one chat's prompt is computed, the
 others get their turns between slices of it, 32 tokens long on a processor and
-128 on a graphics card.
+16 on a graphics card.
 
 - Each chat keeps its own session, relay session, links and receipts. The
   donor's chats share one governor lease, and losing it ends them all.
@@ -232,6 +233,14 @@ that a link delivered what was sent. They do not show that a donor computed
 honestly: the requester can ask a donor for one sampled step's activations
 and replay that stage on another donor. Outputs can differ at near-ties
 across hardware, so a mismatch is judged with a tolerance.
+
+Several-chat follow-up (30 Dec 2026): four Qwen3 8B chats at once on two
+graphics cards matched all four solo replies, took 22.3 s against 77.1 s for
+the sum of solo runs, queued up to three chats on one donor and kept graphics
+memory unchanged. A long prompt beside three small chats kept their longest
+pause at 0.31–0.51 s with 16-token graphics prompt slices; 32/64/128-token
+slices paused them 5.8–6.2 s, matching the 256 KiB to 1 MiB padding-bucket
+boundary for 8 KiB/token activations. Processor slices stay at 32 tokens.
 
 ## Built changes
 
