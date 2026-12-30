@@ -115,8 +115,10 @@ var glmFlashShape = Shape{KVHeads: 1, KVHeadDim: 544, ExtraMemory: 128 << 20}
 // museGlimmerShape is for Muse Glimmer 1.5 30B: 52 layers with 2 KV heads of
 // 128 (the GGUF header reports 53248 bytes of context a token). Some layers use
 // sliding attention, but the header's cost assumes the whole context for every
-// layer, which also matches the planner's conservative admission.
-var museGlimmerShape = Shape{KVHeads: 2, KVHeadDim: 128}
+// layer, which also matches the planner's conservative admission. A two-stage
+// 0-26/26-52 graphics chain peaked at 8323 MiB on the readout stage, 221 MiB
+// over the default working-memory allowance, so ExtraMemory adds 512 MiB.
+var museGlimmerShape = Shape{KVHeads: 2, KVHeadDim: 128, ExtraMemory: 512 << 20}
 
 // enabled lists the shared models in fill order.
 var enabled = []struct {

@@ -284,6 +284,26 @@ func TestMuseGlimmerShape(t *testing.T) {
 	}
 }
 
+// A two-stage Muse Glimmer graphics chain (0-26 / 26-52, 4096 context, Skippy
+// -15 Vulkan) peaked at 8323 MiB of graphics memory on the readout stage. The
+// plan must leave at least 200 MiB above that.
+func TestMuseGlimmerCostLeavesRoomAboveMeasuredMemory(t *testing.T) {
+	e, ok := catalog.Get("muse-glimmer-1.5-30b-q4k")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, museGlimmerShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const peak = 8323 // MiB
+	for _, c := range [][2]int{{0, 26}, {26, 52}} {
+		if got := m.RunCost(c[0], c[1]) / mib; got < peak+200 {
+			t.Errorf("layers %d-%d: %d MiB planned, %d used", c[0], c[1], got, peak)
+		}
+	}
+}
+
 // Skippy's planner splits Muse Glimmer into three balanced stages and lists
 // these resident tensor bytes for them (Skippy -15, plan-split, 4096 context).
 func TestMuseGlimmerCostsWhatItsStagesStore(t *testing.T) {
