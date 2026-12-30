@@ -15,7 +15,7 @@ models on ordinary home PCs and laptops. It has no token and no paywall.
   Capped, CPU-only maintainer nodes fill gaps while
   the network is small.
 - **Reciprocity credits** reward donors with priority instead of a
-  cryptocurrency. A sponsor zone, ad-boost and premium servers fund the
+  cryptocurrency. Ad-boost and premium servers are planned to fund the
   project without ever paywalling access.
 
 Local mode is the default. Shared mode is an explicit opt-in that turns on
@@ -29,7 +29,7 @@ donation, seeding and peer traffic.
 | **Daemon** (`daemon/cmd/qm-daemon`) | Go service behind the app: catalogue, verified downloads, local `llama-server` supervision, Shared mode requester and donor, loopback API. |
 | **Governor** (`daemon/cmd/qm-governor`) | Separate watchdog that owns the donation caps. It leases work to the daemon, meters CPU/GPU duty and memory, and kills donor work that exceeds a cap. The app can only lower caps; raising them needs a native OS approval. |
 | **Transfer sidecar** (`sidecar/`) | iroh-based peer transfer: verified pieces, seeding, LAN and tracker discovery. |
-| **Stage runtime** | Pinned [Skippy fork](https://github.com/kdsmith18542/Skippy-QM) for donor stage chains on Linux and Windows (CPU and Vulkan; CUDA on Linux). |
+| **Stage runtime** | Pinned [Skippy fork](https://github.com/kdsmith18542/Skippy-QM) for donor stage chains on Linux and Windows (CPU and Vulkan; CUDA stage bundles are built for Linux but the daemon selects Vulkan for GPU stages today). |
 | **Network services** | Tracker, relays, mirror, catalogue, update and model-request services (`daemon/cmd/qm-*`, `infra/`). |
 
 Donation is enforced by the operating system as well as by the governor:
@@ -74,8 +74,9 @@ Still open:
   slices and draft guessing; longer contexts and wider real-home
   donor/network tests remain.
 - macOS donor stage chains.
-- A signed catalogue in the app, signed installers and production
-  signing-key custody.
+- Publishing the signed catalogue (its app-side fetch/verify code is built;
+  production keys and public artifacts are pending), signed installers and
+  production signing-key custody.
 - Public transparency log deployment.
 - A second independent iroh relay.
 - Cross-OS and IPv6 privacy capture tests.

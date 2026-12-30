@@ -7,11 +7,15 @@ rather than by today's specs, which change as tracks land. Each track has
 a first milestone with a measurable result. Local mode is out of scope:
 it stays the stock llama.cpp runtime on the user's own hardware.
 
-Built so far (27 Dec 2026): T1 runs layer ranges on the Skippy fork
+Built so far (30 Dec 2026): T1 runs layer ranges on the Skippy fork
 ([skippy-chain](skippy-chain.md)); T2 checks up to three tokens a pass, guessed
 from the conversation or by a small model (on by default for Qwen3 8B chains);
 T4 picks routes by relay delay and compute class
-([speed-and-capacity](speed-and-capacity.md#choosing-faster-routes)).
+([speed-and-capacity](speed-and-capacity.md#choosing-faster-routes)). Warm
+conversation state and kept draft context are in alpha.12
+([warm chats](warm-chats.md)); several chats sharing one loaded donor stage
+(taking turns, with prompt slices) is merged on `main` and awaits a release
+([skippy-chain](skippy-chain.md#several-chats-on-one-donor)).
 
 ## Targets
 

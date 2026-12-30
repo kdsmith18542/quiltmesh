@@ -710,9 +710,9 @@ only behind passed gates.
       envelopes ignore it. Bandwidth and the monthly data
       cap keep their own limits (#64).
     - When donated work may run is #62, which also replaces the idle boost.
-    - Full-screen and game detection are not built. Public builds keep Shared
-      inference off, so the slider lends nothing in them; only seeding
-      downloads works.
+    - Full-screen and game detection are not built. Public builds have had
+      Shared inference on since alpha.12 (#66), so the share slider controls
+      donated work there as well as seeding.
     - Built 23 Dec 2026: the "share too small"
       message ("At this level your PC can't hold a model piece yet") is shown
       from the donor's `too_small` help status.

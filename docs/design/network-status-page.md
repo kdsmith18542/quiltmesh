@@ -9,7 +9,8 @@ Date: 23 Dec 2026. Status: plan, deferred. Builds on:
 
 Keep the **full interactive capacity view in the app**. Add a small,
 read-only, aggregate **Network status** page on `quiltmesh.com` later, once
-public builds expose Shared mode and the tracker has a speed estimate.
+the tracker has a speed estimate; public builds expose Shared mode since
+alpha.12.
 
 The app is where a person sees what their PC can run, whether a model is
 ready here, how many more donors are needed, queue position and what this

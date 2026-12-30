@@ -14,9 +14,10 @@ monetary value**, are **not transferable, sellable or cashable**, and never
 gate free access. This document specifies identity, reciprocity, receipt
 accounting, optional privacy-preserving priority tokens and their acceptance
 tests. Portable receipt bundles/issuer primitives, donor receipt collection
-with daemon API/UI redemption, and the RFC 9474 blind priority token runtime
+with daemon API redemption, and the RFC 9474 blind priority token runtime
 are implemented; public issuer service deployment, multi-instance/HA issuer
-state, multi-issuer policy and premium conversion (Phase 3/4) remain open.
+state, multi-issuer policy, app UI redemption and premium conversion
+(Phase 3/4) remain open.
 
 ## 1. Goals and honest limits
 
@@ -306,12 +307,12 @@ optionally persists only metadata-only signed receipts in a strict private
 bounded JSON response validation and maps failures without echoing body text.
 The daemon collects whole-model/pipeline-stage donor receipts in the wallet,
 exposes metadata-only `GET /api/reciprocity/portable` (also
-`/api/status.portable`) and `POST /api/reciprocity/portable/redeem`, wires an
-optional `-portable-issuer URL` (or `QUILTMESH_PORTABLE_ISSUER`), and the app
-Share & donate panel shows collected receipt counts/units and a redeeming
-action when an issuer is configured. Public issuer deployment, multi-instance/
-HA state coordination, multi-issuer selection/settlement policy and Phase 4
-distinct-requester Sybil policy tuning remain open.
+`/api/status.portable`) and `POST /api/reciprocity/portable/redeem`, and wires
+an optional `-portable-issuer URL` (or `QUILTMESH_PORTABLE_ISSUER`). The
+desktop app does not currently expose receipt collection or redemption; only
+the daemon API does. Public issuer deployment, multi-instance/HA state
+coordination, multi-issuer selection/settlement policy, app UI redemption and
+Phase 4 distinct-requester Sybil policy tuning remain open.
 
 ### 4.2 Blind priority tokens (Privacy Pass-style)
 
@@ -635,11 +636,11 @@ non-canonical rejection and privacy canaries.
   policies, bounded spent/device tables, privacy-preserving distinct-requester
   caps with bounded hashed requester tracking, optional 0600 `StatePath`
   persistence and privacy canary tests) plus `ReceiptWallet` collection and
-  `PortableRedeemClient` daemon/API/UI redemption are implemented; public
+  `PortableRedeemClient` daemon/API redemption are implemented; public
   issuer deployment, multi-instance/HA issuer state, multi-issuer settlement
-  policy, Phase 4 Sybil policy tuning, external denylist distribution channels
-  and real-model stage hidden-state/logit tolerance calibration remain
-  pending.
+  policy, app UI redemption, Phase 4 Sybil policy tuning, external denylist
+  distribution channels and real-model stage hidden-state/logit tolerance
+  calibration remain pending.
 - **Reciprocity meter API/UI (19 Dec 2026):** `qm-daemon` passes the local
   ledger to the API; `GET /api/reciprocity?limit=1..100` returns sorted
   metadata-only peer stats (node id, decayed balance, verified/served units,

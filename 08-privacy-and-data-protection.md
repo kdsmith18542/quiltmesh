@@ -534,7 +534,8 @@ Already present in the Phase 0 MVP and covered by tests/spikes:
   `verify-image-policy`) verify fresh nonce + session-key binding against
   threshold-signed transparency-logged image records with expiry/revocation/
   rollback (a pluggable vendor `ReportVerifier` remains pending real quote
-  parsers). `internal/attested` wires the runtime handshake: HTTPS
+  parsers). `internal/attested` contains a tested prototype of the runtime
+  handshake, not yet wired into any daemon or app program: HTTPS
   nonce-bound attestation requests with bounded pending session keys,
   client-side policy/verifier checks, pinned attested X25519 relay key and
   `gen_*`/`stage_*` messages only inside the verified session; any
@@ -698,7 +699,7 @@ above (must not be claimed as shipped):
   public portable receipt issuer collection UX remain pending;
 - private network mode runtime/deployment: vendor attestation quote parsers,
   attested image build/transparency publication and private-route daemon/UI
-  wiring (the policy/image-record verifier, CLI primitives and
-  `internal/attested` nonce/session-key/runtime handshake exist);
+  wiring (the policy/image-record verifier, CLI primitives and the
+  `internal/attested` nonce/session-key/runtime prototype exist);
 - remaining CI regression wiring for P4/P5/P9 as the corresponding features
   land (P1, P2, P3, P6, P7, P8 and P10 privacy tests are wired into CI).
