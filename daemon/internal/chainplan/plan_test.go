@@ -104,7 +104,7 @@ func TestAssignTakesTheFirstAffordableModel(t *testing.T) {
 	// Extra copies of the affordable model come after every first pass.
 	got, reason = Assign([]Model{big, small}, deep("a", 2), Room{Memory: small.RunCost(0, 5)}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
-	got, reason = Assign([]Model{big, small}, deep("a", 64), Room{Memory: small.RunCost(0, 5)}, nil)
+	got, reason = Assign([]Model{big, small}, deep("a", maxVolunteers), Room{Memory: small.RunCost(0, 5)}, nil)
 	wantReason(t, got, reason, NoNeed)
 }
 
@@ -127,7 +127,7 @@ func TestAssignKeepsTheHeldRun(t *testing.T) {
 
 func TestAssignIgnoresAnInvalidHeldRun(t *testing.T) {
 	m := equal36("a")
-	covered := deep("a", 64)
+	covered := deep("a", maxVolunteers)
 	for _, held := range []Run{
 		{"a", math.MaxInt, math.MinInt + 9}, {"a", math.MinInt, math.MaxInt},
 		{"gone", 0, 10}, {"a", -1, 10}, {"a", 30, 37}, {"a", 10, 10},
@@ -175,12 +175,12 @@ func TestAssignIgnoresInvalidCoverage(t *testing.T) {
 }
 
 func TestAssignNoNeed(t *testing.T) {
-	got, reason := Assign([]Model{equal36("a")}, deep("a", 64), Room{Memory: everything}, nil)
+	got, reason := Assign([]Model{equal36("a")}, deep("a", maxVolunteers), Room{Memory: everything}, nil)
 	wantReason(t, got, reason, NoNeed)
 }
 
 func TestAssignAddsCopiesPastTwo(t *testing.T) {
-	for _, n := range []int{2, 63} {
+	for _, n := range []int{2, 63, 1000} {
 		got, reason := Assign([]Model{equal36("a")}, deep("a", n), Room{Memory: everything}, nil)
 		wantRun(t, got, reason, Run{"a", 0, 35})
 	}
