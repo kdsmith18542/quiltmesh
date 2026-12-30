@@ -42,6 +42,41 @@ type Pacer struct {
 	nextHold int
 	size     int           // of the last pass's message
 	slip     time.Duration // how late timers fire
+	beats    *Beats        // nil if the pacer has no others beside it
+}
+
+// maxBeats bounds the routes whose beat is remembered.
+const maxBeats = 32
+
+// Beats holds the beats of routes for the pacers of one loaded stage, so that a
+// chat needs no rehearsal on a route that another one has used.
+type Beats struct {
+	mu     sync.Mutex
+	routes map[string]time.Duration
+}
+
+// NewPacer returns a pacer that shares its beats.
+func (b *Beats) NewPacer() *Pacer { return &Pacer{beats: b} }
+
+func (b *Beats) get(route string) time.Duration {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.routes[route]
+}
+
+func (b *Beats) set(route string, beat time.Duration) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.routes == nil || len(b.routes) >= maxBeats {
+		b.routes = map[string]time.Duration{}
+	}
+	b.routes[route] = beat
 }
 
 // PaceStats counts one reply's passes and those that started late.
@@ -79,6 +114,7 @@ func (p *Pacer) Settle(route string) {
 	if len(p.took) > 0 {
 		p.beat = beatFor(p.took)
 	}
+	p.beats.set(route, p.beat)
 	p.sent, p.late, p.last, p.took = 0, 0, time.Time{}, nil
 }
 
@@ -88,7 +124,11 @@ func (p *Pacer) Begin(route string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.beat == 0 || p.route != route {
-		return false
+		known := p.beats.get(route)
+		if known == 0 {
+			return false
+		}
+		p.route, p.beat = route, known
 	}
 	p.last, p.sent, p.late = time.Time{}, 0, 0
 	return true

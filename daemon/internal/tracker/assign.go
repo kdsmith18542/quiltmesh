@@ -287,6 +287,7 @@ type chainDonor struct {
 	held       bool   // chosen for a requester
 	rttMs      uint64 // stated round trip to the relay while helping, or 0
 	caps       string // capability class while helping
+	chats      int    // served already while helping
 }
 
 // chainDonorsLocked drops what has expired and returns every live donor.
@@ -306,7 +307,7 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 				continue
 			}
 			d := chainDonor{id: h.DonorID, state: donorHelping, run: run, maintainer: e.maintainer, relayURL: h.RelayURL, held: t.heldLocked(h.DonorID, steady),
-				rttMs: h.RTTMs, caps: h.CapsClass}
+				rttMs: h.RTTMs, caps: h.CapsClass, chats: int(min(h.QueuePosition, 1<<10))}
 			if r := t.donors[h.DonorID]; r != nil && r.promised(now) {
 				d.promise = r.promise.run
 			}

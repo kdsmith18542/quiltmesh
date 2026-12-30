@@ -20,6 +20,7 @@ func defaultConfine() func(supervisor.Config) ([]string, error) {
 func stageEnv(dir string) []string {
 	return []string{"HOME=" + dir, "TMPDIR=" + dir, "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
 		"DO_NOT_TRACK=1",
+		sessionEnv,
 		// Otherwise Skippy runs vulkaninfo several times at each start,
 		// whatever the runtime. That loads every Vulkan driver, stalls a
 		// GPU that also draws the desktop, and a failure refuses the

@@ -68,7 +68,7 @@ func startBridge(t *testing.T, session, target string, ready time.Duration) *bri
 	t.Cleanup(cancel)
 	br := &bridge{addr: ln.Addr().String(), sendErr: make(chan error, 1), rcvErr: make(chan error, 1), cancel: cancel}
 	go func() { br.sendErr <- ServeSend(ctx, ln, a.ep, a.sess, &br.sent, 0, nil, nil) }()
-	go func() { br.rcvErr <- ServeReceive(ctx, target, ready, b.ep, b.sess, &br.received, nil) }()
+	go func() { br.rcvErr <- ServeReceive(ctx, target, ready, b.ep, b.sess, &br.received, nil, nil) }()
 	return br
 }
 
@@ -197,7 +197,7 @@ func TestBridgeCancelClosesWorkerConnections(t *testing.T) {
 
 func TestBridgeRefusesNonLoopbackAddresses(t *testing.T) {
 	ctx := context.Background()
-	if err := ServeReceive(ctx, "192.0.2.1:9700", time.Second, nil, nil, &Digest{}, nil); !errors.Is(err, ErrNotLoopback) {
+	if err := ServeReceive(ctx, "192.0.2.1:9700", time.Second, nil, nil, &Digest{}, nil, nil); !errors.Is(err, ErrNotLoopback) {
 		t.Errorf("receive: %v", err)
 	}
 	ln := listen(t, "0.0.0.0:0")
@@ -256,7 +256,7 @@ func framesOf(t *testing.T, session string, whole func([]byte) bool, size, round
 	defer cancel()
 	link := &counted{Courier: a.ep, sizes: map[int]int{}}
 	go ServeSend(ctx, ln, link, a.sess, &Digest{}, 50<<10, whole, nil)
-	go ServeReceive(ctx, far.Addr().String(), time.Second, b.ep, b.sess, &Digest{}, nil)
+	go ServeReceive(ctx, far.Addr().String(), time.Second, b.ep, b.sess, &Digest{}, nil, nil)
 	c := (&bridge{addr: ln.Addr().String()}).connect(t)
 	for i := range rounds {
 		// The first pieces are written one by one, as older Skippy does.

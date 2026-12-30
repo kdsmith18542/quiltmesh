@@ -272,7 +272,7 @@ func (t *Tracker) chainDonors() []chainDonor {
 
 func (d chainDonor) planned() chainplan.Donor {
 	return chainplan.Donor{ID: d.id, RelayURL: d.relayURL, Start: d.run.Start, End: d.run.End, Maintainer: d.maintainer,
-		RTTMs: d.rttMs, Caps: d.caps}
+		RTTMs: d.rttMs, Caps: d.caps, Chats: d.chats}
 }
 
 // free reports whether the donor can be offered now.

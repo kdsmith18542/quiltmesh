@@ -68,7 +68,7 @@ type RouteHint struct {
 	MaxBatch           uint64  `json:"max_batch"`
 	RTTMs              uint64  `json:"rtt_ms,omitempty"`
 	BandwidthMbps      float64 `json:"bandwidth_mbps,omitempty"`
-	QueuePosition      uint64  `json:"queue_position,omitempty"`
+	QueuePosition      uint64  `json:"queue_position,omitempty"` // for a chain donor, the chats it serves already
 	LeaseExpiresMs     int64   `json:"lease_expires_ms"`
 	ExpiresAtMs        int64   `json:"expires_at_ms"`
 	LayerStart         uint32  `json:"layer_start,omitempty"`         // first layer of a chain donor's run
@@ -481,6 +481,10 @@ func (t *Tracker) storeAnnounce(req RouteAnnounceRequest, sum [sha256.Size]byte,
 	if routes == nil {
 		routes = map[string]storedRoute{}
 		t.routes[h.Manifest] = routes
+	}
+	if chain && routes[key].req.Hint.SessionID != h.SessionID {
+		// The session that a requester was given is used up.
+		delete(t.holds, h.DonorID)
 	}
 	routes[key] = storedRoute{req: req, lastSeen: now, maintainer: maintainer}
 	if chain {

@@ -126,6 +126,32 @@ worker still runs only the signed slice within the governor's caps.
   requester in messages of one size, one per beat of the chain
   ([chain-pass-spacing](chain-pass-spacing.md)).
 
+## Several chats on one donor
+
+A donor whose share has the memory serves up to four chats of one model piece at
+once. They use one loaded stage, in which each has a KV cache of its own, and
+take turns: their words are not computed in one pass, because each chat would
+then wait for the slowest link of all. While one chat's prompt is computed, the
+others get their turns between slices of it, 32 tokens long on a processor and
+128 on a graphics card.
+
+- Each chat keeps its own session, relay session, links and receipts. The
+  donor's chats share one governor lease, and losing it ends them all.
+- A chat can join only with the same layers, neighbours' split, context and
+  model. While a donor serves, it therefore announces the layers it has loaded,
+  and how many chats it serves (`queue_position`).
+- Skippy opens its links to the next stage without saying for which chat, but
+  every message names its session. The daemon starts each reply in a random
+  session, reads the session of each message, gives the link to the chain that it
+  belongs to, and closes a link that turns to another chain's session. The first
+  stage's links end with the reply.
+- When a chat fails, nobody else joins that stage. It is stopped once the other
+  chats are done. If a stage with room for several chats does not load, the
+  donor halves the number.
+- Where a chat lies in memory changes how sums round, which can tip a near tie, so
+  a reply at temperature 0 can differ from the one the chat gets alone.
+- Maintainer nodes serve one chat at a time.
+
 ## Several tokens per pass
 
 - The first stage guesses up to two tokens from text already in the
