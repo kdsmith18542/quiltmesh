@@ -125,8 +125,11 @@ var museGlimmerShape = Shape{KVHeads: 2, KVHeadDim: 128, ExtraMemory: 512 << 20}
 // block keeps a full context; 24 blocks are actually gated-delta-net layers
 // with running state instead of a KV cache. The planner's header-matching cost
 // conservatively charges KV for all 32 blocks, which also covers that running
-// state (measured split-run peak is checked by tests).
-var qwen35Shape = Shape{KVHeads: 4, KVHeadDim: 256}
+// state. A two-stage 0-16/16-32 graphics chain peaked at 3819 MiB on the
+// readout stage, 224 MiB over the default 512 MiB working-memory allowance
+// (plan 3595 MiB), so ExtraMemory adds 512 MiB, leaving 4107 MiB planned and
+// 288 MiB above the measured peak.
+var qwen35Shape = Shape{KVHeads: 4, KVHeadDim: 256, ExtraMemory: 512 << 20}
 
 // enabled lists the shared models in fill order.
 var enabled = []struct {

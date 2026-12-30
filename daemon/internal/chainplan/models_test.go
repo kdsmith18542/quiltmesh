@@ -286,6 +286,27 @@ func TestQwen35Shape(t *testing.T) {
 	}
 }
 
+// A two-stage Qwen3.5 9B graphics chain (0-16 / 16-32, 4096 context, Skippy
+// -15 Vulkan) peaked at 3819 MiB of graphics memory on the readout stage. The
+// plan must leave at least 200 MiB above that.
+func TestQwen35CostLeavesRoomAboveMeasuredMemory(t *testing.T) {
+	e, ok := catalog.Get("qwen3.5-9b-q4km")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, qwen35Shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const peak = 3819 // MiB on the readout stage (16-32); stage 0-16 read 2686 MiB after.
+	if got := m.RunCost(16, 32) / mib; got < peak+200 {
+		t.Errorf("layers 16-32: %d MiB planned, %d used", got, peak)
+	}
+	if got := m.RunCost(0, 16) / mib; got < 2686+200 {
+		t.Errorf("layers 0-16: %d MiB planned, readout snapshot 2686 MiB", got)
+	}
+}
+
 // Muse Glimmer's tiles and 52-layer, 2-KV-head header (53,248 context bytes a
 // token) match its shape, and every tile except the header is costed.
 func TestMuseGlimmerShape(t *testing.T) {
