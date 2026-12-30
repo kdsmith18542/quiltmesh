@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func planPrice(t *testing.T, donors []Donor, plan []Stage) int64 {
+func planPrice(t *testing.T, layers int, donors []Donor, plan []Stage) int64 {
 	t.Helper()
 	var sum int64
 	for _, s := range plan {
@@ -17,7 +17,7 @@ func planPrice(t *testing.T, donors []Donor, plan []Stage) int64 {
 		if i < 0 {
 			t.Fatalf("no donor for %+v in %+v", s, donors)
 		}
-		sum += donors[i].price(s.End - s.Start)
+		sum += donors[i].stagePrice(s, layers)
 	}
 	return sum
 }
@@ -54,6 +54,15 @@ func TestFastestSpreadsChats(t *testing.T) {
 	// Sharing a near donor is still better than having a very far one alone.
 	donors[2].RTTMs, donors[3].RTTMs = 640, 640
 	wantFastest(t, donors, Stage{"a", 0, 18}, Stage{"b", 18, 36})
+}
+
+// The last stage also turns the result into words, so a GPU takes it.
+func TestFastestKeepsASlowDonorOffTheEnd(t *testing.T) {
+	// The first pair leaves the slow donor one layer less, but at the end.
+	wantFastest(t, []Donor{
+		{ID: "a", RelayURL: "r1", End: 19, RTTMs: 40, Caps: "gpu-small"}, {ID: "b", RelayURL: "r1", Start: 19, End: 36, RTTMs: 40, Caps: "cpu-small"},
+		{ID: "c", RelayURL: "r2", End: 18, RTTMs: 40, Caps: "cpu-small"}, {ID: "d", RelayURL: "r2", Start: 18, End: 36, RTTMs: 40, Caps: "gpu-small"},
+	}, Stage{"c", 0, 18}, Stage{"d", 18, 36})
 }
 
 func TestStatingNoRoundTripGainsNothing(t *testing.T) {
@@ -107,7 +116,7 @@ func quickest(layers int, donors []Donor) (best int64) {
 			}
 			used[i] = true
 			for end := at + 1; end <= d.End; end++ {
-				walk(relay, end, n+1, sum+d.price(end-at))
+				walk(relay, end, n+1, sum+d.stagePrice(Stage{Start: at, End: end}, layers))
 			}
 			used[i] = false
 		}
@@ -142,7 +151,7 @@ func TestFastestProperty(t *testing.T) {
 		}
 		routes++
 		checkPlan(t, layers, donors, plan)
-		got, best := planPrice(t, donors, plan), quickest(layers, donors)
+		got, best := planPrice(t, layers, donors, plan), quickest(layers, donors)
 		if got < best {
 			t.Fatalf("price %d is below the lowest, %d", got, best)
 		}
@@ -154,7 +163,7 @@ func TestFastestProperty(t *testing.T) {
 			}
 			worst = max(worst, float64(got)/float64(best))
 		}
-		if got > planPrice(t, donors, few) {
+		if got > planPrice(t, layers, donors, few) {
 			slowerThanRoute++
 		}
 		shuffled := slices.Clone(donors)
