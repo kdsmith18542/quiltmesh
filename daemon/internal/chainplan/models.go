@@ -131,6 +131,14 @@ var museGlimmerShape = Shape{KVHeads: 2, KVHeadDim: 128, ExtraMemory: 512 << 20}
 // 288 MiB above the measured peak.
 var qwen35Shape = Shape{KVHeads: 4, KVHeadDim: 256, ExtraMemory: 512 << 20}
 
+// kimiLinearShape is for Kimi Linear 48B A3B: 27 blocks, of which 7 use MLA
+// full attention and 20 use Kimi Delta Attention. Its GGUF header reports
+// 34,992 context bytes a token, charging every block one 576-key, 72-value
+// head; KVHeadDim 324 packs those two unequal head sizes into the planner's
+// single dimension. The 20 KDA blocks keep running state instead of a KV
+// cache; the header's all-block charge conservatively covers that state.
+var kimiLinearShape = Shape{KVHeads: 1, KVHeadDim: 324}
+
 // enabled lists the shared models in fill order.
 var enabled = []struct {
 	id    string
@@ -141,6 +149,7 @@ var enabled = []struct {
 	{"glm-4.7-flash-q4km", glmFlashShape},
 	{"muse-glimmer-1.5-30b-q4k", museGlimmerShape},
 	{"qwen3.5-9b-q4km", qwen35Shape},
+	{"kimi-linear-48b-a3b-q4km", kimiLinearShape},
 }
 
 // Models returns the enabled models in fill order.
