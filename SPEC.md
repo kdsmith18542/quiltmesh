@@ -676,9 +676,9 @@ the Phase 3 spike plan are in
   [12-identity-reciprocity-credits.md](12-identity-reciprocity-credits.md);
   optional strict private 0600 `StatePath` persistence is implemented for
   both issuer primitives; donor `ReceiptWallet` collection, `-portable-issuer`
-  TLS redemption, daemon `GET/POST /api/reciprocity/portable[ /redeem]` API
-  and app Share & donate redemption UX are implemented; public issuer
-  deployment and multi-instance/HA state remain pending.
+  TLS redemption and daemon `GET/POST /api/reciprocity/portable[ /redeem]` API
+  are implemented (the desktop app does not expose redemption yet); public
+  issuer deployment and multi-instance/HA state remain pending.
 - **Spot checks:** auditors re-run 2% of steps, and 100% of a new
   donor's first 20 leases. Pass = cosine similarity ≥0.999 for fp16
   hidden states (starting value; tune in Phase 3). A failure voids the

@@ -32,9 +32,10 @@ downloaded and chats with it.
 
 - Donating from macOS: the chain worker runs on Linux and Windows. Asking
   works on every platform.
-- Keeping a chain's links, leases or conversation state warm across replies.
-  Each reply still opens fresh links and a lease, though the donor's stage
-  workers stay loaded between replies.
+- Keeping a chain's links and leases open across replies. Each reply still
+  opens fresh links and a lease, though the donor's stage workers stay loaded
+  between replies and keep conversation state warm where the runtime supports
+  it ([warm chats](warm-chats.md)).
 - Donor-to-donor slice downloads; slices come from the mirror and the
   manifest's sources.
 - Catalog chat models other than Qwen3 8B, Qwen4 35B A3B and GLM-4.7-Flash.
@@ -387,10 +388,9 @@ Each step is usable in tests without the next.
 
 ## Next projects
 
-macOS donors; keeping chain links, leases and KV state warm across replies;
-enabling the other catalog chat models; a measured speed estimate; a
-headless CLI for local and operator workflows
-([plan](headless-cli.md)).
+macOS donors; keeping chain links and leases warm across replies; enabling
+the other catalog chat models; a measured speed estimate; a headless CLI for
+local and operator workflows ([plan](headless-cli.md)).
 
 ## Left to the builder
 

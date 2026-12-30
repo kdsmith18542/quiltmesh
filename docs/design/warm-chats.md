@@ -1,8 +1,9 @@
 # Keeping chats warm
 
-Status: in the app since alpha.12. Stages 1 to 4 are
-written and measured on processors. Skippy `qm-v0.80.18-15`, which has stages 1
-and 2, is the pinned build, so donors on a processor keep chats warm.
+Status: in the app since alpha.12. Stages 1 to 4 are written and measured
+on processors. Skippy `qm-v0.80.18-15`, which has stages 1 and 2, is the
+pinned build, so donors on a processor keep chats warm. Kept chats stay off
+on Vulkan until the wrong-word fault below is fixed.
 
 ## Intent
 
@@ -160,6 +161,11 @@ Qwen3 8B on Vulkan, one RTX 3060 for each of two stages:
   card. With clearing added for Vulkan nothing was found.
 - Long chats were refused with reuse on, because the prompt was counted twice.
   Fixed in `qm-v0.80.18-14`.
+- On two RTX 3060 cards (29 Dec 2026), direct-chain CUDA follow-ups matched
+  the `-14` build on all 12 replies, second-turn first word fell from 712 to
+  442 ms, and nothing was reused after the idle limit. The daemon currently
+  selects Vulkan for GPU stages, so app donors on these cards still keep
+  chats off until that fault is fixed.
 
 Not measured: larger models, other cards, and real links.
 
