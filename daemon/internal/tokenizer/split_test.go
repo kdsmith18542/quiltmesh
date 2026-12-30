@@ -37,6 +37,12 @@ func TestSplitMatchesTheReference(t *testing.T) {
 		{"!\r\n\r\n ?", []int{0, 1, 2, 3, 4}, []string{"!\r\n\r\n", " ?"}},
 		{"!\r\n\r\n ?", []int{-1}, []string{"!", "\r\n\r\n", " ?"}},
 		{"\u0130 \u01c5a \u6f22\u5b57ab", []int{0, 1, 2, 3, 4, -1}, []string{"\u0130", " \u01c5a", " \u6f22\u5b57ab"}},
+		// Kimi Linear (pattern 5): Han runs stay whole and exclude Han from Latin words.
+		{"hello, world!", []int{5}, []string{"hello", ",", " world", "!"}},
+		{"\u4e2d\u6587\u6d4b\u8bd5\uff1a\u5317\u4eac\u6b22\u8fce\u4f60\uff01\u4e0d\u662f\u6240\u6709\u4e2d\u6587\u90fd\u662f\u82f1\u6587\u3002", []int{5}, []string{"\u4e2d\u6587\u6d4b\u8bd5", "\uff1a", "\u5317\u4eac\u6b22\u8fce\u4f60", "\uff01", "\u4e0d\u662f\u6240\u6709\u4e2d\u6587\u90fd\u662f\u82f1\u6587", "\u3002"}},
+		{"Mixed \u4e2d\u6587 English 123 and emoji \U0001f600 test.", []int{5}, []string{"Mixed", " ", "\u4e2d\u6587", " English", " ", "123", " and", " emoji", " \U0001f600", " test", "."}},
+		{"HTTPServer iPhone's", []int{5}, []string{"HTTPServer", " i", "Phone's"}},
+		{"a  b\n\n   c", []int{5}, []string{"a", " ", " b", "\n\n", "  ", " c"}},
 	} {
 		for _, i := range c.patterns {
 			pattern := gpt2SplitPattern
