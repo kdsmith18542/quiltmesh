@@ -12,8 +12,8 @@ func TestLoadBuiltInCatalogue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 14 {
-		t.Fatalf("got %d catalogue entries, want 14", len(entries))
+	if len(entries) != 15 {
+		t.Fatalf("got %d catalogue entries, want 15", len(entries))
 	}
 	ids := map[string]bool{}
 	for _, e := range entries {
@@ -38,7 +38,7 @@ func TestLoadBuiltInCatalogue(t *testing.T) {
 		"gemma-4-26b-a4b-q4_0", "glm-4.7-flash-q4km", "nemotron-3-nano-omni-q4km",
 		"qwen4-35b-a3b-q4km", "gpt-oss-20b-mxfp4", "mistral-small-4-119b-q4km",
 		"nemotron-3.5-super-vl-120b-q4_0", "gpt-oss-120b-mxfp4",
-		"qwen3.5-9b-q4km", "muse-glimmer-1.5-30b-q4k", "kimi-linear-48b-a3b-q4km",
+		"qwen3.5-9b-q4km", "muse-glimmer-1.5-30b-q4k", "kimi-linear-48b-a3b-q4km", "inkling-2-mini-iq4nl",
 	}
 	for _, id := range wantIDs {
 		if !ids[id] {
