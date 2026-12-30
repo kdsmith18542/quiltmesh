@@ -712,6 +712,10 @@ func TestStageReplyTimeoutLastsAsLongAsALease(t *testing.T) {
 	if !slices.Contains(cfg.Env, "SKIPPY_STAGE_REPLY_TIMEOUT_SECS=600") {
 		t.Errorf("environment: %q", cfg.Env)
 	}
+	want := "GGML_VK_PIPELINE_CACHE_DIR=" + stagePipelineCacheDir(w.dir)
+	if !slices.Contains(cfg.Env, want) {
+		t.Errorf("environment has no %q: %q", want, cfg.Env)
+	}
 }
 
 // Unless Vulkan is declared, Skippy runs vulkaninfo, whatever the runtime.

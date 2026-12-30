@@ -139,6 +139,9 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 		bridge.Close()
 		return nil, err
 	}
+	if o.GPU {
+		restorePipelineCache(o.WorkDir, dir)
+	}
 	window, floor := 1, 0
 	if width, err := modelWidth(o.Model); err == nil {
 		window, floor = passShape(width, !o.NoGuess)
@@ -153,6 +156,9 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 		lanes:  newLanes(bridge.Addr(), j.Stage == 0),
 		loaded: make(chan struct{}), exited: make(chan struct{}), done: make(chan struct{})}
 	go w.acceptBridge()
+	if o.GPU {
+		go w.syncPipelineCache()
+	}
 	go w.launch(run)
 	return w, nil
 }
@@ -593,6 +599,9 @@ func (w *worker) Close() {
 	w.once.Do(func() {
 		w.cancel()
 		<-w.done
+		if w.opts.GPU {
+			persistPipelineCache(w.opts.WorkDir, w.dir)
+		}
 		w.bridge.Close()
 		w.lanes.close()
 		os.RemoveAll(w.dir)
