@@ -186,10 +186,21 @@ func TestChainDonorsRunAPromptThroughEveryStage(t *testing.T) {
 	for _, count := range []uint64{2, 3} {
 		r := newChainRig(t)
 		var nodes []*chainNode
+		setups := make(chan uint64, count)
 		for i := range count {
-			nodes = append(nodes, r.node(i, count, nil))
+			nodes = append(nodes, r.node(i, count, func(cfg *ChainDonor) {
+				cfg.OnSetup = func(offer *sharedproto.Message, took ChainSetup) {
+					if offer.StageIndex != i || took.Links <= 0 || took.Load < took.Links || took.Start < 0 || took.Rehearsal < 0 {
+						t.Errorf("stage %d set-up of stage %d: %+v", i, offer.StageIndex, took)
+					}
+					setups <- i
+				}
+			}))
 		}
 		r.build(nodes)
+		if len(setups) != int(count) {
+			t.Fatalf("%d of %d stages reported their set-up", len(setups), count)
+		}
 		prompt := []uint64{11, 22, 33}
 		r.prompt(nodes[0], prompt)
 		var got []uint64

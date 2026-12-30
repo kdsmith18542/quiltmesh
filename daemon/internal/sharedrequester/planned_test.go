@@ -320,6 +320,9 @@ func TestPlannedChainAnswers(t *testing.T) {
 	if len(resp.Stages) != 2 || resp.MaintainerUsed() || connects != 1 {
 		t.Fatalf("stages=%d maintainer=%v connects=%d", len(resp.Stages), resp.MaintainerUsed(), connects)
 	}
+	if tm := resp.Timing; tm == nil || tm.RouteMs < 0 || tm.RouteMs > 10000 || tm.Failed != 0 || tm.FailedMs != 0 {
+		t.Fatalf("timing = %+v", tm)
+	}
 	for i, err := range h.wait() {
 		if err != nil || !h.workers[i].Closed() {
 			t.Errorf("donor %d: %v", i, err)
@@ -479,6 +482,9 @@ func TestPlannedChainRetriesOnceBeforeText(t *testing.T) {
 	}
 	if !slices.Equal(resp.OutputTokens, []uint64{7, 8}) {
 		t.Fatalf("tokens = %v", resp.OutputTokens)
+	}
+	if tm := resp.Timing; tm == nil || tm.Failed != 1 || tm.RouteMs < 0 {
+		t.Fatalf("timing = %+v, want one failed chain", tm)
 	}
 	tr.mu.Lock()
 	calls := append([]plannedChainCall(nil), tr.chainCalls...)

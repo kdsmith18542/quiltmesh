@@ -353,6 +353,14 @@ func TestWarmPoolReusesLoadedWorker(t *testing.T) {
 	if err := h1.Ready(ctx); err != nil {
 		t.Fatal(err)
 	}
+	times := func(h any) (load, planning time.Duration, fresh bool) {
+		return h.(interface {
+			LoadTimes() (time.Duration, time.Duration, bool)
+		}).LoadTimes()
+	}
+	if load, planning, fresh := times(h1); !fresh || planning <= 0 || load < planning {
+		t.Fatalf("first load: %v, planning %v, fresh %v", load, planning, fresh)
+	}
 	if got := h1.SendListener("0-1").Addr().String(); got != fmt.Sprintf("127.0.0.1:%d", opts.PortBase+1) {
 		t.Fatalf("send listener %s", got)
 	}
@@ -378,6 +386,9 @@ func TestWarmPoolReusesLoadedWorker(t *testing.T) {
 	}
 	if err := h2.Ready(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if _, _, fresh := times(h2); fresh {
+		t.Fatal("a stage that was loaded already counts as loaded for this chain")
 	}
 	ln := h2.SendListener("0-1")
 	accepted := make(chan net.Conn, 1)

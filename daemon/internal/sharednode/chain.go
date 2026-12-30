@@ -122,6 +122,18 @@ type ChainDonor struct {
 	Admit     func(offer *sharedproto.Message) (*DonorGrant, sharedproto.ErrorCode)
 	Start     func(ctx context.Context, offer *sharedproto.Message) (ChainWorker, error)
 	OnReceipt func(reciprocity.SignedReceipt)
+	// OnSetup is told how long the stage took to get ready, before it says so
+	// to the requester. Nil means nobody asks.
+	OnSetup func(offer *sharedproto.Message, took ChainSetup)
+}
+
+// ChainSetup says where a stage's set-up time went. It holds durations only.
+// Links and Load run at the same time, so they do not add up.
+type ChainSetup struct {
+	Start     time.Duration // stopping an earlier stage and starting this one
+	Links     time.Duration // until both links to the neighbours are open
+	Load      time.Duration // until the stage is loaded
+	Rehearsal time.Duration // trial passes over the whole chain, first stage only
 }
 
 var errChainCancelled = fmt.Errorf("%w: chain cancelled by requester", ErrProtocol)
@@ -426,23 +438,31 @@ func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error
 	if err := s.verify(msg); err != nil {
 		return err
 	}
+	var took ChainSetup
+	mark := time.Now()
 	if s.worker, err = s.cfg.Start(lctx, s.offer); err != nil {
 		return fmt.Errorf("%w: start: %w", errChainWorker, err)
 	}
+	took.Start = time.Since(mark)
+	mark = time.Now()
 	err = s.control.during(setup, s.broken, func(wctx context.Context) error {
 		if err := s.open(wctx); err != nil {
 			return err
 		}
+		took.Links = time.Since(mark)
 		s.bridge(lctx)
 		if err := s.worker.Ready(wctx); err != nil {
 			return fmt.Errorf("%w: load: %w", errChainWorker, err)
 		}
+		took.Load = time.Since(mark)
 		if s.offer.StageIndex == 0 {
 			// A loaded stage may serve another route next.
 			route := s.links[0].end.PeerID + " " + s.links[1].end.PeerID
+			rehearsal := time.Now()
 			if err := rehearse(wctx, s.worker, route); err != nil {
 				return fmt.Errorf("%w: rehearsal: %w", errChainWorker, err)
 			}
+			took.Rehearsal = time.Since(rehearsal)
 		}
 		return nil
 	})
@@ -450,6 +470,9 @@ func (s *chainSession) run(ctx, lctx context.Context, lease time.Duration) error
 		return err
 	}
 	s.watch(lctx)
+	if s.cfg.OnSetup != nil {
+		s.cfg.OnSetup(s.offer, took)
+	}
 	if err := s.control.SendMessage(ctx, &sharedproto.Message{
 		Type: sharedproto.TypeChainReady, Lease: s.lease, Chain: s.offer.Chain,
 	}); err != nil {
