@@ -1,6 +1,6 @@
 # Keeping chats warm
 
-Status: built (28 Dec 2026), not yet in an app release. Stages 1 to 4 are
+Status: in the app since alpha.12. Stages 1 to 4 are
 written and measured on processors. Skippy `qm-v0.80.18-15`, which has stages 1
 and 2, is the pinned build, so donors on a processor keep chats warm.
 
