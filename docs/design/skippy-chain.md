@@ -1,7 +1,7 @@
 # Skippy donor chain
 
 Status: released in public alpha.12 for Linux and Windows (CPU and Vulkan),
-with Skippy `qm-v0.80.18-15` pinned; lab-tested on CPU, Vulkan/CUDA GPU and
+with Skippy `qm-v0.80.18-16` pinned; lab-tested on CPU, Vulkan/CUDA GPU and
 warm-stage runs
 ([P6](../../spikes/results/P6.md), 23 Dec 2026) and exercised through the
 live daemon path. Implements [06 #50](../../06-decisions.md) with the fork
