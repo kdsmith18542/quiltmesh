@@ -120,6 +120,14 @@ var glmFlashShape = Shape{KVHeads: 1, KVHeadDim: 544, ExtraMemory: 128 << 20}
 // over the default working-memory allowance, so ExtraMemory adds 512 MiB.
 var museGlimmerShape = Shape{KVHeads: 2, KVHeadDim: 128, ExtraMemory: 512 << 20}
 
+// qwen35Shape is for Qwen3.5 9B: 32 blocks with 4 KV heads of 256 values.
+// Its GGUF header reports 131,072 context bytes a token, which assumes every
+// block keeps a full context; 24 blocks are actually gated-delta-net layers
+// with running state instead of a KV cache. The planner's header-matching cost
+// conservatively charges KV for all 32 blocks, which also covers that running
+// state (measured split-run peak is checked by tests).
+var qwen35Shape = Shape{KVHeads: 4, KVHeadDim: 256}
+
 // enabled lists the shared models in fill order.
 var enabled = []struct {
 	id    string
@@ -129,6 +137,7 @@ var enabled = []struct {
 	{"qwen4-35b-a3b-q4km", qwen4Shape},
 	{"glm-4.7-flash-q4km", glmFlashShape},
 	{"muse-glimmer-1.5-30b-q4k", museGlimmerShape},
+	{"qwen3.5-9b-q4km", qwen35Shape},
 }
 
 // Models returns the enabled models in fill order.

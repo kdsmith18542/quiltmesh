@@ -38,7 +38,7 @@ downloaded and chats with it.
   it ([warm chats](warm-chats.md)).
 - Donor-to-donor slice downloads; slices come from the mirror and the
   manifest's sources.
-- Catalog chat models other than Qwen3 8B, Qwen4 35B A3B, GLM-4.7-Flash and Muse Glimmer 1.5 30B.
+- Catalog chat models other than Qwen3 8B, Qwen4 35B A3B, GLM-4.7-Flash, Muse Glimmer 1.5 30B and Qwen3.5 9B.
 
 **Must not happen**
 
