@@ -20,10 +20,11 @@ func TestGuesses(t *testing.T) {
 
 func TestEnabledModels(t *testing.T) {
 	ms, err := Models()
-	if err != nil || len(ms) != 4 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
+	if err != nil || len(ms) != 5 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
 		ms[1].ID != "qwen4-35b-a3b-q4km" || ms[1].Layers != 40 ||
 		ms[2].ID != "glm-4.7-flash-q4km" || ms[2].Layers != 47 ||
-		ms[3].ID != "muse-glimmer-1.5-30b-q4k" || ms[3].Layers != 52 {
+		ms[3].ID != "muse-glimmer-1.5-30b-q4k" || ms[3].Layers != 52 ||
+		ms[4].ID != "qwen3.5-9b-q4km" || ms[4].Layers != 32 {
 		t.Fatalf("%v %v", ms, err)
 	}
 	m := ms[0]
@@ -252,6 +253,36 @@ func TestFromEntryRefusesAShapeTheTilesContradict(t *testing.T) {
 		if _, err := FromEntry(e, shape); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// Qwen3.5 9B's tiles and 32-block, 4-KV-head header (131,072 context bytes a
+// token, conservative for its 8 full-attention and 24 recurrent blocks) match
+// its shape, and every tile except the header is costed.
+func TestQwen35Shape(t *testing.T) {
+	e, ok := catalog.Get("qwen3.5-9b-q4km")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, qwen35Shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Layers != 32 || m.KVHeads != 4 || m.KVHeadDim != 256 || m.NextTokenBytes != 0 || m.Table != nil {
+		t.Fatalf("Qwen3.5 model = %+v", m)
+	}
+	// Keys and values: 4 heads of 256, two bytes each, header charges all 32 blocks.
+	if got := uint64(m.Layers) * 2 * m.KVHeads * m.KVHeadDim * 2; got != 131072 {
+		t.Errorf("context bytes a token = %d, want 131072", got)
+	}
+	var want uint64
+	for _, tile := range e.Manifest.Tiles {
+		if tile.Role != "header" {
+			want += tile.Length
+		}
+	}
+	if got := m.RunDisk(0, m.Layers); got != want {
+		t.Errorf("whole model %d, want %d", got, want)
 	}
 }
 

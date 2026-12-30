@@ -253,7 +253,7 @@ func TestAssignSpreadsIdenticalDonors(t *testing.T) {
 		in := depths(m, coverageOf(runs), true)
 		var covered []Coverage
 		for range donors {
-			run, reason := Assign(models, covered, Room{Memory: memory}, nil)
+			run, reason := Assign([]Model{m}, covered, Room{Memory: memory}, nil)
 			if reason != "" {
 				t.Fatal(reason)
 			}
