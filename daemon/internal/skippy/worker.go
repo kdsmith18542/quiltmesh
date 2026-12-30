@@ -156,6 +156,9 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 		lanes:  newLanes(bridge.Addr(), j.Stage == 0),
 		loaded: make(chan struct{}), exited: make(chan struct{}), done: make(chan struct{})}
 	go w.acceptBridge()
+	if o.GPU {
+		go w.syncPipelineCache()
+	}
 	go w.launch(run)
 	return w, nil
 }

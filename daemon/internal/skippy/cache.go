@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -15,6 +16,7 @@ const (
 	pipelineCacheDirName      = "vulkan-pipeline-cache"
 	stagePipelineCacheDirName = "vulkan-cache"
 	maxPipelineCacheBytes     = 256 << 20
+	pipelineCacheSyncInterval = 2 * time.Second
 )
 
 func stagePipelineCacheDir(stageDir string) string {
@@ -137,4 +139,20 @@ func copyPipelineCacheFile(source, target string) error {
 		return err
 	}
 	return os.Chmod(target, 0o600)
+}
+
+// syncPipelineCache periodically copies the live stage cache while the
+// stage is running, so a donor keeps a warm cache even if its process is
+// stopped without a graceful worker Close.
+func (w *worker) syncPipelineCache() {
+	ticker := time.NewTicker(pipelineCacheSyncInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-w.done:
+			return
+		case <-ticker.C:
+			persistPipelineCache(w.opts.WorkDir, w.dir)
+		}
+	}
 }
