@@ -72,6 +72,25 @@ jobs:
           shopt -s nullglob
           infra/release/add-libgomp.sh app/src-tauri/llama \
             app/src-tauri/skippy/runtime/lib app/src-tauri/skippy-vulkan/runtime/lib*
+      - name: Add the Visual C++ runtime beside the transfer sidecar
+        if: inputs.label == 'windows'
+        run: |
+          cat > app/src-tauri/tauri.windows.conf.json <<'JSON'
+          {
+            "bundle": {
+              "resources": {
+                "llama/": "llama/",
+                "skippy/": "skippy/",
+                "skippy-vulkan/": "skippy-vulkan/",
+                "llama/vcruntime140.dll": "vcruntime140.dll",
+                "llama/vcruntime140_1.dll": "vcruntime140_1.dll",
+                "llama/msvcp140.dll": "msvcp140.dll",
+                "llama/vcomp140.dll": "vcomp140.dll"
+              }
+            }
+          }
+          JSON
+          cat app/src-tauri/tauri.windows.conf.json
       - name: Install frontend deps
         working-directory: app
         run: npm ci
