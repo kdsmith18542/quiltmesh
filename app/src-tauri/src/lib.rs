@@ -750,6 +750,8 @@ fn governor_confirmation_text(env: &serde_json::Value) -> Result<String, String>
     }
     let mut parts = vec!["Use these sharing settings?".to_string()];
     if cpu || gpu {
+        // Donating is for adults (06 #10).
+        parts.push("Only for people aged 18 or over.".to_string());
         // The share caps both, as the governor does. A maintainer's PC has none.
         let cap = |pct: f64| if operator { pct } else { pct.min(share_pct) };
         let mut uses = Vec::new();
@@ -1325,12 +1327,14 @@ mod tests {
         assert!(summary.contains("see your IP address"));
         assert!(summary.contains("The PCs that help with a Shared chat can read it."));
         assert!(!summary.contains("helps run models"));
+        assert!(!summary.contains("aged 18"));
         let mut shared = sample_envelope();
         shared["resources"]["network"]["enabled"] = json!(false);
         shared["resources"]["cpu"] = json!({"enabled": true, "dutyPct": 50});
         // An envelope without a share shows 0%.
         let summary = governor_confirmation_text(&shared).unwrap();
         assert!(summary.contains("0% of the processor"));
+        assert!(summary.contains("aged 18 or over"));
         assert!(!summary.contains("IP address"));
         assert!(!summary.contains("graphics card"));
         shared["resources"]["gpu"]["enabled"] = json!(true);

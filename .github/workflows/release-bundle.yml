@@ -14,11 +14,9 @@ on:
 permissions:
   contents: read
 
-# Development/preview builds can set this repository variable to 1 to include
-# the Vulkan Skippy runtime and enable Shared inference. Public builds leave it
-# unset (06 #10).
+# Builds the app with Shared inference (06 #66).
 env:
-  QUILTMESH_SHARED_INFERENCE: ${{ vars.QUILTMESH_SHARED_INFERENCE }}
+  QUILTMESH_SHARED_INFERENCE: "1"
 
 jobs:
   bundle:
@@ -67,11 +65,7 @@ jobs:
         if: inputs.label != 'macos'
         run: |
           infra/release/fetch-skippy.sh cpu app/src-tauri/skippy ${{ inputs.label }}
-          if [ "${QUILTMESH_SHARED_INFERENCE:-}" = "1" ]; then
-            infra/release/fetch-skippy.sh vulkan app/src-tauri/skippy-vulkan ${{ inputs.label }}
-          else
-            touch app/src-tauri/skippy-vulkan/.keep
-          fi
+          infra/release/fetch-skippy.sh vulkan app/src-tauri/skippy-vulkan ${{ inputs.label }}
       - name: Add the OpenMP library
         if: inputs.label == 'linux'
         run: |

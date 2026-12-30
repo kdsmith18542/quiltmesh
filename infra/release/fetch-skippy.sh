@@ -6,7 +6,7 @@
 # SKIPPY_BASE_URL names another copy of the releases; the hash still applies.
 # Usage: fetch-skippy.sh cpu|vulkan|cuda OUT [linux|windows]
 set -euo pipefail
-TAG=qm-v0.80.18-14
+TAG=qm-v0.80.18-15
 VARIANT=${1:?variant}
 OUT=${2:?output folder}
 PLATFORM=${3:-}
@@ -18,11 +18,11 @@ if [ -z "$PLATFORM" ]; then
   esac
 fi
 case "$PLATFORM:$VARIANT" in
-  linux:cpu)     SHA=36e9ca657b81fefa0c8de1cdd4888ece3eb85b8a71db97445c0f4f6a8448932f ;;
-  linux:vulkan)  SHA=4cf00ed039a885930d5c66c9c267716d21f28b79efb45577c465c2f6d6370a89 ;;
-  linux:cuda)    SHA=fd29e9f868b0b056100420625d5fe7102f47aa3b170d37f85fb7fd195756a87b ;;
-  windows:cpu)   SHA=879bc16091042e9e32194dab7c0c5b2306b01ffcfade0ae667d388b5bae330a6 ;;
-  windows:vulkan) SHA=4e90e21178ef10cb8afdc44c702a8246c086c78552d35cb1ef1958c3a9136e6d ;;
+  linux:cpu)     SHA=ebe5fc318bf6057cfbb84b4118a67dc1e5973001dd2d50a9264fb551a16e8f40 ;;
+  linux:vulkan)  SHA=e527dbb30acd89224ed1877145f348235902f76d9add327b143cc230b1fb232b ;;
+  linux:cuda)    SHA=5d69061ad45305b31827f318beceaaf132d9adbd118261c392b3b50aa4ae88fd ;;
+  windows:cpu)   SHA=75479cc9ec993aea97cd224e3401a5359b7e77a0b2546b6f1857973366e9052e ;;
+  windows:vulkan) SHA=97ba584a17cee6b9f65de4ed51592902c9120b222a1d9bfbe3aeafe9ca0ae3e0 ;;
   *) echo "no pinned hash for $VARIANT on $PLATFORM" >&2; exit 2 ;;
 esac
 case "$PLATFORM" in

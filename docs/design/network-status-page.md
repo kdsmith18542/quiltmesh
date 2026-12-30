@@ -39,7 +39,7 @@ doing?" and "what can I help with?" for the public.
 - Not a replacement for the app's model availability/capacity view and not
   a promise that a model can serve a request immediately.
 - No live speed promise until the tracker has a measured speed estimate.
-- No web page while public builds keep Shared inference off or while live
+- No web page while live
   coverage is mostly empty; an empty "needs 20 donors" page would discourage
   rather than inform.
 

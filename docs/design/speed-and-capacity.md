@@ -277,8 +277,8 @@ Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has ordinary and
 maintainer chain route hints, and the development rollout has shown full
 coverage with a free route while donors are connected. Capacity fluctuates
 with donor sessions; the app reads the live `/api/shared/capacity` view. The
-assignment-enabled rollout is live for development builds; public builds
-keep Shared inference off.
+assignment-enabled rollout is live, and public builds use it from
+alpha.12 (06 #66).
 
 ## Capacity: changes
 
