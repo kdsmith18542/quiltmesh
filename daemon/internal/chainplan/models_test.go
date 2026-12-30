@@ -317,6 +317,27 @@ func TestKimiLinearShape(t *testing.T) {
 	}
 }
 
+// A two-stage Kimi Linear 48B A3B graphics chain (0-14 / 14-27, 4096 context,
+// Skippy -15 Vulkan) peaked at 16,480 MiB on the readout stage; stage 0 read
+// 14,477 MiB. The plan must leave at least 200 MiB above those measurements.
+func TestKimiLinearCostLeavesRoomAboveMeasuredMemory(t *testing.T) {
+	e, ok := catalog.Get("kimi-linear-48b-a3b-q4km")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, kimiLinearShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const readoutPeak, stageZeroPeak = 16480, 14477 // MiB, measured per GPU
+	if got := m.RunCost(14, 27) / mib; got < readoutPeak+200 {
+		t.Errorf("layers 14-27: %d MiB planned, %d used", got, readoutPeak)
+	}
+	if got := m.RunCost(0, 14) / mib; got < stageZeroPeak+200 {
+		t.Errorf("layers 0-14: %d MiB planned, %d used", got, stageZeroPeak)
+	}
+}
+
 // A two-stage Qwen3.5 9B graphics chain (0-16 / 16-32, 4096 context, Skippy
 // -15 Vulkan) peaked at 3819 MiB of graphics memory on the readout stage. The
 // plan must leave at least 200 MiB above that.
