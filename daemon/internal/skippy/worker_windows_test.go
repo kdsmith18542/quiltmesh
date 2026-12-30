@@ -187,25 +187,35 @@ func runWindowsChainDaemon() int {
 		return 1
 	}
 	defer w0.Close()
-	// Stage 0 sends activations to its downstream endpoint (its own bridge),
-	// which in a real chain is carried by the relay to the next donor. Here
-	// both donors are this machine, so connect each accepted stream to
-	// stage 1's stage listener. Wire the bridge before waiting for Ready:
+	// In a real chain the relay carries each link through the donors'
+	// bridges: stage 0 sends activations over link 0-1 and the last stage
+	// returns tokens over link 1-0. Here both donors are this machine, so
+	// connect each bridge's send side to the other stage's listener. Each
+	// receiving side gets the worker's ReceiveConn wrapper so the sessions on
+	// the link are claimed by the chain. Wire both before waiting for Ready:
 	// stage 0 preconnects its persistent downstream lane before it opens its
 	// API listener.
-	ln := w0.SendListener("0-1")
-	proxyDone := make(chan struct{})
-	go func() {
-		defer close(proxyDone)
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
+	var w0Wrap, w1Wrap = func(c net.Conn) net.Conn { return c }, func(c net.Conn) net.Conn { return c }
+	if w, ok := w0.(interface{ ReceiveConn(net.Conn) net.Conn }); ok {
+		w0Wrap = w.ReceiveConn
+	}
+	if w, ok := w1.(interface{ ReceiveConn(net.Conn) net.Conn }); ok {
+		w1Wrap = w.ReceiveConn
+	}
+	relay := func(ln net.Listener, addr string, wrap func(net.Conn) net.Conn) {
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				progress("bridge accepted connection")
+				go relayStageConn(c, addr, wrap)
 			}
-			progress("bridge accepted connection")
-			go relayStageConn(c, w1.ReceiveAddr(""))
-		}
-	}()
+		}()
+	}
+	relay(w0.SendListener("0-1"), w1.ReceiveAddr("0-1"), w1Wrap)
+	relay(w1.SendListener("1-0"), w0.ReceiveAddr("1-0"), w0Wrap)
 	progress("waiting stage 0 ready")
 	if err := w0.Ready(ctx); err != nil {
 		res.Err = "ready stage 0: " + err.Error()
@@ -235,11 +245,14 @@ func runWindowsChainDaemon() int {
 	return 0
 }
 
-func relayStageConn(c net.Conn, addr string) {
+func relayStageConn(c net.Conn, addr string, wrap func(net.Conn) net.Conn) {
 	d, err := net.DialTimeout("tcp", addr, 15*time.Second)
 	if err != nil {
 		_ = c.Close()
 		return
+	}
+	if wrap != nil {
+		d = wrap(d)
 	}
 	var wg sync.WaitGroup
 	wg.Add(2)
