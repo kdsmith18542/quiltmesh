@@ -14,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedproto"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tokenizer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
@@ -221,6 +223,33 @@ func TestSharedChatUsesTheAdvisedSampling(t *testing.T) {
 	}
 	if want := (sharedrequester.Sampling{TemperatureMilli: 300, Seed: 7}); got[3] != want {
 		t.Errorf("chosen sampling = %+v, want %+v", got[3], want)
+	}
+}
+
+func TestSharedChatUsesTheFullContextAndReplyRoomByDefault(t *testing.T) {
+	req := &plannedAPIRequester{}
+	prompt := make([]uint64, 5000)
+	for i := range prompt {
+		prompt[i] = uint64(i + 1)
+	}
+	env := setupPlannedChat(t, req, &plannedAPITokenizer{prompt: prompt})
+	w := request(env.srv.Handler(), http.MethodPost, "/api/models/qwen3-8b-q4km/shared-chat",
+		`{"messages":[{"role":"user","content":"hi"}]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body)
+	}
+	if len(req.reqs) != 1 {
+		t.Fatalf("requests = %d, want 1", len(req.reqs))
+	}
+	r := req.reqs[0]
+	if r.MaxTokens != chainplan.MaxReplyTokens {
+		t.Errorf("default max tokens = %d, want %d", r.MaxTokens, chainplan.MaxReplyTokens)
+	}
+	if r.DeadlineMs != sharedproto.MaxDeadlineMs {
+		t.Errorf("default deadline = %d, want %d", r.DeadlineMs, sharedproto.MaxDeadlineMs)
+	}
+	if len(r.PromptTokens) != len(prompt) {
+		t.Errorf("prompt tokens = %d, want %d", len(r.PromptTokens), len(prompt))
 	}
 }
 

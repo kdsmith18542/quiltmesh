@@ -111,7 +111,7 @@ Shared mode. It keeps live state in memory only; entries expire.
   turned off and do not load them. A table that Skippy reads from disk row by row (Qwen4's
   `per_layer_token_embd`) counts toward the disk space, not the memory, of
   the run holding the layer that uses it.
-  The memory for a run is its tensors, the KV cache for 4,096 tokens and
+  The memory for a run is its tensors, the KV cache for 8,192 tokens and
   512 MiB of working space. A model can declare more; Qwen4 needs 256 MiB
   extra, while Muse Glimmer 1.5 30B and Qwen3.5 9B need 512 MiB more and
   Kimi Linear 48B A3B needs 2 GiB more. Qwen3.5 9B's header KV figure charges
@@ -238,7 +238,9 @@ The daemon takes several trackers (`-tracker` more than once), in order.
 - Donors going ahead of others uses the priority tokens of
   [12](../../12-identity-reciprocity-credits.md) and comes later.
 
-First version limits: 4,096 tokens of context and 1,024 tokens per reply.
+Limits: 8,192 tokens of context and 1,024 tokens per reply. The first
+version used 4,096 tokens of context. Requests need a donor whose announced
+context covers the request; donors that announce less are left out.
 
 ## Maintainer nodes
 

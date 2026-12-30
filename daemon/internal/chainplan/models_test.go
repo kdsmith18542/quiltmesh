@@ -51,8 +51,8 @@ func TestEnabledModels(t *testing.T) {
 	if got := m.RunDisk(0, m.Layers); got != want {
 		t.Fatalf("whole model %d, want %d", got, want)
 	}
-	// 8 KV heads of 128, f16 keys and values, 4096 positions.
-	if got := m.RunCost(0, 1) - m.RunDisk(0, 1) - OverheadBytes; got != 16<<20 {
+	// 8 KV heads of 128, f16 keys and values, ContextTokens positions.
+	if got := m.RunCost(0, 1) - m.RunDisk(0, 1) - OverheadBytes; got != 2*8*128*2*ContextTokens {
 		t.Fatalf("KV per layer %d", got)
 	}
 }
@@ -235,7 +235,7 @@ func TestTableAndNextTokenBlocksAreCostedWhereTheyAreStored(t *testing.T) {
 		if got := m.RunDisk(c.start, c.end); got != uint64(c.disk)*mib {
 			t.Errorf("RunDisk(%d,%d) = %d MiB, want %d", c.start, c.end, got/mib, c.disk)
 		}
-		kv := uint64(c.end-c.start) * 8 * mib
+		kv := uint64(c.end-c.start) * 2 * 2 * 256 * 2 * ContextTokens
 		if got := m.RunCost(c.start, c.end) - kv - OverheadBytes; got != uint64(c.loaded)*mib {
 			t.Errorf("RunCost(%d,%d) loads %d MiB, want %d", c.start, c.end, got/mib, c.loaded)
 		}

@@ -248,7 +248,7 @@ func TestAssignSpreadsIdenticalDonors(t *testing.T) {
 	}
 	m := models[0]
 	const donors = 20
-	for _, memory := range []uint64{5 << 28, 3 << 29} {
+	for _, memory := range []uint64{6 << 28, 3 << 29} {
 		runs := m.candidates(Room{Memory: memory})
 		in := depths(m, coverageOf(runs), true)
 		var covered []Coverage
