@@ -15,10 +15,12 @@ import (
 const (
 	// quietLimit is how long a connection may bring nothing before it is dropped.
 	quietLimit = 30 * time.Second
-	// A connection slower than slowRate over slowWindow makes the download
-	// compare its sources.
+	// A connection slower than slowRate over slowWindow, or a download slower
+	// than slowTotal over all its connections, makes the download compare its
+	// sources.
 	slowWindow = 20 * time.Second
 	slowRate   = 512 << 10 // bytes a second
+	slowTotal  = 4 << 20   // bytes a second
 	// compareEvery is the least time between two comparisons for one file. It
 	// doubles each time nothing better is found, up to compareRarely.
 	compareEvery  = 2 * time.Minute
@@ -91,9 +93,10 @@ func (m *Manager) getRange(ctx context.Context, rs *runState, url string, start,
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		m.changeSource(ctx, rs, url, num, start, end)
 	}
+	rs.pace.open(time.Now(), rs.received.Load())
 	resp.Body = &watchedBody{
 		ReadCloser: resp.Body, cancel: cancel, quiet: m.quietLimit, window: m.slowWindow, since: time.Now(),
-		total:  &rs.received,
+		total: &rs.received, pace: &rs.pace,
 		capped: func() bool { return rs.limited(m) },
 		change: func() bool { return m.changeSource(ctx, rs, url, num, start, end) },
 	}
@@ -105,9 +108,11 @@ type watchedBody struct {
 	io.ReadCloser
 	cancel        context.CancelFunc
 	quiet, window time.Duration
-	since         time.Time // start of the window
-	got           int64     // bytes in the window
-	total         *atomic.Int64
+	since         time.Time     // start of the window
+	got           int64         // bytes in the window
+	total         *atomic.Int64 // bytes on all connections
+	pace          *totalPace
+	closed        bool
 	capped        func() bool
 	change        func() bool // reports whether the download has moved
 }
@@ -124,12 +129,16 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 		return n, err
 	}
 	b.got += int64(n)
-	if took := time.Since(b.since); took >= b.window {
-		// The user's own speed limit makes every source slow.
-		slow := float64(b.got) < slowRate*took.Seconds() && !b.capped()
-		if slow && b.change() {
-			return n, errSlow
-		}
+	slow := b.pace.slow(time.Now(), b.total.Load(), b.window)
+	took := time.Since(b.since)
+	if took >= b.window && float64(b.got) < slowRate*took.Seconds() {
+		slow = true
+	}
+	// The user's own speed limit makes every source slow.
+	if slow && !b.capped() && b.change() {
+		return n, errSlow
+	}
+	if slow || took >= b.window {
 		b.since, b.got = time.Now(), 0
 	}
 	return n, nil
@@ -137,7 +146,53 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 
 func (b *watchedBody) Close() error {
 	b.cancel()
+	if !b.closed {
+		b.closed = true
+		b.pace.close(time.Now())
+	}
 	return b.ReadCloser.Close()
+}
+
+// totalPace measures a download over all its connections. A range is often
+// fetched in less than a window, so the window runs on from one to the next.
+// Time with no range open does not count.
+type totalPace struct {
+	mu          sync.Mutex
+	bodies      int
+	since, idle time.Time
+	before      int64 // bytes at since
+}
+
+func (p *totalPace) open(now time.Time, total int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.since.IsZero() {
+		p.since, p.before = now, total
+	} else if p.bodies == 0 {
+		p.since = p.since.Add(now.Sub(p.idle))
+	}
+	p.bodies++
+}
+
+func (p *totalPace) close(now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.bodies--; p.bodies == 0 {
+		p.idle = now
+	}
+}
+
+// slow reports, once a window, whether the download was slower than slowTotal.
+func (p *totalPace) slow(now time.Time, total int64, window time.Duration) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	took := now.Sub(p.since)
+	if took < window {
+		return false
+	}
+	slow := float64(total-p.before) < slowTotal*took.Seconds()
+	p.since, p.before = now, total
+	return slow
 }
 
 // changeSource compares the sources of a file, and a new connection to the one

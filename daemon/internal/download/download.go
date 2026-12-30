@@ -917,6 +917,7 @@ type runState struct {
 	comparedAt       time.Time     // guarded by resolveMu
 	compareWait      time.Duration // guarded by resolveMu
 	received         atomic.Int64  // bytes read from HTTPS, wasted ones included
+	pace             totalPace
 	entry            catalog.Entry
 	modelID          string
 	modelDir         string

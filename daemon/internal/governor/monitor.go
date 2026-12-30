@@ -17,6 +17,10 @@ const (
 	// short compared with the 10 s duty window and bounds VRAM-kill overshoot.
 	DefaultMonitorInterval = 500 * time.Millisecond
 	maxTrackedProcesses    = 4096
+	// readingGrace is how long donors may run on after the last complete GPU
+	// reading. While a model loads, the driver can leave readings unanswered
+	// for several seconds.
+	readingGrace = 20 * time.Second
 )
 
 // ResourceMonitorConfig configures the GPU/VRAM resource monitor. Sampler,
@@ -64,8 +68,9 @@ type ResourceSnapshot struct {
 // never accounts for or kills Local-inference/untracked GPU processes: busy
 // time is debited only while donor processes are registered, and only tracked
 // PIDs are candidates for a VRAM-limit kill. If metering or per-process
-// attribution is unavailable while GPU donation is active, it fails closed by
-// killing registered donors and revoking their leases.
+// attribution stays unavailable for readingGrace while GPU donation is active,
+// or never worked, it fails closed by killing registered donors and revoking
+// their leases.
 type ResourceMonitor struct {
 	gov     *Governor
 	sampler hardware.GPUSampler
@@ -81,6 +86,7 @@ type ResourceMonitor struct {
 	prevAt         time.Time
 	hasPrev        bool
 	prevTracked    bool
+	completeAt     time.Time // last sample with counters and processes
 	snap           ResourceSnapshot
 	kills          uint64
 	killFailures   uint64
@@ -226,7 +232,7 @@ func (m *ResourceMonitor) Sample(ctx context.Context) ResourceSnapshot {
 		m.prev = hardware.GPUSample{}
 		m.prevAt = time.Time{}
 		m.prevTracked = false
-		if m.gpuDonationActiveLocked(env) {
+		if m.gpuDonationActiveLocked(env) && m.readingsLostLocked(now) {
 			m.killAllTrackedLocked(DenyGPUMeterUnavailable, now)
 		}
 		m.fillKillStateLocked(&snap)
@@ -242,6 +248,9 @@ func (m *ResourceMonitor) Sample(ctx context.Context) ResourceSnapshot {
 	snap.VRAMUsedBytes = sample.VRAMUsedBytes
 	snap.VRAMTotalBytes = sample.VRAMTotalBytes
 	snap.ProcessesAttributed = sample.ProcessesKnown
+	if sample.ProcessesKnown {
+		m.completeAt = now
+	}
 
 	donorActive := m.gpuDonationActiveLocked(env)
 	approximate := sample.Approximate
@@ -289,7 +298,9 @@ func (m *ResourceMonitor) Sample(ctx context.Context) ResourceSnapshot {
 
 	if donorActive {
 		if !sample.ProcessesKnown {
-			m.killAllTrackedLocked(DenyVRAMUnverified, now)
+			if m.readingsLostLocked(now) {
+				m.killAllTrackedLocked(DenyVRAMUnverified, now)
+			}
 			snap.ProcessesAttributed = false
 			snap.VRAMTrackedBytes = 0
 		} else {
@@ -366,6 +377,12 @@ func (m *ResourceMonitor) fillKillStateLocked(snap *ResourceSnapshot) {
 
 func (m *ResourceMonitor) gpuDonationActiveLocked(env Envelope) bool {
 	return env.SharedMode && env.Resources.GPU.Enabled && len(m.tracked) > 0
+}
+
+// readingsLostLocked reports whether the last complete reading is too old, or
+// there never was one.
+func (m *ResourceMonitor) readingsLostLocked(now time.Time) bool {
+	return m.completeAt.IsZero() || now.Sub(m.completeAt) >= readingGrace
 }
 
 func (m *ResourceMonitor) killAllTrackedLocked(reason DenyReason, now time.Time) {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -352,9 +353,9 @@ func TestTwoJoinersGetDifferentRuns(t *testing.T) {
 	}
 }
 
-func TestSimultaneousJoinersGetDifferentRuns(t *testing.T) {
+func TestSimultaneousJoinersFillEveryLayerTwice(t *testing.T) {
 	c := newChainTest(t)
-	const n = 3
+	const n = 4
 	type result struct {
 		resp AssignResponse
 		err  error
@@ -374,15 +375,17 @@ func TestSimultaneousJoinersGetDifferentRuns(t *testing.T) {
 	for range n {
 		got = append(got, <-results)
 	}
-	seen := map[AssignRun]bool{}
+	depth := make([]int, testChainModel().Layers)
 	for _, r := range got {
 		if r.err != nil || r.resp.Run == nil {
 			t.Fatalf("assign = %+v err=%v", r.resp, r.err)
 		}
-		if seen[*r.resp.Run] {
-			t.Fatalf("two donors got %+v", *r.resp.Run)
+		for i := r.resp.Run.LayerStart; i < r.resp.Run.LayerEnd; i++ {
+			depth[i]++
 		}
-		seen[*r.resp.Run] = true
+	}
+	if slices.Min(depth) != 2 {
+		t.Fatalf("donors per layer: %v", depth)
 	}
 }
 

@@ -16,6 +16,8 @@ import (
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/manifest"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/rolecert"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednet"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharednode"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedrequester"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tokenizer"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/tracker"
@@ -330,6 +332,7 @@ func TestSharedChatErrorsHaveCodes(t *testing.T) {
 		code       string
 		needed     int
 		wantDeltas bool
+		message    string
 	}{
 		{name: "full", fn: func(context.Context, sharedrequester.PlannedRequest) (*sharedrequester.PipelineResponse, error) {
 			return nil, sharedrequester.ErrSharedFull
@@ -347,6 +350,22 @@ func TestSharedChatErrorsHaveCodes(t *testing.T) {
 		{name: "failed", fn: func(context.Context, sharedrequester.PlannedRequest) (*sharedrequester.PipelineResponse, error) {
 			return nil, errors.New("boom")
 		}, code: "failed"},
+	}
+	for _, c := range []struct {
+		name, message string
+		err           error
+	}{
+		{"donor failed", "A donor stopped working.", sharedrequester.ErrChainFailed},
+		{"donor timeout", "A donor took too long to answer.", sharedrequester.ErrTimeout},
+		{"donor declined", "A donor turned this chat away.", sharednode.ErrDeclined},
+		{"relay lost", "The connection was lost.", fmt.Errorf("%w: %w", sharedrequester.ErrChainFailed, sharednet.ErrRelayRejected)},
+	} {
+		tests = append(tests, tests[0])
+		tc := &tests[len(tests)-1]
+		tc.name, tc.code, tc.message = c.name, "failed", c.message
+		tc.fn = func(context.Context, sharedrequester.PlannedRequest) (*sharedrequester.PipelineResponse, error) {
+			return nil, &sharedrequester.DonorError{DonorID: "d", Err: c.err}
+		}
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -375,6 +394,9 @@ func TestSharedChatErrorsHaveCodes(t *testing.T) {
 			}
 			if errEvent["code"] != tc.code || errEvent["error"] == "" {
 				t.Fatalf("error event = %v, want code %s", errEvent, tc.code)
+			}
+			if tc.message != "" && errEvent["error"] != tc.message {
+				t.Fatalf("message = %q, want %q", errEvent["error"], tc.message)
 			}
 			if tc.needed > 0 && int(errEvent["needed"].(float64)) != tc.needed {
 				t.Fatalf("needed = %v, want %d", errEvent["needed"], tc.needed)

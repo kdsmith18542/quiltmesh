@@ -475,6 +475,48 @@ func TestPlannedChainRetriesOnceBeforeText(t *testing.T) {
 	}
 }
 
+// Without the donor that failed there may be no chain. The answer is then why it
+// failed, not that a donor is missing.
+func TestPlannedChainSaysWhyWhenNoDonorIsLeft(t *testing.T) {
+	h := newPlannedHarness(t, 2, nil)
+	now := time.Now().UTC()
+	h.failStart = map[int]bool{1: true}
+	tr := newPlannedTracker(t) // answers no_route after its one chain
+	tr.responses = []tracker.ChainResponse{{
+		Stages: chainStages([]tracker.RouteAnnounceRequest{h.hint(0, 0, 4, now), h.hint(1, 4, 8, now)}, [][2]int{{0, 4}, {4, 8}}),
+		Ticket: "44444444444444444444444444444444",
+	}}
+	h.svc.TrackerURLs = []string{tr.server.URL}
+	h.serve()
+	_, err := h.svc.RequestPlannedChain(context.Background(), PlannedRequest{
+		Model: h.model, TemplateHash: h.templateHash, PromptTokens: []uint64{7, 8}, MaxTokens: 8, DeadlineMs: 10000,
+	})
+	var failed *DonorError
+	if !errors.As(err, &failed) || failed.DonorID != identity.NodeID(h.keys[1].Public().(ed25519.PublicKey)) || errors.Is(err, ErrNoRoute) {
+		t.Fatalf("err = %v, want donor 1's failure", err)
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if n := len(tr.chainCalls); n < 2 {
+		t.Fatalf("asked for a chain %d times, want a retry", n)
+	}
+	h.cancel()
+}
+
+func TestFailureReasons(t *testing.T) {
+	for want, err := range map[string]error{
+		"donor_failed": &reportedError{sharedproto.ErrCodeStageFailed},
+		"link_lost":    &reportedError{sharedproto.ErrCodeLinkLost},
+		"timeout":      ErrTimeout,
+		"declined":     sharednode.ErrDeclined,
+		"relay_error":  fmt.Errorf("%w: %w", ErrChainFailed, sharednet.ErrRelayRejected),
+	} {
+		if got := FailureReason(&DonorError{DonorID: "d", Err: err}); got != want {
+			t.Errorf("%v: reason %q, want %q", err, got, want)
+		}
+	}
+}
+
 // When the last stage stops passing tokens on, the retry leaves out the whole
 // chain. With too few other donors it leaves out only the first one.
 func TestPlannedChainRetriesWithoutADoubtfulChain(t *testing.T) {

@@ -436,6 +436,64 @@ func TestResourceMonitorFailsClosedOnUnavailableOrUnattributedMetering(t *testin
 	}
 }
 
+func TestResourceMonitorRidesOutAShortGapInReadings(t *testing.T) {
+	good := hardware.GPUSample{Available: true, ProcessesKnown: true}
+	for _, tc := range []struct {
+		name   string
+		sample hardware.GPUSample
+		err    error
+		reason DenyReason
+	}{
+		{"no reading", hardware.GPUSample{}, errors.New("nvidia-smi timed out"), DenyGPUMeterUnavailable},
+		{"no processes", hardware.GPUSample{Available: true}, nil, DenyVRAMUnverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sample, err := good, error(nil)
+			f := newMonitorFixture(t, funcSampler(func(context.Context) (hardware.GPUSample, error) { return sample, err }), nil)
+			f.mon.Sample(context.Background())
+			if e := f.mon.TrackProcess(f.grantLease().ID, 501); e != nil {
+				t.Fatal(e)
+			}
+			at := func(wait time.Duration, s hardware.GPUSample, e error) int {
+				f.now, sample, err = f.now.Add(wait), s, e
+				f.mon.Sample(context.Background())
+				return len(f.killed())
+			}
+			// A complete reading starts the wait again.
+			for range 2 {
+				if n := at(readingGrace-time.Millisecond, tc.sample, tc.err); n != 0 {
+					t.Fatalf("killed %d donors in a short gap", n)
+				}
+				if n := at(time.Millisecond, good, nil); n != 0 {
+					t.Fatalf("killed %d donors on a good reading", n)
+				}
+			}
+			at(readingGrace/2, tc.sample, tc.err)
+			if n := at(readingGrace/2, tc.sample, tc.err); n != 1 {
+				t.Fatalf("killed %d donors after %s without a reading, want 1", n, readingGrace)
+			}
+			if got := f.mon.Snapshot(f.now).LastKillReason; got != tc.reason {
+				t.Fatalf("reason = %q, want %q", got, tc.reason)
+			}
+		})
+	}
+
+	// The limit holds again with the first reading after a gap.
+	sample, err := good, error(nil)
+	f := newMonitorFixture(t, funcSampler(func(context.Context) (hardware.GPUSample, error) { return sample, err }), nil)
+	f.mon.Sample(context.Background())
+	if e := f.mon.TrackProcess(f.grantLease().ID, 502); e != nil {
+		t.Fatal(e)
+	}
+	err = errors.New("nvidia-smi timed out")
+	f.mon.Sample(context.Background())
+	sample, err = good, nil
+	sample.Processes = []hardware.GPUProcessUsage{{PID: 502, VRAMBytes: 64 << 30}}
+	if snap := f.mon.Sample(context.Background()); snap.LastKillReason != DenyVRAMExceeded || len(f.killed()) != 1 {
+		t.Fatalf("after a gap: %+v", snap)
+	}
+}
+
 func TestResourceMonitorTrackingValidationAndSamplingCycle(t *testing.T) {
 	f := newMonitorFixture(t, &scriptedSampler{}, nil)
 	lease := f.grantLease()
