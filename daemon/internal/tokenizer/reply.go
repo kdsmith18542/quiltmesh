@@ -48,6 +48,11 @@ func (t *Tokenizer) DecodeReply(prompt, output []uint64) (Reply, error) {
 			return t.decodeMuse(output)
 		}
 	}
+	if _, ok := t.addedID("<|content_thinking|>"); ok {
+		if _, ok := t.addedID("<|content_text|>"); ok {
+			return t.decodeInkling(output)
+		}
+	}
 	for _, m := range thinkingMarkers {
 		open, ok := t.addedID(m.open)
 		if !ok {
@@ -209,6 +214,56 @@ func (t *Tokenizer) decodeMuse(output []uint64) (Reply, error) {
 	return Reply{
 		Thinking: strings.TrimLeftFunc(thinking.String(), unicode.IsSpace),
 		Text:     strings.TrimLeftFunc(text.String(), unicode.IsSpace),
+	}, nil
+}
+
+// decodeInkling reads the labelled content blocks Inkling 2 Mini writes.
+// Reasoning sits between <|content_thinking|> and <|end_message|>, the answer
+// between <|content_text|> and <|end_message|>; role and end-of-sampling
+// markers are not content. Output without those markers is plain text.
+func (t *Tokenizer) decodeInkling(output []uint64) (Reply, error) {
+	thinkingTok, _ := t.addedID("<|content_thinking|>")
+	textTok, _ := t.addedID("<|content_text|>")
+	endTok, hasEnd := t.addedID("<|end_message|>")
+	const (
+		modeNone = iota
+		modeThinking
+		modeText
+	)
+	mode, sawMarker := modeNone, false
+	var thoughts, answer []uint64
+	for _, id := range output {
+		switch {
+		case id == thinkingTok:
+			mode, sawMarker = modeThinking, true
+		case id == textTok:
+			mode, sawMarker = modeText, true
+		case hasEnd && id == endTok:
+			mode = modeNone
+		case mode == modeThinking:
+			thoughts = append(thoughts, id)
+		case mode == modeText:
+			answer = append(answer, id)
+		}
+	}
+	if !sawMarker {
+		text, err := t.Decode(output)
+		if err != nil {
+			return Reply{}, err
+		}
+		return Reply{Text: strings.TrimLeftFunc(text, unicode.IsSpace)}, nil
+	}
+	thought, err := t.Decode(thoughts)
+	if err != nil {
+		return Reply{}, err
+	}
+	text, err := t.Decode(answer)
+	if err != nil {
+		return Reply{}, err
+	}
+	return Reply{
+		Thinking: strings.TrimLeftFunc(thought, unicode.IsSpace),
+		Text:     strings.TrimLeftFunc(text, unicode.IsSpace),
 	}, nil
 }
 
