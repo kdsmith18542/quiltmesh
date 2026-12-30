@@ -15,7 +15,7 @@ with the evidence. Detailed evidence lives in
   pipeline slices within their chosen share (06 #60), with capped CPU-only maintainer
   nodes as a fallback; DeepSeek-class MoE is the long-term target (06 #45).
 
-Released: [v0.1.0-alpha.12](https://github.com/kdsmith18542/quiltmesh/releases/tag/v0.1.0-alpha.12)
+Released: [v0.1.0-alpha.13](https://github.com/kdsmith18542/quiltmesh/releases/tag/v0.1.0-alpha.13)
 (unsigned installers; Shared inference is included, off until you turn it on).
 
 ## Pre-Phase 0 — Stack spikes
