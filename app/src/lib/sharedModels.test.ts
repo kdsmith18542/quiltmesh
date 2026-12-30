@@ -128,12 +128,22 @@ describe('Shared chat copy', () => {
 });
 
 describe('shared model helpers', () => {
-  it('maps the planned model to the tracker capacity entry', () => {
+  it('maps the planned models to the tracker capacity entries in fill order', () => {
     const cap: ApiCapacity = {
-      models: [model()],
+      models: [
+        model({ layers: 36 }),
+        model({ layers: 40 }),
+        model({ layers: 47 }),
+        model({ layers: 52 }),
+        model({ layers: 32 }),
+      ],
       donors: { helping: 2, busy: 0, fetching: 0, waiting: 0 },
     };
     expect(capacityForModel('qwen3-8b-q4km', cap)?.layers).toBe(36);
+    expect(capacityForModel('qwen4-35b-a3b-q4km', cap)?.layers).toBe(40);
+    expect(capacityForModel('glm-4.7-flash-q4km', cap)?.layers).toBe(47);
+    expect(capacityForModel('muse-glimmer-1.5-30b-q4k', cap)?.layers).toBe(52);
+    expect(capacityForModel('qwen3.5-9b-q4km', cap)?.layers).toBe(32);
     expect(capacityForModel('qwen3-0.6b-q8', cap)).toBeUndefined();
   });
 
