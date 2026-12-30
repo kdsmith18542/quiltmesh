@@ -27,6 +27,7 @@ import (
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/audit"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/cache"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/download"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/gguf"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
@@ -1269,7 +1270,11 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 	}
 	maxTokens := req.MaxTokens
 	if maxTokens == 0 {
-		maxTokens = 256
+		if isPlanned {
+			maxTokens = chainplan.MaxReplyTokens
+		} else {
+			maxTokens = 256
+		}
 	}
 	if maxTokens > sharedproto.MaxTokensPerFrame {
 		writeError(w, http.StatusBadRequest, "maxTokens too large")
@@ -1277,11 +1282,19 @@ func (s *Server) handleSharedChatText(w http.ResponseWriter, r *http.Request) {
 	}
 	maxContext := req.MaxContext
 	if maxContext == 0 {
-		maxContext = 1024
+		if isPlanned {
+			maxContext = chainplan.ContextTokens
+		} else {
+			maxContext = 1024
+		}
 	}
 	deadlineMs := req.DeadlineMs
 	if deadlineMs == 0 {
-		deadlineMs = 60000
+		if isPlanned {
+			deadlineMs = sharedproto.MaxDeadlineMs
+		} else {
+			deadlineMs = 60000
+		}
 	}
 	manifestSigned := entry.Signed
 	if isPlanned {

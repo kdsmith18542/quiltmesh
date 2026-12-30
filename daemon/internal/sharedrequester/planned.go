@@ -455,7 +455,7 @@ func (s *Service) fetchPlannedRoute(ctx context.Context, m chainplan.Model, tick
 		}
 		var resp tracker.ChainResponse
 		err := s.trackers.Ask(ctx, base, s.HTTP, func(ctx context.Context, cli *tracker.Client) (err error) {
-			resp, err = cli.Chain(ctx, m.Manifest, tk, exclude, again)
+			resp, err = cli.Chain(ctx, m.Manifest, tk, exclude, again, chainplan.ContextTokens)
 			return err
 		})
 		if err != nil {
@@ -518,6 +518,9 @@ func (s *Service) checkChainStages(m chainplan.Model, stages []tracker.ChainStag
 		h := st.Announce.Hint
 		if h.Manifest != m.Manifest || h.Stage != tracker.ChainStageID {
 			return nil, errors.New("stage announcement is for another model or stage")
+		}
+		if uint64(h.ContextMax) < chainplan.ContextTokens {
+			return nil, errors.New("stage donor supports too little context")
 		}
 		if s.Denied != nil && s.Denied(h.DonorID) {
 			return nil, errors.New("stage donor is denied")
@@ -618,6 +621,9 @@ func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, excl
 			}
 			h := ann.Hint
 			if h.Manifest != m.Manifest || h.Stage != tracker.ChainStageID {
+				continue
+			}
+			if uint64(h.ContextMax) < chainplan.ContextTokens {
 				continue
 			}
 			if s.Denied != nil && s.Denied(h.DonorID) || slices.Contains(exclude, h.DonorID) {

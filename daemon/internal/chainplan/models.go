@@ -16,7 +16,9 @@ import (
 )
 
 const (
-	ContextTokens  = 4096
+	// ContextTokens is the Shared-mode chat context. It was 4,096 in the
+	// first version.
+	ContextTokens  = 8192
 	MaxReplyTokens = 1024
 	// OverheadBytes is the memory a stage needs beyond its tensors and KV cache.
 	OverheadBytes = 512 << 20

@@ -48,6 +48,7 @@ type chainAsk struct {
 	manifest, ticket string
 	exclude          []string
 	again            []chainplan.Stage // the chat's last route, to use again if it is free
+	context          uint64            // least context the requester needs; 0 for any
 	addr             string
 }
 
@@ -59,6 +60,14 @@ func parseChainAsk(r *http.Request) (chainAsk, error) {
 	ask := chainAsk{manifest: q.Get("man"), ticket: q.Get("ticket")}
 	if !routeManRE.MatchString(ask.manifest) {
 		return chainAsk{}, errors.New("bad manifest digest")
+	}
+	if len(q["context"]) > 1 {
+		return chainAsk{}, errors.New("bad chain context")
+	}
+	if raw := q.Get("context"); raw != "" {
+		if ask.context, err = strconv.ParseUint(raw, 10, 64); err != nil || ask.context == 0 || ask.context > (1<<24) {
+			return chainAsk{}, errors.New("bad chain context")
+		}
 	}
 	if len(q["exclude"]) > 1 {
 		return chainAsk{}, errors.New("bad excluded donors")
@@ -250,7 +259,7 @@ func (t *Tracker) proposeChain(ctx context.Context, m chainplan.Model, ask chain
 			}
 			continue
 		}
-		if needed := missingDonors(m, donors, ask.exclude); needed > 0 {
+		if needed := missingDonors(m, donors, ask.exclude, ask.context); needed > 0 {
 			t.dropTicket(turn.tk)
 			return ChainResponse{Reason: reasonNoRoute, Needed: needed}, true
 		}
@@ -290,7 +299,7 @@ func planInLine(layers int, donors []chainDonor, turn chainTurn, ask chainAsk) [
 	}
 	var free []chainplan.Donor
 	for _, d := range donors {
-		if d.free() {
+		if d.free() && d.contextCovers(ask.context) {
 			free = append(free, d.planned())
 		}
 	}
@@ -349,11 +358,11 @@ func stageDonors(stages []chainplan.Stage) []string {
 
 // missingDonors returns 0 when helping, busy and held donors together have a
 // route, and otherwise an estimate, at least 1, of the donors still needed.
-func missingDonors(m chainplan.Model, donors []chainDonor, exclude []string) int {
+func missingDonors(m chainplan.Model, donors []chainDonor, exclude []string, contextTokens uint64) int {
 	var all []chainplan.Donor
 	var held []chainplan.Coverage
 	for _, d := range donors {
-		if !slices.Contains(exclude, d.id) {
+		if !slices.Contains(exclude, d.id) && d.contextCovers(contextTokens) {
 			all = append(all, d.planned())
 			held = append(held, chainplan.Coverage{Run: d.run, Volunteer: !d.maintainer})
 		}
@@ -425,7 +434,7 @@ func (t *Tracker) waitInLine(tk *chainTicket, ask chainAsk) ChainResponse {
 	return ChainResponse{Ticket: tk.id, Position: i + 1, RetrySeconds: int(chainRetry / time.Second)}
 }
 
-func (c *Client) chainRequest(ctx context.Context, method, man, ticket string, exclude []string, again []chainplan.Stage, out any) error {
+func (c *Client) chainRequest(ctx context.Context, method, man, ticket string, exclude []string, again []chainplan.Stage, contextTokens uint64, out any) error {
 	q := url.Values{"man": {man}}
 	if ticket != "" {
 		q.Set("ticket", ticket)
@@ -436,6 +445,9 @@ func (c *Client) chainRequest(ctx context.Context, method, man, ticket string, e
 	if len(again) > 0 {
 		q.Set("again", formatStages(again))
 	}
+	if contextTokens > 0 {
+		q.Set("context", strconv.FormatUint(contextTokens, 10))
+	}
 	hreq, err := http.NewRequestWithContext(ctx, method, c.BaseURL+"/v0/chain?"+q.Encode(), nil)
 	if err != nil {
 		return err
@@ -445,14 +457,16 @@ func (c *Client) chainRequest(ctx context.Context, method, man, ticket string, e
 
 // Chain asks for a route that runs the whole model without the excluded
 // donors. ticket is the one from the last answer, or "". again is a route to use
-// if its donors are free, or nil; trackers that do not know it ignore it.
-func (c *Client) Chain(ctx context.Context, man, ticket string, exclude []string, again []chainplan.Stage) (ChainResponse, error) {
+// if its donors are free, or nil. contextTokens is the least context the
+// requester needs (0 for any); trackers that do not know these fields ignore
+// them.
+func (c *Client) Chain(ctx context.Context, man, ticket string, exclude []string, again []chainplan.Stage, contextTokens uint64) (ChainResponse, error) {
 	var resp ChainResponse
-	return resp, c.chainRequest(ctx, http.MethodGet, man, ticket, exclude, again, &resp)
+	return resp, c.chainRequest(ctx, http.MethodGet, man, ticket, exclude, again, contextTokens, &resp)
 }
 
 // LeaveChain gives up a ticket's place in line or held route.
 func (c *Client) LeaveChain(ctx context.Context, man, ticket string) error {
 	var resp struct{}
-	return c.chainRequest(ctx, http.MethodDelete, man, ticket, nil, nil, &resp)
+	return c.chainRequest(ctx, http.MethodDelete, man, ticket, nil, nil, 0, &resp)
 }

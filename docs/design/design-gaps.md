@@ -125,11 +125,11 @@ while typing.
    nodes cover small models; the launch model list is chosen for the
    donors expected.
 3. **Long context.** ONNX slice state is fixed-shape and tested to 512
-   slots; stage chains take a context size per reply and are tested up to
-   4,096 tokens.
-   Needed: per-route context limits advertised by routes (moe-pipeline
-   proposal), dynamic KV in the slice runtime, and targets of 8k, then
-   32k tokens.
+   slots; stage chains take a context size per reply. Shared chats now use
+   8,192 tokens of context, and donors whose announced context is smaller
+   are left out of routes.
+   Needed: per-route context limits shown to the user, dynamic KV in the
+   slice runtime, and the next target of 32k tokens.
 4. **Mixed backends in one route.** CPU, CUDA, Vulkan and Metal donors
    give slightly different numbers. Spot-check tolerances, fingerprints
    (T7) and sampling must hold across backends.

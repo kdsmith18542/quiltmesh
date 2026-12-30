@@ -275,7 +275,7 @@ ran through the daemon's Shared chat path with two GPUs on different
 hosts, automatic slices, a test tracker and the public relay; draft guessing
 matched text with it off and cut decode time 1.3–2.2 times. MoE models
 through the whole app,
-and contexts over 4,096 tokens, remain open.
+and contexts over 8,192 tokens, remain open.
 
 Live tracker on 23 Dec 2026: 10 models seeded; Qwen3 8B has ordinary and
 maintainer chain route hints, and the development rollout has shown full

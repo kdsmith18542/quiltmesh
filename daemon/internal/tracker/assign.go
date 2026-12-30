@@ -288,6 +288,13 @@ type chainDonor struct {
 	rttMs      uint64 // stated round trip to the relay while helping, or 0
 	caps       string // capability class while helping
 	chats      int    // served already while helping
+	contextMax uint32 // greatest context stated while helping
+}
+
+// contextCovers reports whether the donor stated enough context for a request
+// that needs contextTokens; 0 means the request has no minimum.
+func (d chainDonor) contextCovers(contextTokens uint64) bool {
+	return contextTokens == 0 || uint64(d.contextMax) >= contextTokens
 }
 
 // chainDonorsLocked drops what has expired and returns every live donor.
@@ -307,7 +314,7 @@ func (t *Tracker) chainDonorsLocked(now time.Time) []chainDonor {
 				continue
 			}
 			d := chainDonor{id: h.DonorID, state: donorHelping, run: run, maintainer: e.maintainer, relayURL: h.RelayURL, held: t.heldLocked(h.DonorID, steady),
-				rttMs: h.RTTMs, caps: h.CapsClass, chats: int(min(h.QueuePosition, 1<<10))}
+				rttMs: h.RTTMs, caps: h.CapsClass, chats: int(min(h.QueuePosition, 1<<10)), contextMax: h.ContextMax}
 			if r := t.donors[h.DonorID]; r != nil && r.promised(now) {
 				d.promise = r.promise.run
 			}

@@ -199,7 +199,7 @@ func (h *plannedHarness) hint(donor, start, end int, now time.Time) tracker.Rout
 		Manifest: h.model.Manifest, Stage: tracker.ChainStageID,
 		RelayURL: h.relayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID, CapsClass: h.caps[donor],
 		LayerStart: uint32(start), LayerEnd: uint32(end),
-		MemoryBytes: 64, ContextMax: 4096, MaxBatch: 1,
+		MemoryBytes: 64, ContextMax: chainplan.ContextTokens, MaxBatch: 1,
 		LeaseExpiresMs: now.Add(time.Hour).UnixMilli(), ExpiresAtMs: now.Add(time.Hour).UnixMilli(),
 	}
 	ann, err := tracker.SignRouteAnnounce(hint, h.keys[donor], now)
@@ -957,7 +957,7 @@ func TestPlannedChainReportsMaintainer(t *testing.T) {
 	hint := tracker.RouteHint{
 		Manifest: h.model.Manifest, Stage: tracker.ChainStageID, DonorID: donorID,
 		RelayURL: h.relayURL, RelayTicket: route.RelayTicket, SessionID: route.SessionID,
-		LayerStart: 0, LayerEnd: 4, MemoryBytes: 64, ContextMax: 4096, MaxBatch: 1,
+		LayerStart: 0, LayerEnd: 4, MemoryBytes: 64, ContextMax: chainplan.ContextTokens, MaxBatch: 1,
 		LeaseExpiresMs: now.Add(time.Hour).UnixMilli(), ExpiresAtMs: now.Add(time.Hour).UnixMilli(),
 	}
 	cert := rolecert.Certificate{

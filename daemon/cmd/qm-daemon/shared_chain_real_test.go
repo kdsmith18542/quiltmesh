@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -255,6 +256,64 @@ func TestRealChainServesChatsTogether(t *testing.T) {
 		t.Error("no donor was listed while it served a chat")
 	}
 	t.Logf("a donor was listed with up to %d chats", most.Load())
+}
+
+// A prompt longer than the old 4,096-token Shared limit reaches the stages and
+// gets an answer.
+func TestRealChainServesLongContext(t *testing.T) {
+	c := startRealChain(t, false)
+	waitTrackerRoutes(t, c.tracker, c.model.Manifest, "", 2)
+	prompt := make([]uint64, 4200)
+	for i := range prompt {
+		prompt[i] = uint64(300 + (7*i*i+13*i)%20000)
+	}
+	// The supervisor keeps reporting that the user is away; the report expires
+	// after 90 s otherwise and the idle guard would end the stage.
+	reportIdle := func(d *realChainDonor) {
+		req, err := http.NewRequest(http.MethodPut, d.cfg.URL+"/api/idle", strings.NewReader(`{"idleSeconds":600}`))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+d.cfg.Token)
+		req.Header.Set("Content-Type", "application/json")
+		if resp, err := c.client.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}
+	stopIdle := make(chan struct{})
+	defer close(stopIdle)
+	for _, d := range c.donors {
+		reportIdle(d)
+	}
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopIdle:
+				return
+			case <-ticker.C:
+				for _, d := range c.donors {
+					reportIdle(d)
+				}
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	started := time.Now()
+	resp, err := c.requester.RequestPlannedChain(ctx, sharedrequester.PlannedRequest{
+		Model: c.model, TemplateHash: c.entry.Manifest.Tokenizer.TemplateHash, PromptTokens: prompt,
+		MaxTokens: 8, DeadlineMs: 300000, Sampling: sharedrequester.Sampling{TopPMilli: 1000},
+		OnConnect: func() { started = time.Now() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.OutputTokens) == 0 {
+		t.Fatal("long prompt got an empty reply")
+	}
+	t.Logf("4200-token prompt answered in %v", time.Since(started).Round(time.Millisecond))
 }
 
 func TestRealChainKeepsAChatWarm(t *testing.T) {

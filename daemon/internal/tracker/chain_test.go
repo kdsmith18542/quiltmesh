@@ -154,7 +154,7 @@ func TestChainReturnsSignedStages(t *testing.T) {
 	c.list(testKey(t), 0, 20)
 	c.list(testKey(t), 10, 30)
 	c.list(testKey(t), 25, 36)
-	resp, err := c.cli.Chain(context.Background(), testMan(), "", nil, nil)
+	resp, err := c.cli.Chain(context.Background(), testMan(), "", nil, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +171,47 @@ func TestChainReturnsSignedStages(t *testing.T) {
 	}
 	if at != 36 || len(resp.Stages) != 3 || len(resp.Ticket) != 32 {
 		t.Fatalf("chain = %+v", resp)
+	}
+}
+
+func TestChainLeavesOutDonorsWithTooLittleContext(t *testing.T) {
+	c := newLineTest(t)
+	announce := func(key ed25519.PrivateKey, start, end uint32, contextMax uint32) {
+		h := c.hint(start, end)
+		h.ContextMax = contextMax
+		if err := c.announce(key, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := testKey(t), testKey(t)
+	announce(first, 0, 18, 8192)
+	announce(second, 18, 36, 4096)
+	if resp := c.ask("10.0.0.1", ""); len(resp.Stages) != 2 {
+		t.Fatalf("with no context need a route was not made: %+v", resp)
+	} else {
+		c.leave(resp.Ticket)
+	}
+	path := chainPath("") + "&context=8192"
+	var resp ChainResponse
+	code, raw, err := c.from("10.0.0.2", http.MethodGet, path, nil)
+	if err != nil || code != http.StatusOK || json.Unmarshal(raw, &resp) != nil {
+		t.Fatalf("ask with context: code=%d body=%s err=%v", code, raw, err)
+	}
+	if resp.Reason != "no_route" || resp.Needed < 1 || len(resp.Stages) != 0 {
+		t.Fatalf("short context donor was usable: %+v", resp)
+	}
+	announce(second, 18, 36, 8192)
+	resp = ChainResponse{}
+	code, raw, err = c.from("10.0.0.3", http.MethodGet, path, nil)
+	if err != nil || code != http.StatusOK || json.Unmarshal(raw, &resp) != nil {
+		t.Fatalf("ask after relist: code=%d body=%s err=%v", code, raw, err)
+	}
+	if resp.Reason != "" || len(resp.Stages) != 2 {
+		t.Fatalf("route after both donors cover the context = %+v", resp)
+	}
+	code, _, err = c.from("10.0.0.4", http.MethodGet, chainPath("")+"&context=0", nil)
+	if err != nil || code != http.StatusBadRequest {
+		t.Fatalf("context=0: code=%d err=%v, want 400", code, err)
 	}
 }
 
@@ -442,7 +483,7 @@ func TestHeldDonorIsHeldForEveryModel(t *testing.T) {
 		}
 	}
 	c.askRoute("10.0.0.1", "")
-	resp, err := c.cli.Chain(context.Background(), other.Manifest, "", nil, nil)
+	resp, err := c.cli.Chain(context.Background(), other.Manifest, "", nil, nil, 0)
 	if err != nil || resp.Position != 1 {
 		t.Fatalf("other model = %+v err=%v", resp, err)
 	}
@@ -1060,7 +1101,7 @@ func TestChainGivesAChatItsDonorsAgain(t *testing.T) {
 	ask := func(want, exclude []string) []string {
 		t.Helper()
 		again := []chainplan.Stage{{DonorID: want[0], Start: 0, End: 18}, {DonorID: want[1], Start: 18, End: 36}}
-		resp, err := c.cli.Chain(context.Background(), testMan(), "", exclude, again)
+		resp, err := c.cli.Chain(context.Background(), testMan(), "", exclude, again, 0)
 		if err != nil || len(resp.Stages) != 2 {
 			t.Fatalf("%+v, %v", resp, err)
 		}
