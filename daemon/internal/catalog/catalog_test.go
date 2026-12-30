@@ -12,8 +12,8 @@ func TestLoadBuiltInCatalogue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 13 {
-		t.Fatalf("got %d catalogue entries, want 13", len(entries))
+	if len(entries) != 14 {
+		t.Fatalf("got %d catalogue entries, want 14", len(entries))
 	}
 	ids := map[string]bool{}
 	for _, e := range entries {
@@ -38,7 +38,7 @@ func TestLoadBuiltInCatalogue(t *testing.T) {
 		"gemma-4-26b-a4b-q4_0", "glm-4.7-flash-q4km", "nemotron-3-nano-omni-q4km",
 		"qwen4-35b-a3b-q4km", "gpt-oss-20b-mxfp4", "mistral-small-4-119b-q4km",
 		"nemotron-3.5-super-vl-120b-q4_0", "gpt-oss-120b-mxfp4",
-		"qwen3.5-9b-q4km", "muse-glimmer-1.5-30b-q4k",
+		"qwen3.5-9b-q4km", "muse-glimmer-1.5-30b-q4k", "kimi-linear-48b-a3b-q4km",
 	}
 	for _, id := range wantIDs {
 		if !ids[id] {
@@ -91,9 +91,15 @@ func TestBuiltInCatalogueHasSignedTokenizerAssets(t *testing.T) {
 				t.Fatalf("%s tokenizer spec = %+v", e.ID, tok)
 			}
 			for _, f := range tok.Files {
-				if len(f.Sources) != 2 || !strings.HasPrefix(f.Sources[0], "https://huggingface.co/") ||
-					!strings.Contains(f.Sources[0], "/resolve/") || f.Sources[1] != "https://mirror.quiltmesh.com/m/"+f.SHA256 {
-					t.Fatalf("%s tokenizer file sources = %+v", e.ID, f.Sources)
+				// Converted files (Kimi Linear's tokenizer.json) have no
+				// upstream copy and are served from the project mirror only.
+				mirror := "https://mirror.quiltmesh.com/m/" + f.SHA256
+				if len(f.Sources) < 1 || len(f.Sources) > 2 || f.Sources[len(f.Sources)-1] != mirror {
+					t.Fatalf("%s tokenizer file sources = %+v, want project mirror last", e.ID, f.Sources)
+				}
+				if len(f.Sources) == 2 && (!strings.HasPrefix(f.Sources[0], "https://huggingface.co/") ||
+					!strings.Contains(f.Sources[0], "/resolve/")) {
+					t.Fatalf("%s tokenizer file upstream = %q", e.ID, f.Sources[0])
 				}
 			}
 			continue
