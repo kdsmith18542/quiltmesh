@@ -2,26 +2,25 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.11
+## New since alpha.12
 
-- **Shared mode can run models together with other people.** Turn it on in
-  Share & donate and chat with a model whose layers are spread over several
-  PCs. The PCs that help with a chat can read it, so keep private things in
-  Local chats. This is new and there are few helpers: a model may not be
-  ready, and answers can be slow.
-- **Your PC can help.** Set a share from 0 to 100% and Quiltmesh holds a piece
-  of a model for others within it. This is for people aged 18 or over, on
-  Windows and Linux. If you raised the share in an older version, it takes
-  effect now.
-- **Internet limits** from 0 to 100% of your measured connection.
-- **Longer Local chats:** up to 32,768 tokens on a graphics card with 6 GB or
-  more, up to 8,192 on the processor.
-- **Many repairs** to downloads, starting with damaged files, and graphics
-  memory use on Windows.
+- **Three more models in Shared mode:** Muse Glimmer 1.5 30B, Qwen3.5 9B and
+  Kimi Linear 48B A3B join Qwen3 8B, Qwen4 35B A3B and GLM-4.7-Flash. Shared
+  chats can now use up to 8,192 tokens of context (up from 4,096), with up to
+  1,024 tokens per reply.
+- **Several chats at once per helper.** A helper that has room for more chats
+  can keep serving another person instead of showing busy after one.
+- **Faster first use on graphics cards for split models:** each stage prepares
+  its graphics programs at start and keeps a program cache between stages.
+- **Windows graphics-card donors** now use the card inside the confined stage
+  sandbox, and clean Windows installs include the Visual C++ runtime for Local
+  chat and sharing. (Found while testing fresh Windows 11 spots.)
+- **Inkling 2 Mini** is in the model catalogue for Local chat. Shared mode does
+  not serve it yet.
 
 Alpha.7 and newer update to this version from inside the app on Windows and
 Linux. From alpha.6 or older, install it by hand. The app shows its version as
-0.1.12.
+0.1.13.
 
 ## What works
 
@@ -40,12 +39,14 @@ Linux. From alpha.6 or older, install it by hand. The app shows its version as
 
 ## Limits of this alpha
 
-- Three models work in Shared mode: Qwen3 8B, Qwen4 35B A3B and GLM-4.7-Flash.
+- Six models work in Shared mode: Qwen3 8B, Qwen4 35B A3B, GLM-4.7-Flash,
+  Muse Glimmer 1.5 30B, Qwen3.5 9B and Kimi Linear 48B A3B. Shared mode keeps
+  a request within 8,192 tokens of context and 1,024 tokens per reply.
 - A Mac can use Shared mode but cannot help run models yet.
 - Sharing your downloaded models waits until the PC has been idle for 5
   minutes, unless you choose "Always".
-- Graphics-card support is new: tested on an NVIDIA GTX 1080 on Linux;
-  Windows, AMD, Intel and Mac graphics are untested so far. Reports welcome.
+- Graphics-card support is new: tested on NVIDIA cards; AMD, Intel and Mac
+  graphics are untested so far. Reports welcome.
 - Updating from inside the app is new and has had little testing. On a Mac,
   install new versions by hand.
 
