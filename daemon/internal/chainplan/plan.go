@@ -34,8 +34,9 @@ const (
 const wantedVolunteers = 2
 
 // maxVolunteers is the depth Assign then adds copies up to: extra copies let a
-// model answer more people at once.
-const maxVolunteers = 64
+// model answer more people at once. The tracker lists at most 1024 peers per
+// manifest, so this lets every live helper take a copy.
+const maxVolunteers = 1024
 
 // Places is how many chats a donor serves at once if its memory has room for them.
 const Places = 4
