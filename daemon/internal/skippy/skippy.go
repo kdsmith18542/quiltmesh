@@ -130,11 +130,14 @@ func samplingRequest(model string, job Job, tokens []uint64) map[string]any {
 const KeepIdle = 5 * time.Minute
 
 // While one chat's prompt is computed in slices of so many tokens, the others wait
-// for the slice in work before their next word. A graphics card needs larger ones
-// to be quick.
+// for the slice in work before their next word. A graphics card uses smaller
+// slices: a Qwen3 8B activation is 8 KiB a token, so 16 tokens fit the 256 KiB
+// padded wire bucket while 32 tokens cross into the 1 MiB bucket. On a two-card
+// 8B chain, 32/64/128-token slices stalled other chats for about 6 s; 16-token
+// slices limited the stall to 0.3-0.5 s and finished the long prompt faster.
 const (
 	cpuPromptSlice = 32
-	gpuPromptSlice = 128
+	gpuPromptSlice = 16
 )
 
 // keepFlag is the Skippy option that a stage needs to be allowed to keep

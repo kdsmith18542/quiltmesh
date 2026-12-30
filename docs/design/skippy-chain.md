@@ -239,7 +239,7 @@ across hardware, so a mismatch is judged with a tolerance.
 |---|---|
 | `sharedproto` | chain fields on stage offer and accept; link assignment and ready messages; digests in stage receipts |
 | `sharedrequester` | plan and verify a chain, verify donor keys and ranges, hand out links, wait in line, retry once before text |
-| `qm-daemon` donor | bridge worker ports to links; worker lifecycle; automatic tracker-assigned slices; a per-donor warm stage pool reuses a loaded Skippy worker across replies for the same stage geometry (5 min idle); up to four chats share one loaded stage when memory allows (taking turns, with 32-token CPU and 128-token GPU prompt slices); the worker's own listener ports stay allowed for its readiness probe |
+| `qm-daemon` donor | bridge worker ports to links; worker lifecycle; automatic tracker-assigned slices; a per-donor warm stage pool reuses a loaded Skippy worker across replies for the same stage geometry (5 min idle); up to four chats share one loaded stage when memory allows (taking turns, with 32-token CPU and 16-token GPU prompt slices); the worker's own listener ports stay allowed for its readiness probe |
 | `governor/supervisor` | more than one bind port (the first stage serves an API and receives the return) |
 | Skippy fork | requester-chosen ranges in the planner (`--split-at`, `--run-id`) and a known file digest (`--source-sha256`); warm prompt labels and idle forgetting; kept draft context under `prompt_cache_key`; release builds for Linux (CUDA, Vulkan, CPU), pinned by hash |
 | Docs | amend 06 #51; SPEC §6 and §10, 09 and the assignment design for the new messages |
