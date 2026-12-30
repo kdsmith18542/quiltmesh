@@ -1845,6 +1845,20 @@ func evalBinary(op string, l, r any) (any, error) {
 				}
 			}
 		}
+		if lf, ok := numberValue(l); ok {
+			if rf, ok := numberValue(r); ok {
+				switch op {
+				case "<":
+					return lf < rf, nil
+				case "<=":
+					return lf <= rf, nil
+				case ">":
+					return lf > rf, nil
+				case ">=":
+					return lf >= rf, nil
+				}
+			}
+		}
 		ls, lok := l.(string)
 		rs, rok := r.(string)
 		if !lok || !rok {
@@ -2423,6 +2437,28 @@ func applyFilter(name string, base any, args []any, kwargs map[string]any) (any,
 			return nil, fmt.Errorf("%w: tojson", ErrTemplateUnsupported)
 		}
 		return strings.TrimSuffix(raw.String(), "\n"), nil
+	case "float":
+		if len(args) != 0 {
+			return nil, fmt.Errorf("%w: float", ErrTemplateUnsupported)
+		}
+		switch b := base.(type) {
+		case int64:
+			return float64(b), nil
+		case int:
+			return float64(b), nil
+		case float64:
+			return b, nil
+		case string:
+			f, err := strconv.ParseFloat(strings.TrimSpace(b), 64)
+			if err != nil {
+				return float64(0), nil
+			}
+			return f, nil
+		case tplUndefined, nil:
+			return float64(0), nil
+		default:
+			return nil, fmt.Errorf("%w: float", ErrTemplateUnsupported)
+		}
 	case "string":
 		return toString(base), nil
 	case "replace":

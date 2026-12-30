@@ -79,6 +79,24 @@ func TestChatTemplateSubsetSlicesFiltersAndNamespace(t *testing.T) {
 	}
 }
 
+func TestChatTemplateFloatFilterAndComparisons(t *testing.T) {
+	tpl, err := parseTemplate(`{%- set effort = "0.9"|float -%}
+{{- effort }},{{- 1|float + 0.25 }},{{- "bad"|float -}}|
+{%- if effort < 0.0 or effort > 0.99 -%}bad
+{%- elif 0.2 <= effort and 1 > 0.5 -%}ok
+{%- endif -%}`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got, err := tpl.render(nil, ChatOptions{})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got != "0.9,1.25,0.0|ok" {
+		t.Fatalf("render = %q", got)
+	}
+}
+
 func TestChatTemplateServiceEncodeChatUsesPinnedTemplate(t *testing.T) {
 	syn := syntheticTokenizer(t)
 	files := map[string][]byte{
