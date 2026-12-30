@@ -58,6 +58,11 @@ for f in "$SRC"/*; do
   esac
 done
 test -f "$OUT/llama-server" || test -f "$OUT/llama-server.exe"
+if [ "$1" = windows ]; then
+  # llama-server and its DLLs link against the Visual C++ runtime, which a
+  # clean Windows install lacks.
+  "$(dirname "$0")/add-vc-runtime.sh" "$OUT"
+fi
 if [ -n "$GPU_ASSET" ]; then
   curl -fsSL --retry 3 -o "$WORK/$GPU_ASSET" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/$GPU_ASSET"
   echo "$GPU_SHA  $WORK/$GPU_ASSET" | sha256sum -c -
