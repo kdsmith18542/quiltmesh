@@ -75,6 +75,12 @@ jobs:
       - name: Add the Visual C++ runtime beside the transfer sidecar
         if: inputs.label == 'windows'
         run: |
+          # Keep a separate copy for the app root: Tauri's resource bundler
+          # does not copy one source file to both a folder and the root.
+          mkdir -p app/src-tauri/vc-runtime
+          for dll in vcruntime140.dll vcruntime140_1.dll msvcp140.dll vcomp140.dll; do
+            cp "app/src-tauri/llama/$dll" "app/src-tauri/vc-runtime/$dll"
+          done
           cat > app/src-tauri/tauri.windows.conf.json <<'JSON'
           {
             "bundle": {
@@ -82,10 +88,10 @@ jobs:
                 "llama/": "llama/",
                 "skippy/": "skippy/",
                 "skippy-vulkan/": "skippy-vulkan/",
-                "llama/vcruntime140.dll": "vcruntime140.dll",
-                "llama/vcruntime140_1.dll": "vcruntime140_1.dll",
-                "llama/msvcp140.dll": "msvcp140.dll",
-                "llama/vcomp140.dll": "vcomp140.dll"
+                "vc-runtime/vcruntime140.dll": "vcruntime140.dll",
+                "vc-runtime/vcruntime140_1.dll": "vcruntime140_1.dll",
+                "vc-runtime/msvcp140.dll": "msvcp140.dll",
+                "vc-runtime/vcomp140.dll": "vcomp140.dll"
               }
             }
           }
