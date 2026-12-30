@@ -21,6 +21,9 @@ const (
 	// over chatLayers layers to wait for.
 	chatMicros = 5_000
 	chatLayers = 16
+	// headLayers is how many layers' time the last stage takes to turn the result
+	// into words. In Qwen3 8B that part is as large as 4.4 layers.
+	headLayers = 4
 	// UnknownRTTMs is what a donor that states no relay round trip is taken to
 	// have. It is a slow one, so that leaving it out gains nothing.
 	UnknownRTTMs = 160
@@ -77,6 +80,16 @@ func (d Donor) queueMicros() int64 {
 	return int64(min(max(d.Chats, 0), 2*Places)) * (chatMicros + chatLayers*layerMicros(d.Caps))
 }
 
+// stagePrice is what the donor adds to a pass by running stage s of a chain over
+// all layers.
+func (d Donor) stagePrice(s Stage, layers int) int64 {
+	n := s.End - s.Start
+	if s.End == layers {
+		n += headLayers
+	}
+	return d.price(n)
+}
+
 // Again reports whether donors can run exactly these stages, those of an
 // earlier chain, on one relay.
 func Again(layers int, donors []Donor, stages []Stage) bool {
@@ -119,7 +132,7 @@ func Fastest(layers int, donors []Donor) ([]Stage, bool) {
 		for _, d := range usable {
 			for _, s := range best.stages[:best.n] {
 				if d.ID == s.DonorID && d.RelayURL == best.relay {
-					best.micros += d.price(s.End - s.Start)
+					best.micros += d.stagePrice(s, layers)
 				}
 			}
 		}
@@ -203,7 +216,7 @@ func (s *timedSearch) chains(layers int, group []Donor, best *timedPlan) (twice,
 	for _, d := range group {
 		hop, layer = min(hop, d.price(0)), min(layer, layerMicros(d.Caps))
 	}
-	atLeast := func(stages int) int64 { return int64(stages)*hop + int64(layers)*layer }
+	atLeast := func(stages int) int64 { return int64(stages)*hop + int64(layers+headLayers)*layer }
 	if atLeast(max(2, shortest)) >= best.micros {
 		return twice, cut
 	}
@@ -228,7 +241,7 @@ func (s *timedSearch) chains(layers int, group []Donor, best *timedPlan) (twice,
 				if d.Start > at || d.End <= at {
 					continue
 				}
-				next := timedStep{micros: d.price(layers - at), end: layers, ok: d.End == layers}
+				next := timedStep{micros: d.stagePrice(Stage{Start: at, End: layers}, layers), end: layers, ok: d.End == layers}
 				if k > 0 {
 					c := 0
 					if layerMicros(d.Caps) == cpuLayerMicros {
@@ -251,7 +264,7 @@ func (s *timedSearch) chains(layers int, group []Donor, best *timedPlan) (twice,
 		if s.steps[k][0].micros >= best.micros {
 			continue
 		}
-		p, i, at := s.read(k, group)
+		p, i, at := s.read(k, layers, group)
 		if p.n >= 2 && p.before(best) {
 			*best = p
 		}
@@ -282,7 +295,7 @@ func (s *timedSearch) handOvers(next []timedStep, at, layers int) {
 // read returns the chain of k+1 stages found. The search may use a donor twice,
 // with others in between: that donor then runs their layers too, and read also
 // returns it and the layer where its first stage ended, or -1.
-func (s *timedSearch) read(k int, group []Donor) (p timedPlan, twice, cut int) {
+func (s *timedSearch) read(k, layers int, group []Donor) (p timedPlan, twice, cut int) {
 	var used [MaxStages]int
 	p.relay, twice = group[0].RelayURL, -1
 	for at := 0; k >= 0; k-- {
@@ -300,7 +313,7 @@ func (s *timedSearch) read(k int, group []Donor) (p timedPlan, twice, cut int) {
 	}
 	for i := range p.n {
 		d := group[used[i]]
-		p.micros += d.price(p.stages[i].End - p.stages[i].Start)
+		p.micros += d.stagePrice(p.stages[i], layers)
 		p.maintainers += d.cost()
 	}
 	return p, twice, cut
