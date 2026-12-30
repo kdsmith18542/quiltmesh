@@ -102,21 +102,50 @@ func (m Model) candidates(room Room) []Run {
 	return out
 }
 
-// choose picks the run holding the most layers at depth 0, then at depth 1 and
-// so on, then the longest, then the lowest start. lowest is the least depth in
-// that run, or math.MaxInt without runs.
+// choose picks the run after which the fewest more of these runs fill the
+// layers at the lowest depth. Among equals it picks the run holding the most
+// layers at depth 0, then at depth 1 and so on, then the longest, then the
+// lowest start. lowest is the least depth in that run, or math.MaxInt without
+// runs.
 func choose(runs []Run, depth []int) (best Run, lowest int) {
 	var top []int // the depths in best, ascending
+	var left int  // the runs still needed after best
 	for _, r := range runs {
+		n := runsToFill(runs, depth, r)
 		d := slices.Sorted(slices.Values(depth[r.Start:r.End]))
-		if top == nil || cmp.Or(compareDepths(d, top), cmp.Compare(best.Start, r.Start)) > 0 {
-			best, top = r, d
+		if top == nil || cmp.Or(cmp.Compare(left, n), compareDepths(d, top), cmp.Compare(best.Start, r.Start)) > 0 {
+			best, top, left = r, d, n
 		}
 	}
 	if top == nil {
 		return Run{}, math.MaxInt
 	}
 	return best, top[0]
+}
+
+// runsToFill is the fewest of runs that hold every layer at the lowest depth
+// outside taken. Layers that no run reaches are left out.
+func runsToFill(runs []Run, depth []int, taken Run) int {
+	low, n := slices.Min(depth), 0
+	for at := 0; at < len(depth); {
+		if at >= taken.Start && at < taken.End || depth[at] > low {
+			at++
+			continue
+		}
+		// The run that reaches furthest from the first open layer.
+		end := at
+		for _, r := range runs {
+			if r.Start <= at {
+				end = max(end, r.End)
+			}
+		}
+		if end == at {
+			at++
+			continue
+		}
+		at, n = end, n+1
+	}
+	return n
 }
 
 // compareDepths ranks two ascending lists of a run's depths, positive when a

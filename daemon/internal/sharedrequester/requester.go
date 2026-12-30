@@ -309,7 +309,14 @@ func (s *Service) discoverRoutes(ctx context.Context, manifest, stage string, no
 	return out, nil
 }
 
+// FailureReason is the reason in the activity log for a request that failed.
+func FailureReason(err error) string {
+	_, reason := sharedFailureActivity(err)
+	return reason
+}
+
 func sharedFailureActivity(err error) (outcome, reason string) {
+	var reported *reportedError
 	switch {
 	case err == nil:
 		return "completed", ""
@@ -335,6 +342,12 @@ func sharedFailureActivity(err error) (outcome, reason string) {
 		return "failed", "receipt_replayed"
 	case errors.Is(err, ErrReceiptRejected):
 		return "failed", "receipt_rejected"
+	case errors.Is(err, ErrTimeout):
+		return "failed", "timeout"
+	case errors.As(err, &reported) && reported.code == sharedproto.ErrCodeLinkLost:
+		return "failed", "link_lost"
+	case errors.Is(err, ErrChainFailed) && !errors.Is(err, sharednet.ErrRelayRejected) && !errors.Is(err, sharednet.ErrRelayFull):
+		return "failed", "donor_failed"
 	default:
 		return "failed", "relay_error"
 	}

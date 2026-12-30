@@ -120,6 +120,45 @@ func trickle(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	}
 }
 
+func TestTotalPaceRunsOnFromRangeToRange(t *testing.T) {
+	const window = 20 * time.Second
+	start := time.Now()
+	// run fetches ranges of 8 s each, with a minute without any in between.
+	run := func(rate int64) int {
+		p, now, total, slow := &totalPace{}, start, int64(0), 0
+		for range 10 {
+			p.open(now, total)
+			for range 8 {
+				now, total = now.Add(time.Second), total+rate
+				if p.slow(now, total, window) {
+					slow++
+				}
+			}
+			p.close(now)
+			now = now.Add(time.Minute)
+		}
+		return slow
+	}
+	if n := run(slowTotal * 3 / 4); n != 4 {
+		t.Errorf("a slow download was seen %d times in 80 s, want 4", n)
+	}
+	if n := run(slowTotal * 5 / 4); n != 0 {
+		t.Errorf("a good download was called slow %d times", n)
+	}
+}
+
+// Each connection is fast enough alone, but the download is not.
+func TestDownloadLeavesAModeratelySlowSource(t *testing.T) {
+	job, second := twoSources(t, 0, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		// 1000 bytes a millisecond on each of the two connections.
+		due := time.Now()
+		pieces(w, r, next, func() { due = due.Add(time.Millisecond); time.Sleep(time.Until(due)) })
+	})
+	if job.Status != StatusDone || second == 0 {
+		t.Fatalf("job %+v, second source asked %d times", job, second)
+	}
+}
+
 func TestSliceStaysWithItsSourceUnderASpeedLimit(t *testing.T) {
 	job, second := twoSources(t, 1<<30, trickle)
 	if job.Status != StatusDone || second != 0 {

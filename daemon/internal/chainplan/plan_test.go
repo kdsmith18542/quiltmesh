@@ -57,6 +57,30 @@ func TestAssignFillsTheGapFirst(t *testing.T) {
 	wantRun(t, got, reason, Run{"a", 18, 36})
 }
 
+// The longest run lies in the middle, where no ends are paid for. Two donors
+// that can hold the model between them must not leave a gap for a third.
+func TestAssignTwoDonorsLeaveNoGap(t *testing.T) {
+	models, err := Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := models[slices.IndexFunc(models, func(m Model) bool { return m.Layers == 36 })]
+	room := Room{Memory: 4 << 30}
+	var covered []Coverage
+	for copies := 1; copies <= 2; copies++ {
+		for range 2 {
+			run, reason := Assign([]Model{m}, covered, room, nil)
+			if reason != "" {
+				t.Fatal(reason)
+			}
+			covered = append(covered, Coverage{Run: run, Volunteer: true})
+		}
+		if got := slices.Min(depths(m, covered, true)); got != copies {
+			t.Fatalf("after %d donors some layer has %d, want %d: %+v", len(covered), got, copies, covered)
+		}
+	}
+}
+
 func TestAssignNeverGivesTheWholeModel(t *testing.T) {
 	got, reason := Assign([]Model{equal36("a")}, nil, Room{Memory: everything}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 35})

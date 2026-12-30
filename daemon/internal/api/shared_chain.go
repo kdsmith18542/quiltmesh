@@ -320,6 +320,7 @@ func (s *Server) streamPlannedChainChat(w http.ResponseWriter, r *http.Request, 
 func writePlannedStreamError(send func(any) bool, err error) {
 	ev := streamErrorEvent{Error: "shared relay request failed", Code: "failed"}
 	var noRoute *sharedrequester.NoRouteError
+	var donor *sharedrequester.DonorError
 	switch {
 	case errors.As(err, &noRoute):
 		ev.Code, ev.Needed, ev.Error = "no_route", max(1, noRoute.Needed), "not enough donors yet"
@@ -331,6 +332,17 @@ func writePlannedStreamError(send func(any) bool, err error) {
 		ev.Code, ev.Error = "partial", "the reply stopped before it finished"
 	case errors.Is(err, context.DeadlineExceeded):
 		ev.Code, ev.Error = "failed", "shared request timed out"
+	case errors.As(err, &donor):
+		switch sharedrequester.FailureReason(err) {
+		case "timeout":
+			ev.Error = "A donor took too long to answer."
+		case "declined":
+			ev.Error = "A donor turned this chat away."
+		case "link_lost", "relay_error":
+			ev.Error = "The connection was lost."
+		default:
+			ev.Error = "A donor stopped working."
+		}
 	}
 	send(ev)
 }

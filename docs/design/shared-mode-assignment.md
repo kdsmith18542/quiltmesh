@@ -101,8 +101,9 @@ Shared mode. It keeps live state in memory only; entries expire.
   volunteers, then the next. Maintainer nodes do not count toward the two.
   After that, further donors go where volunteers are fewest, up to 64 per
   layer, because each extra copy lets a model answer more people at once.
-- **Choice of run:** the longest run that fits the donor's memory, never the
-  whole model, placed where the least-covered layers are. The first and last
+- **Choice of run:** as many layers as fit the donor's memory, never the
+  whole model, placed where the least-covered layers are and so that the
+  fewest more donors of the same size fill the rest. The first and last
   runs are costed with the embedding and output head they also load. The last
   also stores the model's next-token prediction blocks and the embedding they
   read, which count toward its disk space only: donors run with that prediction

@@ -158,6 +158,7 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 	var exclude, doubtful []string
 	var ticket, ticketURL string
 	retried := false
+	var failure error // why the first chain failed
 	avoid := s.avoid.list(start)
 	chat := req.Chat
 	if chat != "" {
@@ -190,6 +191,10 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			continue
 		}
 		switch {
+		case failure != nil && len(ask.stages) == 0 && ask.position <= 0 && ask.reason != "full":
+			// Without the donor that failed there is no chain. The missing
+			// donor is not what went wrong.
+			return nil, failure
 		case ask.reason == "full":
 			return nil, ErrSharedFull
 		case ask.reason == "no_route":
@@ -277,7 +282,7 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 				return partial, fmt.Errorf("%w: %w", ErrPartialReply, err)
 			}
 			if !retried && failed {
-				retried = true
+				retried, failure = true, err
 				if !slices.Contains(exclude, donorErr.DonorID) {
 					exclude = append(exclude, donorErr.DonorID)
 				}
