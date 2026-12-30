@@ -194,6 +194,20 @@ func runChainStageHelper() int {
 	} else {
 		report["userfile"] = "blocked: " + err.Error()
 	}
+	// Kernel objects created by the stage token must let the stage open them
+	// again: the Vulkan loader/driver does this for its named events/sections.
+	eventName, _ := windows.UTF16PtrFromString(fmt.Sprintf("Local\\qm-stage-event-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	if ev, err := windows.CreateEvent(nil, 0, 0, eventName); err != nil {
+		report["event"] = "create: " + err.Error()
+	} else {
+		if ev2, err := windows.OpenEvent(windows.EVENT_ALL_ACCESS, false, eventName); err != nil {
+			report["event"] = "open: " + err.Error()
+		} else {
+			report["event"] = "ok"
+			_ = windows.CloseHandle(ev2)
+		}
+		_ = windows.CloseHandle(ev)
+	}
 	c, err := net.DialTimeout("tcp", "127.0.0.1:"+os.Getenv("QM_CHAIN_PORT"), 4*time.Second)
 	if err != nil {
 		report["loopback"] = "dial: " + err.Error()
@@ -284,7 +298,7 @@ func TestChainStageBrokerConfinesAndConnects(t *testing.T) {
 	if res.PlannerExit == 0 {
 		t.Fatalf("planner over its ceiling exited successfully; daemon result=%+v", res)
 	}
-	for _, want := range []string{`"capabilities":0`, `"model":"ok"`, `"work":"ok"`, `"loopback":"read=\"pong\" err=<nil>"`, `"secret":"blocked`, `"userfile":"blocked`} {
+	for _, want := range []string{`"capabilities":0`, `"model":"ok"`, `"work":"ok"`, `"loopback":"read=\"pong\" err=<nil>"`, `"event":"ok"`, `"secret":"blocked`, `"userfile":"blocked`} {
 		if !strings.Contains(res.HelperOutput, want) {
 			t.Errorf("helper output missing %s: %s", want, res.HelperOutput)
 		}
@@ -354,6 +368,9 @@ func TestChainStageTokenAllowsVulkanWhenDriverDoes(t *testing.T) {
 	}
 	if report["vk"] != "result=0" {
 		t.Fatalf("Vulkan in chain stage: %v (output %s)", report["vk"], out)
+	}
+	if report["event"] != "ok" {
+		t.Fatalf("stage-created event in chain stage: %v (output %s)", report["event"], out)
 	}
 	if report["secret"] == "unexpectedly readable" || report["userfile"] == "unexpectedly readable" {
 		t.Fatalf("chain stage read a private file: %s", out)
