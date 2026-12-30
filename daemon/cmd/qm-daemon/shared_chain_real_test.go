@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,19 +50,28 @@ func (d *realChainDonor) loaded() bool {
 	return false
 }
 
-// TestRealChainKeepsAChatWarm runs a conversation through two donor daemons, a
-// tracker and a relay. QM_REAL_SKIPPY and QM_REAL_SKIPPY_RUNTIME name the fork's
-// binary and its CPU runtime, and QM_REAL_CHAIN_MODEL the file of
-// qwen3-0.6b-q8. With QM_REAL_SKIPPY_OLD and QM_REAL_SKIPPY_OLD_RUNTIME, the
-// second donor runs a Skippy that cannot keep chats, and nothing is kept.
-func TestRealChainKeepsAChatWarm(t *testing.T) {
+// realChain is two donor daemons, a tracker and a relay. QM_REAL_SKIPPY and
+// QM_REAL_SKIPPY_RUNTIME name the fork's binary and its CPU runtime, and
+// QM_REAL_CHAIN_MODEL the file of qwen3-0.6b-q8.
+type realChain struct {
+	t         *testing.T
+	entry     catalog.Entry
+	model     chainplan.Model
+	donors    [2]*realChainDonor
+	client    *http.Client
+	tracker   *tracker.Client
+	requester *sharedrequester.Service
+}
+
+// With QM_REAL_SKIPPY_OLD and QM_REAL_SKIPPY_OLD_RUNTIME, TestRealChainKeepsAChatWarm
+// gives the second donor a Skippy that cannot keep chats, and nothing is kept.
+func startRealChain(t *testing.T, old bool) *realChain {
 	bins := [2]string{os.Getenv("QM_REAL_SKIPPY"), os.Getenv("QM_REAL_SKIPPY")}
 	runtimes := [2]string{os.Getenv("QM_REAL_SKIPPY_RUNTIME"), os.Getenv("QM_REAL_SKIPPY_RUNTIME")}
 	modelPath := os.Getenv("QM_REAL_CHAIN_MODEL")
 	if bins[0] == "" || runtimes[0] == "" || modelPath == "" {
 		t.Skip("QM_REAL_SKIPPY, QM_REAL_SKIPPY_RUNTIME or QM_REAL_CHAIN_MODEL not set")
 	}
-	old := os.Getenv("QM_REAL_SKIPPY_OLD") != ""
 	if old {
 		bins[1], runtimes[1] = os.Getenv("QM_REAL_SKIPPY_OLD"), os.Getenv("QM_REAL_SKIPPY_OLD_RUNTIME")
 	}
@@ -85,7 +96,9 @@ func TestRealChainKeepsAChatWarm(t *testing.T) {
 	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: relayServer.Certificate().Raw}), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	trackerServer := httptest.NewServer(tracker.New(time.Hour, 1800).Handler())
+	tr := tracker.New(time.Hour, 1800)
+	tr.SetChainModels([]chainplan.Model{model})
+	trackerServer := httptest.NewServer(tr.Handler())
 	t.Cleanup(trackerServer.Close)
 
 	governorExe := buildGovernorBinary(t, dir)
@@ -158,29 +171,105 @@ func TestRealChainKeepsAChatWarm(t *testing.T) {
 		t.Fatal(err)
 	}
 	requester := &sharedrequester.Service{Ledger: ledger, HTTP: relayServer.Client(), TrackerURLs: []string{trackerServer.URL}}
-	ask := func(chat string, prompt []uint64) (reply []uint64, first time.Duration) {
-		t.Helper()
-		waitTrackerRoutes(t, tracker.NewClient(trackerServer.URL, trackerServer.Client()), model.Manifest, "", 2)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		var started time.Time
-		resp, err := requester.RequestPlannedChain(ctx, sharedrequester.PlannedRequest{
-			Model: model, TemplateHash: entry.Manifest.Tokenizer.TemplateHash, PromptTokens: prompt, MaxTokens: 12, DeadlineMs: 60000,
-			Sampling: sharedrequester.Sampling{TopPMilli: 1000}, Chat: chat,
-			OnTokens: func(tokens []uint64) {
-				if first == 0 && len(tokens) > 0 {
-					first = time.Since(started)
-				}
-			},
-			OnConnect: func() { started = time.Now() },
-		})
-		if err != nil {
-			t.Fatalf("chat %q: %v", chat, err)
-		}
-		t.Logf("chat %q: %d prompt tokens, first token after %v", chat, len(prompt), first.Round(10*time.Millisecond))
-		return resp.OutputTokens, first
-	}
+	return &realChain{t: t, entry: entry, model: model, donors: donors, client: client,
+		tracker: tracker.NewClient(trackerServer.URL, trackerServer.Client()), requester: requester}
+}
 
+// ask returns the reply and how long its first token took once connected.
+func (c *realChain) ask(chat string, prompt []uint64, most uint64) (reply []uint64, first time.Duration, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var started time.Time
+	resp, err := c.requester.RequestPlannedChain(ctx, sharedrequester.PlannedRequest{
+		Model: c.model, TemplateHash: c.entry.Manifest.Tokenizer.TemplateHash, PromptTokens: prompt, MaxTokens: most, DeadlineMs: 60000,
+		Sampling: sharedrequester.Sampling{TopPMilli: 1000}, Chat: chat,
+		OnTokens: func(tokens []uint64) {
+			if first == 0 && len(tokens) > 0 {
+				first = time.Since(started)
+			}
+		},
+		OnConnect: func() { started = time.Now() },
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("chat %q: %w", chat, err)
+	}
+	c.t.Logf("chat %q: %d prompt tokens, first token after %v", chat, len(prompt), first.Round(10*time.Millisecond))
+	return resp.OutputTokens, first, nil
+}
+
+// TestRealChainServesChatsTogether has several chats use the same two donors at
+// once. They have to get the replies that they get alone.
+func TestRealChainServesChatsTogether(t *testing.T) {
+	c := startRealChain(t, false)
+	const chats = chainplan.Places
+	prompt := func(i int) []uint64 {
+		p := make([]uint64, 40+30*i)
+		for j := range p {
+			p[j] = uint64(300 + (7*j*j+13*j+977*i)%20000)
+		}
+		return p
+	}
+	waitTrackerRoutes(t, c.tracker, c.model.Manifest, "", 2)
+	var alone [chats][]uint64
+	for i := range alone {
+		var err error
+		if alone[i], _, err = c.ask(fmt.Sprint("alone ", i), prompt(i), 100); err != nil {
+			t.Fatal(err)
+		}
+		waitTrackerRoutes(t, c.tracker, c.model.Manifest, "", 2)
+	}
+	var most, differ atomic.Uint64
+	watch, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() {
+		for watch.Err() == nil {
+			if got, err := c.tracker.Routes(watch, c.model.Manifest, ""); err == nil {
+				for _, r := range got.Routes {
+					most.Store(max(most.Load(), r.Hint.QueuePosition))
+				}
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	var wg sync.WaitGroup
+	for i := range chats {
+		// A tracker lets one address wait for two chats only.
+		time.Sleep(1500 * time.Millisecond)
+		wg.Go(func() {
+			got, _, err := c.ask(fmt.Sprint("together ", i), prompt(i), 100)
+			if err != nil {
+				t.Error(err)
+			} else if !slices.Equal(got, alone[i]) {
+				differ.Add(1)
+				t.Logf("chat %d: %v together with others, %v alone", i, got, alone[i])
+			}
+		})
+	}
+	wg.Wait()
+	// Where two words are almost equally likely, rounding can decide, and that
+	// depends on where in memory a chat is. It is rare.
+	if differ.Load() > 1 {
+		t.Errorf("%d replies differ from those the chats get alone", differ.Load())
+	}
+	if most.Load() == 0 {
+		t.Error("no donor was listed while it served a chat")
+	}
+	t.Logf("a donor was listed with up to %d chats", most.Load())
+}
+
+func TestRealChainKeepsAChatWarm(t *testing.T) {
+	old := os.Getenv("QM_REAL_SKIPPY_OLD") != ""
+	c := startRealChain(t, old)
+	donors, client := c.donors, c.client
+	ask := func(chat string, prompt []uint64) ([]uint64, time.Duration) {
+		t.Helper()
+		waitTrackerRoutes(t, c.tracker, c.model.Manifest, "", 2)
+		reply, first, err := c.ask(chat, prompt, 12)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply, first
+	}
 	prompt := make([]uint64, 1200)
 	for i := range prompt {
 		prompt[i] = uint64(300 + (7*i*i+13*i)%20000)

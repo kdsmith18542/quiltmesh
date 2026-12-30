@@ -45,6 +45,17 @@ func TestFastestGivesAGPUTheSharedLayers(t *testing.T) {
 	}, Stage{"a", 0, 12}, Stage{"b", 12, 36})
 }
 
+func TestFastestSpreadsChats(t *testing.T) {
+	donors := []Donor{
+		{ID: "a", End: 18, RTTMs: 40, Chats: 1}, {ID: "b", Start: 18, End: 36, RTTMs: 40, Chats: 1},
+		{ID: "c", End: 18, RTTMs: 40}, {ID: "d", Start: 18, End: 36, RTTMs: 40},
+	}
+	wantFastest(t, donors, Stage{"c", 0, 18}, Stage{"d", 18, 36})
+	// Sharing a near donor is still better than having a very far one alone.
+	donors[2].RTTMs, donors[3].RTTMs = 640, 640
+	wantFastest(t, donors, Stage{"a", 0, 18}, Stage{"b", 18, 36})
+}
+
 func TestStatingNoRoundTripGainsNothing(t *testing.T) {
 	wantFastest(t, []Donor{
 		{ID: "a", End: 18}, {ID: "b", Start: 18, End: 36},
@@ -118,7 +129,7 @@ func TestFastestProperty(t *testing.T) {
 			donors[i] = Donor{
 				ID: fmt.Sprint(i), RelayURL: []string{"r1", "r1", "r1", "r2"}[r.Intn(4)],
 				Start: start, End: start + r.Intn(layers-start+2), Maintainer: r.Intn(4) == 0,
-				RTTMs: append([]uint64{0}, rttSteps[:]...)[r.Intn(7)], Caps: []string{"", "cpu-small", "gpu-small"}[r.Intn(3)],
+				RTTMs: append([]uint64{0}, rttSteps[:]...)[r.Intn(7)], Caps: []string{"", "cpu-small", "gpu-small"}[r.Intn(3)], Chats: r.Intn(4) / 2,
 			}
 		}
 		few, want := Route(layers, donors)

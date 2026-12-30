@@ -17,6 +17,10 @@ const (
 	// Microseconds to run one layer of an 8B model.
 	gpuLayerMicros = 700
 	cpuLayerMicros = 6_300
+	// Each chat that a donor serves already is taken to add chatMicros and a pass
+	// over chatLayers layers to wait for.
+	chatMicros = 5_000
+	chatLayers = 16
 	// UnknownRTTMs is what a donor that states no relay round trip is taken to
 	// have. It is a slow one, so that leaving it out gains nothing.
 	UnknownRTTMs = 160
@@ -64,7 +68,13 @@ func (d Donor) price(n int) int64 {
 	if d.RTTMs == 0 || d.Maintainer {
 		rtt = max(UnknownRTTMs, rtt)
 	}
-	return int64(rtt)*1000 + stageMicros + int64(n)*layerMicros(d.Caps)
+	return int64(rtt)*1000 + stageMicros + int64(n)*layerMicros(d.Caps) + d.queueMicros()
+}
+
+// queueMicros is how long a pass is taken to wait for those of the donor's other
+// chats.
+func (d Donor) queueMicros() int64 {
+	return int64(min(max(d.Chats, 0), 2*Places)) * (chatMicros + chatLayers*layerMicros(d.Caps))
 }
 
 // Again reports whether donors can run exactly these stages, those of an

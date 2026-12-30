@@ -309,6 +309,9 @@ func (a *sharedRouteAnnouncer) phase() donorPhase {
 	if ok, _ := a.gov.GuardsAllowed(a.guards()); !ok {
 		return phaseWaiting
 	}
+	if c.places.blocked() {
+		return phaseServing
+	}
 	return c.state.get()
 }
 
@@ -412,6 +415,10 @@ func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (
 			return tracker.RouteHint{}, false
 		}
 		hint.LayerStart, hint.LayerEnd = uint32(c.HeldStart), uint32(c.HeldEnd)
+		if n, start, end := c.places.chats(); n > 0 {
+			// Another chat can only join on the layers that are loaded.
+			hint.LayerStart, hint.LayerEnd, hint.QueuePosition = uint32(start), uint32(end), uint64(n)
+		}
 		if c.options.Keeps {
 			hint.CapsClass += sharedproto.WarmCaps
 		}
@@ -531,6 +538,7 @@ func (a *sharedRouteAnnouncer) run(ctx context.Context) {
 	// (phaseServing).
 	known := phaseWaiting
 	var lastAnnounce time.Time
+	var last tracker.RouteHint
 	withdraw := func(to donorPhase) {
 		if known == phaseWaiting || known == to {
 			return
@@ -557,10 +565,15 @@ func (a *sharedRouteAnnouncer) run(ctx context.Context) {
 		}
 		switch phase {
 		case phaseReady:
-			if lastAnnounce.IsZero() || elapsed(lastAnnounce, now, refresh) {
+			if lastAnnounce.IsZero() || elapsed(lastAnnounce, now, refresh) || hint.QueuePosition != last.QueuePosition {
+				last = hint
 				if c := a.chain(); c != nil {
 					// Measured only while idle: a reply would slow it down.
-					hint.RTTMs = c.state.relayRTT(sharednet.RelayRTT(a.httpClient, hint.RelayURL))
+					var rtt time.Duration
+					if hint.QueuePosition == 0 {
+						rtt = sharednet.RelayRTT(a.httpClient, hint.RelayURL)
+					}
+					hint.RTTMs = c.state.relayRTT(rtt)
 				}
 				a.announce(out, hint, now)
 				known = phaseReady

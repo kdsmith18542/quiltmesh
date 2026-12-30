@@ -813,12 +813,18 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 		}
 		outbox := newRouteOutbox(trackerURLs, httpClient)
 		defer outbox.wait()
+		// serving are the sessions of chats that go on beside the next one.
+		var serving sync.WaitGroup
+		defer serving.Wait()
 		first, failed := true, false
 		backoff := time.Second
 		sliceWait := sliceRetryFirst
 		for ctx.Err() == nil {
 			if !waitActive() {
 				return
+			}
+			if plan.Chain != nil {
+				plan.Chain.places.wait(ctx)
 			}
 			current := plan
 			if !first && trackerEnabled {
@@ -880,6 +886,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			}()
 			var announcer sync.WaitGroup
 			announcer.Add(1)
+			announceCtx, stopAnnouncer := context.WithCancel(sessionCtx)
 			routeAnnouncer := &sharedRouteAnnouncer{
 				plan: current, gov: gov, guards: guards, nodeKey: donorKey,
 				trackerURLs: append([]string(nil), trackerURLs...), httpClient: httpClient,
@@ -887,10 +894,38 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 			}
 			go func() {
 				defer announcer.Done()
-				routeAnnouncer.run(sessionCtx)
+				routeAnnouncer.run(announceCtx)
 			}()
 			log.Printf("shared donor session starting for model %s", current.ModelID)
-			err := runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, portable, httpClient)
+			ended := make(chan error, 1)
+			go func() {
+				ended <- runSharedDonorSession(sessionCtx, current, manager, gov, guards, donorKey, ledger, portable, httpClient)
+			}()
+			var err error
+			if trackerEnabled && current.Chain != nil {
+				var more bool
+				if err, more = endOrMore(ended, current.Chain); more {
+					// This chat goes on by itself, and the donor is listed again for
+					// another.
+					routeAnnouncer.keepBusy.Store(true)
+					stopAnnouncer()
+					announcer.Wait()
+					serving.Add(1)
+					go func() {
+						defer serving.Done()
+						err := <-ended
+						cancel()
+						watcher.Wait()
+						if err != nil && ctx.Err() == nil {
+							log.Printf("shared donor session ended: %v", err)
+						}
+					}()
+					failed, backoff, sliceWait = false, time.Second, sliceRetryFirst
+					continue
+				}
+			} else {
+				err = <-ended
+			}
 			failed = err != nil && !errors.Is(err, errSharedDonorIdleSession)
 			activeAfter := sharedDonorActive(gov.Envelope(), current)
 			if activeAfter && trackerEnabled && err == nil && current.Chain != nil &&
@@ -898,6 +933,7 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 				routeAnnouncer.keepBusy.Store(true)
 			}
 			cancel()
+			stopAnnouncer()
 			watcher.Wait()
 			announcer.Wait()
 			// Not before the announcer has stopped: it would list the ended
@@ -981,6 +1017,21 @@ func startSharedDonor(ctx context.Context, plan *sharedDonorPlan, manager *infer
 		}
 	}()
 	return done
+}
+
+// endOrMore waits until a session has ended or serves a chat while its donor has
+// room for another. more is false if it ended.
+func endOrMore(ended <-chan error, c *chainPlan) (err error, more bool) {
+	for {
+		select {
+		case err := <-ended:
+			return err, false
+		case <-c.places.notify():
+			if c.state.get() == phaseServing && c.places.free() {
+				return nil, true
+			}
+		}
+	}
 }
 
 func sharedHTTPClient(caPath string) (*http.Client, error) {

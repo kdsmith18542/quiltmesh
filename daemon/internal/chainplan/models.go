@@ -250,10 +250,13 @@ func (m Model) runMemory(start, end int) uint64 {
 
 // RunCost is the memory a donor of layers [start, end) needs: the tensors it loads, the
 // run's KV cache for ContextTokens positions, OverheadBytes and ExtraMemory.
-func (m Model) RunCost(start, end int) uint64 {
+func (m Model) RunCost(start, end int) uint64 { return m.PlacesCost(start, end, 1) }
+
+// PlacesCost is RunCost with a KV cache for each of so many chats.
+func (m Model) PlacesCost(start, end, places int) uint64 {
 	// Keys and values, 2 bytes each.
 	kvLayer := 2 * m.KVHeads * m.KVHeadDim * 2 * ContextTokens
-	return m.runMemory(start, end) + uint64(end-start)*kvLayer + OverheadBytes + m.ExtraMemory
+	return m.runMemory(start, end) + uint64(places)*uint64(end-start)*kvLayer + OverheadBytes + m.ExtraMemory
 }
 
 // MinRun is the shortest run that lets MaxStages donors cover the model.

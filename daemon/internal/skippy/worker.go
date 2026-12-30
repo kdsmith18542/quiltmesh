@@ -35,7 +35,6 @@ const (
 )
 
 type worker struct {
-	pace   chain.Pacer
 	window int // tokens one pass may check
 	floor  int // least size of a message to the next stage
 	opts   Options
@@ -44,13 +43,13 @@ type worker struct {
 	bridge net.Listener
 	api    *http.Client
 
-	// The bridge listener stays open for the life of the worker; each chain
-	// gets a sink that ServeSend accepts from. Connections that arrive between
-	// chains wait in bridgePending for the next sink.
-	bridgeMu      sync.Mutex
-	bridgeSink    *bridgeSink
-	bridgePending []net.Conn
-	bridgeClosed  bool
+	// The bridge listener stays open for the life of the worker.
+	lanes *lanes
+	// Pacers are kept with the loaded stage, so that only the first reply over a
+	// route waits for a rehearsal.
+	beats  chain.Beats
+	paceMu sync.Mutex
+	paces  []*chain.Pacer // in no chain's use, the last used one at the end
 
 	cancel context.CancelFunc
 	pid    atomic.Int64
@@ -71,135 +70,43 @@ type worker struct {
 	once   sync.Once
 }
 
-type bridgeSink struct {
-	w        *worker
-	ch       chan net.Conn
-	done     chan struct{}
-	addr     net.Addr
-	once     sync.Once
-	doneOnce sync.Once
-}
-
-func (s *bridgeSink) Accept() (net.Conn, error) {
-	select {
-	case c := <-s.ch:
-		return c, nil
-	case <-s.done:
-		return nil, net.ErrClosed
-	}
-}
-
-func (s *bridgeSink) Close() error {
-	s.once.Do(func() {
-		s.w.bridgeMu.Lock()
-		s.w.closeBridgeSinkLocked(s)
-		s.w.bridgeMu.Unlock()
-	})
-	return nil
-}
-
-func (s *bridgeSink) Addr() net.Addr { return s.addr }
-
-// closeBridgeSinkLocked closes one sink; w.bridgeMu must be held.
-func (w *worker) closeBridgeSinkLocked(s *bridgeSink) {
-	if w.bridgeSink == s {
-		w.bridgeSink = nil
-	}
-	s.doneOnce.Do(func() { close(s.done) })
-	for {
-		select {
-		case c := <-s.ch:
-			c.Close()
-		default:
-			return
-		}
-	}
-}
-
 func (w *worker) acceptBridge() {
 	for {
 		conn, err := w.bridge.Accept()
 		if err != nil {
-			w.bridgeMu.Lock()
-			w.bridgeClosed = true
-			if s := w.bridgeSink; s != nil {
-				w.closeBridgeSinkLocked(s)
-			}
-			for _, c := range w.bridgePending {
-				c.Close()
-			}
-			w.bridgePending = nil
-			w.bridgeMu.Unlock()
+			w.lanes.close()
 			return
 		}
 		w.modelLoaded()
-		w.bridgeMu.Lock()
-		if s := w.bridgeSink; s != nil {
-			select {
-			case <-s.done:
-				conn.Close()
-			default:
-				select {
-				case s.ch <- conn:
-				default:
-					conn.Close()
-				}
-			}
-		} else if !w.bridgeClosed && len(w.bridgePending) < 8 {
-			w.bridgePending = append(w.bridgePending, conn)
-		} else {
-			conn.Close()
-		}
-		w.bridgeMu.Unlock()
+		go w.lanes.serve(conn)
 	}
 }
 
-// attachBridge returns a fresh listener view for one chain. A previous view,
-// if any, is closed; connections already accepted from the bridge listener are
-// handed to the new view.
-func (w *worker) attachBridge() *bridgeSink {
-	w.bridgeMu.Lock()
-	if old := w.bridgeSink; old != nil {
-		w.closeBridgeSinkLocked(old)
+func (w *worker) takePace() *chain.Pacer {
+	w.paceMu.Lock()
+	defer w.paceMu.Unlock()
+	if n := len(w.paces); n > 0 {
+		p := w.paces[n-1]
+		w.paces = w.paces[:n-1]
+		return p
 	}
-	s := &bridgeSink{w: w, ch: make(chan net.Conn, 8), done: make(chan struct{}), addr: w.bridge.Addr()}
-	if !w.bridgeClosed {
-		w.bridgeSink = s
-	} else {
-		s.doneOnce.Do(func() { close(s.done) })
-	}
-	pending := w.bridgePending
-	w.bridgePending = nil
-	w.bridgeMu.Unlock()
-	for _, c := range pending {
-		w.deliverBridge(s, c)
-	}
-	return s
+	return w.beats.NewPacer()
 }
 
-func (w *worker) deliverBridge(s *bridgeSink, c net.Conn) {
-	w.bridgeMu.Lock()
-	defer w.bridgeMu.Unlock()
-	if w.bridgeSink != s {
-		c.Close()
-		return
-	}
-	select {
-	case <-s.done:
-		c.Close()
-	default:
-		select {
-		case s.ch <- c:
-		default:
-			c.Close()
-		}
-	}
+func (w *worker) returnPace(p *chain.Pacer) {
+	w.paceMu.Lock()
+	defer w.paceMu.Unlock()
+	w.paces = append(w.paces, p)
 }
 
 // Start plans and launches one stage. It returns at once: Ready waits for the
 // stage to load.
 func Start(ctx context.Context, o Options, j Job) (sharednode.ChainWorker, error) {
-	return newWorker(ctx, o, j)
+	w, err := newWorker(ctx, o, j)
+	if err != nil {
+		return nil, err
+	}
+	return newChat(w, j, true, nil, w.Close), nil
 }
 
 func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
@@ -243,6 +150,7 @@ func newWorker(ctx context.Context, o Options, j Job) (*worker, error) {
 	run, cancel := context.WithCancel(ctx)
 	w := &worker{opts: o, job: j, dir: dir, window: window, floor: floor, bridge: bridge, cancel: cancel,
 		api:    &http.Client{Transport: &http.Transport{Proxy: nil}},
+		lanes:  newLanes(bridge.Addr(), j.Stage == 0),
 		loaded: make(chan struct{}), exited: make(chan struct{}), done: make(chan struct{})}
 	go w.acceptBridge()
 	go w.launch(run)
@@ -501,8 +409,21 @@ func (w *worker) prepare(ctx context.Context) (*preparedStage, error) {
 		// Skippy would keep each prompt's state and reply by default.
 		args = append(args, "--prefix-cache", "off")
 	}
+	places := w.job.places()
+	if places > 1 {
+		// Chats take turns. Joining their words into one pass would make each wait
+		// for the slowest link of all.
+		args = append(args, "--continuous-batching=false")
+	}
 	bind := []uint16{w.opts.PortBase + stagePort}
 	if w.job.Stage == 0 {
+		if places > 1 {
+			slice := cpuPromptSlice
+			if w.opts.GPU {
+				slice = gpuPromptSlice
+			}
+			args = append(args, "--prefill-chunk-size", strconv.Itoa(slice))
+		}
 		args = append(args, "--bind-addr", loopback(w.opts.PortBase, apiPort), "--model-id", w.opts.ModelID)
 		if w.window > 1 {
 			// Guesses come from the conversation itself, and one is kept only
@@ -562,8 +483,6 @@ func (w *worker) listening(ctx context.Context, gone <-chan struct{}) error {
 	return nil
 }
 
-func (w *worker) SendListener(string) net.Listener { return w.attachBridge() }
-
 // SendFloor is the size every message to the next stage is padded as.
 func (w *worker) SendFloor() int { return w.floor }
 
@@ -578,8 +497,6 @@ func (w *worker) SendWhole(sent []byte) bool {
 
 func (w *worker) Farewell(sent []byte) []byte { return stopAnswer(sent) }
 
-func (w *worker) ReceiveAddr(string) string { return loopback(w.opts.PortBase, stagePort) }
-
 func (w *worker) Ready(ctx context.Context) error {
 	select {
 	case <-w.loaded:
@@ -587,12 +504,6 @@ func (w *worker) Ready(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// LoadTimes says how long this stage took to load after it was started, and how
-// much of that was planning. Call it once Ready has returned nil.
-func (w *worker) LoadTimes() (load, planning time.Duration, fresh bool) {
-	return w.loadedIn, w.planned, true
 }
 
 func (w *worker) Exited() <-chan struct{} { return w.exited }
@@ -608,27 +519,8 @@ func (w *worker) alive() bool {
 
 func (w *worker) pidValue() int { return int(w.pid.Load()) }
 
-// Pace is kept with the loaded stage, so only its first reply waits for a
-// rehearsal.
-func (w *worker) Pace() *chain.Pacer { return &w.pace }
-
-// Rehearse runs a short, fixed list of token IDs that every model has. It is
-// shorter than any prompt that is kept, so it leaves nothing behind.
-func (w *worker) Rehearse(ctx context.Context, round, count int) error {
-	tokens := make([]uint64, 8)
-	for i := range tokens {
-		tokens[i] = uint64(300 + 100*round + 7*i)
-	}
-	job := w.job
-	job.MaxTokens, job.TemperatureMilli, job.TopPMilli, job.TopK, job.Seed = uint64(count), 0, 0, 0, 1
-	return w.run(ctx, job, tokens, func([]uint64) error { return nil })
-}
-
-func (w *worker) Run(ctx context.Context, tokens []uint64, emit func([]uint64) error) error {
-	return w.run(ctx, w.job, tokens, emit)
-}
-
-func (w *worker) run(ctx context.Context, job Job, tokens []uint64, emit func([]uint64) error) error {
+// run generates a reply in the session that Skippy numbers wireSession(session).
+func (w *worker) run(ctx context.Context, job Job, session string, tokens []uint64, emit func([]uint64) error) error {
 	if job.Stage != 0 {
 		return errors.New("skippy: only stage 0 generates")
 	}
@@ -642,6 +534,7 @@ func (w *worker) run(ctx context.Context, job Job, tokens []uint64, emit func([]
 		return err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
+	hreq.Header.Set(sessionHeader, session)
 	resp, err := w.api.Do(hreq)
 	if err != nil {
 		return fmt.Errorf("skippy: completion: %w", err)
@@ -701,16 +594,7 @@ func (w *worker) Close() {
 		w.cancel()
 		<-w.done
 		w.bridge.Close()
-		w.bridgeMu.Lock()
-		w.bridgeClosed = true
-		if s := w.bridgeSink; s != nil {
-			w.closeBridgeSinkLocked(s)
-		}
-		for _, c := range w.bridgePending {
-			c.Close()
-		}
-		w.bridgePending = nil
-		w.bridgeMu.Unlock()
+		w.lanes.close()
 		os.RemoveAll(w.dir)
 	})
 }

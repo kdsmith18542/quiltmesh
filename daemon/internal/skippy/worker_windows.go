@@ -34,6 +34,7 @@ func stageEnv(dir string) []string {
 		"TEMP=" + dir, "TMP=" + dir, "TMPDIR=" + dir,
 		"HOME=" + dir, "USERPROFILE=" + dir, "APPDATA=" + dir, "LOCALAPPDATA=" + dir,
 		"DO_NOT_TRACK=1",
+		sessionEnv,
 		"SKIPPY_VULKAN_AVAILABLE=1",
 		"SKIPPY_STAGE_REPLY_TIMEOUT_SECS=600",
 		// Skippy resolves its caches through Windows known folders, which

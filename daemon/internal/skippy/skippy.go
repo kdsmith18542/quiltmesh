@@ -68,9 +68,12 @@ type Job struct {
 	Splits               []uint64
 	LayerStart, LayerEnd uint64
 	Context, MaxTokens   uint64
-	TemperatureMilli     uint64
-	TopPMilli, TopK      uint64
-	Seed                 uint64
+	// Places is how many chats the stage has room for at once, each with a context
+	// of its own; 0 is one.
+	Places           int
+	TemperatureMilli uint64
+	TopPMilli, TopK  uint64
+	Seed             uint64
 	// Keep leaves the prompt's state in the stage's memory for the chat's next
 	// reply, until KeepIdle has passed without one. All stages of a chain agree
 	// on it.
@@ -87,6 +90,8 @@ type Job struct {
 	// twice in a row.
 	Loaded func(error)
 }
+
+func (j Job) places() int { return max(1, j.Places) }
 
 // ErrGPU reports a stage that the graphics card could not load.
 var ErrGPU = errors.New("skippy: the graphics card could not load the stage")
@@ -123,6 +128,14 @@ func samplingRequest(model string, job Job, tokens []uint64) map[string]any {
 // KeepIdle is how long a stage keeps a chat's state after its last use, and a
 // loaded stage waits for the next chain.
 const KeepIdle = 5 * time.Minute
+
+// While one chat's prompt is computed in slices of so many tokens, the others wait
+// for the slice in work before their next word. A graphics card needs larger ones
+// to be quick.
+const (
+	cpuPromptSlice = 32
+	gpuPromptSlice = 128
+)
 
 // keepFlag is the Skippy option that a stage needs to be allowed to keep
 // anything.
@@ -219,7 +232,7 @@ func planArgs(o Options, j Job, out string) []string {
 	args := []string{"--runtime-bundle", o.RuntimeDir, "--runtime-selection", o.Selection,
 		"plan-split", "--model-path", o.Model, "--model-id", o.ModelID, "--run-id", j.Chain,
 		"--ctx-size", strconv.FormatUint(j.Context, 10), "--n-gpu-layers", strconv.Itoa(o.GPULayers),
-		"--output-dir", out}
+		"--lanes", strconv.Itoa(j.places()), "--output-dir", out}
 	if o.ModelSHA256 != "" {
 		args = append(args, "--source-sha256", o.ModelSHA256)
 	}

@@ -88,6 +88,8 @@ type chainPlan struct {
 	loaded func(error)
 	// warm keeps a loaded Skippy stage alive between chain replies.
 	warm *skippy.WarmPool
+	// places are the chains that use it now.
+	places chainPlaces
 }
 
 // stageRunID names the Skippy stage config independently of a single chain
@@ -243,8 +245,13 @@ func (p *sharedDonorPlan) chainRequest(lease string, offer *sharedproto.Message)
 // loadReport is what to tell about the load of an offered stage. Only failures
 // that are this PC's own count, so that nobody can make a donor leave: a tiny
 // context is the requester's choice.
-func (c *chainPlan) loadReport(offer *sharedproto.Message) func(error) {
+func (c *chainPlan) loadReport(offer *sharedproto.Message, places int) func(error) {
 	return func(err error) {
+		if err != nil && places > 1 {
+			// The memory for the other chats may be what was missing.
+			c.places.fewer(places)
+			return
+		}
 		if c.loaded == nil {
 			return
 		}
@@ -258,8 +265,8 @@ func (c *chainPlan) loadReport(offer *sharedproto.Message) func(error) {
 // minLoadContext is the smallest context a stage is expected to load with.
 const minLoadContext = 512
 
-// chainLease is the governor lease of the one chain a session serves. It is
-// renewed until released, and losing it ends the session.
+// chainLease is the governor lease of the chains that share a stage. It is renewed
+// until released, and losing it ends their sessions.
 type chainLease struct {
 	gov    governor.Controller
 	cancel context.CancelFunc
@@ -365,8 +372,11 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	// Nothing is offered to the relay until the slice is whole and verified.
 	deps := plan.Chain.deps
 	deps.gov, deps.guards = gov, guards
-	if err := plan.prepareSlice(sessionCtx, deps); err != nil {
-		return &slicePrepareError{err}
+	// It is while other chats use it.
+	if n, _, _ := plan.Chain.places.chats(); n == 0 {
+		if err := plan.prepareSlice(sessionCtx, deps); err != nil {
+			return &slicePrepareError{err}
+		}
 	}
 	plan.Chain.state.set(phaseReady)
 	peer, err := openSharedDonorPeer(sessionCtx, plan.Relays, sharednet.PeerConfig{
@@ -379,10 +389,9 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	}
 	defer peer.Close()
 
-	lease := &chainLease{gov: gov, cancel: cancelSession, guards: guards}
-	defer lease.release()
+	var seat *chainSeat
+	defer func() { seat.leave() }()
 	started := false
-	draft := "" // the guessing model this session's chain may use
 	var stage sharednode.ChainWorker
 	err = sharednode.ServeChainDonor(sessionCtx, peer, sharednode.ChainDonor{
 		Manifest: plan.Manifest, LayerCount: plan.KV.Layers, DonorKey: donorKey,
@@ -391,46 +400,36 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			if err := gov.ReportGuards(guards()); err != nil {
 				return nil, sharedproto.ErrCodeNotShared
 			}
-			granted, err := gov.GrantLease(time.Now())
-			if err != nil || granted.ID == "" {
-				return nil, sharedproto.ErrCodeBusy
-			}
-			req, code := plan.chainRequest(granted.ID, offer)
-			if code == "" {
-				limits := plan.specFor(granted.ID, 1).Limits
-				var ok bool
-				if draft, ok = plan.Chain.admitWithDraft(offer, req, func(r governor.AdmissionRequest) bool {
-					return gov.Admit(r, limits, guards(), time.Now()).Admitted
-				}); !ok {
-					code = sharedproto.ErrCodeCap
-				} else if ok, _ := gov.CanStartQuantum(granted.ID, req.Resource, guards(), time.Now(), req.FirstQuantum); !ok {
-					code = sharedproto.ErrCodeBusy
-				}
-			}
-			if code != "" {
-				gov.RevokeLease(granted.ID)
+			var code sharedproto.ErrorCode
+			if seat, code = plan.join(offer, gov, guards, cancelSession); seat == nil {
 				return nil, code
 			}
-			lease.hold(granted.ID, req.Resource)
+			// Receipts name the lease, so only one chain may use the governor's.
+			id := ""
+			if seat.first {
+				id = seat.lease.id
+			}
 			plan.Chain.state.set(phaseServing)
+			plan.Chain.places.tell()
 			return &sharednode.DonorGrant{
-				LeaseID: granted.ID, ContextLen: offer.ContextLen,
+				LeaseID: id, ContextLen: offer.ContextLen,
 				Budget:         sharedproto.Budget{WindowMs: 10000, MaxBurstMs: 250},
 				DonorCapsClass: plan.capsClass(),
 			}, ""
 		},
 		Start: func(runCtx context.Context, offer *sharedproto.Message) (sharednode.ChainWorker, error) {
 			o := plan.Chain.options
-			o.Draft = draft
+			o.Draft = seat.draft
+			lease := seat.lease
 			o.Threads = gov.Envelope().CPUWorkerThreads(hardware.EffectiveCPUs())
 			job := skippy.Job{
 				Chain: stageRunID(offer), Stage: int(offer.StageIndex), Count: int(offer.StageCount),
 				Splits: offer.ChainSplits, LayerStart: offer.LayerStart, LayerEnd: offer.LayerEnd,
-				Context: offer.ContextLen, MaxTokens: offer.MaxSteps,
+				Context: offer.ContextLen, MaxTokens: offer.MaxSteps, Places: seat.places,
 				TemperatureMilli: offer.Sampling.TemperatureMilli, TopPMilli: offer.Sampling.TopPMilli,
 				TopK: offer.Sampling.TopK, Seed: offer.Sampling.Seed,
 				Keep: offer.Keep, ChatKey: offer.ChatKey,
-				Loaded: plan.Chain.loadReport(offer),
+				Loaded: plan.Chain.loadReport(offer, seat.places),
 				Started: func(pid int) (func(), error) {
 					lease.setPID(pid)
 					meter := plan.Chain.tracker
@@ -477,7 +476,9 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 		},
 	})
 	if started && err != nil && !errors.Is(err, sharednode.ErrNoOffer) && plan.Chain.warm != nil {
-		plan.Chain.warm.Discard()
+		// The stage may be left in a bad state, but other chats go on with it.
+		plan.Chain.places.retire()
+		plan.Chain.warm.Retire()
 	}
 	if errors.Is(err, sharednode.ErrNoOffer) {
 		// The requester left: the session is used up, though nothing failed.

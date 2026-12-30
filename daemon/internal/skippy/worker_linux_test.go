@@ -372,14 +372,6 @@ func TestWarmPoolReusesLoadedWorker(t *testing.T) {
 	}
 	h1.Close()
 
-	// A connection accepted while no chain is active waits for the next chain.
-	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", opts.PortBase+1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	time.Sleep(50 * time.Millisecond)
-
 	h2, err := pool.Acquire(opts, job, resume)
 	if err != nil {
 		t.Fatal(err)
@@ -390,6 +382,18 @@ func TestWarmPoolReusesLoadedWorker(t *testing.T) {
 	if _, _, fresh := times(h2); fresh {
 		t.Fatal("a stage that was loaded already counts as loaded for this chain")
 	}
+	// A connection waits for the chain that its session belongs to.
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", opts.PortBase+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := h2.(*chat).w.lanes.claim(h2.(*chat).sink, 77); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(laneMessage(kindStop, 77, 0)); err != nil {
+		t.Fatal(err)
+	}
 	ln := h2.SendListener("0-1")
 	accepted := make(chan net.Conn, 1)
 	go func() {
@@ -399,11 +403,11 @@ func TestWarmPoolReusesLoadedWorker(t *testing.T) {
 	select {
 	case c := <-accepted:
 		if c == nil {
-			t.Fatal("bridge listener closed instead of handing over the pending connection")
+			t.Fatal("bridge listener closed instead of handing over the connection")
 		}
 		c.Close()
 	case <-time.After(3 * time.Second):
-		t.Fatal("pending bridge connection was not delivered")
+		t.Fatal("bridge connection was not delivered")
 	}
 	var out []uint64
 	if err := h2.Run(ctx, []uint64{7, 8}, func(ids []uint64) error { out = append(out, ids...); return nil }); err != nil {
@@ -558,7 +562,7 @@ func TestCrashAfterLoadingIsLoggedWithoutTheRestOfTheOutput(t *testing.T) {
 			if err == nil {
 				t.Error("a crash passed as a reply")
 			}
-			<-w.(*worker).done
+			<-w.(*chat).w.done
 		}
 		w.Close() // waits for the process
 	}
@@ -758,7 +762,7 @@ func TestStageLoadsAgainAfterTheGraphicsDriverFails(t *testing.T) {
 			if (err == nil) != tc.loads {
 				t.Errorf("loaded: %v", err)
 			}
-			if !tc.loads && w.(*worker).alive() {
+			if !tc.loads && w.(*chat).w.alive() {
 				t.Error("a stage that did not load counts as running")
 			}
 			w.Close()
@@ -873,5 +877,65 @@ func TestAKeptStageHasALimitAndItsOwnProcess(t *testing.T) {
 			flagValue(serve, "--kv-cache-disk") != "off" {
 			t.Errorf("chain %d: %d commands, last %v", i, len(seen), serve)
 		}
+	}
+}
+
+func TestWarmPoolServesSeveralChains(t *testing.T) {
+	var seen []supervisor.Config
+	opts := testOptions(t, &seen)
+	pool := NewWarmPool(0)
+	defer pool.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	job := Job{Chain: "run-1", Stage: 0, Count: 2, Splits: []uint64{4}, LayerEnd: 4, Context: 512, MaxTokens: 16, Places: 2}
+	acquire := func() *chat {
+		t.Helper()
+		h, err := pool.Acquire(opts, job, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Ready(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return h.(*chat)
+	}
+	a, b := acquire(), acquire()
+	if a.w != b.w || a.pace == b.pace {
+		t.Fatal("two chains need one stage and a pacer each")
+	}
+	serve := strings.Join(seen[1].Command, " ")
+	if plan := strings.Join(seen[0].Command, " "); !strings.Contains(plan, "--lanes 2") ||
+		!strings.Contains(serve, "--continuous-batching=false") || !strings.Contains(serve, "--prefill-chunk-size 32") {
+		t.Fatalf("plan %q, serve %q", plan, serve)
+	}
+	if _, err := pool.Acquire(opts, job, nil); !errors.Is(err, ErrFull) {
+		t.Fatalf("a third chain: %v", err)
+	}
+	b.Close()
+	b.Close() // gives back one place only
+	other := job
+	other.Context = 1024
+	if _, err := pool.Acquire(opts, other, nil); !errors.Is(err, ErrFull) {
+		t.Fatalf("another stage while one is in use: %v", err)
+	}
+	b = acquire()
+
+	// After a failure the others go on, and the stage is gone with the last.
+	pool.Retire()
+	b.Close()
+	if _, err := pool.Acquire(opts, job, nil); !errors.Is(err, ErrFull) {
+		t.Fatalf("a chain joined a retired stage: %v", err)
+	}
+	if err := a.Run(ctx, []uint64{5, 6}, func([]uint64) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	select {
+	case <-a.w.Exited():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the retired stage still runs")
+	}
+	if c := acquire(); c.w == a.w {
+		t.Fatal("the retired stage was used again")
 	}
 }

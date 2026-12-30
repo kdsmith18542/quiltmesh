@@ -38,7 +38,6 @@ downloaded and chats with it.
 - Donor-to-donor slice downloads; slices come from the mirror and the
   manifest's sources.
 - Catalog chat models other than Qwen3 8B, Qwen4 35B A3B and GLM-4.7-Flash.
-- Several replies at once on one donor.
 
 **Must not happen**
 
@@ -88,8 +87,9 @@ No configuration file is needed. `-shared-donor-config` stays for tests and
 maintainer nodes, and wins when both are present.
 
 The daemon gives each chain session a fresh session ID, as other donor
-sessions already do, and announces it. A donor is unlisted while it serves a
-reply and listed again afterwards.
+sessions already do, and announces it. A donor with memory for more chats is listed again as soon as
+it serves one, with a new session; one without is unlisted until a chat ends
+([skippy-chain](skippy-chain.md#several-chats-on-one-donor)).
 
 ## Tracker: choosing layers
 
@@ -112,7 +112,8 @@ Shared mode. It keeps live state in memory only; entries expire.
   the run holding the layer that uses it.
   The memory for a run is its tensors, the KV cache for 4,096 tokens and
   512 MiB of working space. A model can declare more; Qwen4 needs 256 MiB
-  extra.
+  extra. Once every layer has two volunteers, a further donor gets a run that
+  leaves room for the KV caches of four chats, if there is one.
 - **Smallest run:** the layer count divided by 8, rounded up (5 of Qwen3
   8B's 36), because a chain has at most 8 stages. A donor that cannot hold
   that gets `too_small`. Runs start on multiples of that size where the donor's
@@ -154,7 +155,8 @@ settings.
 2. The tracker returns an ordered list of donors' **signed** announcements,
    each with the layers to run. It prefers the fewest stages, then volunteers
    over maintainer nodes, and holds the chosen donors for 30 seconds so two
-   requesters are not given the same ones.
+   requesters are not given the same ones. The hold ends when a donor lists a
+   new session. Donors that serve fewer chats already are preferred.
 3. The daemon verifies every signature, that each range lies inside what its
    donor announced, that the ranges cover the model with no gaps, and that no
    donor appears twice or is on the denylist. All donors must be on one
@@ -334,7 +336,7 @@ GPU cannot be used or twice fails to load the stage.
 - **Busy:** positions are in order, an abandoned place is freed, the line and
   per-address limits hold, and a full relay gives "busy".
 - **Load:** 1,000 simulated requesters against a tracker, a relay and two
-  slow stand-in donors on one machine: one reply at a time per route, bounded
+  slow stand-in donors on one machine: one reply at a time per listed session, bounded
   memory, and everyone else gets a place in line or a clear "full".
 - **End to end:** a tracker, a relay, three donors with no configuration files
   and one requester on one machine; the reply matches the full model on

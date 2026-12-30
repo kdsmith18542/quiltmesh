@@ -657,7 +657,7 @@ func (s *Service) localPlannedRoute(ctx context.Context, m chainplan.Model, excl
 		h := c.ann.Hint
 		donors = append(donors, chainplan.Donor{
 			ID: h.DonorID, RelayURL: h.RelayURL, Start: c.start, End: c.end, Maintainer: c.maintainer != nil,
-			RTTMs: h.RTTMs, Caps: h.CapsClass,
+			RTTMs: h.RTTMs, Caps: h.CapsClass, Chats: int(min(h.QueuePosition, 1<<10)),
 		})
 	}
 	stages, ok := again, chainplan.Again(m.Layers, donors, again)

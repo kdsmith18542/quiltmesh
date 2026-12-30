@@ -112,8 +112,9 @@ func ServeSend(ctx context.Context, ln net.Listener, c stagelink.Courier, s *rel
 
 // ServeReceive connects to the local worker at addr for each connection the
 // peer opens. ready bounds how long each connect waits for the worker to
-// listen, which covers its model load. fill is the one given to ServeSend.
-func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stagelink.Courier, s *relaywire.Session, d *Digest, fill *Filler) error {
+// listen, which covers its model load. fill is the one given to ServeSend. wrap,
+// which may be nil, returns what to use in place of a connection to the worker.
+func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stagelink.Courier, s *relaywire.Session, d *Digest, fill *Filler, wrap func(net.Conn) net.Conn) error {
 	if !loopback(addr) {
 		return ErrNotLoopback
 	}
@@ -135,6 +136,9 @@ func ServeReceive(ctx context.Context, addr string, ready time.Duration, c stage
 		conn, err := dialWorker(m.ctx, addr, ready)
 		if err != nil {
 			return err
+		}
+		if wrap != nil {
+			conn = wrap(conn)
 		}
 		mc := m.add(id, conn)
 		if mc == nil {
@@ -268,8 +272,8 @@ func (m *mux) deliver(kind byte, id uint32, data []byte, d *Digest) error {
 		return nil
 	}
 	if kind == recordClose {
-		if tc, ok := mc.conn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if half, ok := mc.conn.(interface{ CloseWrite() error }); ok {
+			_ = half.CloseWrite()
 		}
 		m.finish(mc, false)
 		return nil

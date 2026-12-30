@@ -85,12 +85,14 @@ type ChainWorker interface {
 	// Farewell returns nil unless sent is the message with which stage 0 ends a
 	// reply. For that it returns the answer that a next stage gives.
 	Farewell(sent []byte) []byte
-	// ReceiveAddr is where the worker listens for what arrives on link.
+	// ReceiveAddr is where the worker listens for what arrives on link. A worker
+	// with a method ReceiveConn(net.Conn) net.Conn gets to wrap each connection
+	// made to it there.
 	ReceiveAddr(link string) string
 	// Ready returns once the stage has loaded.
 	Ready(ctx context.Context) error
-	// Pace holds the passes stage 0 starts to an even beat. It lives as long as
-	// the loaded stage. Nil leaves them as they come.
+	// Pace holds the passes stage 0 starts to an even beat. No other chain uses it
+	// at the same time. Nil leaves them as they come.
 	Pace() *chain.Pacer
 	// Rehearse generates count tokens from made-up ones and drops them, so
 	// that Pace can choose a beat before there is a conversation.
@@ -600,6 +602,10 @@ func (s *chainSession) bridge(ctx context.Context) {
 	if pace := s.worker.Pace(); pace != nil {
 		s.fill = chain.NewFiller(pace, s.offer.StageIndex == 0, s.worker.Farewell)
 	}
+	var wrap func(net.Conn) net.Conn
+	if w, ok := s.worker.(interface{ ReceiveConn(net.Conn) net.Conn }); ok {
+		wrap = w.ReceiveConn
+	}
 	s.bridges.Add(2)
 	go func() {
 		defer s.bridges.Done()
@@ -607,7 +613,7 @@ func (s *chainSession) bridge(ctx context.Context) {
 	}()
 	go func() {
 		defer s.bridges.Done()
-		report(chain.ServeReceive(ctx, addr, chainWorkerReady, receive.endpoint, receive.session, &receive.digest, s.fill))
+		report(chain.ServeReceive(ctx, addr, chainWorkerReady, receive.endpoint, receive.session, &receive.digest, s.fill, wrap))
 	}()
 }
 

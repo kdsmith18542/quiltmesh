@@ -19,4 +19,6 @@ func (p *WarmPool) Acquire(Options, Job, func(int) error) (sharednode.ChainWorke
 
 func (p *WarmPool) Discard() {}
 
+func (p *WarmPool) Retire() {}
+
 func (p *WarmPool) Close() {}

@@ -186,6 +186,24 @@ func TestAssignAddsCopiesPastTwo(t *testing.T) {
 	}
 }
 
+// Once every layer has its copies, a donor takes fewer layers for more chats.
+func TestAssignExtraCopiesLeaveRoomForChats(t *testing.T) {
+	m := equal36("a")
+	m.KVHeads, m.KVHeadDim = 8, 128
+	memory := m.RunCost(0, 20)
+	got, reason := Assign([]Model{m}, nil, Room{Memory: memory}, nil)
+	wantRun(t, got, reason, Run{"a", 0, 20})
+	got, reason = Assign([]Model{m}, deep("a", 2), Room{Memory: memory}, nil)
+	if n := got.End - got.Start; reason != "" || n >= 20 || m.PlacesCost(got.Start, got.End, Places) > memory {
+		t.Fatalf("got %+v %q", got, reason)
+	}
+	// One that has room for a single chat only helps as well.
+	small := m.RunCost(10, 10+m.MinRun())
+	if got, reason = Assign([]Model{m}, deep("a", 2), Room{Memory: small}, nil); reason != "" {
+		t.Fatalf("got %+v %q", got, reason)
+	}
+}
+
 func TestAssignKeepsTheHeldRunWhenMovingFillsNothing(t *testing.T) {
 	// The only empty layer is the last, and its head is out of reach.
 	m := equal36("a")
@@ -590,18 +608,18 @@ func TestAssignLeavesOutRunsTheDiskCannotHold(t *testing.T) {
 	}
 	got, reason := Assign([]Model{m}, nil, Room{Memory: memory}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
-	got, reason = Assign([]Model{m}, nil, Room{memory, m.RunDisk(0, 5)}, nil)
+	got, reason = Assign([]Model{m}, nil, Room{Memory: memory, Disk: m.RunDisk(0, 5)}, nil)
 	wantRun(t, got, reason, Run{"a", 0, 5})
-	got, reason = Assign([]Model{m}, nil, Room{memory, m.RunDisk(0, 5) - 1}, nil)
+	got, reason = Assign([]Model{m}, nil, Room{Memory: memory, Disk: m.RunDisk(0, 5) - 1}, nil)
 	wantRun(t, got, reason, Run{"a", 5, 10})
 
-	got, reason = Assign([]Model{m}, nil, Room{memory, mib}, nil)
+	got, reason = Assign([]Model{m}, nil, Room{Memory: memory, Disk: mib}, nil)
 	wantReason(t, got, reason, NoDisk)
-	got, reason = Assign([]Model{m}, nil, Room{mib, mib}, nil)
+	got, reason = Assign([]Model{m}, nil, Room{Memory: mib, Disk: mib}, nil)
 	wantReason(t, got, reason, TooSmall)
 
 	// The run it holds is on the disk already.
 	held := Run{"a", 0, 5}
-	got, reason = Assign([]Model{m}, nil, Room{memory, mib}, &held)
+	got, reason = Assign([]Model{m}, nil, Room{Memory: memory, Disk: mib}, &held)
 	wantRun(t, got, reason, held)
 }

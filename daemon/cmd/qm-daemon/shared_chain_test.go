@@ -106,12 +106,12 @@ func TestOnlyADonorsOwnLoadFailuresCount(t *testing.T) {
 	} {
 		told := false
 		plan := &chainPlan{loaded: func(err error) { told = err == c.err }}
-		plan.loadReport(&sharedproto.Message{StageIndex: c.stage, ContextLen: c.context})(c.err)
+		plan.loadReport(&sharedproto.Message{StageIndex: c.stage, ContextLen: c.context}, 1)(c.err)
 		if told != c.told {
 			t.Errorf("%s: told %v", name, told)
 		}
 	}
-	(&chainPlan{}).loadReport(&sharedproto.Message{StageIndex: 1, ContextLen: 512})(bad)
+	(&chainPlan{}).loadReport(&sharedproto.Message{StageIndex: 1, ContextLen: 512}, 1)(bad)
 }
 
 func TestChainDonorNeedsNoMaintainerRole(t *testing.T) {

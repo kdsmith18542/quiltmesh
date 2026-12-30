@@ -37,6 +37,9 @@ const wantedVolunteers = 2
 // model answer more people at once.
 const maxVolunteers = 64
 
+// Places is how many chats a donor serves at once if its memory has room for them.
+const Places = 4
+
 // typicalMemory is the contribution Needed counts donors in.
 const typicalMemory = 3 << 29
 
@@ -58,10 +61,11 @@ func depths(m Model, covered []Coverage, volunteersOnly bool) []int {
 type Room struct {
 	Memory uint64
 	Disk   uint64 // 0 if the donor did not say it is short of any
+	Places int    // chats to have memory for, 0 for one
 }
 
 func (r Room) fits(m Model, start, end int) bool {
-	return m.RunCost(start, end) <= r.Memory && (r.Disk == 0 || m.RunDisk(start, end) <= r.Disk)
+	return m.PlacesCost(start, end, max(1, r.Places)) <= r.Memory && (r.Disk == 0 || m.RunDisk(start, end) <= r.Disk)
 }
 
 // DiskNeeded is the most disk that a run given to a donor with this much
@@ -178,6 +182,13 @@ func pick(models []Model, covered []Coverage, room Room) (Run, Reason) {
 		}
 		if lowest < maxVolunteers && extra == (Run{}) {
 			extra = best
+			// The model has its copies, so another donor is to answer more people:
+			// it gets fewer layers if that makes room for more chats.
+			roomy := room
+			roomy.Places = Places
+			if runs := m.candidates(roomy); len(runs) > 0 {
+				extra, _ = choose(runs, depths(m, covered, true))
+			}
 		}
 	}
 	if extra != (Run{}) {
@@ -251,6 +262,8 @@ type Donor struct {
 	// it states none, and Caps its capability class. Only Fastest uses them.
 	RTTMs uint64
 	Caps  string
+	// Chats is how many it serves already. Fastest prefers donors with fewer.
+	Chats int
 }
 
 func (d Donor) cost() int {
@@ -307,6 +320,7 @@ func usableDonors(layers int, donors []Donor) []Donor {
 			cmp.Compare(a.cost(), b.cost()),
 			cmp.Compare(b.RTTMs, a.RTTMs),
 			cmp.Compare(a.Caps, b.Caps),
+			cmp.Compare(a.Chats, b.Chats),
 		)
 	})
 	return slices.CompactFunc(usable, func(a, b Donor) bool { return a.RelayURL == b.RelayURL && a.ID == b.ID })
