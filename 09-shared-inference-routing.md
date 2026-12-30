@@ -27,7 +27,7 @@ the Linux and Windows development packaging are built and tested in the lab (CPU
 GPU and warm-stage runs, Qwen3 8B,
 [P6](spikes/results/P6.md)) and exercised in the live development rollout,
 including the public relay and a requester on a separate network; public
-builds keep Shared inference off. A cross-host Qwen3 8B chain has since run
+builds have it from alpha.12 (06 #66). A cross-host Qwen3 8B chain has since run
 through the daemon's Shared chat path on two remote GPUs with a test tracker
 and the public relay, with automatic slices and draft guessing on by default.
 Windows donors have served a full chain from the installed app. Still open:

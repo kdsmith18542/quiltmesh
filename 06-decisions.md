@@ -128,7 +128,7 @@ only behind passed gates.
 9. **No dedicated-node mode** in the consumer app. If ever, a separate
    explicit product.
 10. **Content policy:** v1 has no donor-served generation (seeding
-    only), so liability is that of a downloader/seeder of permissively
+    only; since #66 public builds have it), so liability is that of a downloader/seeder of permissively
     licensed models: only manifests with `redistribute: true`, honour
     tombstones. Shared mode donors serve only `general`-labelled models
     by default, every Shared mode answer has an abuse report button, and
@@ -768,6 +768,12 @@ only behind passed gates.
     transfers rely on hole punching. A user who wants unsolicited direct
     connections (public address or router port mapping) can add an inbound
     rule for the Quiltmesh AppContainer SID.
+66. **Shared inference is on in public builds** (29 Dec 2026), from
+    v0.1.0-alpha.12. Shared mode itself stays off until the user turns it on,
+    and a PC helps only within the share its owner approved (#60). The rules
+    of #10 apply: donors are 18 or over, which the approval dialog says, only
+    models of the signed catalogue are served, and every Shared answer has an
+    abuse report control. Installers stay unsigned during the alpha.
 
 ## Still open
 

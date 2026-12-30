@@ -56,8 +56,8 @@ Pre-release. Working today:
 - Shared mode donor stage chains on Linux and Windows with automatic slice assignment,
   a waiting line, warm stage workers and a live development rollout
   ([P6](spikes/results/P6.md),
-  [design](docs/design/shared-mode-assignment.md)); public builds keep
-  Shared inference off unless development settings are used.
+  [design](docs/design/shared-mode-assignment.md)); public builds
+  have it from alpha.12.
 - Every completed Shared mode answer has an abuse report control backed by
   the private maintainer queue.
 - Cross-host relay privacy tests P4 and P5 pass

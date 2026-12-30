@@ -9,8 +9,8 @@ slices), #52 (the tracker plans) and #59 (availability) for the donor chain
 in [skippy-chain](skippy-chain.md) and the downloads in
 [slice-downloads](slice-downloads.md). Covers C1 and C2 of
 [speed-and-capacity](speed-and-capacity.md). Linux and Windows packaging and the app
-screens are built for development builds; public builds keep Shared inference
-off.
+screens are built, and public builds have Shared inference from alpha.12
+(06 #66).
 
 ## Intent
 
@@ -308,7 +308,7 @@ GPU cannot be used or twice fails to load the stage.
 
 - **Abuse reporting.** Every Shared mode answer carries an abuse report
   control backed by the private maintainer answer-report queue. Public builds
-  keep Shared inference switched off.
+  have Shared inference from alpha.12 (06 #66).
 - **Speed.** 06 #59 offers a model only when it is estimated to meet its
   speed targets. No estimate exists yet. Loading layers for each reply took
   18.7–20.6 s to first text and 3.9–4.0 tokens/s in the one-machine CPU lab
@@ -357,10 +357,10 @@ pass them automatically.
    and live.
 3. Daemon requester: planned chains with streaming in the chat API. Built
    and live.
-4. App: donor status, model availability and Shared mode chat. Built for
-   development builds.
-5. Maintainer nodes and the Linux and Windows installers. Packaging built for development
-   builds; public builds keep Shared inference off. Maintainer fallback and
+4. App: donor status, model availability and Shared mode chat. In public
+   builds from alpha.12.
+5. Maintainer nodes and the Linux and Windows installers. In public builds from
+   alpha.12. Maintainer fallback and
    ordinary volunteer chain donors served live development chats and a
    cross-network requester.
 

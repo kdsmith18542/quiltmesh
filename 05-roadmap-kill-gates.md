@@ -77,8 +77,7 @@ mode switch ([11](11-resource-governor-design.md),
 [12](12-identity-reciprocity-credits.md)). Local inference never
 donates; Shared mode is an explicit opt-in with sliding-window caps.
 Shared mode donates assigned slices, not the user's model files (06 #46);
-public alpha builds seed downloaded models and keep Shared inference off;
-development builds can serve Shared chains.
+public builds have Shared inference from alpha.12 (06 #66).
 Seeding becomes a separate "Share my downloads" switch in both modes,
 with a share ratio and contribution tiers in the app (06 #47, #48).
 
@@ -126,7 +125,7 @@ downloads only its [slice](docs/design/slice-downloads.md). The tracker
 assigns layers, proposes donors, keeps a waiting line and reports capacity
 ([design](docs/design/shared-mode-assignment.md)); daemon donors follow it
 automatically, and the daemon and app request and stream planned chains.
-Public builds keep Shared inference off unless development settings are used.
+Public builds have it from alpha.12 (06 #66).
 
 **P6 lab (23 Dec 2026, CPU, one Linux machine):
 [P6](spikes/results/P6.md).** Three donors with no configuration files

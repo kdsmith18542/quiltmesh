@@ -2,24 +2,26 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.10
+## New since alpha.11
 
-- **AppImage updates reopen again.** If you installed alpha.9 or alpha.10,
-  updating from inside the app now starts the new version properly.
-- **Replies use each model's recommended settings.** Local chats follow the
-  sampling advice in the model catalogue, and thinking replies leave room for
-  the answer instead of spending the whole limit on reasoning.
-- **Long chats say what was left out.** When a conversation no longer fits,
-  Quiltmesh keeps the newest messages and tells you that older ones were left
-  out.
-- **Graphics memory is freed between chats.** Local chat leaves more room on
-  the card, unloads a model after 10 idle minutes, and runs search on the CPU.
-- **Works on minimal Ubuntu installs.** The Linux packages now include the
-  OpenMP library that the inference engine needs.
+- **Shared mode can run models together with other people.** Turn it on in
+  Share & donate and chat with a model whose layers are spread over several
+  PCs. The PCs that help with a chat can read it, so keep private things in
+  Local chats. This is new and there are few helpers: a model may not be
+  ready, and answers can be slow.
+- **Your PC can help.** Set a share from 0 to 100% and Quiltmesh holds a piece
+  of a model for others within it. This is for people aged 18 or over, on
+  Windows and Linux. If you raised the share in an older version, it takes
+  effect now.
+- **Internet limits** from 0 to 100% of your measured connection.
+- **Longer Local chats:** up to 32,768 tokens on a graphics card with 6 GB or
+  more, up to 8,192 on the processor.
+- **Many repairs** to downloads, starting with damaged files, and graphics
+  memory use on Windows.
 
 Alpha.7 and newer update to this version from inside the app on Windows and
 Linux. From alpha.6 or older, install it by hand. The app shows its version as
-0.1.11.
+0.1.12.
 
 ## What works
 
@@ -38,8 +40,8 @@ Linux. From alpha.6 or older, install it by hand. The app shows its version as
 
 ## Limits of this alpha
 
-- Running models together with other people is not available in this build.
-  The share slider has no effect yet.
+- Three models work in Shared mode: Qwen3 8B, Qwen4 35B A3B and GLM-4.7-Flash.
+- A Mac can use Shared mode but cannot help run models yet.
 - Sharing your downloaded models waits until the PC has been idle for 5
   minutes, unless you choose "Always".
 - Graphics-card support is new: tested on an NVIDIA GTX 1080 on Linux;
