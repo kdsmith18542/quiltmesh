@@ -112,6 +112,12 @@ var qwen4Shape = Shape{KVHeads: 2, KVHeadDim: 256, NextToken: 1,
 // numbers a token, which 544 averages.
 var glmFlashShape = Shape{KVHeads: 1, KVHeadDim: 544, ExtraMemory: 128 << 20}
 
+// museGlimmerShape is for Muse Glimmer 1.5 30B: 52 layers with 2 KV heads of
+// 128 (the GGUF header reports 53248 bytes of context a token). Some layers use
+// sliding attention, but the header's cost assumes the whole context for every
+// layer, which also matches the planner's conservative admission.
+var museGlimmerShape = Shape{KVHeads: 2, KVHeadDim: 128}
+
 // enabled lists the shared models in fill order.
 var enabled = []struct {
 	id    string
@@ -120,6 +126,7 @@ var enabled = []struct {
 	{"qwen3-8b-q4km", Shape{KVHeads: 8, KVHeadDim: 128}},
 	{"qwen4-35b-a3b-q4km", qwen4Shape},
 	{"glm-4.7-flash-q4km", glmFlashShape},
+	{"muse-glimmer-1.5-30b-q4k", museGlimmerShape},
 }
 
 // Models returns the enabled models in fill order.

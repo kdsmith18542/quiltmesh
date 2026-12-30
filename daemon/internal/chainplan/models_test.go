@@ -20,9 +20,10 @@ func TestGuesses(t *testing.T) {
 
 func TestEnabledModels(t *testing.T) {
 	ms, err := Models()
-	if err != nil || len(ms) != 3 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
+	if err != nil || len(ms) != 4 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
 		ms[1].ID != "qwen4-35b-a3b-q4km" || ms[1].Layers != 40 ||
-		ms[2].ID != "glm-4.7-flash-q4km" || ms[2].Layers != 47 {
+		ms[2].ID != "glm-4.7-flash-q4km" || ms[2].Layers != 47 ||
+		ms[3].ID != "muse-glimmer-1.5-30b-q4k" || ms[3].Layers != 52 {
 		t.Fatalf("%v %v", ms, err)
 	}
 	m := ms[0]
@@ -250,6 +251,60 @@ func TestFromEntryRefusesAShapeTheTilesContradict(t *testing.T) {
 		change(&e, &shape)
 		if _, err := FromEntry(e, shape); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Muse Glimmer's tiles and 52-layer, 2-KV-head header (53,248 context bytes a
+// token) match its shape, and every tile except the header is costed.
+func TestMuseGlimmerShape(t *testing.T) {
+	e, ok := catalog.Get("muse-glimmer-1.5-30b-q4k")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, museGlimmerShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Layers != 52 || m.KVHeads != 2 || m.KVHeadDim != 128 || m.NextTokenBytes != 0 || m.Table != nil {
+		t.Fatalf("Muse model = %+v", m)
+	}
+	// Keys and values: 2 heads of 128, two bytes each, for 52 layers.
+	if got := uint64(m.Layers) * 2 * m.KVHeads * m.KVHeadDim * 2; got != 53248 {
+		t.Errorf("context bytes a token = %d, want 53248", got)
+	}
+	var want uint64
+	for _, tile := range e.Manifest.Tiles {
+		if tile.Role != "header" {
+			want += tile.Length
+		}
+	}
+	if got := m.RunDisk(0, m.Layers); got != want {
+		t.Errorf("whole model %d, want %d", got, want)
+	}
+}
+
+// Skippy's planner splits Muse Glimmer into three balanced stages and lists
+// these resident tensor bytes for them (Skippy -15, plan-split, 4096 context).
+func TestMuseGlimmerCostsWhatItsStagesStore(t *testing.T) {
+	e, ok := catalog.Get("muse-glimmer-1.5-30b-q4k")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, museGlimmerShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		start, end int
+		want       uint64
+	}{{0, 17, 5385759744}, {17, 35, 4901603328}, {35, 52, 5385786368}} {
+		if got := m.RunDisk(c.start, c.end); got != c.want {
+			t.Errorf("RunDisk(%d,%d) = %d, want %d", c.start, c.end, got, c.want)
+		}
+		// Each stage fits a 12 GiB card at one chat place, with overhead and KV.
+		if got := m.RunCost(c.start, c.end); got > 12<<30 {
+			t.Errorf("RunCost(%d,%d) = %d, over 12 GiB", c.start, c.end, got)
 		}
 	}
 }
