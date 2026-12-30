@@ -112,6 +112,12 @@ type PipelineResponse struct {
 // ChainTiming says where a chain reply's time went, as the requester saw it.
 // It holds durations only and stays on the requester's PC.
 type ChainTiming struct {
+	// RouteMs covers finding a chain and waiting in line for one.
+	RouteMs int64 `json:"routeMs"`
+	// FailedMs covers earlier chains of this request that failed, and Failed
+	// counts them.
+	FailedMs int64 `json:"failedMs,omitempty"`
+	Failed   int   `json:"failed,omitempty"`
 	// OfferMs covers opening every donor's session and its answer to the offer.
 	OfferMs int64 `json:"offerMs"`
 	// SetupMs covers linking the donors and loading their layers.

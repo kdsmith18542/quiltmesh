@@ -160,6 +160,9 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 		nowFn = time.Now
 	}
 	start := nowFn()
+	began := time.Now()
+	var inFailed time.Duration // spent in chains that failed
+	failedChains := 0
 	var exclude, doubtful []string
 	var ticket, ticketURL string
 	retried := false
@@ -269,8 +272,13 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 				}
 			}
 			leave := func() { s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket) }
+			tried := time.Now()
 			resp, early, err := s.requestWithTail(ctx, chainReq, leave)
 			if err == nil {
+				if resp.Timing != nil {
+					resp.Timing.RouteMs = (tried.Sub(began) - inFailed).Milliseconds()
+					resp.Timing.FailedMs, resp.Timing.Failed = inFailed.Milliseconds(), failedChains
+				}
 				s.chats.ran(chat, kept, nowFn())
 				if !early {
 					leave()
@@ -278,6 +286,8 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 				markPlannedMaintainer(resp, ask.stages)
 				return resp, nil
 			}
+			inFailed += time.Since(tried)
+			failedChains++
 			if ctx.Err() != nil {
 				s.leavePlannedTicket(ask.trackerURL, req.Model.Manifest, ticket)
 				return nil, ctx.Err()

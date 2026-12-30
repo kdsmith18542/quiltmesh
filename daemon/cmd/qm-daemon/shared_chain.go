@@ -325,6 +325,35 @@ func (l *chainLease) release() {
 	l.gov.RevokeLease(l.id)
 }
 
+// slowRehearsal is how long the trial passes of a stage that was loaded already
+// may take before they are worth a line in the log.
+const slowRehearsal = time.Second
+
+// setupLine describes a set-up that somebody had to wait for: a stage that was
+// loaded for this chain, or trial passes on a new route. It is empty for any
+// other. The line holds layers and durations only.
+func setupLine(offer *sharedproto.Message, took sharednode.ChainSetup, stage sharednode.ChainWorker) string {
+	var load, planning time.Duration
+	fresh := false
+	if s, ok := stage.(interface {
+		LoadTimes() (load, planning time.Duration, fresh bool)
+	}); ok {
+		load, planning, fresh = s.LoadTimes()
+	}
+	if !fresh && took.Rehearsal < slowRehearsal {
+		return ""
+	}
+	ms := time.Duration.Milliseconds
+	line := fmt.Sprintf("shared chain donor: layers %d to %d ready after %d ms: start %d, links %d", offer.LayerStart, offer.LayerEnd,
+		ms(took.Start+took.Load+took.Rehearsal), ms(took.Start), ms(took.Links))
+	if fresh {
+		line += fmt.Sprintf(", load %d (planning %d)", ms(load), ms(planning))
+	} else {
+		line += ", loaded before"
+	}
+	return line + fmt.Sprintf(", trial passes %d", ms(took.Rehearsal))
+}
+
 // runSharedChainDonorSession serves one chain stage (docs/design/skippy-chain.md).
 func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov governor.Controller,
 	guards func() governor.GuardState, donorKey ed25519.PrivateKey, ledger *reciprocity.Ledger, portable *portableReceipts, httpClient *http.Client) error {
@@ -354,6 +383,7 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 	defer lease.release()
 	started := false
 	draft := "" // the guessing model this session's chain may use
+	var stage sharednode.ChainWorker
 	err = sharednode.ServeChainDonor(sessionCtx, peer, sharednode.ChainDonor{
 		Manifest: plan.Manifest, LayerCount: plan.KV.Layers, DonorKey: donorKey,
 		RelayURL: plan.RelayURL, HTTP: httpClient, OfferWait: plan.Chain.offerWait,
@@ -434,8 +464,13 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			if err != nil {
 				return nil, err
 			}
-			started = true
+			started, stage = true, worker
 			return worker, nil
+		},
+		OnSetup: func(offer *sharedproto.Message, took sharednode.ChainSetup) {
+			if line := setupLine(offer, took, stage); line != "" {
+				log.Print(line)
+			}
 		},
 		OnReceipt: func(sr reciprocity.SignedReceipt) {
 			recordServed(ledger, portable, sr, time.Now())

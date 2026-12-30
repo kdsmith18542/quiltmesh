@@ -79,7 +79,7 @@ func (p *WarmPool) Acquire(o Options, j Job, resumed func(pid int) error) (share
 	p.worker = w
 	p.inUse = true
 	p.mu.Unlock()
-	return &warmHandle{w: w, job: j, resumed: resumed, pool: p}, nil
+	return &warmHandle{w: w, job: j, resumed: resumed, pool: p, fresh: true}, nil
 }
 
 // Discard stops the loaded worker but keeps the pool usable for a fresh load.
@@ -148,6 +148,7 @@ type warmHandle struct {
 	resumed func(pid int) error
 	pool    *WarmPool
 	once    sync.Once
+	fresh   bool // the worker was started for this chain
 
 	mu   sync.Mutex
 	sink *bridgeSink
@@ -187,6 +188,13 @@ func (h *warmHandle) Ready(ctx context.Context) error {
 		return h.resumed(h.w.pidValue())
 	}
 	return nil
+}
+
+// LoadTimes is that of the worker. fresh is false for one that was loaded
+// already.
+func (h *warmHandle) LoadTimes() (load, planning time.Duration, fresh bool) {
+	load, planning, _ = h.w.LoadTimes()
+	return load, planning, h.fresh
 }
 
 func (h *warmHandle) Exited() <-chan struct{} { return h.w.Exited() }

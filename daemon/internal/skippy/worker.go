@@ -54,6 +54,9 @@ type worker struct {
 
 	cancel context.CancelFunc
 	pid    atomic.Int64
+	// How long the planner took, and planner and load together. Both are set
+	// before loaded is closed.
+	planned, loadedIn time.Duration
 	// inMemory is set once the stage has loaded its model. Skippy opens its port
 	// and then connects to the next stage only after that, so what goes wrong
 	// later may be the next donor's doing.
@@ -277,15 +280,17 @@ func (w *worker) launch(ctx context.Context) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	began := time.Now()
 	ps, err := w.prepare(ctx)
+	w.planned = time.Since(began)
 	if err == nil {
 		var gpuError string
-		gpuError, err = w.serve(ctx, ps)
+		gpuError, err = w.serve(ctx, ps, began)
 		if gpuError != "" {
 			log.Printf("skippy: stage %d did not load on the graphics card, trying again: %s", w.job.Stage, gpuError)
 			select {
 			case <-time.After(gpuRetryWait):
-				gpuError, err = w.serve(ctx, ps)
+				gpuError, err = w.serve(ctx, ps, began)
 			case <-ctx.Done():
 				gpuError = ""
 			}
@@ -321,7 +326,7 @@ func (w *worker) report(err error) {
 // serve runs the stage until it exits and closes w.loaded once it listens. The
 // error is that of a stage that did not get so far, and gpuError what the
 // graphics driver said if that was why.
-func (w *worker) serve(ctx context.Context, ps *preparedStage) (gpuError string, err error) {
+func (w *worker) serve(ctx context.Context, ps *preparedStage, began time.Time) (gpuError string, err error) {
 	w.inMemory.Store(false)
 	stderr, crash, gpu := &tail{max: maxErrorOutput}, &crashLine{re: crashRE}, &crashLine{re: gpuErrorRE}
 	proc, err := w.startStage(ctx, ps, io.MultiWriter(stderr, crash, gpu))
@@ -345,6 +350,7 @@ func (w *worker) serve(ctx context.Context, ps *preparedStage) (gpuError string,
 	go func() {
 		err := w.listening(ctx, gone)
 		if err == nil {
+			w.loadedIn = time.Since(began)
 			close(w.loaded)
 		}
 		listening <- err
@@ -581,6 +587,12 @@ func (w *worker) Ready(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// LoadTimes says how long this stage took to load after it was started, and how
+// much of that was planning. Call it once Ready has returned nil.
+func (w *worker) LoadTimes() (load, planning time.Duration, fresh bool) {
+	return w.loadedIn, w.planned, true
 }
 
 func (w *worker) Exited() <-chan struct{} { return w.exited }
