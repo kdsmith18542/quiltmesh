@@ -327,12 +327,13 @@ func newChainStageToken(users *windows.SID) (windows.Token, error) {
 		return 0, fmt.Errorf("chain stage: CreateAppContainerToken: %w", errno)
 	}
 	// Skippy duplicates its accepted sockets with WSADuplicateSocket, which
-	// opens the current process for PROCESS_DUP_HANDLE. A restricted token
-	// must pass both access checks against the process DACL, and Windows
-	// creates a process with its token's default DACL-which here grants only
-	// Administrators and SYSTEM. Let the stage's Users restricting SID open
-	// its own process; this applies to the stage process object, not the
-	// daemon's.
+	// opens the current process for PROCESS_DUP_HANDLE, and the Vulkan
+	// loader/driver creates and opens its own named events and sections. A
+	// restricted token must pass both access checks against their DACLs, and
+	// Windows creates kernel objects with the token's default DACL, which
+	// here grants only Administrators and SYSTEM. Let the stage's Users
+	// restricting SID use objects it creates; this applies to objects made by
+	// the stage process, not to existing files or the daemon's private state.
 	if err := allowChainStageProcessDup(out, users); err != nil {
 		_ = windows.CloseHandle(windows.Handle(out))
 		return 0, fmt.Errorf("chain stage: grant process dup: %w", err)
@@ -365,7 +366,9 @@ func allowChainStageProcessDup(token windows.Token, users *windows.SID) error {
 	}
 	td := (*stageTokenDefaultDacl)(unsafe.Pointer(&buf[0]))
 	entries := []windows.EXPLICIT_ACCESS{{
-		AccessPermissions: windows.PROCESS_DUP_HANDLE | windows.PROCESS_QUERY_LIMITED_INFORMATION,
+		// GENERIC_ALL covers process handle duplication (WSADuplicateSocket)
+		// and the objects the Vulkan driver creates under this token.
+		AccessPermissions: windows.GENERIC_ALL,
 		AccessMode:        windows.GRANT_ACCESS,
 		Trustee: windows.TRUSTEE{
 			TrusteeForm:  windows.TRUSTEE_IS_SID,
