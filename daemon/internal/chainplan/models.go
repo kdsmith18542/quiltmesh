@@ -29,6 +29,9 @@ var (
 	// ErrRunWholeModel reports a run that covers the whole model. Volunteer
 	// donors only hold slices.
 	ErrRunWholeModel = errors.New("chainplan: layer run covers the whole model")
+	// ErrRunLoopCore reports a run whose range would split a looped core
+	// across helpers. The core must execute all its passes on one helper.
+	ErrRunLoopCore = errors.New("chainplan: layer run splits a looped core")
 )
 
 // ValidateRun checks that layers [start, end) form a donor run of a model
@@ -42,6 +45,47 @@ func ValidateRun(layers, start, end uint64) error {
 	default:
 		return nil
 	}
+}
+
+// ValidateRunLoop is ValidateRun with a looped model's core constraint: a run
+// that touches the looped core must contain all of it, so the core's passes
+// stay on one helper. loop may be nil.
+func ValidateRunLoop(layers, start, end uint64, loop *Loop) error {
+	if err := ValidateRun(layers, start, end); err != nil {
+		return err
+	}
+	if loop != nil && start < end {
+		s, e := int(start), int(end)
+		if s < loop.End && e > loop.Start && (s > loop.Start || e < loop.End) {
+			return ErrRunLoopCore
+		}
+	}
+	return nil
+}
+
+// Loop describes a model that runs its stored blocks [Start, End) Count times
+// per token, each visit with its own cache slot. Weights are stored once;
+// KV/recurrent memory is charged per visit.
+type Loop struct {
+	Start, End, Count int
+}
+
+// Visits returns how many executed layer visits layers [start, end) cover:
+// one per stored block outside the core and Count per core block. A nil loop
+// behaves as one visit per layer.
+func (l *Loop) Visits(start, end int) uint64 {
+	if end <= start {
+		return 0
+	}
+	n := uint64(end - start)
+	if l == nil {
+		return n
+	}
+	lo, hi := max(start, l.Start), min(end, l.End)
+	if hi > lo {
+		n += uint64(hi-lo) * uint64(l.Count-1)
+	}
+	return n
 }
 
 // Model is what costing needs to know about a shared model.
@@ -60,6 +104,10 @@ type Model struct {
 	TableBytes uint64
 	// ExtraMemory is what a stage of this model needs beyond OverheadBytes.
 	ExtraMemory uint64
+	// Loop is set for a model whose core blocks execute several times per
+	// token (for example Inkling 2 Mini's three-pass [6,18) core). nil for a
+	// model that executes each stored block once.
+	Loop *Loop
 }
 
 // Table names a tensor Skippy reads row by row from disk instead of loading.
@@ -80,6 +128,8 @@ type Shape struct {
 	// ExtraMemory is what a stage needs beyond OverheadBytes, for models whose
 	// working buffers do not fit in it.
 	ExtraMemory uint64
+	// Loop is a fixed repeated core, nil when each stored block executes once.
+	Loop *Loop
 	// NoGuess says that checking guessed tokens slows the model down.
 	NoGuess bool
 }
@@ -142,6 +192,17 @@ var qwen35Shape = Shape{KVHeads: 4, KVHeadDim: 256, ExtraMemory: 512 << 20}
 // allowance, so ExtraMemory adds 2 GiB (17,040 MiB planned for 14-27).
 var kimiLinearShape = Shape{KVHeads: 1, KVHeadDim: 324, ExtraMemory: 2 << 30}
 
+// inkling2MiniShape is for Inkling 2 Mini: 24 stored blocks with 8 KV heads
+// of 128, and a fixed looped core [6,18) run three times per token. The GGUF
+// header reports 98,304 context bytes a token for the 24 stored blocks; the
+// loop makes RunCost charge the core's 12 blocks for all 3 visits (48 cache
+// slots in total). A Shared run touching the core must contain all of it.
+// It is not in enabled yet: Skippy's stage planner rejects every split of a
+// looped trunk ("a looped trunk is not a linear block chain"), including cuts
+// outside the core, so no Shared chain can load it until Skippy plans loops.
+var inkling2MiniShape = Shape{KVHeads: 8, KVHeadDim: 128,
+	Loop: &Loop{Start: 6, End: 18, Count: 3}}
+
 // enabled lists the shared models in fill order.
 var enabled = []struct {
 	id    string
@@ -173,6 +234,17 @@ func Models() ([]Model, error) {
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// LoopFor returns the looped core of an enabled Shared model, nil when the id
+// is not enabled or has no loop.
+func LoopFor(id string) *Loop {
+	for _, s := range enabled {
+		if s.id == id {
+			return s.shape.Loop
+		}
+	}
+	return nil
 }
 
 // roleRE matches the tile roles that are costed (SPEC §2.1): a tensor group,
@@ -242,7 +314,31 @@ func FromEntry(e catalog.Entry, shape Shape) (Model, error) {
 	if t := m.Table; t != nil && (t.Layer < 0 || t.Layer >= m.Layers) {
 		return Model{}, fmt.Errorf("chainplan: %s: its table belongs to layer %d of %d", e.ID, t.Layer, m.Layers)
 	}
+	if shape.Loop != nil {
+		l := *shape.Loop
+		if l.Start <= 0 || l.Start >= l.End || l.End > m.Layers || l.Count < 2 ||
+			m.Layers+(l.Count-1)*(l.End-l.Start) > 512 {
+			return Model{}, fmt.Errorf("chainplan: %s: invalid loop", e.ID)
+		}
+		m.Loop = &l
+	}
 	return m, nil
+}
+
+// ValidateRun checks that layers [start, end) form a donor run of this model,
+// including the looped-core constraint when the model has one.
+func (m Model) ValidateRun(start, end uint64) error {
+	return ValidateRunLoop(uint64(m.Layers), start, end, m.Loop)
+}
+
+// splitsCore reports whether [start, end) touches a looped core without
+// containing all of it.
+func (m Model) splitsCore(start, end int) bool {
+	l := m.Loop
+	if l == nil || start >= end {
+		return false
+	}
+	return start < l.End && end > l.Start && (start > l.Start || end < l.End)
 }
 
 // RunDisk is the tensor bytes a donor of layers [start, end) stores: the
@@ -287,9 +383,10 @@ func (m Model) RunCost(start, end int) uint64 { return m.PlacesCost(start, end, 
 
 // PlacesCost is RunCost with a KV cache for each of so many chats.
 func (m Model) PlacesCost(start, end, places int) uint64 {
-	// Keys and values, 2 bytes each.
+	// Keys and values, 2 bytes each, charged once per executed layer visit:
+	// a looped core block keeps a cache slot for each pass.
 	kvLayer := 2 * m.KVHeads * m.KVHeadDim * 2 * ContextTokens
-	return m.runMemory(start, end) + uint64(places)*uint64(end-start)*kvLayer + OverheadBytes + m.ExtraMemory
+	return m.runMemory(start, end) + uint64(places)*m.Loop.Visits(start, end)*kvLayer + OverheadBytes + m.ExtraMemory
 }
 
 // MinRun is the shortest run that lets MaxStages donors cover the model.

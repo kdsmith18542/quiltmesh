@@ -49,6 +49,14 @@ func TestShapesMatchModelHeaders(t *testing.T) {
 			if f.ContextLength < ContextTokens {
 				t.Errorf("made for %d tokens, Shared chats use %d", f.ContextLength, ContextTokens)
 			}
+			if l := shape.Loop; l != nil {
+				if f.LoopStart != uint64(l.Start) || f.LoopEnd != uint64(l.End) || f.LoopCount != uint64(l.Count) {
+					t.Errorf("loop = [%d, %d) x %d, header says [%d, %d) x %d",
+						l.Start, l.End, l.Count, f.LoopStart, f.LoopEnd, f.LoopCount)
+				}
+			} else if f.LoopCount != 0 || f.LoopStart != 0 || f.LoopEnd != 0 {
+				t.Errorf("shape has no loop, header says [%d, %d) x %d", f.LoopStart, f.LoopEnd, f.LoopCount)
+			}
 			if shape.Table == nil {
 				return
 			}

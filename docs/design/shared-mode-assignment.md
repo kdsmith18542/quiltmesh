@@ -118,8 +118,12 @@ Shared mode. It keeps live state in memory only; entries expire.
   every block and conservatively covers its recurrent layers; Kimi Linear
   48B A3B's header does the same for its KDA blocks, charging all 27 blocks
   one 576-key, 72-value head (packed as 324 in the planner's single KV-head
-  dimension). Once every layer has two volunteers, a further donor gets a
-  run that leaves room for the KV caches of four chats, if there is one.
+  dimension). Loop-aware costing is ready for models that run a core several
+  times per token: a run touching a looped core must contain all of it and
+  memory charges core KV once per pass. Inkling 2 Mini is not enabled because
+  Skippy's stage planner currently rejects every split of a looped trunk.
+  Once every layer has two volunteers, a further donor gets a run that leaves
+  room for the KV caches of four chats, if there is one.
 - **Smallest run:** the layer count divided by 8, rounded up (5 of Qwen3
   8B's 36), because a chain has at most 8 stages. A donor that cannot hold
   that gets `too_small`. Runs start on multiples of that size where the donor's

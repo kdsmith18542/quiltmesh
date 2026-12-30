@@ -184,7 +184,7 @@ func chainRun(models []chainplan.Model, man string, start, end uint32) (chainpla
 	if i < 0 {
 		return chainplan.Run{}, errUnknownModel
 	}
-	if err := chainplan.ValidateRun(uint64(models[i].Layers), uint64(start), uint64(end)); err != nil {
+	if err := models[i].ValidateRun(uint64(start), uint64(end)); err != nil {
 		return chainplan.Run{}, errBadRun
 	}
 	return chainplan.Run{Manifest: man, Start: int(start), End: int(end)}, nil

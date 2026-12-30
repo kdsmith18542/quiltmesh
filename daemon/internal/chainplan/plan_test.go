@@ -555,6 +555,45 @@ func TestRouteProperty(t *testing.T) {
 	}
 }
 
+// A looped model never offers a run that splits its core, even with unlimited
+// memory; the core requires one helper unless the prelude or tail is separate.
+func TestLoopCandidatesDoNotSplitTheCore(t *testing.T) {
+	m := equal36("a")
+	m.Layers = 24
+	m.LayerBytes = m.LayerBytes[:24]
+	m.Loop = &Loop{Start: 6, End: 18, Count: 3}
+	m.KVHeads, m.KVHeadDim = 8, 128
+	runs := m.candidates(Room{Memory: everything})
+	if len(runs) == 0 {
+		t.Fatal("no loop candidates")
+	}
+	for _, r := range runs {
+		if err := m.ValidateRun(uint64(r.Start), uint64(r.End)); err != nil {
+			t.Fatalf("candidate %+v splits the core: %v", r, err)
+		}
+	}
+	// The core-only helper is offered, and a donor with its memory gets a
+	// range that covers the core.
+	got, reason := Assign([]Model{m}, nil, Room{Memory: m.RunCost(6, 18)}, nil)
+	if reason != "" || got.Start > 6 || got.End < 18 {
+		t.Fatalf("core assignment = %+v %q", got, reason)
+	}
+	if err := m.ValidateRun(uint64(got.Start), uint64(got.End)); err != nil {
+		t.Fatalf("assigned run %+v: %v", got, err)
+	}
+	// Two donors that hold the core together (invalid) do not count as coverage.
+	covered := []Coverage{
+		{Run: Run{"a", 0, 12}, Volunteer: true},
+		{Run: Run{"a", 12, 24}, Volunteer: true},
+	}
+	if d := depths(m, covered, true); d[6] != 0 || d[18] != 0 {
+		t.Fatalf("invalid core-splitting coverage counted: %v", d)
+	}
+	if got := Needed(m, nil); got <= 0 {
+		t.Fatalf("Needed(loop, nil) = %d", got)
+	}
+}
+
 func TestNeeded(t *testing.T) {
 	m := equal36("a")
 	for _, c := range []struct {

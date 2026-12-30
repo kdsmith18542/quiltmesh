@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/catalog"
@@ -314,6 +315,63 @@ func TestKimiLinearShape(t *testing.T) {
 	}
 	if got := m.RunDisk(0, m.Layers); got != want {
 		t.Errorf("whole model %d, want %d", got, want)
+	}
+}
+
+// Inkling 2 Mini stores 24 blocks with 8 KV heads of 128 and runs its
+// [6,18) core three times per token (48 cache slots). Its shape must match the
+// header's stored-block KV figure while RunCost charges core KV visits 3x.
+func TestInkling2MiniShape(t *testing.T) {
+	e, ok := catalog.Get("inkling-2-mini-iq4nl")
+	if !ok {
+		t.Fatal("not in the catalog")
+	}
+	m, err := FromEntry(e, inkling2MiniShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Layers != 24 || m.KVHeads != 8 || m.KVHeadDim != 128 || m.NextTokenBytes != 0 || m.Table != nil {
+		t.Fatalf("Inkling model = %+v", m)
+	}
+	if l := m.Loop; l == nil || l.Start != 6 || l.End != 18 || l.Count != 3 {
+		t.Fatalf("Inkling loop = %+v, want [6,18) x 3", l)
+	}
+	// Keys and values: 8 heads of 128, two bytes each, header charges 24 blocks.
+	const kvLayer = 2 * 8 * 128 * 2 * ContextTokens
+	if got := uint64(m.Layers) * 2 * m.KVHeads * m.KVHeadDim * 2; got != 98304 {
+		t.Errorf("context bytes a token = %d, want 98304", got)
+	}
+	var want uint64
+	for _, tile := range e.Manifest.Tiles {
+		if tile.Role != "header" && !strings.HasPrefix(tile.Role, "other/") {
+			want += tile.Length
+		}
+	}
+	if got := m.RunDisk(0, m.Layers); got != want {
+		t.Errorf("whole model %d, want %d", got, want)
+	}
+	// The 12-block core costs 36 visits of KV, while its weights are stored once.
+	if got := m.RunCost(6, 18); got != m.RunDisk(6, 18)+36*kvLayer+OverheadBytes {
+		t.Errorf("core RunCost = %d, want %d", got, m.RunDisk(6, 18)+36*kvLayer+OverheadBytes)
+	}
+	if got := m.RunCost(0, 6); got != m.RunDisk(0, 6)+6*kvLayer+OverheadBytes {
+		t.Errorf("prelude RunCost = %d", got)
+	}
+	if got := m.RunCost(18, 24); got != m.RunDisk(18, 24)+6*kvLayer+OverheadBytes {
+		t.Errorf("tail RunCost = %d", got)
+	}
+	// Only a run that holds the whole core, or none of it, is allowed.
+	for _, c := range []struct {
+		start, end uint64
+		want       error
+	}{
+		{0, 24, ErrRunWholeModel}, {6, 18, nil}, {0, 18, nil}, {6, 24, nil},
+		{0, 6, nil}, {2, 5, nil}, {18, 24, nil}, {6, 20, nil},
+		{0, 12, ErrRunLoopCore}, {7, 18, ErrRunLoopCore}, {6, 17, ErrRunLoopCore}, {12, 24, ErrRunLoopCore},
+	} {
+		if got := m.ValidateRun(c.start, c.end); !errors.Is(got, c.want) {
+			t.Errorf("ValidateRun(%d,%d) = %v, want %v", c.start, c.end, got, c.want)
+		}
 	}
 }
 

@@ -48,7 +48,8 @@ const typicalMemory = 3 << 29
 func depths(m Model, covered []Coverage, volunteersOnly bool) []int {
 	d := make([]int, m.Layers)
 	for _, c := range covered {
-		if c.Manifest != m.Manifest || c.Start < 0 || c.End > m.Layers || volunteersOnly && !c.Volunteer {
+		if c.Manifest != m.Manifest || c.Start < 0 || c.End > m.Layers || volunteersOnly && !c.Volunteer ||
+			m.splitsCore(c.Start, c.End) {
 			continue
 		}
 		for i := c.Start; i < c.End; i++ {
@@ -81,14 +82,43 @@ func DiskNeeded(models []Model, memory uint64) uint64 {
 	return most
 }
 
+// allowedCuts lists every layer boundary that a run may start or end at: every
+// boundary for an ordinary model, and every boundary outside the interior of a
+// looped core for a looped model.
+func (m Model) allowedCuts() []int {
+	cuts := make([]int, 0, m.Layers+1)
+	for i := 0; i <= m.Layers; i++ {
+		if m.Loop != nil && i > m.Loop.Start && i < m.Loop.End {
+			continue
+		}
+		cuts = append(cuts, i)
+	}
+	return cuts
+}
+
 // candidates are the runs a donor with this room may be given: from each
 // multiple of MinRun the longest affordable run, and the longest affordable
-// run ending at the last layer. None is the whole model.
+// run ending at the last layer. None is the whole model. A looped model only
+// offers runs that do not split its core.
 func (m Model) candidates(room Room) []Run {
 	var out []Run
 	step := m.MinRun()
 	if step < 1 {
 		return nil
+	}
+	if m.Loop != nil {
+		cuts := m.allowedCuts()
+		for _, start := range cuts {
+			for _, end := range cuts {
+				if end <= start || end-start < step || end-start >= m.Layers {
+					continue
+				}
+				if room.fits(m, start, end) {
+					out = append(out, Run{m.Manifest, start, end})
+				}
+			}
+		}
+		return out
 	}
 	for start := 0; start+step <= m.Layers; start += step {
 		for end := m.Layers; end >= start+step; end-- {
@@ -217,7 +247,7 @@ func Assign(models []Model, covered []Coverage, room Room, held *Run) (Run, Reas
 		return run, reason
 	}
 	m, n := models[i], held.End-held.Start
-	if n < m.MinRun() || n >= m.Layers || m.RunCost(held.Start, held.End) > room.Memory {
+	if n < m.MinRun() || n >= m.Layers || m.splitsCore(held.Start, held.End) || m.RunCost(held.Start, held.End) > room.Memory {
 		return run, reason
 	}
 	if slices.Min(depths(m, covered, true)[held.Start:held.End]) >= wantedVolunteers && reason == "" {
@@ -237,9 +267,21 @@ func Needed(m Model, covered []Coverage) int {
 	depth := depths(m, covered, false)
 	affordable := m.candidates(Room{Memory: typicalMemory})
 	var smallest []Run
-	for start, step := 0, m.MinRun(); start < m.Layers; start += step {
-		s := min(start, m.Layers-step)
-		smallest = append(smallest, Run{m.Manifest, s, s + step})
+	if m.Loop != nil {
+		step := max(1, m.MinRun())
+		cuts := m.allowedCuts()
+		for _, start := range cuts {
+			for _, end := range cuts {
+				if end-start >= step && end-start < m.Layers {
+					smallest = append(smallest, Run{m.Manifest, start, end})
+				}
+			}
+		}
+	} else {
+		for start, step := 0, m.MinRun(); start < m.Layers; start += step {
+			s := min(start, m.Layers-step)
+			smallest = append(smallest, Run{m.Manifest, s, s + step})
+		}
 	}
 	n := 0
 	for ; slices.Contains(depth, 0); n++ {
