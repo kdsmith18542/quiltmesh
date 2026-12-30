@@ -113,13 +113,13 @@ Shared mode. It keeps live state in memory only; entries expire.
   the run holding the layer that uses it.
   The memory for a run is its tensors, the KV cache for 4,096 tokens and
   512 MiB of working space. A model can declare more; Qwen4 needs 256 MiB
-  extra, while Muse Glimmer 1.5 30B and Qwen3.5 9B need 512 MiB more. Qwen3.5
-  9B's header KV figure charges every block and conservatively covers its
-  recurrent layers; Kimi Linear 48B A3B's header does the same for its KDA
-  blocks, charging all 27 blocks one 576-key, 72-value head (packed as 324
-  in the planner's single KV-head dimension). Once every layer has two
-  volunteers, a further donor gets a run that leaves room for the KV caches
-  of four chats, if there is one.
+  extra, while Muse Glimmer 1.5 30B and Qwen3.5 9B need 512 MiB more and
+  Kimi Linear 48B A3B needs 2 GiB more. Qwen3.5 9B's header KV figure charges
+  every block and conservatively covers its recurrent layers; Kimi Linear
+  48B A3B's header does the same for its KDA blocks, charging all 27 blocks
+  one 576-key, 72-value head (packed as 324 in the planner's single KV-head
+  dimension). Once every layer has two volunteers, a further donor gets a
+  run that leaves room for the KV caches of four chats, if there is one.
 - **Smallest run:** the layer count divided by 8, rounded up (5 of Qwen3
   8B's 36), because a chain has at most 8 stages. A donor that cannot hold
   that gets `too_small`. Runs start on multiples of that size where the donor's

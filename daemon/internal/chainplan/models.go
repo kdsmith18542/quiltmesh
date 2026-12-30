@@ -137,7 +137,10 @@ var qwen35Shape = Shape{KVHeads: 4, KVHeadDim: 256, ExtraMemory: 512 << 20}
 // head; KVHeadDim 324 packs those two unequal head sizes into the planner's
 // single dimension. The 20 KDA blocks keep running state instead of a KV
 // cache; the header's all-block charge conservatively covers that state.
-var kimiLinearShape = Shape{KVHeads: 1, KVHeadDim: 324}
+// A two-stage 0-14/14-27 graphics chain read 14,477 MiB and peaked at
+// 16,480 MiB on the readout stage, 1,488 MiB over the default working-memory
+// allowance, so ExtraMemory adds 2 GiB (17,040 MiB planned for 14-27).
+var kimiLinearShape = Shape{KVHeads: 1, KVHeadDim: 324, ExtraMemory: 2 << 30}
 
 // enabled lists the shared models in fill order.
 var enabled = []struct {
