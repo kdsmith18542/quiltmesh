@@ -220,7 +220,7 @@ export function ShareDonate({
 
   const update = (patch: Partial<DonationSettings>) => onChange({ ...settings, ...patch });
   const setSharedMode = (next: boolean) =>
-    update(next ? { sharedMode: true } : { sharedMode: false, seeding: false, paused: false });
+    update(next ? { sharedMode: true } : { sharedMode: false, seeding: false, storageCache: false, paused: false });
   const uploadPercent = upload && upload.capBytes > 0
     ? Math.min(100, Math.round((upload.bytes / upload.capBytes) * 100))
     : 0;
@@ -384,7 +384,7 @@ export function ShareDonate({
             <div className="toggle-card">
               <Toggle
                 checked={settings.seeding && !settings.paused}
-                onChange={(next) => update({ seeding: next, paused: false })}
+                onChange={(next) => update({ seeding: next, paused: false, ...(next ? {} : { storageCache: false }) })}
                 label="Share models I downloaded"
                 description="Others can download them from you. They and our servers can see your IP address and what you share."
               />
@@ -422,6 +422,16 @@ export function ShareDonate({
                     </div>
                   ) : (
                     holdReason && <p className="fine-print" role="status">{holdReason}</p>
+                  )}
+                  {settings.sharedMode && (
+                    <div className="cap-control">
+                      <Toggle
+                        checked={settings.storageCache}
+                        onChange={(storageCache) => update({ storageCache })}
+                        label="Keep a spare copy"
+                        description={`Downloaded models you help run stay shared if you delete them. Uses up to ${settings.diskCapGb} GB more disk.`}
+                      />
+                    </div>
                   )}
                 </div>
               )}
