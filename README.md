@@ -57,7 +57,8 @@ Pre-release. Working today:
   a waiting line, warm stage workers and a live development rollout
   ([P6](spikes/results/P6.md),
   [design](docs/design/shared-mode-assignment.md)); public builds
-  have it from alpha.12.
+  have it from alpha.12. Alpha.13 added 8,192-token Shared context and
+  alpha.14 added Inkling 2 Mini, including its looped core.
 - Every completed Shared mode answer has an abuse report control backed by
   the private maintainer queue.
 - Cross-host relay privacy tests P4 and P5 pass
@@ -66,13 +67,13 @@ Pre-release. Working today:
 
 Still open:
 
-- Prompts near the 4,096-token limit and MoE models have run in the lab
+- Shared chats now support 8,192 tokens of context and 1,024-token replies;
+  prompts past that limit and MoE models have run in the lab
   ([P7](spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay),
   [moe-pipeline](docs/design/moe-pipeline.md)), not yet through the whole app.
   Cross-host GPU chains have run through the daemon's Shared chat path on two
   remote GPUs with a test tracker and the public relay, including automatic
-  slices and draft guessing; longer contexts and wider real-home
-  donor/network tests remain.
+  slices and draft guessing; wider real-home donor/network tests remain.
 - macOS donor stage chains.
 - Publishing the signed catalogue (its app-side fetch/verify code is built;
   production keys and public artifacts are pending), signed installers and
