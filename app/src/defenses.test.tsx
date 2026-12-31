@@ -31,6 +31,21 @@ describe('P10 existing frontend defenses', () => {
     }
   });
 
+  it('keeps the WebView2 GPU sandbox off on Windows without disabling the renderer sandbox', () => {
+    // Windows 11 26200 and older Windows 10 builds crash the WebView2 GPU
+    // process under its sandbox, and wry overrides WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    // with these window arguments. Keep wry's default disabled features and autoplay
+    // policy alongside the narrow GPU-sandbox workaround.
+    const conf = JSON.parse(tauriConfRaw) as {
+      app?: { windows?: { additionalBrowserArgs?: string }[] };
+    };
+    const args = conf.app?.windows?.[0]?.additionalBrowserArgs ?? '';
+    expect(args).toContain('--disable-gpu-sandbox');
+    expect(args).toContain('--autoplay-policy=no-user-gesture-required');
+    expect(args).toContain('--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection');
+    expect(args).not.toContain('--no-sandbox');
+  });
+
   it('P10: built frontend entry has no remote scripts, styles, fonts or unsafe sinks', () => {
     expect(indexHtmlRaw).not.toMatch(/<script[^>]+src=["']https?:/i);
     expect(indexHtmlRaw).not.toMatch(/<link[^>]+href=["']https?:/i);
