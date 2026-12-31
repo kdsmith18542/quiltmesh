@@ -65,7 +65,7 @@ footer { max-width: 46rem; margin: 0 auto; padding: 0 1.5rem 2.5rem; color: var(
 <header class="top"><div class="top-inner"><a href="/" aria-label="Quiltmesh home"><span class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span><span><span class="brand-name">Quiltmesh</span><span class="brand-tag">Open models, together.</span></span></a></div></header>
 <main>
 <h1>Privacy and operator note</h1>
-<p class="muted">For the services at quiltmesh.com. Last updated 25 December 2026.</p>
+<p class="muted">For the services at quiltmesh.com. Last updated 31 December 2026.</p>
 <div class="card">
 <h2>Who runs these services</h2>
 <p>The Quiltmesh project maintainers run them. They are project-operated, not
@@ -75,7 +75,8 @@ third-party. Jurisdiction: United States.</p>
 <code>updates</code>, <code>relay1</code>, <code>relay2</code> and
 <code>iroh</code> (all under
 quiltmesh.com), plus
-one project node that shares the preview model files with other peers.</p>
+one project node that shares the preview model files with other peers, and
+one project node that computes Shared embeddings.</p>
 
 <h2>What we do not do</h2>
 <ul>
@@ -83,13 +84,15 @@ one project node that shares the preview model files with other peers.</p>
   <li>No web access logs for these sites: our web server does not record
     visitor addresses or the pages they request.</li>
   <li>No third-party logging or analytics service receives your address.</li>
-  <li>We never see what you ask a model or what it answers. Local mode never
-    leaves your computer. In Shared mode your conversation is encrypted end to
-    end between your app and the computer running the model.</li>
+  <li>We do not look at or log your prompts or the replies. Local mode never
+    leaves your computer. Shared mode encrypts your text between your app and
+    the computers running the model.</li>
 </ul>
 
 <h2>What each service keeps</h2>
 <ul>
+  <li><strong>Embeddings.</strong> Shared embeddings run on a project server.
+    Your text is not logged or stored.</li>
   <li><strong>Model mirror.</strong> Serves model files. It does not log
     addresses; once an hour it records only totals (requests, bytes,
     refusals).</li>
@@ -125,8 +128,7 @@ the same server and is deleted after 14 days.</p>
 
 <h2>Requests from authorities</h2>
 <p>We act on a legal request only when the law requires it, and hand over the
-least we can. We cannot produce anyone's conversations: they are encrypted
-end to end and never stored by us. We will publish the number of requests we
+least we can. We cannot produce anyone's conversations: we do not store them. We will publish the number of requests we
 receive, where the law allows, at least once a year.</p>
 
 <h2>Contact</h2>
