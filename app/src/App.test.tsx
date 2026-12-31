@@ -606,6 +606,28 @@ describe('Quiltmesh app with daemon API', () => {
     expect(settings.gpu).toBe(false);
   });
 
+  it('offers a spare copy only while sharing in Shared mode, and turns it off with sharing', async () => {
+    render(<App />);
+    await screen.findByText('Your models. Your computer. Your call.');
+    fireEvent.click(screen.getByRole('button', { name: /Get started/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start Quiltmesh/ }));
+    await screen.findByText('Qwen3 0.6B');
+    fireEvent.click(screen.getByRole('button', { name: /Share & donate/ }));
+    const spare = () => screen.queryByRole('switch', { name: 'Keep a spare copy' });
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable Shared mode' }));
+    await waitFor(() => expect(settings.sharedMode).toBe(true));
+    expect(spare()).toBeNull();
+    fireEvent.click(await screen.findByRole('switch', { name: 'Share models I downloaded' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Keep a spare copy' }));
+    await waitFor(() => expect(settings.storageCache).toBe(true));
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Share models I downloaded' }));
+    await waitFor(() => expect(settings.seeding).toBe(false));
+    expect(settings.storageCache).toBe(false);
+    expect(spare()).toBeNull();
+  });
+
   it('internet limits go to 100% of the measured speed, asking once per raise', async () => {
     linkSpeed = { upMbit: 40, downMbit: 300, measuredAt: '2026-12-28T12:00:00Z', measuring: false, failed: false };
     render(<App />);
