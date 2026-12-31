@@ -218,7 +218,7 @@ func TestSharedChatTextAPIAndDiscovery(t *testing.T) {
 		slices.Sort(ready)
 		want := []string{"nomic-embed-text-v1.5-q4km"}
 		if enabled {
-			want = append(want, "qwen3-8b-q4km", "qwen4-35b-a3b-q4km", "glm-4.7-flash-q4km", "muse-glimmer-1.5-30b-q4k", "qwen3.5-9b-q4km", "kimi-linear-48b-a3b-q4km")
+			want = append(want, "qwen3-8b-q4km", "qwen4-35b-a3b-q4km", "glm-4.7-flash-q4km", "muse-glimmer-1.5-30b-q4k", "qwen3.5-9b-q4km", "kimi-linear-48b-a3b-q4km", "inkling-2-mini-iq4nl")
 			slices.Sort(want)
 		}
 		if !slices.Equal(ready, want) {

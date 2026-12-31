@@ -1,7 +1,7 @@
 # Skippy donor chain
 
 Status: released in public alpha.12 for Linux and Windows (CPU and Vulkan),
-with Skippy `qm-v0.80.18-16` pinned; lab-tested on CPU, Vulkan/CUDA GPU and
+with Skippy `qm-v0.80.18-17` pinned; lab-tested on CPU, Vulkan/CUDA GPU and
 warm-stage runs
 ([P6](../../spikes/results/P6.md), 23 Dec 2026) and exercised through the
 live daemon path. Implements [06 #50](../../06-decisions.md) with the fork
@@ -67,7 +67,10 @@ requester ──control── donor 0 ──link──▶ donor 1 ──link─�
   The offer carries every split point and the chain ID, so all donors plan the
   same split, and a donor refuses a plan that differs from its offer. The
   planner gets the file's signed SHA-256 (`--source-sha256`), so it does not
-  read the whole model for each plan.
+  read the whole model for each plan. Plans use stored GGUF layer ranges:
+  for a looped trunk such as Inkling 2 Mini (blocks 6–17 run three times),
+  the helper holding the core runs all its passes and keeps their state; a
+  cut inside the core is refused.
 - **Model files.** A donor loads only its layers. With a layer range it
   downloads only what they need, as a [sparse file](slice-downloads.md);
   it never downloads or stores the whole model file.

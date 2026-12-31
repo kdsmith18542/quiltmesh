@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kdsmith18542/quiltmesh/daemon/internal/chainplan"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/governor"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/relaywire"
 	"github.com/kdsmith18542/quiltmesh/daemon/internal/sharedflow"
@@ -42,6 +43,45 @@ func TestChainRequestScalesToTheOfferedRange(t *testing.T) {
 	if req.WeightsBytes != 800 || req.KV.Layers != 8 || req.ContextTokens != 512 || req.MaxOutputTokens != 16 ||
 		req.BatchTokens != 64 || req.LeaseID != "lease-1" {
 		t.Fatalf("%+v", req)
+	}
+}
+
+// A looped model stores 24 blocks but executes 48 visits; the offer names
+// stored layers while admission reserves KV for the core's extra passes.
+func TestChainRequestCountsLoopedCoreVisits(t *testing.T) {
+	plan := testChainPlan()
+	plan.KV.Layers = 24
+	plan.Chain.TotalWeights = 2400
+	plan.Chain.loop = &chainplan.Loop{Start: 6, End: 18, Count: 3}
+	for _, c := range []struct {
+		start, end uint64
+		visits     uint64
+		code       sharedproto.ErrorCode
+	}{
+		{0, 6, 6, ""},
+		{6, 18, 36, ""},
+		{18, 24, 6, ""},
+		{0, 12, 0, sharedproto.ErrCodeUnsupportedOp},
+		{6, 17, 0, sharedproto.ErrCodeUnsupportedOp},
+		{12, 24, 0, sharedproto.ErrCodeUnsupportedOp},
+	} {
+		offer := &sharedproto.Message{StageCount: 3, LayerStart: c.start, LayerEnd: c.end,
+			ChainSplits: []uint64{6, 18}, ContextLen: 512, MaxSteps: 16}
+		switch c.start {
+		case 0:
+		case 6:
+			offer.StageIndex = 1
+		default:
+			offer.StageIndex = 2
+		}
+		req, code := plan.chainRequest("lease-1", offer)
+		if code != c.code {
+			t.Errorf("layers %d..%d: code %q, want %q", c.start, c.end, code, c.code)
+			continue
+		}
+		if code == "" && (req.KV.Layers != c.visits || req.WeightsBytes != plan.Chain.TotalWeights/24*(c.end-c.start)) {
+			t.Errorf("layers %d..%d: request %+v, want KV %d", c.start, c.end, req, c.visits)
+		}
 	}
 }
 

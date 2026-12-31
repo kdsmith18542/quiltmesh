@@ -198,10 +198,10 @@ var kimiLinearShape = Shape{KVHeads: 1, KVHeadDim: 324, ExtraMemory: 2 << 30}
 // of 128, and a fixed looped core [6,18) run three times per token. The GGUF
 // header reports 98,304 context bytes a token for the 24 stored blocks; the
 // loop makes RunCost charge the core's 12 blocks for all 3 visits (48 cache
-// slots in total). A Shared run touching the core must contain all of it.
-// It is not in enabled yet: Skippy's stage planner rejects every split of a
-// looped trunk ("a looped trunk is not a linear block chain"), including cuts
-// outside the core, so no Shared chain can load it until Skippy plans loops.
+// slots in total). A Shared run touching the core must contain all of it;
+// only cuts at 6 or 18 separate the core from the prelude and tail. Skippy
+// plans cuts as stored layer ranges and expands the core's visits on the
+// helper that holds it.
 var inkling2MiniShape = Shape{KVHeads: 8, KVHeadDim: 128,
 	Loop: &Loop{Start: 6, End: 18, Count: 3}}
 
@@ -216,6 +216,7 @@ var enabled = []struct {
 	{"muse-glimmer-1.5-30b-q4k", museGlimmerShape},
 	{"qwen3.5-9b-q4km", qwen35Shape},
 	{"kimi-linear-48b-a3b-q4km", kimiLinearShape},
+	{"inkling-2-mini-iq4nl", inkling2MiniShape},
 }
 
 // Models returns the enabled models in fill order.

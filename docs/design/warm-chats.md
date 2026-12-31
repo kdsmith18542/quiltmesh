@@ -1,7 +1,7 @@
 # Keeping chats warm
 
 Status: in the app since alpha.12. Stages 1 to 4 are written and measured
-on processors. Skippy `qm-v0.80.18-16`, which has stages 1 and 2, is the
+on processors. Skippy `qm-v0.80.18-17`, which has stages 1 and 2, is the
 pinned build, so donors on a processor keep chats warm. Kept chats stay off
 on Vulkan until the wrong-word fault below is fixed.
 
