@@ -1,7 +1,7 @@
 # Quiltmesh
 
 Quiltmesh is a desktop app and peer-to-peer network for running open AI
-models on ordinary home PCs and laptops. It has no token and no paywall.
+models on ordinary home PCs and laptops. It is open source and free to use.
 
 - **Find and download models** from a built-in catalogue. Downloads come
   from other users, BitTorrent-style, with an HTTPS mirror as fallback.
@@ -14,9 +14,9 @@ models on ordinary home PCs and laptops. It has no token and no paywall.
   choose on a slider from 0 to 100%. Upload and download have sliders too.
   Capped, CPU-only maintainer nodes fill gaps while
   the network is small.
-- **Reciprocity credits** reward donors with priority instead of a
-  cryptocurrency. Ad-boost and premium servers are planned to fund the
-  project without ever paywalling access.
+- **Reciprocity credits** reward reliable donors with priority in Shared mode.
+  Ad-boost and premium servers are planned to fund the project while keeping
+  access free.
 
 Local mode is the default. Shared mode is an explicit opt-in that turns on
 donation, seeding and peer traffic.
