@@ -21,12 +21,13 @@ func TestGuesses(t *testing.T) {
 
 func TestEnabledModels(t *testing.T) {
 	ms, err := Models()
-	if err != nil || len(ms) != 6 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
+	if err != nil || len(ms) != 7 || ms[0].ID != "qwen3-8b-q4km" || ms[0].Layers != 36 ||
 		ms[1].ID != "qwen4-35b-a3b-q4km" || ms[1].Layers != 40 ||
 		ms[2].ID != "glm-4.7-flash-q4km" || ms[2].Layers != 47 ||
 		ms[3].ID != "muse-glimmer-1.5-30b-q4k" || ms[3].Layers != 52 ||
 		ms[4].ID != "qwen3.5-9b-q4km" || ms[4].Layers != 32 ||
-		ms[5].ID != "kimi-linear-48b-a3b-q4km" || ms[5].Layers != 27 {
+		ms[5].ID != "kimi-linear-48b-a3b-q4km" || ms[5].Layers != 27 ||
+		ms[6].ID != "inkling-2-mini-iq4nl" || ms[6].Layers != 24 || ms[6].Loop == nil {
 		t.Fatalf("%v %v", ms, err)
 	}
 	m := ms[0]
@@ -335,6 +336,9 @@ func TestInkling2MiniShape(t *testing.T) {
 	}
 	if l := m.Loop; l == nil || l.Start != 6 || l.End != 18 || l.Count != 3 {
 		t.Fatalf("Inkling loop = %+v, want [6,18) x 3", l)
+	}
+	if l := LoopFor("inkling-2-mini-iq4nl"); l == nil || *l != (Loop{Start: 6, End: 18, Count: 3}) {
+		t.Fatalf("LoopFor(inkling-2-mini-iq4nl) = %+v", l)
 	}
 	// Keys and values: 8 heads of 128, two bytes each, header charges 24 blocks.
 	const kvLayer = 2 * 8 * 128 * 2 * ContextTokens

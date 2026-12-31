@@ -137,6 +137,7 @@ describe('shared model helpers', () => {
         model({ layers: 52 }),
         model({ layers: 32 }),
         model({ layers: 27 }),
+        model({ layers: 24 }),
       ],
       donors: { helping: 2, busy: 0, fetching: 0, waiting: 0 },
     };
@@ -146,6 +147,7 @@ describe('shared model helpers', () => {
     expect(capacityForModel('muse-glimmer-1.5-30b-q4k', cap)?.layers).toBe(52);
     expect(capacityForModel('qwen3.5-9b-q4km', cap)?.layers).toBe(32);
     expect(capacityForModel('kimi-linear-48b-a3b-q4km', cap)?.layers).toBe(27);
+    expect(capacityForModel('inkling-2-mini-iq4nl', cap)?.layers).toBe(24);
     expect(capacityForModel('qwen3-0.6b-q8', cap)).toBeUndefined();
   });
 
