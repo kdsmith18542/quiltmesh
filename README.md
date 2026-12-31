@@ -56,9 +56,9 @@ Pre-release. Working today:
 - Shared mode donor stage chains on Linux and Windows with automatic slice assignment,
   a waiting line, warm stage workers and a live development rollout
   ([P6](spikes/results/P6.md),
-  [design](docs/design/shared-mode-assignment.md)); public builds
-  have it from alpha.12. Alpha.13 added 8,192-token Shared context and
-  alpha.14 added Inkling 2 Mini, including its looped core.
+  [design](docs/design/shared-mode-assignment.md)); Shared mode has been
+  public since alpha.12, with 8,192-token context and Inkling 2 Mini support
+  in current builds.
 - Every completed Shared mode answer has an abuse report control backed by
   the private maintainer queue.
 - Cross-host relay privacy tests P4 and P5 pass
@@ -67,8 +67,7 @@ Pre-release. Working today:
 
 Still open:
 
-- Shared chats now support 8,192 tokens of context and 1,024-token replies;
-  prompts past that limit and MoE models have run in the lab
+- Longer Shared contexts (above 8,192 tokens) and MoE models have run in the lab
   ([P7](spikes/results/P7-chain-guessing.md#three-gpus-through-the-relay),
   [moe-pipeline](docs/design/moe-pipeline.md)), not yet through the whole app.
   Cross-host GPU chains have run through the daemon's Shared chat path on two
