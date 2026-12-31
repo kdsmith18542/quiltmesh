@@ -1,5 +1,11 @@
 # Quiltmesh
 
+[![App UI](https://github.com/kdsmith18542/quiltmesh/actions/workflows/app.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/quiltmesh/actions/workflows/app.yml)
+[![Daemon](https://github.com/kdsmith18542/quiltmesh/actions/workflows/daemon.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/quiltmesh/actions/workflows/daemon.yml)
+[![CodeQL](https://github.com/kdsmith18542/quiltmesh/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/kdsmith18542/quiltmesh/actions/workflows/github-code-scanning/codeql)
+[![Release](https://img.shields.io/github/v/release/kdsmith18542/quiltmesh?include_prereleases)](https://github.com/kdsmith18542/quiltmesh/releases)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+
 Quiltmesh is a desktop app and peer-to-peer network for running open AI
 models on ordinary home PCs and laptops. It is open source and free to use.
 
