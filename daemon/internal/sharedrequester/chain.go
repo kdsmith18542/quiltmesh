@@ -67,6 +67,8 @@ type ChainRequest struct {
 	// for a while, so that its length does not show, unless Finish is closed.
 	OnEnd  func(tokens []uint64, timing *ChainTiming)
 	Finish <-chan struct{}
+	// opened, if set, is a chain set up beforehand for this request.
+	opened *openedChain
 }
 
 // RequestChainShared builds a chain, runs the prompt on it and applies each
@@ -209,10 +211,32 @@ func each(ctx context.Context, donors []*chainDonorState, f func(context.Context
 	return first
 }
 
-func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *PipelineResponse, err error) {
-	if err := s.checkChain(req); err != nil {
-		return nil, err
+// openedChain is a chain whose donors are ready for the prompt.
+type openedChain struct {
+	donors             []*chainDonorState
+	chainID, requestID string
+	requester          string
+	reqKey             ed25519.PrivateKey
+	maxTokens          uint64
+	timing             *ChainTiming
+}
+
+// close releases the sessions with the donors. cancel tells those that accepted
+// to stop, for a chain that did not finish.
+func (o *openedChain) close(ctx context.Context, reason string) {
+	if reason != "" {
+		cancelChain(ctx, o.donors, reason)
 	}
+	for _, d := range o.donors {
+		if d.peer != nil {
+			d.peer.Close()
+		}
+	}
+}
+
+// openChain offers every stage and links them, leaving the chain waiting for
+// its prompt, which it does not look at.
+func (s *Service) openChain(ctx context.Context, req ChainRequest) (opened *openedChain, err error) {
 	now := s.Now
 	if now == nil {
 		now = time.Now
@@ -225,8 +249,6 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 	if maxTokens == 0 {
 		maxTokens = sharednode.DefaultMaxTokens
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(deadline)*time.Millisecond)
-	defer cancel()
 	reqKey, err := s.newRequesterKey()
 	if err != nil {
 		return nil, err
@@ -249,14 +271,15 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 			}
 		}
 	}
+	o := &openedChain{donors: donors, chainID: chainID, requestID: requestID, requester: requester,
+		reqKey: reqKey, maxTokens: maxTokens}
 	defer func() {
 		if err != nil {
-			cancelChain(ctx, donors)
-		}
-		for _, d := range donors {
-			if d.peer != nil {
-				d.peer.Close()
+			reason := failedChain
+			if errors.Is(context.Cause(ctx), errStandbyDropped) {
+				reason = sharedproto.CancelUnused
 			}
+			o.close(ctx, reason)
 		}
 	}()
 
@@ -385,6 +408,54 @@ func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *Pip
 	}
 
 	timing.SetupMs = lap()
+	o.timing = timing
+	return o, nil
+}
+
+func (s *Service) requestChain(ctx context.Context, req ChainRequest) (resp *PipelineResponse, err error) {
+	o := req.opened
+	if err := s.checkChain(req); err != nil {
+		if o != nil {
+			o.close(ctx, failedChain)
+		}
+		return nil, err
+	}
+	now := s.Now
+	if now == nil {
+		now = time.Now
+	}
+	deadline := req.DeadlineMs
+	if deadline == 0 {
+		deadline = sharedproto.MaxDeadlineMs
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(deadline)*time.Millisecond)
+	defer cancel()
+	prepared := o != nil
+	if !prepared {
+		if o, err = s.openChain(ctx, req); err != nil {
+			return nil, err
+		}
+	}
+	defer func() {
+		reason := ""
+		if err != nil {
+			reason = failedChain
+		}
+		o.close(ctx, reason)
+	}()
+	donors, chainID, requestID := o.donors, o.chainID, o.requestID
+	requester, reqKey, maxTokens := o.requester, o.reqKey, o.maxTokens
+	timing := o.timing
+	if prepared {
+		// The set-up was not part of this reply's wait.
+		timing.Prepared, timing.OfferMs, timing.SetupMs = true, 0, 0
+	}
+	mark := time.Now()
+	lap := func() int64 {
+		took := time.Since(mark)
+		mark = mark.Add(took)
+		return took.Milliseconds()
+	}
 
 	start := now()
 	onTokens, first, last := req.OnTokens, time.Time{}, time.Time{}
@@ -607,8 +678,11 @@ func (s *Service) finishEarly(ctx context.Context, finish <-chan struct{}, first
 	return func() { cancel(); <-done }
 }
 
+// failedChain is the stage_cancel reason for a chain that will not finish.
+const failedChain = "relay_lost"
+
 // cancelChain tells every donor that accepted to stop, even after ctx ended.
-func cancelChain(ctx context.Context, donors []*chainDonorState) {
+func cancelChain(ctx context.Context, donors []*chainDonorState, reason string) {
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()
 	var wg sync.WaitGroup
@@ -621,7 +695,7 @@ func cancelChain(ctx context.Context, donors []*chainDonorState) {
 			defer wg.Done()
 			// Fails harmlessly for a donor whose session already ended.
 			_ = d.peer.SendMessage(ctx, &sharedproto.Message{
-				Type: sharedproto.TypeStageCancel, Lease: d.lease, Reason: "relay_lost",
+				Type: sharedproto.TypeStageCancel, Lease: d.lease, Reason: reason,
 			})
 		}()
 	}

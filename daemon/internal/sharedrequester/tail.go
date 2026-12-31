@@ -79,6 +79,7 @@ func (s *Service) EndTails(ctx context.Context) {
 	s.tails.mu.Lock()
 	s.tails.closed = true
 	s.tails.mu.Unlock()
+	s.standby.close()
 	s.tails.cut(ctx)
 }
 

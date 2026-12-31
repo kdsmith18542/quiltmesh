@@ -477,6 +477,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models/{id}/chat", s.handleChat)
 	mux.HandleFunc("POST /api/models/{id}/embeddings", s.handleEmbeddings)
 	mux.HandleFunc("POST /api/models/{id}/shared-chat", s.handleSharedChatText)
+	mux.HandleFunc("POST /api/models/{id}/shared-prepare", s.handleSharedPrepare)
 	mux.HandleFunc("POST /api/models/{id}/shared-embeddings", s.handleSharedEmbeddingsText)
 	mux.HandleFunc("GET /api/memories", s.handleMemoriesGet)
 	mux.HandleFunc("PUT /api/memories", s.handleMemoriesPut)

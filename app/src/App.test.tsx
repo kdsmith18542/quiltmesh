@@ -1665,6 +1665,7 @@ describe('Quiltmesh app with daemon API', () => {
     models[1].sharedReady = true;
     const original = fetchMock.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
     const chats: string[] = [];
+    const prepared: string[] = [];
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/api/models/qwen3-8b-q4km/shared-chat')) {
         chats.push((JSON.parse(String(init?.body)) as { chat: string }).chat);
@@ -1673,6 +1674,10 @@ describe('Quiltmesh app with daemon API', () => {
         stream.pushEvent({ done: true });
         stream.close();
         return stream.response;
+      }
+      if (String(input).endsWith('/api/models/qwen3-8b-q4km/shared-prepare')) {
+        prepared.push(String(init?.body));
+        return new Response(null, { status: 204 });
       }
       return original(input, init);
     });
@@ -1685,6 +1690,9 @@ describe('Quiltmesh app with daemon API', () => {
     await screen.findByRole('heading', { name: 'Qwen3 8B is ready.' });
     const send = async (n: number) => {
       fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: `Question ${n}` } });
+      // Told once when typing starts, by the chat's name and without its text.
+      fireEvent.change(screen.getByLabelText('Message Qwen3 8B'), { target: { value: `Question ${n}, longer` } });
+      await waitFor(() => expect(prepared).toHaveLength(n));
       fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
       await screen.findByText(`Reply ${n}`);
       await screen.findByRole('button', { name: /^Send$/ });
@@ -1696,6 +1704,7 @@ describe('Quiltmesh app with daemon API', () => {
     expect(chats[0]).toMatch(/^[0-9a-f-]{36}$/);
     expect(chats[1]).toBe(chats[0]);
     expect(chats[2]).not.toBe(chats[0]);
+    expect(prepared).toEqual(chats.map((chat) => JSON.stringify({ chat })));
   });
 
   it('offers the largest local fit when Shared mode is full', async () => {

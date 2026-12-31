@@ -21,6 +21,15 @@ const ChatKeyBytes = 32
 // older programs reject announcements and messages with fields they do not know.
 const WarmCaps = ":warm"
 
+// StandbyCaps, in the capability class of a chain donor and before WarmCaps,
+// says it takes a chain dropped before its message as no failure. Requesters
+// set chains up ahead of a message only when every donor says so.
+const StandbyCaps = ":standby"
+
+// CancelUnused is the reason of a stage_cancel for a chain that was set up
+// ahead of a message and never got one.
+const CancelUnused = "user_cancel"
+
 // MaxChainStages bounds the donors in one chain.
 const (
 	MaxChainStages = 8

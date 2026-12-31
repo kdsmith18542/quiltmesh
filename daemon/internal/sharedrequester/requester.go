@@ -143,6 +143,8 @@ type Service struct {
 	tails chainTails
 	avoid avoidList
 	chats warmChats
+	// standby is a chain set up while a message is typed.
+	standby standbyChains
 }
 
 // maintainerRoute reports whether a whole-model route may be used: only a
