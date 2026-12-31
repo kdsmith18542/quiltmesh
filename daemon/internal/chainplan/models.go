@@ -198,10 +198,10 @@ var kimiLinearShape = Shape{KVHeads: 1, KVHeadDim: 324, ExtraMemory: 2 << 30}
 // of 128, and a fixed looped core [6,18) run three times per token. The GGUF
 // header reports 98,304 context bytes a token for the 24 stored blocks; the
 // loop makes RunCost charge the core's 12 blocks for all 3 visits (48 cache
-// slots in total). A Shared run touching the core must contain all of it, so
-// only cuts at 0-6, 6-18 and 18-24 can separate the core. Skippy plans a cut
-// outside the core as stored layer ranges and expands the core's visits on
-// the helper that holds it.
+// slots in total). A Shared run touching the core must contain all of it;
+// only cuts at 6 or 18 separate the core from the prelude and tail. Skippy
+// plans cuts as stored layer ranges and expands the core's visits on the
+// helper that holds it.
 var inkling2MiniShape = Shape{KVHeads: 8, KVHeadDim: 128,
 	Loop: &Loop{Start: 6, End: 18, Count: 3}}
 

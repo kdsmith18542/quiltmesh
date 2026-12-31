@@ -119,9 +119,9 @@ Shared mode. It keeps live state in memory only; entries expire.
   48B A3B's header does the same for its KDA blocks, charging all 27 blocks
   one 576-key, 72-value head (packed as 324 in the planner's single KV-head
   dimension). Inkling 2 Mini runs its [6,18) core three times per token: a
-  run touching the core must contain all of it (cuts may separate 0-6, 6-18
-  and 18-24), memory charges core KV once per pass, and Skippy expands the
-  core's visits on the helper that holds it.
+  run touching the core must contain all of it (cuts at 6 and 18 separate
+  the prelude 0-6, core 6-18 and tail 18-24), memory charges core KV once per
+  pass, and Skippy expands the core's visits on the helper that holds it.
   Once every layer has two volunteers, a further donor gets a run that leaves
   room for the KV caches of four chats, if there is one.
 - **Smallest run:** the layer count divided by 8, rounded up (5 of Qwen3
