@@ -140,6 +140,18 @@ type ChainSetup struct {
 
 var errChainCancelled = fmt.Errorf("%w: chain cancelled by requester", ErrProtocol)
 
+// ErrChainUnused reports a chain that was set up ahead of a message and
+// dropped without one. Nothing failed.
+var ErrChainUnused = fmt.Errorf("%w: unused", errChainCancelled)
+
+// cancelled is the error for a stage_cancel.
+func cancelled(msg *sharedproto.Message) error {
+	if msg.Reason == sharedproto.CancelUnused {
+		return ErrChainUnused
+	}
+	return errChainCancelled
+}
+
 // errChainLink marks a link to a neighbour that did not open or that broke.
 var errChainLink = fmt.Errorf("%w: link", ErrProtocol)
 
@@ -209,7 +221,7 @@ func (c *chainControl) next(ctx context.Context, broken <-chan error, want share
 		case r.err != nil:
 			return nil, controlErr(r.err)
 		case r.msg.Type == sharedproto.TypeStageCancel:
-			return nil, errChainCancelled
+			return nil, cancelled(r.msg)
 		case r.msg.Type != want:
 			return nil, fmt.Errorf("%w: expected %s, got %s", ErrProtocol, want, r.msg.Type)
 		}
@@ -238,7 +250,7 @@ func (c *chainControl) during(ctx context.Context, broken <-chan error, work fun
 			case r.err != nil:
 				stop = controlErr(r.err)
 			case r.msg.Type == sharedproto.TypeStageCancel:
-				stop = errChainCancelled
+				stop = cancelled(r.msg)
 			case r.msg.Type == sharedproto.TypeChainClose && c.cut != nil:
 				close(c.cut)
 				c.cut = nil

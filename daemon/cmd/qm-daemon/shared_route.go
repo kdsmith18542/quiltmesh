@@ -419,6 +419,7 @@ func (a *sharedRouteAnnouncer) routeHint(env governor.Envelope, now time.Time) (
 			// Another chat can only join on the layers that are loaded.
 			hint.LayerStart, hint.LayerEnd, hint.QueuePosition = uint32(start), uint32(end), uint64(n)
 		}
+		hint.CapsClass += sharedproto.StandbyCaps
 		if c.options.Keeps {
 			hint.CapsClass += sharedproto.WarmCaps
 		}

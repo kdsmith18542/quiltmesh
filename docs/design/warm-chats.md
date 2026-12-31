@@ -75,7 +75,8 @@ guess it from the smaller messages.
    and falls back to any others. A chain reuses state only when every donor in
    it runs a Skippy with labels. See [below](#in-the-daemon).
 5. **Links.** Keep links and leases open between replies, if step 4 still leaves
-   a wait worth removing.
+   a wait worth removing. Most of that wait can go without them: see
+   [connecting while you type](connect-while-typing.md).
 
 Each stage can ship without the next one.
 

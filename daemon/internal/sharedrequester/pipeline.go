@@ -118,6 +118,9 @@ type ChainTiming struct {
 	// counts them.
 	FailedMs int64 `json:"failedMs,omitempty"`
 	Failed   int   `json:"failed,omitempty"`
+	// Prepared says the chain was set up before the message was sent, so this
+	// reply did not wait for OfferMs or SetupMs.
+	Prepared bool `json:"prepared,omitempty"`
 	// OfferMs covers opening every donor's session and its answer to the offer.
 	OfferMs int64 `json:"offerMs"`
 	// SetupMs covers linking the donors and loading their layers.

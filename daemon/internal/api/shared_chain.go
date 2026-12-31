@@ -149,6 +149,47 @@ func (s *Server) handlePlannedChainChat(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, out)
 }
 
+// chainPreparer sets a chain up before its message is sent.
+type chainPreparer interface {
+	PrepareChain(req sharedrequester.PlannedRequest) error
+}
+
+// handleSharedPrepare is told that a message is being typed, so that a chain
+// can be ready when it is sent. It takes the chat's name and none of its text.
+// The request it prepares for is a shared-chat that leaves the choices to the
+// model's entry, as the app's does.
+func (s *Server) handleSharedPrepare(w http.ResponseWriter, r *http.Request) {
+	entry, found := s.entries[r.PathValue("id")]
+	model, isPlanned := s.plannedChainModel(entry)
+	preparer, can := s.sharedRequester.(chainPreparer)
+	if !can || !s.sharedInference || !found || !isPlanned || entry.Manifest.Tokenizer == nil {
+		writeError(w, http.StatusNotFound, "nothing to prepare for this model")
+		return
+	}
+	if !s.store.Donation().SharedMode {
+		writeError(w, http.StatusConflict, "Shared mode is not enabled")
+		return
+	}
+	var req struct {
+		Chat string `json:"chat"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || len(req.Chat) > maxChatName {
+		writeError(w, http.StatusBadRequest, "bad prepare JSON")
+		return
+	}
+	if err := preparer.PrepareChain(sharedrequester.PlannedRequest{
+		Model: model, TemplateHash: entry.Manifest.Tokenizer.TemplateHash,
+		MaxTokens: chainplan.MaxReplyTokens, DeadlineMs: sharedproto.MaxDeadlineMs,
+		Sampling: *advisedSampling(entry.Sampling), Chat: req.Chat,
+	}); err != nil {
+		writeSharedRequestError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func writePlannedChainError(w http.ResponseWriter, err error) {
 	var noRoute *sharedrequester.NoRouteError
 	switch {

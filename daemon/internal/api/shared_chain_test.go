@@ -657,3 +657,40 @@ func TestSharedCapacityUsesTheNextTracker(t *testing.T) {
 		}
 	}
 }
+
+type preparingAPIRequester struct {
+	plannedAPIRequester
+	prepared []sharedrequester.PlannedRequest
+}
+
+func (f *preparingAPIRequester) PrepareChain(req sharedrequester.PlannedRequest) error {
+	f.prepared = append(f.prepared, req)
+	return nil
+}
+
+// What is prepared is what a shared-chat from the app then asks for.
+func TestSharedPrepareMatchesTheChatThatFollows(t *testing.T) {
+	req := &preparingAPIRequester{}
+	env := setupPlannedChat(t, &req.plannedAPIRequester, &plannedAPITokenizer{prompt: []uint64{11, 22}})
+	env.srv.sharedRequester = req
+	h := env.srv.Handler()
+	const path = "/api/models/qwen3-8b-q4km/shared-"
+	if w := request(h, http.MethodPost, path+"prepare", `{"chat":"c1"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("prepare = %d %s", w.Code, w.Body)
+	}
+	if w := request(h, http.MethodPost, path+"prepare", `{"chat":"c1","messages":[]}`); w.Code != http.StatusBadRequest {
+		t.Errorf("prepare with text = %d", w.Code)
+	}
+	if w := request(h, http.MethodPost, path+"chat", `{"messages":[{"role":"user","content":"hi"}],"chat":"c1"}`); w.Code != http.StatusOK {
+		t.Fatalf("chat = %d %s", w.Code, w.Body)
+	}
+	if len(req.prepared) != 1 || len(req.reqs) != 1 {
+		t.Fatalf("%d prepared, %d sent", len(req.prepared), len(req.reqs))
+	}
+	p, c := req.prepared[0], req.reqs[0]
+	c.Sampling.Seed = p.Sampling.Seed // each call draws one
+	if p.Model.Manifest != c.Model.Manifest || p.TemplateHash != c.TemplateHash || p.MaxTokens != c.MaxTokens ||
+		p.DeadlineMs != c.DeadlineMs || p.Sampling != c.Sampling || p.Chat != c.Chat || len(p.PromptTokens) != 0 {
+		t.Errorf("prepared %+v, sent %+v", p, c)
+	}
+}

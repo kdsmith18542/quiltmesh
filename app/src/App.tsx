@@ -256,6 +256,18 @@ export default function App() {
     setView(next);
   };
 
+  // A random name for each conversation, new after New chat.
+  const chatNameFor = (modelId: string): string => {
+    const name = chatNames.current.get(modelId) ?? crypto.randomUUID();
+    chatNames.current.set(modelId, name);
+    return name;
+  };
+
+  // Connecting early only saves time, so a failure says nothing to the user.
+  const prepareShared = (modelId: string) => {
+    daemonApi.sharedPrepare(modelId, chatNameFor(modelId)).catch(() => {});
+  };
+
   const placeholderVaultFor = (modelId: string): PlaceholderVault => {
     let vault = placeholderVaults.current.get(modelId);
     if (!vault) {
@@ -523,8 +535,7 @@ export default function App() {
         role: message.role,
         content: vault.protect(message.content),
       }));
-      const chatName = chatNames.current.get(modelId) ?? crypto.randomUUID();
-      chatNames.current.set(modelId, chatName);
+      const chatName = chatNameFor(modelId);
       let rawReply = '';
       daemonApi
         .sharedChat(modelId, protectedMessages, controller.signal, {
@@ -819,6 +830,9 @@ export default function App() {
             streaming={featuredModel ? streamingModel === featuredModel.id : false}
             onSend={(text) => {
               if (featuredModel) sendMessage(featuredModel.id, text);
+            }}
+            onTyping={() => {
+              if (featuredModel) prepareShared(featuredModel.id);
             }}
             onRetry={(assistantId) => {
               if (featuredModel) retryMessage(featuredModel.id, assistantId);

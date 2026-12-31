@@ -808,6 +808,14 @@ export const daemonApi = {
     if (buffer.trim()) handleEvent(buffer);
     return outcome;
   },
+  // Tells the daemon that a Shared message is being typed, so that it can
+  // connect before it is sent. None of the text goes with it.
+  sharedPrepare: async (id: string, chat: string): Promise<void> => {
+    await apiFetch(`/api/models/${encodeURIComponent(id)}/shared-prepare`, {
+      method: 'POST',
+      body: JSON.stringify({ chat }),
+    });
+  },
   sharedCapacity: () => getJson<ApiCapacity>('/api/shared/capacity'),
   embed: async (
     id: string,

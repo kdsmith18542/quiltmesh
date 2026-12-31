@@ -478,12 +478,14 @@ func runSharedChainDonorSession(ctx context.Context, plan *sharedDonorPlan, gov 
 			recordServed(ledger, portable, sr, time.Now())
 		},
 	})
-	if started && err != nil && !errors.Is(err, sharednode.ErrNoOffer) && plan.Chain.warm != nil {
+	// Neither is a failure: the requester left before asking for anything.
+	unused := errors.Is(err, sharednode.ErrNoOffer) || errors.Is(err, sharednode.ErrChainUnused)
+	if started && err != nil && !unused && plan.Chain.warm != nil {
 		// The stage may be left in a bad state, but other chats go on with it.
 		plan.Chain.places.retire()
 		plan.Chain.warm.Retire()
 	}
-	if errors.Is(err, sharednode.ErrNoOffer) {
+	if unused {
 		// The requester left: the session is used up, though nothing failed.
 		return errSharedDonorIdleSession
 	}

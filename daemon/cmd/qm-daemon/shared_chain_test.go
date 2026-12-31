@@ -573,7 +573,7 @@ func TestHungTrackerDoesNotDelayTheNextSession(t *testing.T) {
 }
 
 func TestChainDonorSaysWhetherItKeepsChats(t *testing.T) {
-	for keeps, want := range map[bool]string{false: "cpu-small", true: "cpu-small:warm"} {
+	for keeps, want := range map[bool]string{false: "cpu-small:standby", true: "cpu-small:standby:warm"} {
 		plan := listedChainPlan()
 		plan.Chain.options.Keeps = keeps
 		rt := newRouteTracker(t)

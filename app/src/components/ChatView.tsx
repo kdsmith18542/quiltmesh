@@ -23,6 +23,8 @@ interface ChatViewProps {
   unavailable?: string;
   streaming: boolean;
   onSend: (text: string) => void;
+  /** A Shared message has been started. */
+  onTyping?: () => void;
   onRetry?: (assistantId: string) => void;
   onUseLocal?: (modelId: string) => void;
   onOpenShare?: () => void;
@@ -71,7 +73,7 @@ const suggestions = [
   'Help me plan a simple weeknight dinner',
 ];
 
-export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, memoryOn = false, localFallback = null, unavailable, streaming, onSend, onRetry, onUseLocal, onOpenShare, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
+export function ChatView({ model, downloaded, draftNote, messages, labels, sharedMode = false, memoryOn = false, localFallback = null, unavailable, streaming, onSend, onTyping, onRetry, onUseLocal, onOpenShare, onStop, onClear, onOpenModel, onBrowse }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [suggesting, setSuggesting] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -84,6 +86,16 @@ export function ChatView({ model, downloaded, draftNote, messages, labels, share
   const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const sensitive = useMemo(() => detectSensitiveContent(draft), [draft]);
+  const typing = useRef(false);
+
+  // Once for each message, when it is first typed and no reply is running.
+  useEffect(() => {
+    if (!draft.trim()) typing.current = false;
+    else if (sharedMode && !streaming && !typing.current) {
+      typing.current = true;
+      onTyping?.();
+    }
+  }, [draft, sharedMode, streaming, onTyping]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });

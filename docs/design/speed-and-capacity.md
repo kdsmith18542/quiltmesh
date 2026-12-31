@@ -18,7 +18,7 @@ the changes listed here, chains stand as follows:
 |---|---|
 | S0 | Partial: the requester reports setup, first-token, decode and close times per reply; relay legs, queue and compute are not separated |
 | S1, S5 | One session, lease and receipt per donor per reply |
-| S2 | Partial: a donor keeps its Skippy stage worker loaded between replies; links and leases are still per reply |
+| S2 | Partial: a donor keeps its Skippy stage worker loaded between replies; links and leases are still per reply, but can be [set up while the message is typed](connect-while-typing.md) |
 | S3, B5 | Activations pass donor to donor through the relay and the last donor returns to the first |
 | S4 | Not built as a single stream; links keep several frames in flight over HTTP/2 |
 | S6 | Built with bf16 rather than f16 ([results](../../spikes/results/P7-chain-guessing.md)) |

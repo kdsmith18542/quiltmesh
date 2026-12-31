@@ -172,12 +172,12 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 	reuse, reusing := 0, false
 	var ended []string
 	avoid := s.avoid.list(start)
-	chat := req.Chat
-	if chat != "" {
-		chat += " " + req.Model.Manifest
-	}
+	chat := chatID(req)
 	chatKey, again := s.chats.open(chat, start)
 	defer clear(chatKey)
+	// A chain set up while the message was typed, if it suits the request.
+	standby := s.standby.take(ctx, req, maxTokens, deadlineMs)
+	defer func() { standby.drop() }()
 	for {
 		if err := ctx.Err(); err != nil {
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
@@ -187,8 +187,12 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
 			return nil, ErrSharedFull
 		}
-		ask, err := s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, slices.Concat(exclude, doubtful, avoid), again, nowFn().UTC())
-		if err != nil {
+		var ask plannedAsk
+		ready := standby
+		standby = nil
+		if ready != nil {
+			ask = ready.ask
+		} else if ask, err = s.fetchPlannedRoute(ctx, req.Model, ticket, ticketURL, slices.Concat(exclude, doubtful, avoid), again, nowFn().UTC()); err != nil {
 			s.leavePlannedTicket(ticketURL, req.Model.Manifest, ticket)
 			return nil, err
 		}
@@ -260,6 +264,9 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 			if len(chatKey) > 0 && keepsChats(ask.stages) {
 				chainReq.ChatKey, kept = slices.Clone(chatKey), plannedStages(ask.stages)
 			}
+			if ready != nil {
+				chainReq.opened, chainReq.Sampling = ready.chain, ready.sampling
+			}
 			var sawToken bool
 			var streamed []uint64
 			chainReq.OnTokens = func(tokens []uint64) {
@@ -285,6 +292,13 @@ func (s *Service) RequestPlannedChain(ctx context.Context, req PlannedRequest) (
 				}
 				markPlannedMaintainer(resp, ask.stages)
 				return resp, nil
+			}
+			if ready != nil && !sawToken && ctx.Err() == nil {
+				// It went stale while it waited. Start over as if there had
+				// been none.
+				leave()
+				ticket, ticketURL = "", ""
+				continue
 			}
 			inFailed += time.Since(tried)
 			failedChains++
