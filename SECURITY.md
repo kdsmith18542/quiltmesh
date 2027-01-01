@@ -1,11 +1,13 @@
-# Security Policy
+# Security policy
 
 ## Reporting a vulnerability
 
-Report it privately:
-<https://github.com/kdsmith18542/quiltmesh/security/advisories/new>
+Please do not report a vulnerability in a public issue, pull request or
+discussion. [Report it privately on GitHub](https://github.com/kdsmith18542/quiltmesh/security/advisories/new)
+instead. You need a GitHub account, and only you and the maintainer can see
+the report.
 
-Please do not open a public issue, and hold back details until a fix is out.
+Please hold back details until a fix is out.
 
 Include what the problem is, its impact, how to reproduce it, and the version
 or commit affected.
