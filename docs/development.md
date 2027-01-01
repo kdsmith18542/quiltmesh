@@ -92,17 +92,11 @@ version `0.1.N`.
 A manual `release.yml` run builds the bundles only and does not create a
 release. Installers are currently unsigned.
 
-### Known release limitations and recommendation
+### Release limitations
 
-- `release.yml` triggers on any `v*` tag. It does not check that the tag
+- `release.yml` triggers on any `v*` tag and does not check that the tag
   matches the app version, that `CHANGELOG.md`/`alpha-notes.md` are current,
-  or that CI passed for the tagged commit. It builds installers from the tag
-  rather than promoting CI-tested artifacts.
-- The release is split across Windows/Linux and macOS jobs because hosted macOS
-  runners can be slow or unavailable; the draft can sit waiting for macOS.
-- Recommendation: move to a manual `workflow_dispatch` release with `version`
-  and `publish` inputs, have a CI workflow build and smoke-test/checksum the
-  installers for `main`, and have release.yml download and verify those
-  artifacts for the same commit before tagging. That is a larger workflow
-  rewrite and was deliberately left as a follow-up to avoid breaking the
-  current release path.
+  or that CI passed for the tagged commit.
+- Windows/Linux and macOS installers are built in separate jobs; the draft
+  waits for the macOS job.
+- Manual runs build and smoke-test installers only; they do not publish.
