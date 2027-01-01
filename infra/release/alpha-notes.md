@@ -2,15 +2,16 @@
 This alpha is for people who are happy to test early software and report
 problems. Expect rough edges.
 
-## New since alpha.14
+## New since alpha.15
 
-- **Keep a spare copy.** A new switch under **Share & donate**, shown while
-  you share in Shared mode. Downloaded models you help run stay shared if you
-  delete them. It uses more disk.
+- **Faster first word in Shared mode.** Quiltmesh connects to the helping PCs
+  while you type, so sending doesn't wait for that. Only the chat's random name
+  goes out before you press Send, not what you typed. The helping PCs need this
+  version too.
 
 Alpha.7 and newer update to this version from inside the app on Windows and
 Linux. From alpha.6 or older, install it by hand. The app shows its version as
-0.1.15.
+0.1.16.
 
 ## What works
 
