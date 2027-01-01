@@ -1,0 +1,97 @@
+name: Repo checks
+
+# Cheap repository hygiene checks that need no build: workflow syntax and
+# Action pinning, shell syntax, version consistency and required docs links.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces the run of the one before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check workflow YAML, Action pins, versions and docs links
+        run: |
+          ruby <<'RB'
+          require "json"
+          require "yaml"
+
+          failed = false
+          fail = ->(message) { warn "::error::#{message}"; failed = true }
+
+          Dir[".github/*.yml", ".github/workflows/*.yml"].sort.each do |file|
+            begin
+              doc = YAML.load_file(file, aliases: true)
+            rescue => e
+              fail.call("#{file}: invalid YAML: #{e.message}")
+              next
+            end
+            walk = lambda do |node|
+              case node
+              when Hash
+                node.each do |key, value|
+                  if key == "uses" && value.is_a?(String)
+                    unless value.start_with?("./") || value.match?(/\A[^@\s]+@[0-9a-f]{40}\z/)
+                      fail.call("#{file}: Action is not pinned to a 40-character commit SHA: #{value}")
+                    end
+                  end
+                  walk.call(value)
+                end
+              when Array
+                node.each { |value| walk.call(value) }
+              end
+            end
+            walk.call(doc)
+          end
+
+          %w[CHANGELOG.md SECURITY.md docs/development.md .gitattributes].each do |path|
+            fail.call("Missing required file: #{path}") unless File.file?(path)
+          end
+          readme = File.read("README.md")
+          %w[SECURITY.md docs/development.md CHANGELOG.md LICENSE].each do |target|
+            fail.call("README.md does not link to #{target}") unless readme.include?("(#{target})")
+          end
+
+          app_version = JSON.parse(File.read("app/package.json"))["version"]
+          lock_version = JSON.parse(File.read("app/package-lock.json")).dig("packages", "")["version"]
+          cargo_toml = File.read("app/src-tauri/Cargo.toml")[/^version = "([^"]+)"/, 1]
+          cargo_lock = File.read("app/src-tauri/Cargo.lock")[/^name = "quiltmesh"\nversion = "([^"]+)"/, 1]
+          tauri_version = JSON.parse(File.read("app/src-tauri/tauri.conf.json"))["version"]
+          web_version = File.read("app/src/lib/version.ts")[/APP_VERSION = '([^']+)'/, 1]
+          versions = {
+            "app/package.json" => app_version,
+            "app/package-lock.json" => lock_version,
+            "app/src-tauri/Cargo.toml" => cargo_toml,
+            "app/src-tauri/Cargo.lock" => cargo_lock,
+            "app/src-tauri/tauri.conf.json" => tauri_version,
+            "app/src/lib/version.ts" => web_version
+          }
+          versions.each do |path, value|
+            fail.call("#{path}: missing app version") if value.nil? || value.empty?
+          end
+          unless versions.values.compact.uniq.length == 1
+            fail.call("App versions differ: #{versions.map { |k, v| "#{k}=#{v.inspect}" }.join(', ')}")
+          end
+          unless app_version&.match?(/\A\d+\.\d+\.\d+\z/)
+            fail.call("app/package.json version must be plain X.Y.Z: #{app_version.inspect}")
+          end
+          changelog = File.read("CHANGELOG.md")
+          unless app_version && changelog.match?(/^## #{Regexp.escape(app_version)}(?:\s|\z)/)
+            fail.call("CHANGELOG.md has no section for app version #{app_version}")
+          end
+
+          exit 1 if failed
+          RB
+      - name: Check shell script syntax
+        run: git ls-files -z '*.sh' | xargs -0 -r -n1 bash -n

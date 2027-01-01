@@ -1,5 +1,6 @@
 # Quiltmesh
 
+[![CI](https://img.shields.io/github/actions/workflow/status/kdsmith18542/quiltmesh/repo-checks.yml?branch=main&label=CI)](https://github.com/kdsmith18542/quiltmesh/actions/workflows/repo-checks.yml?query=branch%3Amain)
 [![App UI](https://github.com/kdsmith18542/quiltmesh/actions/workflows/app.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/quiltmesh/actions/workflows/app.yml)
 [![Daemon](https://github.com/kdsmith18542/quiltmesh/actions/workflows/daemon.yml/badge.svg?branch=main)](https://github.com/kdsmith18542/quiltmesh/actions/workflows/daemon.yml)
 [![CodeQL](https://github.com/kdsmith18542/quiltmesh/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/kdsmith18542/quiltmesh/actions/workflows/github-code-scanning/codeql)
@@ -101,8 +102,9 @@ Tauri shell.
 (cd app && npm install && npm run dev)
 ```
 
-Full instructions: [app/README.md](app/README.md) (desktop app) and
-[daemon/README.md](daemon/README.md) (daemon, governor, CLIs and API).
+Full instructions: [app/README.md](app/README.md) (desktop app),
+[daemon/README.md](daemon/README.md) (daemon, governor, CLIs and API), and
+[docs/development.md](docs/development.md) (layout, checks, CI and releases).
 
 ## Public services
 
@@ -131,6 +133,9 @@ preview models.
 - [SPEC.md](SPEC.md): protocol specification (draft)
 - [docs/design/](docs/design/): feature designs (Shared mode chains, embeddings, output streaming, headless CLI and network status)
 - [spikes/results/](spikes/results/): measurement and test reports
+- [docs/development.md](docs/development.md): layout, CI workflows, release process and limitations
+- [CHANGELOG.md](CHANGELOG.md): release history
+- [SECURITY.md](SECURITY.md): vulnerability reporting and scope
 
 ## Background research
 
@@ -157,6 +162,11 @@ The core stays free. No tracking ads. Local inference is never
 paywalled. Paid features never intentionally degrade the free Shared
 mode. Changes to how the project is funded are announced with their
 reasons.
+
+## Security
+
+Please report vulnerabilities privately. The [security policy](SECURITY.md)
+explains how.
 
 ## License
 
