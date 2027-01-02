@@ -4,6 +4,21 @@ Quiltmesh releases are alpha pre-releases tagged `v0.1.0-alpha.N`; the app
 reports its own version as `0.1.N`. Only the latest release gets fixes.
 Installers are not signed yet.
 
+## 0.1.16
+
+Tag `v0.1.0-alpha.16` (2027-01-01).
+
+### New
+
+- **Faster first word in Shared mode.** The app connects to the helping PCs
+  while you type, sending only the chat's random name before you press Send.
+  The helping PCs need this version too. See
+  [docs/design/connect-while-typing.md](docs/design/connect-while-typing.md).
+
+### Documentation and project
+
+- Added a [development guide](docs/development.md).
+
 ## 0.1.15
 
 Tag `v0.1.0-alpha.15` (2026-12-31).

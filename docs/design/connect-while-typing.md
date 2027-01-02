@@ -1,6 +1,6 @@
 # Connecting while you type
 
-Status: written, and timed with a real model over real links. Not released.
+Status: released in alpha.16. Timed with a real model over real links.
 
 ## Intent
 
