@@ -1002,6 +1002,12 @@ qm ops node status|health, ops capacity, ops trust verify, ops config validate
   metadata-only receipt/stage fields and daemon-derived route labels, never
   logging/persisting prompt/reply/token content. Catalog entries with signed
   tokenizer assets report `sharedReady: true`
+- `POST /api/models/{id}/shared-prepare` — `{"chat":"<name>"}`, sent when a
+  message is started, with none of its text. The daemon holds a ready chain for
+  up to a minute for the next `shared-chat` to use
+  ([design](../docs/design/connect-while-typing.md)). Answers 204 without
+  waiting for the chain; 404 for a model with nothing to prepare, 409 in Local
+  mode
 - `POST /api/reciprocity/receipts` — accept a dual-signed metadata-only
   receipt (`{"receipt":"<base64 CBOR>"}` or raw `application/cbor`) and apply
   it to the local ledger; duplicate/voided/over-cap receipts return 409,
