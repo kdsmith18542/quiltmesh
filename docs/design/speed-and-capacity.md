@@ -142,8 +142,7 @@ regional relays, drafters near routes and gap-filling CPU slices (C4).
 
 ### Requester
 
-- **Requester kit.** Tokenizer, embeddings and output head (about 0.4 GB
-  for GLM-4.7-Flash); no full model.
+- **Tokenizer files only.** No model weights and no full model.
 - **Drafter where it fits.** A small drafter (a few hundred MB) runs on the
   requester's PC only when the PC can run it; otherwise on the first donor
   or a project server near the route. Drafts are verified as trees (B1).

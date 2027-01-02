@@ -38,8 +38,8 @@ beyond 4,096 tokens, wider NAT/home-network measurements, macOS donors, DeepSeek
 
 - A **Local inference** request never uses this protocol; Shared mode is an
   explicit user opt-in (06 #33).
-- A Shared mode requester needs **no whole-model file**; it may download a
-  per-model kit of at most 1 GB (tokenizer, embedding, output head; 06 #57).
+- A Shared mode requester needs **no whole-model file**; it may download the
+  model's tokenizer files (06 #57).
   It receives token outputs (and can display them) while donors hold slices.
 - Shared mode has its own chat, which routes to the swarm and, when needed,
   to maintainer nodes (06 #45):

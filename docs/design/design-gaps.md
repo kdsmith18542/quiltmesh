@@ -99,6 +99,9 @@ head; about 0.4 GB for GLM-4.7-Flash). Recommendation: adopt the kit with
 a size ceiling (1 GB), downloaded once per model on first Shared mode use,
 and amend 09 §1 to "no whole-model file".
 
+Dropped on 2 Jan 2027 (06 #57): running layers on the requester does not
+stop a donor from rebuilding the text.
+
 ### A9 Project-made model artifacts
 
 T2 draft heads and T5 "network editions" (pruned and briefly fine-tuned
