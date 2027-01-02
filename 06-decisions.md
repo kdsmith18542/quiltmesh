@@ -664,10 +664,11 @@ only behind passed gates.
 56. **Availability prediction stays on the donor** (22 Dec 2026; A7).
     Each donor predicts its own availability locally and reports only a
     coarse class in its signed hint; trackers keep no donor history.
-57. **Requester kit** (22 Dec 2026; A8). A Shared mode requester may
-    download a per-model kit (tokenizer, embedding, output head) of at
-    most 1 GB on first use; it never needs a whole-model file. Amends 09
-    §1.
+57. **Requester kit: dropped** (2 Jan 2027; A8; adopted 22 Dec 2026).
+    A Shared mode requester downloads the model's tokenizer files only.
+    In a CPU test on Qwen3 0.6B, a donor that knew the public weights
+    recovered nearly all of the text from the values it received, even
+    when the requester ran every layer. 09 §1 amended.
 58. **Project-made model artifacts** (22 Dec 2026; A9). Draft heads,
     pruned variants and similar derivatives are published only when the
     upstream license permits derivatives, as separate signed manifests
@@ -804,7 +805,7 @@ list keeps the open decisions and work.
   rollover, donor-to-donor slice seeding and a mirror egress budget, and
   an opt-in field metric set.
 - **MoE slices** ([moe-pipeline](docs/design/moe-pipeline.md#proposals-needing-a-decision-06)):
-  the requester kit (#57) and per-route context limits. The ONNX proposals
+  per-route context limits. The ONNX proposals
   there are superseded by #50.
 - **Shared mode inference:** set Phase 3 throughput targets from
   measurements under default caps; measure DeepSeek-class MoE bandwidth
