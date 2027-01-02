@@ -72,6 +72,9 @@ jobs:
           shopt -s nullglob
           infra/release/add-libgomp.sh app/src-tauri/llama \
             app/src-tauri/skippy/runtime/lib app/src-tauri/skippy-vulkan/runtime/lib*
+      - name: Keep the Skippy libraries unchanged by AppImage packaging
+        if: inputs.label == 'linux'
+        run: infra/release/fix-runtime-rpath.sh app/src-tauri/skippy/runtime app/src-tauri/skippy-vulkan/runtime
       - name: Add the Visual C++ runtime beside the transfer sidecar
         if: inputs.label == 'windows'
         run: |
@@ -103,6 +106,17 @@ jobs:
       - name: Bundle
         working-directory: app
         run: npx tauri build --config src-tauri/tauri.release.conf.json
+      - name: Check the Skippy runtimes inside the AppImage
+        if: inputs.label == 'linux'
+        run: |
+          image=$(find "$PWD/app/src-tauri/target/release/bundle/appimage" -maxdepth 1 -name '*.AppImage')
+          cd "$(mktemp -d)"
+          "$image" --appimage-extract >/dev/null
+          for name in skippy skippy-vulkan; do
+            cd "squashfs-root/usr/lib/Quiltmesh/$name/runtime"
+            jq -r '.runtime.files | to_entries[] | "\(.value)  \(.key)"' manifest.json | sha256sum -c --quiet
+            cd - >/dev/null
+          done
       - name: Collect installers
         run: |
           mkdir -p out
