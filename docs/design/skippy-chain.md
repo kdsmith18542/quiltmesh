@@ -326,8 +326,6 @@ reply.
 
 ## Later
 
-- The requester kit (06 #57) keeps token IDs off donors. It needs Skippy's
-  first and last stages to work on hidden states instead of tokens.
 - Hedging (06 #55) and longer guesses.
 - 8-bit activations. They would halve link traffic again and need an
   evaluation of the replies they change.
