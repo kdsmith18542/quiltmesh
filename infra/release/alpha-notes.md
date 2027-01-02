@@ -37,8 +37,6 @@ Linux. From alpha.6 or older, install it by hand. The app shows its version as
   looped model and production-shape planning; a full-size multi-PC split run
   has not been measured yet.
 - A Mac can use Shared mode but cannot help run models yet.
-- The Linux AppImage can use Shared mode but cannot help run models yet. Use
-  the `.deb` to help.
 - Sharing your downloaded models waits until the PC has been idle for 5
   minutes, unless you choose "Always".
 - Graphics-card support is new: tested on NVIDIA cards; AMD, Intel and Mac
